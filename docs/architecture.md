@@ -2992,7 +2992,9 @@ changes, for names alone cannot say a leg run whole. Where the step starts, the 
 (`FlowCoordinator.UnitsAtStart`): its filterFrom, filled; the filter, each unit once, where its `filterWhen` reads true
 or it gives none; a blank unit, or a value that is no list of names, fails the step 12; where it keeps them
 (`affected`), the entry under the key it fills is written to the run's `affected-tests.json` (`FlowAffectedTestsFile`,
-through `IFlowRecords.AffectedTests`) before its runner is asked - replaced by a later step under that key, removed
+through `IFlowRecords.AffectedTests`) before its runner is asked, holding the instance of the work item the step is of
+(`FlowAffectedTests.Item`, as every entry of the item holds it; none for a step of no work item), which an entry kept
+under the item itself is told from by its key alone (`FlowAffectedTests.Chosen`) - replaced by a later step under that key, removed
 for a work item a plan update takes back and for a step its `when` skips, wherever that `when` is read
 (`FlowCoordinator.SkippedByItsWhen`: as the step is drawn, as a retry or the session that goes on after a failure
 that ended the run admits it again (`FlowCoordinator.AdmitByItsWhen`), and as a work-item place its add

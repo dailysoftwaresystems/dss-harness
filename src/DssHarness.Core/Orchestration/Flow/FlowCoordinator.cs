@@ -16311,7 +16311,7 @@ public sealed class FlowCoordinator
         // What the run's class-closure checks and routings say of its items' classes, gathered by their one owner: each
         // item's record as its newest check judged it - whole for the self-audit's instance-closure lens, and each
         // class's claim alone - the hotspots those checks named, the classes its reviews reopened, and each item's counts.
-        var items = FlowItems.Among([.. _created.Where(instance => instance.Step.IsGroup).Select(ItemStepOf)]);
+        var items = RunItems;
         IReadOnlyList<FlowClosureRecords.Step> closing = [.. _created.Select(instance
             => new FlowClosureRecords.Step(instance.Id, items.KnownItemOf(instance.Id), instance.Step.IsGroup ? null : instance.Step.Type, instance.State == FlowInstanceState.Done, instance.Output))];
         var records = FlowClosureRecords.RecordsOf(closing);
@@ -17043,7 +17043,7 @@ public sealed class FlowCoordinator
         // that runs every test as its filterWhen says leaves each leg of the run's gate whole for the item, never fewer;
         // what it chooses is joined in when it answers (KeepChosen).
         var item = from is WorkflowStep.FilterFromChanges or WorkflowStep.FilterFromBoth
-            ? FlowItems.Among([.. _created.Where(made => made.Step.IsGroup).Select(ItemStepOf)]).ItemOf(instance.Id)
+            ? RunItems.ItemOf(instance.Id)
             : null;
 
         if (item is not null)
@@ -17154,6 +17154,12 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>
+    /// The run's work items as its steps stand: each made group of a work item, so which item a step is of
+    /// (<see cref="FlowItems.ItemOf"/>) is read one way wherever the engine asks it.
+    /// </summary>
+    private FlowItems RunItems => FlowItems.Among([.. _created.Where(made => made.Step.IsGroup).Select(ItemStepOf)]);
+
+    /// <summary>
     /// Whether <paramref name="scope"/> is, or lies inside, a work item a plan update takes back (its kind
     /// <c>removed</c>): a test step that keeps its units keeps none there, for the item's work is undone.
     /// </summary>
@@ -17173,14 +17179,16 @@ public sealed class FlowCoordinator
     /// <summary>
     /// Keeps <paramref name="units"/> under <paramref name="key"/> in the run's record of affected tests, the key's entry
     /// replaced where it has one and added after the others where it does not, and writes the record whole: the one owner
-    /// of what <c>run.affectedTests</c> reads, written before anything of <paramref name="by"/> runs.
+    /// of what <c>run.affectedTests</c> reads, written before anything of <paramref name="by"/> runs. The entry of a work
+    /// item's step holds the item's instance (<see cref="FlowAffectedTests.Item"/>), as every entry of the item does, so
+    /// whoever reads the record finds whose units they are without the run's steps; one of a step of no work item holds none.
     /// </summary>
     /// <param name="key">The key the step filled.</param>
     /// <param name="units">The units the step runs, each once.</param>
     /// <param name="by">The step that keeps them.</param>
     private void KeepUnits(string key, IReadOnlyList<string> units, FlowInstance by)
     {
-        var entry = new FlowAffectedTests(key, units, by.Id, _clock.GetUtcNow());
+        var entry = new FlowAffectedTests(key, units, by.Id, _clock.GetUtcNow()) { Item = RunItems.ItemOf(by.Id) };
         var at = _affected.FindIndex(held => string.Equals(held.Key, key, StringComparison.Ordinal));
 
         if (at >= 0)
@@ -17231,7 +17239,7 @@ public sealed class FlowCoordinator
     /// <param name="named">The units, each once.</param>
     private void KeepNamed(FlowInstance by, IReadOnlyList<Testing.Affected.AffectedNamed> named)
     {
-        var item = FlowItems.Among([.. _created.Where(made => made.Step.IsGroup).Select(ItemStepOf)]).ItemOf(by.Id);
+        var item = RunItems.ItemOf(by.Id);
         var key = item ?? by.Id;
         var now = _clock.GetUtcNow();
         var at = _affected.FindIndex(held => string.Equals(held.Key, key, StringComparison.Ordinal));

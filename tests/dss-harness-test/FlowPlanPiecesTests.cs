@@ -6479,8 +6479,8 @@ public sealed class FlowPlanPiecesTests
         => [.. harness.OrchestrationStore.ReadAffectedTests(layout)!.Entries.Select(entry => $"{entry.Key}: {string.Join(", ", entry.Units)} (by {entry.By})").Order(StringComparer.Ordinal)];
 
     /// <summary>
-    /// A work item's test step keeps the units it runs under the item's name in the run's record of affected tests,
-    /// written before its runner is asked: the record is on disk as the step starts. A redo of the item - a changed piece
+    /// A work item's test step keeps the units it runs under the item's name in the run's record of affected tests, with
+    /// the item's instance, written before its runner is asked: the record is on disk as the step starts. A redo of the item - a changed piece
     /// visited again - replaces the entry with the new visit's units, and an undo - a removed piece - takes it out, while
     /// another item's entry stands; and the units kept come back whole at a resume, so a write after it loses none.
     /// </summary>
@@ -6528,6 +6528,14 @@ public sealed class FlowPlanPiecesTests
             Assert.Contains("one: OneTests, BuiltTests (by rounds.items[0].verify)", seen["rounds.items[0].verify"]);
             Assert.Contains("two: TwoTests, BuiltTests (by rounds.items[1].verify)", seen["rounds.items[1].verify"]);
             Assert.Equal(["one: OneTests, BuiltTests (by rounds.items[0].verify)", "two: TwoTests, BuiltTests (by rounds.items[1].verify)"], AffectedOf(harness, layout));
+
+            // Each entry holds the instance of the work item whose step kept it, as an entry of the item's choice does:
+            // what reads the record finds whose units they are by the record alone.
+            Assert.Equal(
+                ["one: rounds.items[0], not its choice", "two: rounds.items[1], not its choice"],
+                harness.OrchestrationStore.ReadAffectedTests(layout)!.Entries
+                    .Select(entry => $"{entry.Key}: {entry.Item}, {(entry.Chosen ? "its choice" : "not its choice")}")
+                    .Order(StringComparer.Ordinal));
         }
 
         var (_, _, resumedRecords) = Records("r1", temp.Path, definition);

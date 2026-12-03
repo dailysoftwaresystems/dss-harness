@@ -1153,10 +1153,18 @@ public sealed record FlowAffectedTests(
     [property: JsonConverter(typeof(FlowTimeConverter))] DateTimeOffset At)
 {
     /// <summary>
-    /// The work item whose choice it is - the instance that first carried it, so two items of one name never share an
-    /// entry - or <see langword="null"/> for a step's filter's units kept under its key.
+    /// The work item it is of - the instance that first carried it, so two items of one name never share an entry: the
+    /// item whose choice it is, or the item of the step whose filter's units it keeps under the key that step filled;
+    /// <see langword="null"/> for a step of no work item's, and for a filter's units a record of release 0.7.2 kept.
     /// </summary>
     public string? Item { get; init; }
+
+    /// <summary>
+    /// Whether it is a work item's choice, kept under the item itself (<see cref="Item"/>), rather than a step's filter's
+    /// units kept under the key the step filled: the one owner of which of the two an entry is.
+    /// </summary>
+    [JsonIgnore]
+    public bool Chosen => Item is { } item && string.Equals(Key, item, StringComparison.Ordinal);
 
     /// <summary>The item's name as the step's <c>affected</c> filled it, for a reader; never a key. <see langword="null"/> where none was given.</summary>
     public string? Name { get; init; }
@@ -1192,7 +1200,7 @@ public sealed record FlowAffectedTests(
 
     /// <summary>How a leg's line names it: the work item, by its name where it has one, or the key a step kept units under.</summary>
     [JsonIgnore]
-    public string Said => Item is { } item ? Name is { Length: > 0 } name ? $"work item '{name}' ({item})" : $"work item '{item}'" : $"'{Key}'";
+    public string Said => Chosen ? Name is { Length: > 0 } name ? $"work item '{name}' ({Item})" : $"work item '{Item}'" : $"'{Key}'";
 
     /// <summary>
     /// The units a check named for the work item that no leg chose for its changes or a doubt, each once in the order
@@ -1227,7 +1235,7 @@ public sealed record FlowAffectedTests(
             said.Add($"named for it: {string.Join(", ", Named.Select(named => $"{named.Unit} (by {named.By})"))}");
         }
 
-        if (Item is not null)
+        if (Chosen)
         {
             if (Legs is null)
             {

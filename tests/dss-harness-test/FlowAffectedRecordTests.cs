@@ -80,6 +80,10 @@ public sealed class FlowAffectedRecordTests
             Item("items[2]", null, []).Told());
         Assert.Equal("'kept': given every leg: Named.1, Named.2", new FlowAffectedTests("kept", ["Named.1", "Named.2"], "named", At).Told());
         Assert.Equal("'none': nothing kept", new FlowAffectedTests("none", [], "named", At).Told());
+
+        // A step's filter's units kept under its key with its work item's instance are no choice of the item: none of
+        // its legs is said owed.
+        Assert.Equal("'kept': given every leg: Named.1", new FlowAffectedTests("kept", ["Named.1"], "items[0].verify", At) { Item = "items[0]" }.Told());
     }
 
     /// <summary>
