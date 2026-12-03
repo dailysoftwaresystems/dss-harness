@@ -10,7 +10,9 @@ namespace DssHarness.Core.FileSystem;
 /// agent works in (<see cref="Hold"/>): every entry of the tree is taken by handle and told by its inode, which cannot
 /// change, and the mirror holds nothing the work could change the kind of. A directory is made anew and entered; a regular
 /// file is hard-linked, so the mirror holds the very inode and how it stands is the tree's own - or, where the system
-/// refuses the link, copied by its bytes and said (<see cref="Copies"/>); a pipe, a socket or a device is left out and said
+/// refuses the link, copied by its bytes and said (<see cref="Copies"/>), and a file of a git directory git writes in place
+/// - a reflog, <c>FETCH_HEAD</c> - copied whatever the system grants, as git over the mirror would write the very inode past
+/// the way back's weighing (<see cref="WrittenInPlace"/>, <see cref="Rewritten"/>); a pipe, a socket or a device is left out and said
 /// (<see cref="LeftOut"/>): an open of one waits for ever, and a device acts as it is opened. A hidden place is left out
 /// too, as the work is shown nothing of one. A symbolic link of the tree is held as itself, a link saying the same
 /// (<see cref="Walking.HeldAsLink"/>), where what it says, followed from where it stands, leads no further than the
@@ -295,9 +297,12 @@ internal sealed partial class TreeMirror : IDisposable
     /// <summary>
     /// Each entry the mirror holds as a copy because the system refused a hard link of it (<see cref="Walking.Filed"/>), by its path
     /// from the tree, with the system's reason as it was first given: the tree's mirror record. Said once for an entry, copied
-    /// again only where the tree's file changed, forgotten where the link is granted or the tree no longer holds the entry.
+    /// again only where the tree's file changed, forgotten where the link is granted or the tree no longer holds the entry. A
+    /// file of a git directory git writes in place, which the mirror holds as a copy whatever the system grants
+    /// (<see cref="WrittenInPlace"/>), is none of them.
     /// </summary>
-    public IReadOnlyList<LeftOutOf> Copies => [.. Said(known => known.Copies.Select(pair => KeyValuePair.Create(pair.Key, pair.Value.Why)))];
+    public IReadOnlyList<LeftOutOf> Copies
+        => [.. Said(known => known.Copies.Where(pair => pair.Value.Why is not null).Select(pair => KeyValuePair.Create(pair.Key, pair.Value.Why!)))];
 
     /// <summary>
     /// Each file the tool made in a git directory the mirror holds that does not carry what the work's says, as the last
@@ -1839,7 +1844,12 @@ internal sealed partial class TreeMirror : IDisposable
                 return;
             }
 
-            if (mirror.IdentityOf(newName) is { } kept && kept.AsSpan().SequenceEqual(identity))
+            // A file of a git directory that git writes in place - a reflog it appends to, FETCH_HEAD, a message it rewrites - is
+            // never the very inode in the mirror, where git over it would write the git directory's own file past the way back's
+            // weighing: held as a copy, and what git writes in it carried back by the same protocol as every other write.
+            var inPlace = level.InGit is { } inGit && WrittenInPlace(inGit.Length == 0 ? newName : $"{inGit}/{newName}");
+
+            if (!inPlace && mirror.IdentityOf(newName) is { } kept && kept.AsSpan().SequenceEqual(identity))
             {
                 // The very file is in the mirror already; its changes are the mirror's by its inode.
                 return;
@@ -1856,6 +1866,21 @@ internal sealed partial class TreeMirror : IDisposable
             }
 
             Gone(mirror, newName);
+
+            if (inPlace)
+            {
+                // Only a regular file is copied, opened as itself: a pipe, a socket or a device - or one put there since it
+                // was looked at - is left out, never waited on.
+                if (!standing.Regular)
+                {
+                    level.Now.Copies.Remove(newName);
+                    level.Now.LeftOut[newName] = NotRegular;
+                    return;
+                }
+
+                Copied(level, real, name, newName, identity, standing, refused: null);
+                return;
+            }
 
             // Linked first in the place's staging directory, beside the mirror's work tree, and judged there by the inode linked,
             // whose kind cannot change: only a regular file is renamed into the mirror, so no git over it, whenever it runs -
@@ -1894,30 +1919,40 @@ internal sealed partial class TreeMirror : IDisposable
 
         /// <summary>
         /// Copies the regular file <paramref name="name"/> of the tree's directory into the mirror's directory of
-        /// <paramref name="level"/> as <paramref name="newName"/>, the system having refused a hard link of it
-        /// (<paramref name="refused"/>): its bytes, its mode kept, and the record of how the file stood
-        /// (<paramref name="identity"/>, <paramref name="standing"/>) so it is copied again only once it changed; the reason first
-        /// given is kept (<see cref="Copies"/>). The directory is listed again at each sync, as the file can change with nothing
-        /// of the directory's times. Where even the copy fails, the entry is left out and said with both reasons; false then.
+        /// <paramref name="level"/> as <paramref name="newName"/> - the system having refused a hard link of it
+        /// (<paramref name="refused"/>), or a file of a git directory git writes in place, where that is null
+        /// (<see cref="WrittenInPlace"/>): its bytes, its mode kept, what the copy holds (<see cref="Copy.Digest"/>), and the
+        /// record of how the file stood (<paramref name="identity"/>, <paramref name="standing"/>) so it is copied again only
+        /// once it changed; the reason first given is kept (<see cref="Copies"/>). The directory is listed again at each sync, as
+        /// the file can change with nothing of the directory's times. Where the copy fails, the entry is left out and said with
+        /// every reason; false then.
         /// </summary>
-        private bool Copied(Level level, HeldDirectory real, string name, string newName, byte[] identity, HeldStanding standing, Exception refused)
+        private bool Copied(Level level, HeldDirectory real, string name, string newName, byte[] identity, HeldStanding standing, Exception? refused)
         {
+            byte[] digest;
+
             try
             {
                 real.CopyInto(name, level.Mirror, newName);
+                digest = Digest(level.Mirror, newName);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Gone(level.Mirror, newName);
-                level.Now.LeftOut[newName] = $"a regular file the system would let be neither linked ({Why(refused)}) nor copied ({Why(ex)})";
+                level.Now.Copies.Remove(newName);
+                level.Now.LeftOut[newName] = refused is null
+                    ? $"a file git writes in place, which the mirror holds as a copy, that could not be copied ({Why(ex)})"
+                    : $"a regular file the system would let be neither linked ({Why(refused)}) nor copied ({Why(ex)})";
                 return false;
             }
 
-            var why = level.Was is { } was && was.Copies.TryGetValue(newName, out var before)
-                ? before.Why
-                : $"copied by its bytes, and again whenever it changes, for the system refused a hard link of it: {Why(refused)}";
+            var why = refused is null
+                ? null
+                : level.Was is { } was && was.Copies.TryGetValue(newName, out var before) && before.Why is { } first
+                    ? first
+                    : $"copied by its bytes, and again whenever it changes, for the system refused a hard link of it: {Why(refused)}";
 
-            level.Now.Copies[newName] = new Copy(identity, standing.Length, standing.Written, standing.Changed, why);
+            level.Now.Copies[newName] = new Copy(identity, standing.Length, standing.Written, standing.Changed, why, digest);
             level.Unstandable = true;
             return true;
         }
@@ -2240,13 +2275,17 @@ internal sealed partial class TreeMirror : IDisposable
         public Dictionary<string, string> Narrowed { get; } = new(Names);
     }
 
-    /// <summary>A file the mirror holds as a copy: how the tree's file stood when it was copied, and why it was.</summary>
+    /// <summary>A file the mirror holds as a copy: how the tree's file stood when it was copied, why it was, and what the copy held.</summary>
     /// <param name="Identity">What told the tree's file from every other.</param>
     /// <param name="Length">How many bytes it held.</param>
     /// <param name="Written">When it was last written.</param>
     /// <param name="Changed">When its inode last changed.</param>
-    /// <param name="Why">Why it is a copy, as the system first refused the link.</param>
-    private readonly record struct Copy(byte[] Identity, long Length, DateTime Written, DateTime Changed, string Why);
+    /// <param name="Why">Why it is a copy, as the system first refused the link; null for a file of a git directory git writes in place (<see cref="WrittenInPlace"/>).</param>
+    /// <param name="Digest">
+    /// What the copy held as made (<see cref="TreeMirror.Digest"/>): a copy git wrote in place since, the very inode, is told
+    /// by it alone, and made a file of its own before the way back weighs the mirror (<see cref="TreeMirror.Rewritten"/>).
+    /// </param>
+    private readonly record struct Copy(byte[] Identity, long Length, DateTime Written, DateTime Changed, string? Why, byte[] Digest);
 
     /// <summary>A link or a <c>.git</c> file the mirror holds, with what it says, weighed at the sync's end (<see cref="Walking.Weighed"/>).</summary>
     /// <param name="Known">The record of the directory it is in.</param>

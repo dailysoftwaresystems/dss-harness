@@ -1885,7 +1885,8 @@ apply: a file one tree checked out with other line endings merges as `git merge`
 with carriage returns, under `core.autocrlf` or a `text=auto` attribute, keeps them on every side, as git keeps them,
 so a merge git makes clean is clean. git stores a file to read it so, and what it stores goes to an object directory
 of the question's own - a temporary directory as `GIT_OBJECT_DIRECTORY`, the repository's own as
-`GIT_ALTERNATE_OBJECT_DIRECTORIES`, quoted so a path holding the character that parts that list is still one entry -
+`GIT_ALTERNATE_OBJECT_DIRECTORIES` - in a tree an isolated agent works over, as the mirror of its git directories holds
+them (`GitMet.Objects`), never the pinned git directory - quoted so a path holding the character that parts that list is still one entry -
 discarded with the answer: neither the repository's objects nor its index are written by a merge that was only
 measured. What git would record for a file is asked in one place (`GitClient.StoredIdsAsync`), of `hash-object` at the
 work tree's root, told the two things `git add` reads in the index and hash-object does not (`GitClient.StoringAsync`).
@@ -4544,7 +4545,17 @@ one that names a submodule's repository strictly inside the modules directory of
 the deletion's question of each submodule's repository for commits and a stash found nowhere else
 (`GitClient.AskRepositoryAsync`); and a blob is unpacked (`GitClient.UnpackAsync`) through a repository of the
 question's own in its scratch, its objects the question's store with the repository's as their alternate, never by
-naming the repository's git directory. A question in a directory below the tree is asked in that directory of the
+naming the repository's git directory: such a git apart, whose store reads a pinned repository's objects
+(`GitDirectoryPins.TreeHolding`), is met as a reader of that repository at its tree's root, the alternate the mirror's
+objects, that mirror synced and held until it has run (`GitMet.Objects`, `GitMet.Back`); and a git whose store would
+read objects of a pinned tree that no mirror of the repository it is met for stands in for is refused, said
+(`GitMirrors.ObjectsUnmet`). An index the caller names at or below a pinned git directory is the one of the same name in
+that directory's mirror (`GitMet.Index`), carried back as every file of it - git opens no name of a pinned git
+directory - and an index the tool puts in place itself is written beside as `<name>.lock` and renamed over it, git's
+own protocol (`GitClient.IndexExactlyAsync`). A file of a git directory the tool reads or copies itself by a name git
+answered - `MERGE_HEAD`, `shallow`, an index it copies - is reached through its directory held by its handle from the
+repository's top, a link on the way refused, and opened only as a regular file, a pipe refused unopened
+(`GitDirectoryFiles`), never by the path alone. A question in a directory below the tree is asked in that directory of the
 mirror, unless a `.git` stands on the way to it (`GitDirectoryPins.Above`, which holds each directory on the way by its
 handle and reads each `.git` met as git does, judged against the pin in force there): one in a submodule's directory -
 its `.git` a file naming a git directory strictly inside the pinned modules directory - or in a linked worktree's of
@@ -4566,7 +4577,11 @@ process's one record, united over the process's launches for its life, in `git-d
 own directory, changed under the machine-wide lock every file processes decide by is changed under (`MachineWideFile`)
 and read under it, a record whose process no longer stands (`IProcessIdentity.Stands`) read no more and swept at the next
 change; a record that cannot be kept refuses the launch, and a file that cannot be read is written over by no change.
-Each time a pin is answered (`GitDirectoryPins.Of` and `Above`, a pin met below a launch's among them), its git
+Each record names the trees its launches pin too (`GitWorkRecord.Pins`), as each pinned them, and every process's pins
+are its own and those of every live record of another's (`GitWorkRecords.Pinned`, `GitDirectoryPins.Pinned`, its own
+first where both name a tree), so a git of a process that launches nothing - the person's own in another terminal, a
+deletion of an agent, a resume before its first launch - meets a tree a running launch works over as the launching
+process's gits do, over its mirror, never as it stands. Each time a pin is answered (`GitDirectoryPins.Of` and `Above`, a pin met below a launch's among them), its git
 directory is mirrored as one the work writes unless a live record seals it, or a git directory it stands in, and none
 writes it or a place above it (`GitWorkRecords.Seals`); one no live record names, and a file that cannot be read, are
 the work's. A git directory a mirror holds that the work writes - such
@@ -4654,7 +4669,8 @@ and the repository it makes is carried into the tree by the way back, the files 
 by git's own lock protocol (`TreeMirror` `InNestedGit`, the `NestedGit*` steps, `AppliedByLocks`), after the work
 tree's; it is refused, naming the place, where the repository would be made anywhere but strictly below the tree's root -
 the root, whose git directory it would make again, a place outside the tree or named from the root of the file system,
-a git directory made elsewhere (`--separate-git-dir`) - from a template other than the empty one, read from a place the
+a place at or below a git directory - the tree's own or a nested repository's - which the way back would carry a
+repository into as that directory's own files, a git directory made elsewhere (`--separate-git-dir`) - from a template other than the empty one, read from a place the
 work could have written, or with a word of none of these (`GitMirrors.Unmade`). Where a `.git` the tool neither made nor
 pinned stands between, it is refused as a
 question is. Every answer of a git over a
@@ -4716,7 +4732,16 @@ removed is removed through its lock the same way; an object, a pack or a reftabl
 what it holds, is linked in where nothing is there under its name, and never removed; a directory is made, and never
 removed; a lock git left and a temporary of its object store are carried never, nor a link git made, which is said; and
 a file the tool made (`TreeMirror.Known.Made`, listed apart in `MirrorListing.GitMade`) is never carried, its rewrite or
-removal by git said. A lock of the tool's a crash left is told by the inode it is a link of and finished. The plan is
+removal by git said. A file of a git directory git writes in place - a reflog it appends to, `FETCH_HEAD`, `ORIG_HEAD`,
+a message or a state file it rewrites: every one but those of the object store and those git writes only through its
+lock and a rename, a ref, `HEAD`, `packed-refs`, the index, `shallow` and a configuration (`TreeMirror.WrittenInPlace`)
+- is held in the mirror as a copy, never the git directory's inode, which git over the mirror would write past every
+weighing, what the copy held kept (`TreeMirror.Copy.Digest`); one git wrote in place is made a file of its own before
+the mirror is listed again (`TreeMirror.Rewritten`), so it is carried as every other write is. The git directory's file
+is weighed against the baseline by its identity and by its length and the time it was last written
+(`TreeMirror.Weighed`), so one the work appended to meanwhile, the very inode, is changed, left as the work wrote it and
+said; and every reflog's step comes after every ref's, none carried where a ref's was not (`TreeMirror.AppliedAll`), as
+it would record a move the git directory never made. A lock of the tool's a crash left is told by the inode it is a link of and finished. The plan is
 journaled whole in the mirror's place before the
 first write, made durable first - its bytes before it is put in place, the place's entries after (`HeldDirectory.Write`'s
 `durable`, `IHeldNative.Synced`: `fsync` on Linux and macOS) - so a machine that stops part way leaves it, not a process

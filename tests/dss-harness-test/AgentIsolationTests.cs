@@ -304,6 +304,17 @@ public sealed class AgentIsolationTests
         Assert.Equal((identity.CurrentId, identity.Current), (record.ProcessId, record.ProcessStamp));
         Assert.Equal([git], record.Sealed.ToArray());
         Assert.Equal(written, record.Writes!.ToArray());
+
+        // And each tree the launch pins, as it pins them, which every other process's gits then meet as this one's do.
+        (string, string, string, bool)[] pinnedHere = [(worktree, own, own, true), (kit.Main, git, git, false)];
+        Assert.Equal(
+            pinnedHere.OrderBy(pin => pin.Item1, StringComparer.Ordinal),
+            record.Pins!.Select(pin => (pin.Tree, pin.GitDirectory, pin.CommonDirectory, pin.WritesGit)).OrderBy(pin => pin.Tree, StringComparer.Ordinal));
+        Assert.All(record.Pins!, pin =>
+        {
+            Assert.Equal(commands.Hidden, pin.Hidden);
+            Assert.Equal(written, pin.Written!);
+        });
         Assert.Equal(new AgentIsolationRecord(AgentIsolationMode.Required) { Mechanism = "test", Version = "1.0" }, isolated.Record);
 
         // Claude Code's whole process, in an outer layer of its own: the slots still hidden, and Claude Code's own

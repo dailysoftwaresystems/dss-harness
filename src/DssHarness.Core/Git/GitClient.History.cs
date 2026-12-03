@@ -258,7 +258,7 @@ public sealed partial class GitClient
         // of which it does not - of those it stopped at before, the commit taken, and those the asker's own stops at.
         // git reads a commit recorded so as one with no parent, and one not recorded with a parent missing as damage.
         var shallow = await GitPathAsync(directory, "shallow", "find where git records where history stops", cancellationToken).ConfigureAwait(false);
-        var before = ReadShallow(shallow);
+        var before = ReadShallow(directory, shallow);
         var after = await BoundaryAsync(directory, [.. before, commit, .. boundary], cancellationToken).ConfigureAwait(false);
         var stops = after;
 
@@ -449,14 +449,15 @@ public sealed partial class GitClient
 
     /// <summary>The commits the history of the repository at <paramref name="directory"/> stops at; none where it holds every one.</summary>
     private async Task<IReadOnlyList<string>> ListShallowAsync(string directory, CancellationToken cancellationToken)
-        => ReadShallow(await GitPathAsync(directory, "shallow", "find where git records where history stops", cancellationToken).ConfigureAwait(false));
+        => ReadShallow(directory, await GitPathAsync(directory, "shallow", "find where git records where history stops", cancellationToken).ConfigureAwait(false));
 
-    private static List<string> ReadShallow(string path)
+    /// <summary>The commits <paramref name="path"/>, of the repository at <paramref name="directory"/>, records, read through its directory held (<see cref="GitDirectoryFiles"/>).</summary>
+    private List<string> ReadShallow(string directory, string path)
     {
         try
         {
-            return File.Exists(path)
-                ? [.. File.ReadAllLines(path).Select(line => line.Trim()).Where(line => line.Length > 0)]
+            return GitDirectoryFiles.Read(_fileSystem, directory, path) is { } read
+                ? [.. Encoding.ASCII.GetString(read).Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0)]
                 : [];
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)

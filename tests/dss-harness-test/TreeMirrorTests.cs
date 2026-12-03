@@ -669,6 +669,118 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
+    /// A file of the git directory git writes in place - a reflog it appends to, <c>FETCH_HEAD</c> - is held in the mirror as
+    /// a copy, never the git directory's inode, while what git writes only through its lock and a rename, a ref and an object,
+    /// is the very inode; and what git appended to the copy in place is carried back by the lock protocol as every other
+    /// write is, with the ref it records.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void AFileGitWritesInPlace_IsACopyInTheMirror_AndWhatGitAppendedToIt_IsCarriedBackByTheLockProtocol()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var real = Path.Combine(tree, ".git");
+        var git = Path.Combine(place, "git");
+        Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
+        Write(temp, ".git/refs/heads/main", "1111\n");
+        Write(temp, ".git/logs/HEAD", "a\n");
+        Write(temp, ".git/logs/refs/heads/main", "a\n");
+        Write(temp, ".git/FETCH_HEAD", "f\n");
+        Write(temp, ".git/objects/ab/cdef", "o");
+
+        using var mirror = Hold(tree, place);
+        mirror.SyncGit(Token);
+
+        Assert.NotEqual(Identity(Path.Combine(real, "logs"), "HEAD"), Identity(Path.Combine(git, "logs"), "HEAD"));
+        Assert.NotEqual(Identity(real, "FETCH_HEAD"), Identity(git, "FETCH_HEAD"));
+        Assert.Equal("a\n", File.ReadAllText(Path.Combine(git, "logs", "HEAD")));
+        Assert.Equal(Identity(Path.Combine(real, "refs", "heads"), "main"), Identity(Path.Combine(git, "refs", "heads"), "main"));
+        Assert.Equal(Identity(Path.Combine(real, "objects", "ab"), "cdef"), Identity(Path.Combine(git, "objects", "ab"), "cdef"));
+        Assert.Empty(mirror.Copies);
+
+        // As git moves a ref: the ref through its lock, each reflog appended to in place.
+        var baseline = mirror.Listed(Token);
+        Replaced(Path.Combine(git, "refs", "heads", "main"), "5555\n");
+        File.AppendAllText(Path.Combine(git, "logs", "HEAD"), "b\n");
+        File.AppendAllText(Path.Combine(git, "logs", "refs", "heads", "main"), "b\n");
+
+        Assert.Empty(mirror.SyncBack(baseline));
+        Assert.Equal("5555\n", File.ReadAllText(Path.Combine(real, "refs", "heads", "main")));
+        Assert.Equal("a\nb\n", File.ReadAllText(Path.Combine(real, "logs", "HEAD")));
+        Assert.Equal("a\nb\n", File.ReadAllText(Path.Combine(real, "logs", "refs", "heads", "main")));
+        Assert.Equal("f\n", File.ReadAllText(Path.Combine(real, "FETCH_HEAD")));
+        Assert.Equal(["HEAD", "refs/heads/main"], Files(Path.Combine(real, "logs")));
+
+        // Held as a copy again at the next sync, whatever inode the way back put in the git directory.
+        mirror.SyncGit(Token);
+
+        Assert.NotEqual(Identity(Path.Combine(real, "logs"), "HEAD"), Identity(Path.Combine(git, "logs"), "HEAD"));
+    }
+
+    /// <summary>
+    /// What git appended in place to the mirror's copy of a reflog is weighed against the git directory's file as it stood
+    /// when copied, by its length and time too, never by its inode alone: one the work appended to meanwhile - the very inode -
+    /// is left as the work wrote it, and said; and no reflog is carried where a ref's step was not, so none records a move the
+    /// git directory never made.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void AReflogTheWorkAppendedToMeanwhile_IsLeftAsItIs_AndNoReflogIsCarriedBesideARefThatWasNot()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var real = Path.Combine(tree, ".git");
+        var git = Path.Combine(place, "git");
+        Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
+        Write(temp, ".git/refs/heads/main", "1111\n");
+        Write(temp, ".git/logs/HEAD", "a\n");
+
+        using (var mirror = Hold(tree, place))
+        {
+            mirror.SyncGit(Token);
+            var baseline = mirror.Listed(Token);
+            File.AppendAllText(Path.Combine(git, "logs", "HEAD"), "b\n");
+
+            // Meanwhile the work's git appends to the git directory's own, in place.
+            File.AppendAllText(Path.Combine(real, "logs", "HEAD"), "w\n");
+
+            Assert.Equal([new LeftOutOf(".git/logs/HEAD", ChangedMeanwhile)], mirror.SyncBack(baseline));
+            Assert.Equal("a\nw\n", File.ReadAllText(Path.Combine(real, "logs", "HEAD")));
+            Assert.Equal(PathKind.None, Kind(Path.Combine(real, "logs"), "HEAD.lock"));
+        }
+
+        Write(temp, ".git/logs/refs/heads/main", "a\n");
+
+        using (var mirror = Hold(tree, place))
+        {
+            mirror.SyncGit(Token);
+            var baseline = mirror.Listed(Token);
+            Replaced(Path.Combine(git, "refs", "heads", "main"), "5555\n");
+            File.AppendAllText(Path.Combine(git, "logs", "HEAD"), "b\n");
+            File.AppendAllText(Path.Combine(git, "logs", "refs", "heads", "main"), "b\n");
+
+            // Meanwhile a git of the work's holds the ref's lock.
+            File.WriteAllText(Path.Combine(real, "refs", "heads", "main.lock"), "work\n");
+
+            Assert.Equal(
+                [
+                    new LeftOutOf(".git/refs/heads/main", "'main.lock' is there: a git of the work's holds the lock, or the work put something in its place, and git's own protocol carries nothing over it"),
+                    new LeftOutOf(".git/logs/HEAD", ReflogNotCarried),
+                    new LeftOutOf(".git/logs/refs/heads/main", ReflogNotCarried),
+                ],
+                mirror.SyncBack(baseline));
+            Assert.Equal("1111\n", File.ReadAllText(Path.Combine(real, "refs", "heads", "main")));
+            Assert.Equal("a\nw\n", File.ReadAllText(Path.Combine(real, "logs", "HEAD")));
+            Assert.Equal("a\n", File.ReadAllText(Path.Combine(real, "logs", "refs", "heads", "main")));
+        }
+    }
+
+    /// <summary>
     /// A sync back a crash stopped between taking a ref's lock and renaming it over the ref is finished when the mirror is
     /// next held: the lock told the tool's by the inode it is a link of, and renamed over the ref - nothing said, no lock
     /// left - where the git directory's ref still is what the mirror held before git was asked.
@@ -2351,6 +2463,9 @@ public sealed class TreeMirrorTests
 
     /// <summary>What a sync back says of an entry the tree no longer holds as it did at the baseline.</summary>
     private const string ChangedMeanwhile = "the tree's entry is not what the mirror held before git was asked: the work changed it since, or the mirror leaves it out";
+
+    /// <summary>What a sync back says of a reflog it does not carry beside a ref it did not carry.</summary>
+    private const string ReflogNotCarried = "a reflog git wrote beside a ref the way back did not carry, which would record a move the git directory never made: the git directory's is left as it is";
 
     /// <summary>A tree of its own with an empty git directory, and the place its mirror is made at.</summary>
     /// <summary>

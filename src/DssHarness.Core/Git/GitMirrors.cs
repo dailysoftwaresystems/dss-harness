@@ -334,7 +334,10 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// refused; a git whose own options name where it works (<see cref="NamedPlaces"/>) - which outrank what a mirror gives
     /// git - as it always did where it names a submodule's repository the isolation seals alone
     /// (<see cref="GitDirectoryPins.Seals"/>), and refused where it starts in a pinned tree or names a pinned tree or git
-    /// directory (<see cref="GitDirectoryPins.Reaches"/>); and a verb in none of the classes, or a git where a <c>.git</c> the tool neither made nor pinned stands
+    /// directory (<see cref="GitDirectoryPins.Reaches"/>); a git of a question's own apart from every pinned tree whose store
+    /// reads a pinned repository's objects beside its own as a reader of that repository, those objects read over the mirror
+    /// of its git directories (<see cref="GitMet.Objects"/>); and a verb in none of the classes, a git whose store would read
+    /// objects of a pinned tree no mirror stands in for, or a git where a <c>.git</c> the tool neither made nor pinned stands
     /// between, refused, said - each answer naming the tree and its git directories, never the mirror's
     /// (<see cref="GitMet.Answered"/>). A copy of the index made now is refreshed once, in place, through
     /// <paramref name="refresh"/>, and what the mirror leaves out is marked in it through <paramref name="mark"/>
@@ -349,9 +352,10 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// over the tree given one reads it, not the mirror's copy, so what the mirror leaves out is marked in it too
     /// (<see cref="Unmet"/>): each answer then says nothing of what is left out, never that it is gone.
     /// </param>
-    /// <param name="ownObjects">
-    /// Whether the objects git writes go to a store of the question's own, never the repository's: a form that writes objects
-    /// is a question then, else a writer (<see cref="KindOf"/>).
+    /// <param name="objects">
+    /// The repository's object directory a store of the question's own reads beside its own, as git named it, where the
+    /// objects git writes go to such a store, never the repository's - a form that writes objects is a question then, else a
+    /// writer (<see cref="KindOf"/>); none where null.
     /// </param>
     /// <param name="cancellationToken">Stops the sync between entries.</param>
     /// <param name="refresh">Runs git's refresh of the copy over the mirror's work tree; given where git runs over the mirror.</param>
@@ -371,18 +375,18 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         IReadOnlyList<string> arguments,
         NestedRepository? nested,
         string? index,
-        bool ownObjects,
+        string? objects,
         CancellationToken cancellationToken,
         Func<GitOver, Task> refresh,
         Func<GitOver, IReadOnlyList<string>, IReadOnlySet<string>, Task<IReadOnlySet<string>>> mark,
         Action<string> say)
     {
-        var met = await MeetingAsync(pins, directory, arguments, nested, index, ownObjects, cancellationToken, refresh, mark, say).ConfigureAwait(false);
+        var met = await MeetingAsync(pins, directory, arguments, nested, index, objects, cancellationToken, refresh, mark, say).ConfigureAwait(false);
         var given = met.Arguments ?? arguments;
 
         // What writes nothing - weighed as the meeting weighed it - is asked over a mirror with --no-optional-locks, so git
         // refreshes no index there.
-        return met.Over is not null && WritesNothing(arguments, ownObjects) && !given.Contains("--no-optional-locks", StringComparer.Ordinal)
+        return met.Over is not null && WritesNothing(arguments, objects is not null) && !given.Contains("--no-optional-locks", StringComparer.Ordinal)
             ? met with { Arguments = ["--no-optional-locks", .. given] }
             : met;
     }
@@ -394,7 +398,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         IReadOnlyList<string> arguments,
         NestedRepository? nested,
         string? index,
-        bool ownObjects,
+        string? objects,
         CancellationToken cancellationToken,
         Func<GitOver, Task> refresh,
         Func<GitOver, IReadOnlyList<string>, IReadOnlySet<string>, Task<IReadOnlySet<string>>> mark,
@@ -445,9 +449,18 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             }
         }
 
+        // A git of a question's own apart from every pinned tree - in its scratch, with a repository of its own - whose store
+        // reads a pinned repository's objects beside its own is met as a reader of that repository at its tree's root: those
+        // objects read over the mirror of its git directories, synced now and held until it has run (GitMet.Objects), never
+        // where they stand, which the work writes.
+        var startedIn = directory;
+        var holder = objects is not null && !pins.Covers(directory) ? pins.TreeHolding(objects) : null;
+        var apart = holder is not null;
+        directory = holder ?? directory;
+
         if (!pins.Covers(directory))
         {
-            return default;
+            return objects is not null && pins.Reaches(objects) ? new GitMet(null, ObjectsUnmet(arguments, startedIn, objects)) : default;
         }
 
         var pinned = pins.Above(directory, fileSystem);
@@ -464,7 +477,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             return pinned.Pin is { } sealedPin && pins.Of(directory) is null ? new GitMet(Sealed(sealedPin, directory, nested), null) : default;
         }
 
-        var kind = KindOf(arguments, ownObjects);
+        var kind = apart ? GitVerbKind.Reader : KindOf(arguments, objects is not null);
 
         switch (kind)
         {
@@ -600,8 +613,9 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 }
             }
 
-            // A git that reads the mirror holds its place's lock beside the others that read, until it has run.
-            if (met.Over is null || handed)
+            // A git that reads the mirror holds its place's lock beside the others that read, until it has run: one apart, which
+            // reads its objects alone, among them.
+            if ((met.Over is null && met.Objects is null) || handed)
             {
                 return met;
             }
@@ -683,6 +697,25 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 return new GitMet(null, $"'{directory}' is not in the tree '{pin.Tree}', whose mirror a git of the tool's is run over");
             }
 
+            // An index the caller named at or below a pinned git directory is the one of the same name in that directory's
+            // mirror: git opens no name of a pinned git directory, and what it writes there comes back by the way back.
+            var callerIndex = index is null ? null : Mapped(index, pin.GitDirectory, mirror.GitDirectoryPath) ?? Mapped(index, pin.CommonDirectory, mirror.GitPath);
+
+            // The objects a store of the question's own reads beside its own, the repository's, as the mirror of its git
+            // directories holds them: git opens no name of a pinned git directory, nor of a pinned tree, whatever the caller named.
+            var alternate = objects is null ? null : Mapped(objects, pin.GitDirectory, mirror.GitDirectoryPath) ?? Mapped(objects, pin.CommonDirectory, mirror.GitPath);
+
+            if (objects is not null && alternate is null && pins.Reaches(objects))
+            {
+                return new GitMet(null, ObjectsUnmet(arguments, startedIn, objects));
+            }
+
+            // A git apart reads the mirror's objects alone, where it runs, with its repository its own.
+            if (apart)
+            {
+                return new GitMet(null, null) { Objects = alternate };
+            }
+
             // Every answer as the tree's and its git directories': the mirror's work tree and the mirrors of the git directories
             // named by either spelling - as made, and as the system names each, which git names a directory by - as the tree's
             // own, and each copy of a file the configuration includes as that file, the longest first.
@@ -705,7 +738,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
             if (reads)
             {
-                return new GitMet(over, null) { Answered = answered };
+                return new GitMet(over, null) { Answered = answered, Index = callerIndex, Objects = alternate };
             }
 
             if (kind is GitVerbKind.Writer or GitVerbKind.Treeless)
@@ -726,6 +759,8 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 return new GitMet(over, null)
                 {
                     Answered = answered,
+                    Index = callerIndex,
+                    Objects = alternate,
                     Arguments = staging.Arguments,
                     Before = staging.Before,
                     Back = () => Back(held, exclusive, mirror, baseline, leftOut, pin.Tree, say),
@@ -739,7 +774,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             {
                 LeftOutSaid(held, mirror, pin.Tree, say);
 
-                return new GitMet(nested is null ? over : over with { WorkTree = nested.WorkTree, IndexPath = nested.Index }, null) { Answered = answered };
+                return new GitMet(nested is null ? over : over with { WorkTree = nested.WorkTree, IndexPath = nested.Index }, null) { Answered = answered, Index = callerIndex, Objects = alternate };
             }
 
             var copy = mirror.TakeIndex();
@@ -747,7 +782,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
             // What the mirror leaves out is never answered as gone: marked in the copy before its refresh, which then leaves
             // it too, and in an index the caller names for the tree, which git then reads instead; and said.
-            await Unmet(held, mirror, copy.Fresh, over, nested is null ? index : null, pin.Tree, mark, say).ConfigureAwait(false);
+            await Unmet(held, mirror, copy.Fresh, over, nested is null ? callerIndex ?? index : null, pin.Tree, mark, say).ConfigureAwait(false);
 
             if (copy.Fresh)
             {
@@ -756,7 +791,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
             if (nested is null)
             {
-                return new GitMet(over with { Directory = asked }, null) { Answered = answered };
+                return new GitMet(over with { Directory = asked }, null) { Answered = answered, Index = callerIndex, Objects = alternate };
             }
 
             // A nested repository's files listed by the tree's git: its work tree as the mirror holds it, and the index the
@@ -764,7 +799,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             // marked in it: a nested listing lists the index's entries as it holds them (ls-files --cached, --stage) and only
             // the files it does not hold from the work tree, so an entry the mirror leaves out is listed as the index holds it.
             return InMirror(nested.WorkTree) is { } nestedTree
-                ? new GitMet(over with { Directory = asked, WorkTree = nestedTree, IndexPath = nested.Index }, null) { Answered = answered }
+                ? new GitMet(over with { Directory = asked, WorkTree = nestedTree, IndexPath = nested.Index }, null) { Answered = answered, Index = callerIndex, Objects = alternate }
                 : new GitMet(null, $"the repository at '{nested.WorkTree}' is not in the tree '{pin.Tree}', whose mirror a question of the tool's is asked over");
 
             // A path of the tree as it stands in the mirror; null where it is no path of the tree.
@@ -791,6 +826,30 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
         // The directory asked in from the tree's root, its names parted by '/'.
         string Relative(string path) => (Below(path) ?? string.Empty).Replace(Path.DirectorySeparatorChar, '/');
+    }
+
+    /// <summary>
+    /// Why a git whose store of the question's own would read <paramref name="objects"/> beside its own is refused: a place of
+    /// a tree an isolated agent works over, or of its git directories, that no mirror of the repository it is met for stands
+    /// in for - git would open it as the work left it.
+    /// </summary>
+    private static string ObjectsUnmet(IReadOnlyList<string> arguments, string directory, string objects)
+        => $"'git {string.Join(' ', arguments)}' is refused in '{directory}': the objects its store of the question's own would read "
+            + $"beside its own are '{objects}', a place of a tree an isolated agent works over that no mirror of the repository it "
+            + "is met for stands in for, which git would open as the work left it";
+
+    /// <summary>
+    /// <paramref name="path"/> under the same name in <paramref name="mirror"/> where it is at or below
+    /// <paramref name="directory"/>, as the system compares names; null where it is not.
+    /// </summary>
+    private static string? Mapped(string path, string directory, string mirror)
+    {
+        var whole = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var root = Path.TrimEndingDirectorySeparator(directory);
+
+        return PathContainment.IsInsideOrSame(root, whole, HeldDirectory.NamesCompared)
+            ? Path.Join(mirror, Path.GetRelativePath(root, whole) is "." ? string.Empty : Path.GetRelativePath(root, whole))
+            : null;
     }
 
     /// <summary>
@@ -898,8 +957,9 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// null where it can: the repository it makes - the directory it names, from <paramref name="directory"/>, or that one -
     /// strictly below the tree's root, every option one that makes it there and reads nothing of the tree's. Refused: the
     /// tree's root, whose git directory it would make again; a place outside the tree, or named from the root of the file
-    /// system, which no mirror stands in for; a git directory made elsewhere (<c>--separate-git-dir</c>); a template, read
-    /// from a place the work could have written - an empty one, which copies nothing, alone given; and a word none of these.
+    /// system, which no mirror stands in for; a place at or below a git directory, the tree's or a nested repository's, which
+    /// the way back would carry the repository into; a git directory made elsewhere (<c>--separate-git-dir</c>); a template,
+    /// read from a place the work could have written - an empty one, which copies nothing, alone given; and a word none of these.
     /// </summary>
     /// <param name="arguments">The command's arguments, as git takes them.</param>
     /// <param name="directory">The directory it is run in, whole.</param>
@@ -962,11 +1022,30 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(named ?? ".", directory));
         var root = Path.TrimEndingDirectorySeparator(tree);
 
-        return string.Equals(target, root, HeldDirectory.NamesCompared)
-            ? $"'{target}' is the tree's root, whose git directory it would make again"
-            : !PathContainment.IsStrictlyInside(root, target, HeldDirectory.NamesCompared)
-                ? $"'{target}' is outside the tree"
-                : null;
+        if (string.Equals(target, root, HeldDirectory.NamesCompared))
+        {
+            return $"'{target}' is the tree's root, whose git directory it would make again";
+        }
+
+        if (!PathContainment.IsStrictlyInside(root, target, HeldDirectory.NamesCompared))
+        {
+            return $"'{target}' is outside the tree";
+        }
+
+        // At or below a git directory - the tree's own, or a nested repository's on the way - it would make a repository
+        // inside one, which the way back carries in as that directory's own files: a submodule's or a worktree's record git
+        // and the isolation then take for one they made.
+        var names = Path.GetRelativePath(root, target).Split(Path.DirectorySeparatorChar);
+
+        for (var at = 0; at < names.Length; at++)
+        {
+            if (string.Equals(names[at], GitFile.Name, HeldDirectory.NamesCompared))
+            {
+                return $"'{target}' is inside the git directory '{Path.Join([root, .. names[..(at + 1)]])}', which it would make a repository in";
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Why a verb of worktrees is refused in a repository whose git directory the work writes, said whole.</summary>
@@ -1636,6 +1715,21 @@ internal readonly record struct GitMet(GitOver? Over, string? Refused)
 
     /// <summary>How each answer of git over the mirror names the tree (<see cref="GitAnswered.Of"/>); null where git meets no mirror.</summary>
     public GitAnswered? Answered { get; init; }
+
+    /// <summary>
+    /// The index the caller named, as git over the mirror is to name it: one at or below a pinned git directory under the
+    /// same name in the mirror of that directory, which the way back carries as every file of it - git opens no name of a
+    /// pinned git directory, whatever the caller named; null where the caller named none, or one elsewhere, given as named.
+    /// </summary>
+    public string? Index { get; init; }
+
+    /// <summary>
+    /// The objects a store of the question's own reads beside its own, as git is to name them: the repository's, in the mirror
+    /// of its git directories - never a pinned git directory (<c>GIT_ALTERNATE_OBJECT_DIRECTORIES</c>); null where the caller
+    /// gave none, or where git meets no mirror and they are given as named. A git apart from every pinned tree is given these
+    /// alone, with no <see cref="Over"/>, and the mirror held until it has run (<see cref="Back"/>).
+    /// </summary>
+    public string? Objects { get; init; }
 }
 
 /// <summary>

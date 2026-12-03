@@ -869,10 +869,14 @@ public sealed class AgentIsolation(
             .ToList();
 
         // Recorded for every process before the work starts, as every git of a tool's process in these trees then reads it
-        // (GitWorkRecords): a launch whose record cannot be kept starts no work.
+        // (GitWorkRecords) - the trees pinned among it, which every other process's gits then meet as this one's do: a launch
+        // whose record cannot be kept starts no work.
         try
         {
-            pins?.Records?.Record([.. pinned.Where(pin => !pin.WritesGit).Select(pin => Real(pin.Directory.CommonDirectory)).Distinct(comparer)], writes);
+            pins?.Records?.Record(
+                [.. pinned.Where(pin => !pin.WritesGit).Select(pin => Real(pin.Directory.CommonDirectory)).Distinct(comparer)],
+                writes,
+                [.. pinned.Select(pin => new GitWorkPin(pin.Directory.Tree, pin.Directory.GitDirectory, pin.Directory.CommonDirectory, pin.WritesGit, built.Profile.Hidden, writes))]);
         }
         catch (HarnessException)
         {

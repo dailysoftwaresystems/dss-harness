@@ -868,7 +868,8 @@ public sealed partial class GitClient
     /// the question's own in the scratch (<see cref="UnpackingAsync"/>), whose objects are <paramref name="store"/>'s - its
     /// own, and the repository's at <paramref name="directory"/> beside them - so it never opens that repository's git
     /// directory itself, which over a tree an isolated agent works over is the work's to write, and which a git of the
-    /// tool's never names there (<see cref="GitDirectoryPins.Reaches"/>).
+    /// tool's never names there (<see cref="GitDirectoryPins.Reaches"/>): there the repository's objects are read over the
+    /// mirror of its git directories, held until git has run (<see cref="GitMet.Objects"/>).
     /// </summary>
     private async Task UnpackAsync(string directory, string scratch, ObjectStore store, string blob, string into, string what, CancellationToken cancellationToken)
     {
@@ -1333,7 +1334,10 @@ public sealed partial class GitClient
     /// it stores for the question ever reaches the repository, and still reads every object the repository holds.
     /// </summary>
     /// <param name="Directory">Where git writes objects: a directory of the question's own.</param>
-    /// <param name="Alternate">The repository's own object directory, read and never written.</param>
+    /// <param name="Alternate">
+    /// The repository's own object directory, read and never written: as git named it, and given git as the mirror of the
+    /// repository's git directories holds it where git meets one (<see cref="GitMet.Objects"/>).
+    /// </param>
     private sealed record ObjectStore(string Directory, string Alternate)
     {
         /// <summary>

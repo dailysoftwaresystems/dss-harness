@@ -499,7 +499,10 @@ public sealed partial class HelpTests
                 + "first beside the mirror and told regular there before it is renamed in, the tree's links as links that lead no "
                 + "further than the mirror, no pipe, socket or device "
                 + "and no link in a git directory - synced before every git, so a pipe the work put where git reads, at a HEAD, a "
-                + "ref, the packed refs or the index among them, holds nothing. A question - a status, a listing, a diff, a log - "
+                + "ref, the packed refs or the index among them, holds nothing; a file git writes in place there - a reflog, "
+                + "FETCH_HEAD, ORIG_HEAD - is held as a copy, never the git directory's own, and what git writes in it is carried "
+                + "back by git's lock protocol as every other write is, weighed against how the file stood when copied, no reflog "
+                + "carried beside a ref that was not. A question - a status, a listing, a diff, a log - "
                 + "is asked with a copy of the tree's index; a reading of the git directory alone - rev-parse, for-each-ref, "
                 + "cat-file -p, ls-files -s and the like - over the mirror of the git directories alone; in a submodule's or a "
                 + "linked worktree's directory over that one's own mirror. A git directory is sealed only where every launch that "
@@ -507,7 +510,10 @@ public sealed partial class HelpTests
                 + "directories it seals and the places its work writes - every place, for work run without the isolation - in "
                 + "one file of the isolation's own directory, changed and read under the machine's lock, a record read no more "
                 + "once its process has ended; one no running launch seals, or a file that cannot be read, is the work's, and a "
-                + "launch whose record cannot be kept starts no work. Where the isolation seals the git directory, its "
+                + "launch whose record cannot be kept starts no work. Each records the trees it pins too, so a git of every "
+                + "other process of the tool's - one that launches nothing, the user's own in another terminal among them - meets "
+                + "a tree a running launch works over as the launching process's gits do, over its mirror, never as it stands. "
+                + "Where the isolation seals the git directory, its "
                 + "configuration is the user's own, kept whole - the very file, or, where it includes another or includes one on a "
                 + "condition on the git directory (gitdir:, gitdir/i:), one the tool makes with each such condition weighed as git "
                 + "weighs it against the git directory itself, an include it lets in kept with no condition and one it keeps out "
@@ -549,7 +555,8 @@ public sealed partial class HelpTests
                 + "-C), which outrank the mirror: one that starts in such a tree, or names it or one of its git directories, is "
                 + "refused, said, but where it names a submodule's repository the isolation seals alone - inside the modules "
                 + "directory of a git directory the launch pinned - which the deletion of a worktree asks for work found nowhere "
-                + "else; a blob is unpacked through a repository of the question's own, whose objects are the repository's. Under "
+                + "else; a blob is unpacked through a repository of the question's own, whose objects are the repository's, read "
+                + "over the mirror of its git directories. Under "
                 + "bubblewrap",
             prose,
             StringComparison.Ordinal);
