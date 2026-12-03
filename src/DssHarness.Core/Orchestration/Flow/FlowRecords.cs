@@ -280,7 +280,7 @@ public sealed record FlowEvent(
 /// <param name="Retried">
 /// A visit that failed whose next visit the schedule draws in its place: a group's, run again as a retry the schedule
 /// opens - answered <c>retry</c>, or its failure's stop run again at a resume - and an always step's whose failure ended
-/// the run, which the session that takes the run up settles for its always phase to decide anew. Written with the write
+/// the run, or was answered <c>retry</c>, which is settled for the always phase to decide anew. Written with the write
 /// that settles its failure, so a session that takes the run up while the visit is still its scope's newest draws its new
 /// visit, which the schedule had not drawn yet. Null for every other record.
 /// </param>

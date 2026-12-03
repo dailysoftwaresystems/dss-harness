@@ -72,6 +72,7 @@ internal sealed class CodebaseAffectedIndex
     private readonly Lazy<ILookup<string, string>> _generated;
     private readonly Lazy<GeneratedReads> _generatedReads;
     private readonly Lazy<ILookup<string, WideMark>> _wide;
+    private readonly Lazy<ILookup<string, (string Runner, IReadOnlyList<string> Keys)>> _programRunners;
 
     /// <summary>The types that run the tests of a type, and those of them that are test types.</summary>
     private readonly (Narrowed All, Narrowed TestTypes) _runners;
@@ -103,6 +104,7 @@ internal sealed class CodebaseAffectedIndex
         _generated = new(NamesInGenerated);
         _generatedReads = new(() => new GeneratedReads(_queries));
         _wide = new(WideByFolder);
+        _programRunners = new(ProgramRunners);
     }
 
     // ---- What a file is ----
@@ -255,6 +257,54 @@ internal sealed class CodebaseAffectedIndex
                 return above;
             }
         }
+    }
+
+    /// <summary>
+    /// The projects that build what the project <paramref name="id"/> names builds to run it, rather than to call its code
+    /// (<see cref="FileExtract.Runs"/>), each once by id, with each key of its own a path to that is given under, by id:
+    /// none where it gives none, so what finds the program is not seen.
+    /// </summary>
+    /// <param name="id">A project's id, the view's.</param>
+    public IEnumerable<(string Runner, IReadOnlyList<string> Keys)> ProgramRunnersOf(string id) => _programRunners.Value[id];
+
+    /// <summary>
+    /// What <see cref="ProgramRunnersOf"/> answers, of every project at once: each project file's programs, each found by the
+    /// file its path names from the project file's folder, and each key by its name among the file's keys in no scope - in
+    /// one pass over the projects and the declarations of their files.
+    /// </summary>
+    private ILookup<string, (string Runner, IReadOnlyList<string> Keys)> ProgramRunners()
+    {
+        var runs = new Dictionary<(string Program, string Runner), List<string>>();
+
+        foreach (var runner in Work.Each(_queries.Nodes).Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Project))
+        {
+            foreach (var path in _queries.PartsOf(runner).Select(part => part.Path).Distinct(StringComparer.Ordinal))
+            {
+                if (_queries.ExtractOf(path)?.Runs is not { } programs)
+                {
+                    continue;
+                }
+
+                var keys = Work.Each(_queries.InFile(path))
+                    .SelectMany(held => _queries.PartsOf(held).Where(part => part.Path == path && part.Node is { SubKind: CodeSubKinds.Key, Scope: null }).Select(part => (part.Node.Name, Id: held)))
+                    .ToLookup(key => key.Name, key => key.Id, StringComparer.Ordinal);
+
+                foreach (var run in Work.Each(programs))
+                {
+                    var file = CodeGraphIds.Normalize(CodeGraphIds.In(CodeGraphIds.DirectoryOf(path), run.Project));
+
+                    foreach (var program in (file is null ? [] : _queries.InFile(file)).Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Project && id != runner))
+                    {
+                        var given = runs.TryGetValue((program, runner), out var held) ? held : runs[(program, runner)] = [];
+                        given.AddRange(run.Key is { } key ? keys[key] : []);
+                    }
+                }
+            }
+        }
+
+        return runs
+            .OrderBy(run => run.Key.Runner, StringComparer.Ordinal)
+            .ToLookup(run => run.Key.Program, run => (Runner: run.Key.Runner, Keys: (IReadOnlyList<string>)[.. run.Value.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)]), StringComparer.Ordinal);
     }
 
     /// <summary>Each project that builds something, rather than only naming others, by the folder of each file that declares it.</summary>

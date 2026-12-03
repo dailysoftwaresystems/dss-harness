@@ -95,6 +95,13 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     public IReadOnlyList<ExtractItem>? Items { get; init; }
 
     /// <summary>
+    /// The programs a project file says its project builds to run them, rather than to call their code - each by its
+    /// project, with the key of its own a path to what that builds is given under, where it says one - in its order.
+    /// <see langword="null"/> where it says none.
+    /// </summary>
+    public IReadOnlyList<ExtractRun>? Runs { get; init; }
+
+    /// <summary>
     /// The language of the file's code, where the fallback knows by its name that it is code no implementation reads: what
     /// is in it, its tests among it, is nothing the graph can say. <see langword="null"/> for every other file.
     /// </summary>
@@ -284,6 +291,10 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             }
         }
 
+        // The keys it declares outside every scope, which a program its project runs may be given under: read once, however
+        // many programs it runs.
+        var keys = (Nodes ?? []).Where(node => node.SubKind == CodeSubKinds.Key && node.Scope is null).Select(node => node.Name).ToHashSet(StringComparer.Ordinal);
+
         return (Imports ?? []).Select(import => import?.Problem(lineCount) is { } wrong ? $"an import of '{import.Target}': {wrong}" : import is null ? "it holds an import that is null" : null).FirstOrDefault(found => found is not null)
             ?? (Imports ?? []).Select((import, at) => import.Fallback && (at == 0 || Imports![at - 1].Form == CodeImportForms.Scope)
                 ? $"its import of '{import.Target}' stands in for the import before it, and no import of a file is before it" : null).FirstOrDefault(found => found is not null)
@@ -314,6 +325,11 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             ?? (Items is { Count: 0 } ? "it lists nothing its project takes in: where there is nothing, the list is absent" : null)
             ?? (Items ?? []).Select(item => item is null ? "it holds an item that is null"
                 : item.Problem(lineCount) is { } wrong ? $"what its project takes in on line {item.Line.ToString(CultureInfo.InvariantCulture)}: {wrong}"
+                : null).FirstOrDefault(found => found is not null)
+            ?? (Runs is { Count: 0 } ? "it lists no program its project runs: where there is none, the list is absent" : null)
+            ?? (Runs ?? []).Select(run => run is null ? "it holds a program it runs that is null"
+                : run.Problem(lineCount) is { } wrong ? $"the program its project runs on line {run.Line.ToString(CultureInfo.InvariantCulture)}: {wrong}"
+                : run.Key is { } key && !keys.Contains(key) ?$"the program its project runs on line {run.Line.ToString(CultureInfo.InvariantCulture)} is given under the key '{key}', which is none of the keys it declares outside a scope"
                 : null).FirstOrDefault(found => found is not null)
             ?? (Unread is { } unread && string.IsNullOrWhiteSpace(unread) ? "it says its code is in a language nothing reads and not which" : null)
             ?? (TagsOfTests().Any(tag => string.IsNullOrEmpty(tag.Name)) ? "a tag a test of it carries is empty" : null)
@@ -479,7 +495,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// <summary>
     /// This extract with every field that names a line given the line <paramref name="line"/> gives - each node's first
     /// and last lines and the line its body begins on, and the line of each import, reference, dynamic mark, literal,
-    /// path its code makes and thing its project takes in -
+    /// path its code makes, thing its project takes in and program it runs -
     /// the one way an extract's lines are moved: where a markup file's reader gives embedded code a text of its own whose
     /// lines are not the host's, each written where its pieces need, and says on which of the host's lines each stands.
     /// </summary>
@@ -496,6 +512,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             Literals = Literals is null ? null : [.. Literals.Select(literal => literal with { Places = [.. literal.Places.Select(place => place with { Line = line(place.Line) })] })],
             Paths = Paths is null ? null : [.. Paths.Select(path => path with { Line = line(path.Line) })],
             Items = Items is null ? null : [.. Items.Select(item => item with { Line = line(item.Line) })],
+            Runs = Runs is null ? null : [.. Runs.Select(run => run with { Line = line(run.Line) })],
         };
     }
 
@@ -644,6 +661,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             .Concat(TagsOfTests().Select(tag => tag.Name))
             .Concat((Paths ?? []).SelectMany(path => (string?[])[path.Names, path.Within, path.Node?.ToString()]))
             .Concat((Items ?? []).SelectMany(item => (string?[])[.. item.Files, .. item.Except ?? [], item.Seen, item.Embedded]))
+            .Concat((Runs ?? []).SelectMany(run => (string?[])[run.Project, run.Key]))
             .Append(FolderScope)
             .Append(Generated)
             .Append(Unread)
@@ -1734,6 +1752,32 @@ public sealed record ExtractItem(IReadOnlyList<string> Files, int Line)
 
         return file;
     }
+}
+
+/// <summary>
+/// A program a project file says its project builds to run it, rather than to call its code: what a test that runs the
+/// program as a process stands on (<see cref="ExtractNode.Entry"/>), which no edge of code reaches.
+/// </summary>
+/// <param name="Project">
+/// The file of the program's project, relative to the project file's own folder, cleaned
+/// (<see cref="CodeGraphIds.Clean"/>), a <c>..</c> kept only where it climbs above that folder.
+/// </param>
+/// <param name="Line">The line it is written on.</param>
+public sealed record ExtractRun(string Project, int Line)
+{
+    /// <summary>
+    /// The name of the key the project gives a path to what the program's project builds under - one the file declares
+    /// (<see cref="CodeSubKinds.Key"/>) in no scope, which code finds the program by; <see langword="null"/> where it gives
+    /// none, so what finds the program is not seen.
+    /// </summary>
+    public string? Key { get; init; }
+
+    /// <summary>What is wrong with it in a file of <paramref name="lineCount"/> lines; <see langword="null"/> where nothing is.</summary>
+    internal string? Problem(int lineCount)
+        => string.IsNullOrEmpty(Project) || Project != CodeGraphIds.Clean(Project) || Project == "." ? $"'{Project}' is no cleaned path of a file"
+            : Key is { Length: 0 } ? "the key it is given under is empty"
+            : !FileExtract.Within(Line, lineCount) ? string.Create(CultureInfo.InvariantCulture, $"it is on line {Line}, outside the file's {lineCount}")
+            : null;
 }
 
 /// <summary>

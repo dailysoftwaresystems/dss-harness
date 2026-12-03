@@ -21,11 +21,18 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
     /// <inheritdoc/>
     public void Dispose() => _temp.Dispose();
 
-    /// <summary>unittest is known by Python given <c>-m unittest</c> after Python's own options; by nothing else, and <c>py</c> is no Python's name here.</summary>
+    /// <summary>
+    /// unittest is known by Python given <c>-m unittest</c> after Python's own options alone; by nothing else - not after a
+    /// script, whose arguments they are, nor after an option of Python's that prints and ends, or stays - and <c>py</c> is no
+    /// Python's name here.
+    /// </summary>
     [Theory]
     [InlineData("python|-m|unittest", true)]
     [InlineData("python3|-B|-m|unittest|tests", true)]
     [InlineData("python|-W|ignore|-m|unittest|-k|deep", true)]
+    [InlineData("python|tools/run.py|-m|unittest", false)]
+    [InlineData("python|-V|-m|unittest", false)]
+    [InlineData("python|-i|-m|unittest", false)]
     [InlineData("py|-m|unittest", false)]
     [InlineData("python|-m|pytest", false)]
     [InlineData("python|script.py", false)]
@@ -34,8 +41,9 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
         => Assert.Equal(matches, _strategy.Matches(Tests(command)));
 
     /// <summary>
-    /// A listing is unittest's own <c>main</c>, asked through <c>python -c</c> with a runner that lists and runs nothing, given the
-    /// command's own arguments unchanged; each dotted id is a unit.
+    /// A listing is unittest's own <c>main</c>, asked through <c>python -c</c> of the same program of the harness's that runs a
+    /// shard, told by its environment to list, and where: it writes each test's dotted id to that file and runs none, so what
+    /// a test module prints as it is imported is no id. It is given the command's own arguments unchanged; each id is a unit.
     /// </summary>
     [Fact]
     public async Task Each_test_unittest_loads_is_a_unit_by_its_id()
@@ -48,14 +56,19 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
         var command = asked.Single();
 
         Assert.Equal("python", command.Program);
-        Assert.Equal(["-B", "-c", UnittestShards.Lister, "-k", "deep", "tests.test_cart"], command.Arguments);
+        Assert.Equal(["-B", "-c", ShardReporters.TextOf(ShardReporters.Unittest), "-k", "deep", "tests.test_cart"], command.Arguments);
+        Assert.Equal("1", command.Environment[UnittestShards.ListVariable]);
+        Assert.StartsWith(Path.Combine(_temp.Path, "results"), command.Environment[ShardReporters.ReportVariable], StringComparison.Ordinal);
     }
 
-    /// <summary>A listing that finds no test ends 5 and lists no unit; any other ending is refused, and no test is read as none.</summary>
+    /// <summary>
+    /// A listing that finds no test writes no id and lists no unit; one that ended otherwise than well, or wrote no file, is
+    /// refused, and no test is read as none.
+    /// </summary>
     [Fact]
     public async Task A_listing_of_nothing_lists_nothing_and_any_other_ending_is_refused()
     {
-        var none = await _strategy.ListAsync(Tests("python|-m|unittest|-k|nothing|tests.test_cart", Saying([], 5, string.Empty)), TestContext.Current.CancellationToken);
+        var none = await _strategy.ListAsync(Tests("python|-m|unittest|-k|nothing|tests.test_cart", Saying([], 0, string.Empty)), TestContext.Current.CancellationToken);
 
         Assert.Empty(none.Units);
         Assert.Equal(5, _strategy.NoTests);
@@ -65,6 +78,11 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
 
         Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.Equal("unittest did not list the tests it would run: it exited 1: matches_nothing (unittest.loader._FailedTest.matches_nothing) ... ERROR. No test was run.", refused.Message);
+
+        var unwritten = await Assert.ThrowsAsync<HarnessException>(
+            () => _strategy.ListAsync(Tests("python|-m|unittest", new Answers((_, _) => new ShardAnswer(0, string.Empty, string.Empty))), TestContext.Current.CancellationToken));
+
+        Assert.Equal("unittest did not list the tests it would run: it exited 0 and said nothing. No test was run.", unwritten.Message);
     }
 
     /// <summary>
@@ -82,6 +100,26 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
         Assert.Equal(
             ["-B", "-c", ShardReporters.TextOf(ShardReporters.Unittest), "-k", "deep", "-v", "tests.test_cart.Nested.test_deep"],
             run.Command.Arguments);
+        Assert.False(run.Command.Environment.ContainsKey(UnittestShards.TopLevelVariable));
+    }
+
+    /// <summary>
+    /// A discovery's ids are named from its top level, which it put first on Python's path to import them: a shard given them
+    /// in its place is told that directory - its <c>-t</c>, its third word, else where it starts - so it imports them so too,
+    /// and its options of discovery, which a run of ids would refuse, are left out.
+    /// </summary>
+    [Theory]
+    [InlineData("python|-m|unittest|discover|-s|tests|-t|.", ".")]
+    [InlineData("python|-m|unittest|discover|--start-directory|tests|--pattern|*_test.py", "tests")]
+    [InlineData("python|-m|unittest|discover|tests|test*.py|src", "src")]
+    [InlineData("python|-m|unittest|discover", ".")]
+    public void A_discoverys_tests_are_given_with_its_top_level(string command, string top)
+    {
+        var tests = Tests(command);
+        var run = Assert.Single(_strategy.Give(tests, new TestListing([]), [Unit("tests.test_cart.Nested.test_deep")], Shards.Next(tests)));
+
+        Assert.Equal(["-c", ShardReporters.TextOf(ShardReporters.Unittest), "-v", "tests.test_cart.Nested.test_deep"], run.Command.Arguments);
+        Assert.Equal(Path.GetFullPath(top, _temp.Path), run.Command.Environment[UnittestShards.TopLevelVariable]);
     }
 
     /// <summary>
@@ -135,6 +173,30 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
     }
 
     /// <summary>
+    /// A unit's module is what its id holds before the types and the name: the file's dotted path, its end or one that ends with
+    /// it, its classes written in any case; modules that share a class and a name each hold only their own file's test.
+    /// </summary>
+    [Fact]
+    public void Each_module_holds_only_its_own_files_test_of_a_class_and_name_they_share()
+    {
+        var listing = new TestListing(
+        [
+            Unit("shop.tests.ModelTests.test_str"),
+            Unit("cart.tests.ModelTests.test_str"),
+            Unit("site.cart.tests.ModelTests.test_str"),
+            Unit("tests.models.lower_case.test_str"),
+        ]);
+
+        Assert.Equal(["shop.tests.ModelTests.test_str"], Named(_strategy.Holding(listing, "shop/tests.py", ["ModelTests"], "test_str")));
+        Assert.Equal(
+            ["cart.tests.ModelTests.test_str", "site.cart.tests.ModelTests.test_str"],
+            Named(_strategy.Holding(listing, "cart/tests.py", ["ModelTests"], "test_str")).Order(StringComparer.Ordinal));
+        Assert.Equal(["cart.tests.ModelTests.test_str"], Named(_strategy.Holding(listing, "src/cart/tests.py", ["ModelTests"], "test_str")));
+        Assert.Equal(["tests.models.lower_case.test_str"], Named(_strategy.Holding(listing, "tests/models.py", ["lower_case"], "test_str")));
+        Assert.Empty(_strategy.Holding(listing, "shop/models.py", ["ModelTests"], "test_str"));
+    }
+
+    /// <summary>
     /// A test a base class declares in one file is held by the unit of each class built on it, whose module is the file that
     /// declares the type that runs it, which may be another; by no other.
     /// </summary>
@@ -163,13 +225,24 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
 
     private static IEnumerable<string> Named(IEnumerable<TestUnit> units) => units.Select(unit => unit.Name);
 
-    /// <summary>Says what unittest says of its listing: the given output, the given exit, and keeps every command.</summary>
-    private Answers Saying(List<TestCommand> asked, int exit, string output)
+    /// <summary>
+    /// Says what the harness's program says of a listing: where it ends well, the given ids written to the file its
+    /// environment names, and a line a test module printed as it was imported on its output; else the given output. It
+    /// ends as given, and keeps every command.
+    /// </summary>
+    private static Answers Saying(List<TestCommand> asked, int exit, string output)
         => new((command, _) =>
         {
             asked.Add(command);
 
-            return new ShardAnswer(exit, output, string.Empty);
+            if (exit != 0)
+            {
+                return new ShardAnswer(exit, output, string.Empty);
+            }
+
+            File.WriteAllText(command.Environment[ShardReporters.ReportVariable], output);
+
+            return new ShardAnswer(0, "connecting to the database\n", string.Empty);
         });
 
     private SplitTests Tests(string command, Answers? answers = null)

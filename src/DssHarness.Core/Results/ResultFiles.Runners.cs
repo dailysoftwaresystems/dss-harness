@@ -1,12 +1,18 @@
+using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml;
+using System.Xml.Linq;
+using DssHarness.Core.Json;
 using DssHarness.Core.Mutations;
+using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Results;
 
 /// <summary>
 /// The reports of each test of the runners whose forms no earlier reader owns: doctest's XML report, Boost.Test's XML report
-/// and Mocha's JSON (<see cref="ResultFiles"/>).
+/// and Mocha's JSON (<see cref="ResultFiles"/>), each read for every test it names and, for the digest, for its failures:
+/// these take the place of what their runner prints, so a run of them that failed is said by its report.
 /// </summary>
 public static partial class ResultFiles
 {
@@ -17,7 +23,8 @@ public static partial class ResultFiles
     /// those left out by the filters or marked to skip as <c>skipped="true"</c> with no results: those are told as loaded, not
     /// run, so a shard is held to the tests it was given and not to the rest. A listing, whose root is the same
     /// <c>doctest</c>, holds its <c>TestCase</c> elements directly under it and names no test that ran. Each case is read
-    /// whole as its end is reached, so a report that breaks off gives every whole one before it.
+    /// whole as its end is reached, so a report that breaks off gives every whole one before it. What a case took is its
+    /// results' <c>duration</c>, in seconds, which doctest writes given <c>--duration=true</c>, as each shard is.
     /// </summary>
     /// <param name="reader">The report's reader, on its root.</param>
     /// <param name="each">Told each test.</param>
@@ -36,7 +43,9 @@ public static partial class ResultFiles
             var name = (string?)test.Attribute("name") ?? string.Empty;
             var results = test.Element("OverallResultsAsserts");
 
-            each(results is null ? new ReportedTest(name, null, null, Ran: false) { Loaded = true } : new ReportedTest(name, null, null));
+            each(results is null
+                ? new ReportedTest(name, null, null, Ran: false) { Loaded = true }
+                : new ReportedTest(name, null, DoctestSeconds(results)));
         });
 
         return ran ? null : "it is a listing of tests, and names none that ran";
@@ -82,29 +91,229 @@ public static partial class ResultFiles
     }
 
     /// <summary>
+    /// doctest's XML report read for its failures: each test case that ran and did not pass - its results say
+    /// <c>test_case_success="false"</c>, so an expected failure is none - a failure by its name, of its suite where the
+    /// <c>TestSuite</c> around it names one, with what it took. What failed is the first of what doctest wrote of it, at any
+    /// depth of its subcases: an assertion that failed, said as doctest's console says it (<c>CHECK( 1 == 2 ) is NOT
+    /// correct!</c>, then its values), or that threw; a message of an error; or what the case itself threw, which has
+    /// <c>errored</c> it - or <c>crashed</c> it, where doctest says a crash. Its place is that one's, else the case's.
+    /// </summary>
+    /// <param name="reader">The report's reader, on its root.</param>
+    /// <param name="into">Gathers each failure.</param>
+    /// <returns>Why it names no test that ran - it is a listing; <see langword="null"/> where it was read.</returns>
+    private static string? DoctestFailures(XmlReader reader, ResultDigest.Gathering into)
+    {
+        var ran = false;
+        string? suite = null;
+
+        JUnitReport.ElementsOf(reader, Take, test =>
+        {
+            if (ran && test.Element("OverallResultsAsserts") is { } results && (string?)results.Attribute("test_case_success") == "false")
+            {
+                into.Add(DoctestFailure(test, suite, results));
+            }
+        });
+
+        return ran ? null : "it is a listing of tests, and names none that ran";
+
+        // A test case is taken; a suite is passed through, says what follows ran, and names the cases below it.
+        bool Take()
+        {
+            if (reader.LocalName == "TestSuite")
+            {
+                (ran, suite) = (true, reader["name"]);
+            }
+
+            return reader.LocalName == "TestCase";
+        }
+    }
+
+    /// <summary>What a test case of doctest's report took, in seconds, as its results say given <c>--duration=true</c>; null where they do not.</summary>
+    private static double? DoctestSeconds(XElement results)
+        => double.TryParse((string?)results.Attribute("duration"), NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) ? seconds : null;
+
+    /// <summary>One test case of doctest's report that did not pass, as <see cref="DoctestFailures"/> reads it.</summary>
+    private static TestFailure DoctestFailure(XElement test, string? suite, XElement results)
+    {
+        var name = (string?)test.Attribute("name") ?? string.Empty;
+        var failed = test.Descendants().FirstOrDefault(element => element.Name.LocalName switch
+        {
+            "Expression" => (string?)element.Attribute("success") == "false",
+            "Message" => (string?)element.Attribute("type") is "ERROR" or "FATAL ERROR",
+            "Exception" => element.Parent?.Name.LocalName != "Expression",
+            _ => false,
+        });
+        var place = failed?.Attribute("filename") is null ? test : failed;
+        var owner = suite is { Length: > 0 } ? suite : null;
+
+        return new TestFailure(
+            "doctest",
+            name,
+            Name: owner is null ? null : name,
+            Class: owner,
+            Message: ParsedText.Message(failed is null ? null : Said(failed)),
+            File: ParsedText.FileOf((string?)place.Attribute("filename")),
+            Line: int.TryParse((string?)place.Attribute("line"), NumberStyles.None, CultureInfo.InvariantCulture, out var line) && line > 0 ? line : null,
+            Duration: DoctestSeconds(results),
+            Outcome: failed is { Name.LocalName: "Exception" } thrown ? ((string?)thrown.Attribute("crash") == "true" ? "crashed" : "errored") : "failed");
+
+        // What doctest's console says of what failed.
+        static string Said(XElement failed)
+        {
+            string Of(string child) => failed.Element(child)?.Value.Trim() ?? string.Empty;
+
+            var type = (string?)failed.Attribute("type") ?? string.Empty;
+
+            return failed.Name.LocalName switch
+            {
+                "Expression" when failed.Element("Exception") is { } threw => $"{type}( {Of("Original")} ) THREW exception: \"{threw.Value.Trim()}\"",
+                "Expression" when failed.Element("Expanded") is not null => $"{type}( {Of("Original")} ) is NOT correct!\n  values: {type}( {Of("Expanded")} )",
+                "Expression" => $"{type}( {Of("Original")} ) is NOT correct!",
+                "Message" => Of("Text"),
+                _ => $"test case THREW exception: {failed.Value.Trim()}",
+            };
+        }
+    }
+
+    /// <summary>
+    /// Boost.Test's XML report read for its failures: each test case whose <c>result</c> is not <c>passed</c> nor
+    /// <c>skipped</c> a failure by its path from the master suite - <c>aborted</c>, by what it threw or a fatal error,
+    /// <c>errored</c>; <c>timed-out</c> <c>timedOut</c>; any other <c>failed</c>. The report says no message: what each
+    /// assertion said is its log's, which the console holds.
+    /// </summary>
+    /// <param name="reader">The report's reader, on its root.</param>
+    /// <param name="into">Gathers each failure.</param>
+    private static void BoostFailures(XmlReader reader, ResultDigest.Gathering into)
+    {
+        var suites = new List<string>();
+
+        while (reader.Read())
+        {
+            switch (reader.NodeType)
+            {
+                case XmlNodeType.Element when reader.LocalName == "TestSuite":
+                    suites.Add(reader["name"] ?? string.Empty);
+                    break;
+
+                case XmlNodeType.Element when reader.LocalName == "TestCase" && reader["result"] is { } result && result is not ("passed" or "skipped"):
+                    into.Add(new TestFailure(
+                        "boost",
+                        string.Join('/', [.. suites.Skip(1), reader["name"] ?? string.Empty]),
+                        Outcome: result switch
+                        {
+                            "aborted" => "errored",
+                            "timed-out" => "timedOut",
+                            _ => "failed",
+                        }));
+                    break;
+
+                case XmlNodeType.EndElement when reader.LocalName == "TestSuite" && suites.Count > 0:
+                    suites.RemoveAt(suites.Count - 1);
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Mocha's JSON report read for its failures: each that <c>failures</c> names - a test, or a hook - a failure by its full
+    /// title, with its file and what it took, its message the error's, and its stack read by the one reading of V8's frames
+    /// (<see cref="V8StackParser.FrameOf"/>). Read a token at a time, every other member passed by; a report that breaks off
+    /// gives every failure before the break, and the break is said.
+    /// </summary>
+    /// <param name="open">Opens the report.</param>
+    /// <param name="into">Gathers each failure.</param>
+    private static string? MochaFailures(Func<Stream> open, ResultDigest.Gathering into)
+    {
+        using var stream = open();
+        var tokens = new JsonTokens(stream);
+
+        try
+        {
+            tokens.Read();
+
+            while (tokens.Read() && tokens.TokenType == JsonTokenType.PropertyName)
+            {
+                var name = tokens.GetString();
+
+                tokens.Read();
+
+                if (name == "failures" && tokens.TokenType == JsonTokenType.StartArray)
+                {
+                    while (tokens.Read() && tokens.TokenType != JsonTokenType.EndArray)
+                    {
+                        if (tokens.TakeNode() is JsonObject failed)
+                        {
+                            into.Add(MochaFailure(failed));
+                        }
+                    }
+
+                    continue;
+                }
+
+                tokens.Skip();
+            }
+
+            return null;
+        }
+        catch (JsonException ex)
+        {
+            return $"it is no whole JSON document: {ex.Message}";
+        }
+    }
+
+    /// <summary>One failure of Mocha's report, as <see cref="MochaFailures"/> reads it.</summary>
+    private static TestFailure MochaFailure(JsonObject failed)
+    {
+        var error = Member(failed, "err");
+        var file = TextOf(Member(failed, "file"));
+        var stack = TextOf(Member(error, "stack"));
+
+        return new TestFailure(
+            "mocha",
+            TextOf(Member(failed, "fullTitle")) is { Length: > 0 } full ? full : TextOf(Member(failed, "title")) is { Length: > 0 } title ? title : file ?? "mocha",
+            Name: TextOf(Member(failed, "title")),
+            Message: ParsedText.Message(TextOf(Member(error, "message"))),
+            File: ParsedText.FileOf(file),
+            Stack: stack is null ? Array.Empty<StackFrame>() : [.. LineEnds.Lines(stack).Select(V8StackParser.FrameOf).OfType<StackFrame>()],
+            Duration: NumberOf(Member(failed, "duration")) / 1000);
+    }
+
+    /// <summary>
     /// Mocha's JSON report: each test once by its full title, with its file; <c>tests</c> names them all, and <c>pending</c> and
-    /// <c>failures</c> name again those that did not run and those that failed. A test did not run where the pending list holds
-    /// one of its titles; a failed one ran, and its failure is the run's to tell. A report that breaks off after its tests names
-    /// those, as far as its pending ones were read, and the break is said.
+    /// <c>failures</c> name again those that did not run and those that failed. A test did not run where the pending list names
+    /// one of its file and full title, as many of them as it names so; a failed one ran, and its failure is the run's to tell.
+    /// A report that breaks off after its tests names those, as far as its pending ones were read, and the break is said.
     /// </summary>
     /// <param name="tests">The tests, as <c>tests</c> lists them.</param>
     /// <param name="pending">The pending ones, as <c>pending</c> lists them.</param>
     /// <param name="each">Told each test.</param>
     private static void MochaTests(IReadOnlyList<JsonNode> tests, IReadOnlyList<JsonNode> pending, Action<ReportedTest> each)
     {
-        var notRun = KeysOf(pending);
+        // How many tests of each file and full title did not run: two alike, one pending, are one run and one not.
+        var notRun = new Dictionary<(string File, string Full), int>();
+
+        foreach (var test in pending.OfType<JsonObject>())
+        {
+            var key = KeyOf(test);
+
+            notRun[key] = notRun.GetValueOrDefault(key) + 1;
+        }
 
         foreach (var test in tests.OfType<JsonObject>())
         {
-            var key = (TextOf(Member(test, "title")) ?? string.Empty, TextOf(Member(test, "fullTitle")) ?? string.Empty);
-            var skipped = notRun.Remove(key);
+            var key = KeyOf(test);
+            var skipped = notRun.TryGetValue(key, out var left) && left > 0;
+
+            if (skipped)
+            {
+                notRun[key] = left - 1;
+            }
+
             var seconds = NumberOf(Member(test, "duration")) / 1000 ?? (skipped ? 0 : (double?)null);
 
-            each(new ReportedTest(key.Item2, null, seconds, !skipped) { Source = TextOf(Member(test, "file")) });
+            each(new ReportedTest(key.Full, null, seconds, !skipped) { Source = TextOf(Member(test, "file")) });
         }
 
-        return;
-
-        static HashSet<(string Title, string Full)> KeysOf(IReadOnlyList<JsonNode> tests)            => [.. tests.OfType<JsonObject>().Select(test => (TextOf(Member(test, "title")) ?? string.Empty, TextOf(Member(test, "fullTitle")) ?? string.Empty))];
+        static (string File, string Full) KeyOf(JsonObject test) => (TextOf(Member(test, "file")) ?? string.Empty, TextOf(Member(test, "fullTitle")) ?? string.Empty);
     }
 }

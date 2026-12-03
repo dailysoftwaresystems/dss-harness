@@ -73,7 +73,7 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
     public string Language => "msbuild";
 
     /// <inheritdoc/>
-    public int Version => 6;
+    public int Version => 7;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".csproj", ".slnx");
@@ -83,7 +83,7 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "MSBuild projects (.csproj) and solutions (.slnx): a project node for each, named by its file name, a project's summary from its Description, a projectReference to each project it names that the repository holds, each property its own PropertyGroup declares a key of the project's alone with its value as its summary, each $(Name) an attribute or an element's text writes a uses of the property it reads - the project's own of that name, the last declared before it under no condition and each after that one where it is read as properties are (in a PropertyGroup or an Import), every one elsewhere, else the key of that name an XML file declares, a .props or .targets PropertyGroup's property. What a project is built and tested with it imports: the file each Import Project names, the nearest above that GetPathOfFileAbove asks for among them; what AppConfig, NuGetLockFilePath, RestoreConfigFile and RunSettingsFilePath name; an assembly a Reference takes by its path; each file an item names, by its path or a wildcard, that the build makes something of (a Protobuf, an AdditionalFiles, an OpenApiReference: any type but code, views, Content, None, and those whose name ends with Resource, Asset, Image, Font, Icon or SplashScreen); and what the tools look for by names of their own - in its directory and each above it Directory.Build.props, .targets and .rsp, Directory.Packages.props, global.json, nuget.config, .config/dotnet-tools.json and .runsettings, in its own app.config, runtimeconfig.template.json, packages.config, packages.lock.json, xunit.runner.json, testconfig.json, those NuGet and xUnit name after the project or its assembly, and its .user file; and what an item brings where the program or a test runner reads it - a file copied beside the assembly as xUnit's configuration by its own name, or as xUnit's or the testing platform's by the assembly's, and a None or a Content whose file is named app.config, whatever its case and wherever it stands, which the build takes for the program's. A solution imports those above it alike, Directory.Solution.props and .targets in the place of a project's, and the targets named before and after it. What a project takes in is what its items say once Include, Exclude, Update and Remove are worked out in their order: what it embeds, under its LogicalName or the default name its RootNamespace and its place make - a .resx, those the SDK embeds by itself among them, under the name a ResourceManager is given; what it copies beside what it builds, at its TargetPath, its Link or below its LinkBase - one from outside it that nothing places by its name alone, but, in a project that takes in an SDK, one of the types it links (Compile, AdditionalFiles, None, Content, EmbeddedResource, Page and Resource) below its LinkBase, in its RecursiveDir; what it packs or carries along; and code from outside its directory",
+        "MSBuild projects (.csproj) and solutions (.slnx): a project node for each, named by its file name, a project's summary from its Description, a projectReference to each project it names that the repository holds, each property its own PropertyGroup declares a key of the project's alone with its value as its summary, each $(Name) an attribute or an element's text writes a uses of the property it reads - the project's own of that name, the last declared before it under no condition and each after that one where it is read as properties are (in a PropertyGroup or an Import), every one elsewhere, else the key of that name an XML file declares, a .props or .targets PropertyGroup's property. What a project is built and tested with it imports: the file each Import Project names, the nearest above that GetPathOfFileAbove asks for among them; what AppConfig, NuGetLockFilePath, RestoreConfigFile and RunSettingsFilePath name; an assembly a Reference takes by its path; each file an item names, by its path or a wildcard, that the build makes something of (a Protobuf, an AdditionalFiles, an OpenApiReference: any type but code, views, Content, None, and those whose name ends with Resource, Asset, Image, Font, Icon or SplashScreen); and what the tools look for by names of their own - in its directory and each above it Directory.Build.props, .targets and .rsp, Directory.Packages.props, global.json, nuget.config, .config/dotnet-tools.json and .runsettings, in its own app.config, runtimeconfig.template.json, packages.config, packages.lock.json, xunit.runner.json, testconfig.json, those NuGet and xUnit name after the project or its assembly, and its .user file; and what an item brings where the program or a test runner reads it - a file copied beside the assembly as xUnit's configuration by its own name, or as xUnit's or the testing platform's by the assembly's, and a None or a Content whose file is named app.config, whatever its case and wherever it stands, which the build takes for the program's. A solution imports those above it alike, Directory.Solution.props and .targets in the place of a project's, and the targets named before and after it. What a project takes in is what its items say once Include, Exclude, Update and Remove are worked out in their order: what it embeds, under its LogicalName or the default name its RootNamespace and its place make - a .resx, those the SDK embeds by itself among them, under the name a ResourceManager is given; what it copies beside what it builds, at its TargetPath, its Link or below its LinkBase - one from outside it that nothing places by its name alone, but, in a project that takes in an SDK, one of the types it links (Compile, AdditionalFiles, None, Content, EmbeddedResource, Page and Resource) below its LinkBase, in its RecursiveDir; what it packs or carries along; and code from outside its directory. Each key its assembly's metadata gives by a name it writes - an AssemblyMetadata item's, an AssemblyAttribute of AssemblyMetadataAttribute's _Parameter1 - is a key of the project's that code reads by that name, which the keys' join links to the strings that name it. What it builds to run, rather than to call its code, is each project a ProjectReference takes no assembly of (ReferenceOutputAssembly false), and each an MSBuild task builds for the path of what it builds (its GetTargetPath or Build target), with the key of its metadata whose value names the item or the property that task's output is put in: what reaches where such a program begins reaches what reads that key, and where no key gives its path, every test of the project that runs it is in doubt",
         [
             ("evaluation", "what MSBuild evaluates beyond the project's own words: a reference, an import and an item under a condition are taken whatever the condition, a Remove under one is not, and a property declared under several conditions is an edge of candidates to each declaration a use may read. An import's and an item's paths and names are worked out from the project's own properties and from MSBuild's of where it stands and what it is called, and one that needs anything else names nothing: a property of another file or the SDK's, $(SolutionDir) among them, one whose declarations under conditions differ, a property function, an item list (@(Name)), an item's metadata in a path or a wildcard written by its code (%2A, %3F); nor does one longer than any path, of 32,767 characters"),
             ("imported-items", "what a .props or .targets file says of a project's items and properties: its own are read as though no other file said more, so a RootNamespace set for a whole tree is not in the names resources are embedded by"),
@@ -96,6 +96,7 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
             ("wildcard-projects", "a project named by a wildcard, and two projects of one file name, which a reference names both of"),
             ("letter-case", "a path or a name written in other letter cases than the file's own, which a build finds only where the file system tells no case apart"),
             ("sln-files", "a solution in the older .sln form"),
+            ("program-paths", "a program a project finds by a path its code makes, an environment variable or its own assembly's place, rather than by a key of its metadata the path is given under; and a project, a key or a value written through a property, an item list or an item's metadata, which runs nothing and gives no key"),
             new CodeGraphLimit("broken-xml", "what follows the point a file stops reading as XML, a line its extract marks dynamic with the reader's reason") { Signs = [DataNodes.Stop] },
         ]);
 
@@ -113,6 +114,7 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
         var references = new List<ExtractReference>();
         var files = new ProjectFiles(input.Path, lines.Count);
         var items = solution ? null : new MsbuildItems(input.Path, project: true, files);
+        var runs = new MsbuildRuns();
         var dynamic = new List<ExtractDynamic>();
         string? signature = null;
         string? summary = null;
@@ -184,6 +186,7 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
                 if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA)
                 {
                     items?.Add(reader.Value);
+                    runs.Add(reader.Value);
                 }
 
                 if (reader.NodeType == XmlNodeType.Text && describing)
@@ -204,6 +207,7 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
                     open.RemoveAt(open.Count - 1);
                     Declared();
                     items?.Close();
+                    runs.Close(open.Count);
                 }
 
                 if (reader.NodeType != XmlNodeType.Element)
@@ -215,6 +219,7 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
                 var element = reader.LocalName;
                 var empty = reader.IsEmptyElement;
                 items?.Open(reader, line);
+                runs.Open(reader, element, open.Count, line);
 
                 var conditional = !string.IsNullOrWhiteSpace(reader.GetAttribute("Condition"));
 
@@ -276,6 +281,7 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
                 {
                     Declared();
                     items?.Close();
+                    runs.Close(open.Count);
                 }
             }
         }
@@ -287,6 +293,10 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
             dynamic.Add(new ExtractDynamic(FileExtract.LineWithin(ex.LineNumber, lines.Count), stopped.Why, stopped.Kind) { Unread = true });
         }
 
+        // Each key the assembly's metadata gives by a name the file writes, in no scope: code reads it by its name.
+        var metadata = new List<ExtractNode>();
+        IReadOnlyList<ExtractRun>? programs = null;
+
         if (items is null)
         {
             files.Find([$"before.{name}.targets", $"after.{name}.targets"], AboveSolution);
@@ -295,6 +305,19 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
         {
             items.End();
             files.Find([.. Beside, .. Named(name, items.Value("AssemblyName"))], AboveProject);
+
+            var (keys, ran) = runs.End();
+
+            foreach (var (key, line) in keys)
+            {
+                metadata.Add(new ExtractNode(ids.Next($"{id}#{key}"), CodeNodeKinds.Member, key, key, line, line, ExtractText.Signature(key))
+                {
+                    SubKind = CodeSubKinds.Key,
+                    Parent = id,
+                });
+            }
+
+            programs = ran.Count > 0 ? ran : null;
         }
 
         var node = new ExtractNode(id, CodeNodeKinds.Project, name, input.Path, 1, Math.Max(lines.Count, 1), signature ?? name)
@@ -327,13 +350,14 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
             }
         }
 
-        return new FileExtract([node, .. properties])
+        return new FileExtract([node, .. properties, .. metadata])
         {
             Scopes = properties.Count > 0 ? [new ExtractScope(OwnProperties, Open: false)] : [],
             References = references,
             Imports = files.Imports,
             Dynamic = dynamic,
             Items = files.Items,
+            Runs = programs,
         };
     }
 

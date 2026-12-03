@@ -666,7 +666,7 @@ public sealed class CodebaseAffectedDoubtTests
     /// <summary>Every kind of doubt is listed once.</summary>
     [Fact]
     public void EveryKindOfDoubt_IsListedOnce()
-        => Assert.Equal(["unheld", "notRead", "unreadLanguage", "unreadCode", "generated", "unlinked", "untold"], GraphAffectedDoubts.All);
+        => Assert.Equal(["unheld", "notRead", "unreadLanguage", "unreadCode", "generated", "unlinked", "untold", "program"], GraphAffectedDoubts.All);
 
     /// <summary>Each doubt of <paramref name="affected"/> as a line: its kind, what it is of, why, and its projects.</summary>
     private static IReadOnlyList<string> Doubts(CodebaseAffected affected)

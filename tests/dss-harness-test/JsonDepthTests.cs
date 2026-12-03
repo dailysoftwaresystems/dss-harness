@@ -143,4 +143,44 @@ public sealed class JsonDepthTests
     /// <summary>Whether a text written back is the text read.</summary>
     private static string Compared(string written, string read)
         => string.Equals(written, read, StringComparison.Ordinal) ? "the same" : $"otherwise, {written.Length} characters";
+
+    /// <summary>
+    /// A string or member name of JSON that is no Unicode text - half of a surrogate pair escaped alone, as JavaScript writes
+    /// a lone one, either half, before another character or at the end - is a break of its document, said as one wherever
+    /// the document is read: as a node, a document, a value's bytes or a stream. Every reader of the tool's reads it so, for
+    /// every one reads JSON here: its runners' listings and reports, Dart's lines, an agent's stream and the flows' records.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"a":"x\ud800"}""")]
+    [InlineData("""{"a":"\udc00"}""")]
+    [InlineData("""{"\ud83d":1}""")]
+    [InlineData("""["ok","\ud83dx"]""")]
+    public void A_string_that_is_no_unicode_text_is_a_break_of_its_document(string json)
+    {
+        var utf8 = Encoding.UTF8.GetBytes(json);
+
+        Assert.All(
+            (string[])[
+                Assert.Throws<JsonException>(() => JsonDepth.ParseNode(json)).Message,
+                Assert.Throws<JsonException>(() => JsonDepth.ParseDocument(json)).Message,
+                Assert.Throws<JsonException>(() => JsonDepth.ParseUtf8(utf8)).Message,
+                Assert.Throws<JsonException>(() => JsonDepth.ParseStream(new MemoryStream(utf8))).Message,
+            ],
+            message => Assert.Equal(JsonDepth.NoUnicode, message));
+    }
+
+    /// <summary>
+    /// Half of a surrogate pair standing alone in the text itself is no Unicode text either, and a byte that is no UTF-8 is a
+    /// break; a whole pair escaped is its one character, and a stream's byte order mark is no part of its document.
+    /// </summary>
+    [Fact]
+    public void A_lone_half_or_a_byte_that_is_no_utf8_is_a_break_and_a_whole_pair_is_its_character()
+    {
+        byte[] bad = [.. "{\"a\":\""u8, 0xC3, .. "\"}"u8];
+
+        Assert.Equal(JsonDepth.NoUnicode, Assert.Throws<JsonException>(() => JsonDepth.ParseNode("{\"a\":\"\ud800\"}")).Message);
+        Assert.Throws<JsonException>(() => JsonDepth.ParseUtf8(bad));
+        Assert.Equal("\ud83d\ude00", JsonDepth.ParseNode("""{"a":"\ud83d\ude00"}""")!["a"]!.GetValue<string>());
+        Assert.Equal("é", JsonDepth.ParseStream(new MemoryStream([0xEF, 0xBB, 0xBF, .. "{\"a\":\"é\"}"u8]))!["a"]!.GetValue<string>());
+    }
 }

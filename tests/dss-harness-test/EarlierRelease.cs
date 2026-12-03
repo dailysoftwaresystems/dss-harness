@@ -156,14 +156,35 @@ internal static class EarlierRelease
     /// </summary>
     /// <param name="run">The run, whose steps this build recorded.</param>
     /// <returns>How many members it took out, for a test to hold that the records held any.</returns>
-    public static int Steps(OrchestratorLayout run)
+    public static int Steps(OrchestratorLayout run) => Steps(run, UnwrittenEarlier);
+
+    /// <summary>
+    /// Rewrites the run's steps as release 0.7.2 wrote them, as <see cref="Steps(OrchestratorLayout)"/> does: saying neither
+    /// whose work item an item carries on nor whose place a visit took, which that release never wrote - and keeping
+    /// which instance a visit visits again and which attempt of its source a raise answered, which it wrote.
+    /// </summary>
+    /// <param name="run">The run, whose steps this build recorded.</param>
+    /// <returns>How many members it took out, each record's own and the index's alike, for a test to hold what it took.</returns>
+    public static int StepsOf072(OrchestratorLayout run) => Steps(run, UnwrittenBy072);
+
+    /// <summary>What an earlier release wrote no record of: whose work item an item carries on, whose place a visit took, which instance it visits again, and which attempt of its source a raise answered.</summary>
+    private static readonly string[] UnwrittenEarlier = ["carriesOn", "inPlaceOf", "againOf", "raisedByAttempt"];
+
+    /// <summary>What release 0.7.2 wrote no record of: whose work item an item carries on, and whose place a visit took.</summary>
+    private static readonly string[] UnwrittenBy072 = ["carriesOn", "inPlaceOf"];
+
+    /// <summary>Takes <paramref name="unwritten"/> out of every record of the run's steps, the index's and each step's own.</summary>
+    /// <param name="run">The run, whose steps this build recorded.</param>
+    /// <param name="unwritten">The members the release never wrote.</param>
+    /// <returns>How many members it took out.</returns>
+    private static int Steps(OrchestratorLayout run, string[] unwritten)
     {
         var taken = 0;
         var index = JsonNode.Parse(File.ReadAllText(run.FlowFile))!.AsObject();
 
         foreach (var step in index["steps"]!.AsArray().OfType<JsonObject>())
         {
-            taken += AsEarlier(step);
+            taken += AsEarlier(step, unwritten);
         }
 
         File.WriteAllText(run.FlowFile, index.ToJsonString(JsonStateFile.Options) + "\n");
@@ -178,7 +199,7 @@ internal static class EarlierRelease
         foreach (var file in roots.Where(Directory.Exists).SelectMany(root => Directory.EnumerateFiles(root, OrchestratorLayout.StepRecordFileName, SearchOption.AllDirectories)))
         {
             var own = JsonNode.Parse(File.ReadAllText(file))!.AsObject();
-            var removed = AsEarlier(own);
+            var removed = AsEarlier(own, unwritten);
             File.WriteAllText(file, own.ToJsonString(JsonStateFile.Options) + "\n");
             taken += removed;
         }
@@ -188,12 +209,13 @@ internal static class EarlierRelease
 
     /// <summary>Takes out of <paramref name="step"/> what an earlier release wrote no record of.</summary>
     /// <param name="step">A step's record, as this build wrote it.</param>
+    /// <param name="unwritten">The members that release never wrote.</param>
     /// <returns>How many members it took out.</returns>
-    private static int AsEarlier(JsonObject step)
+    private static int AsEarlier(JsonObject step, string[] unwritten)
     {
         var taken = 0;
 
-        foreach (var member in new[] { "carriesOn", "inPlaceOf", "againOf", "raisedByAttempt" })
+        foreach (var member in unwritten)
         {
             if (step.Remove(member))
             {

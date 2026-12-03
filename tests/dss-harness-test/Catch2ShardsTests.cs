@@ -218,6 +218,162 @@ public sealed class Catch2ShardsTests : IDisposable
 
     private static TestUnit Unit(string name, params string[] given) => new(name, [.. given.Select(one => new ListedTest(name, one))]);
 
+    /// <summary>The test cases of a listing, each with the tags Catch2 writes for it, as the listing keeps them.</summary>
+    private static readonly (string Name, string Tags)[] Cases =
+    [
+        ("Cart adds", "[fast]"), ("Cart removes", "[cart][fast]"), ("sizes, of two", string.Empty), ("hidden one", "[.][slow]"),
+        ("integration", "[.][integration]"), ("throws", "[!throws]"), ("private helper", "[cart]"),
+    ];
+
+    /// <summary>
+    /// A ctest entry's own specs are read of its program's listing as Catch2's parser reads them and its spec matches a test
+    /// case, by its name and its tags: a name whatever the case of its ASCII letters and the blanks around it, in quotes or
+    /// not, a <c>*</c> at either end; a tag whatever its case, <c>[.foo]</c> as <c>.</c> and <c>foo</c>; <c>~</c> and
+    /// <c>exclude:</c> leave out; a <c>,</c> between filters any of which may match, specs given apart all of which must; a
+    /// hidden test only where a filter has a pattern it must match, and with no spec every other; one tagged
+    /// <c>[!throws]</c> left out by <c>--nothrow</c> where a spec is given. A spec Catch2 finds invalid - a <c>,</c> in
+    /// quotes or in a tag - and one that may name a tag alias are not read here.
+    /// </summary>
+    [Theory]
+    [InlineData("", "Cart adds|Cart removes|private helper|sizes, of two|throws")]
+    [InlineData("Cart adds", "Cart adds")]
+    [InlineData("  CART ADDS ", "Cart adds")]
+    [InlineData("\"cart adds\"", "Cart adds")]
+    [InlineData("cart*", "Cart adds|Cart removes")]
+    [InlineData("*s", "Cart adds|Cart removes|throws")]
+    [InlineData("*e*", "Cart removes|hidden one|integration|private helper|sizes, of two")]
+    [InlineData("~cart adds", "Cart removes|private helper|sizes, of two|throws")]
+    [InlineData("exclude:cart adds", "Cart removes|private helper|sizes, of two|throws")]
+    [InlineData("~*private*", "Cart adds|Cart removes|sizes, of two|throws")]
+    [InlineData("[cart]", "Cart removes|private helper")]
+    [InlineData("[CART]", "Cart removes|private helper")]
+    [InlineData("[fast][cart]", "Cart removes")]
+    [InlineData("[fast],[cart]", "Cart adds|Cart removes|private helper")]
+    [InlineData("~[fast]", "private helper|sizes, of two|throws")]
+    [InlineData("exclude:[fast]", "private helper|sizes, of two|throws")]
+    [InlineData("[.]", "hidden one|integration")]
+    [InlineData("[.integration]", "integration")]
+    [InlineData("[slow]", "hidden one")]
+    [InlineData("*", "Cart adds|Cart removes|hidden one|integration|private helper|sizes, of two|throws")]
+    [InlineData("sizes\\, of two", "sizes, of two")]
+    [InlineData("cart adds,sizes\\, of two", "Cart adds|sizes, of two")]
+    [InlineData("cart*|~*removes", "Cart adds")]
+    [InlineData("throws", "throws")]
+    [InlineData("throws|--nothrow", "")]
+    [InlineData("--nothrow", "Cart adds|Cart removes|private helper|sizes, of two|throws")]
+    [InlineData("cart gone", "")]
+    [InlineData("\"cart, adds\"", null)]
+    [InlineData("[fast,cart]", null)]
+    [InlineData("[@quick]", null)]
+    public void An_entrys_own_specs_are_read_as_Catch2_reads_them(string arguments, string? chosen)
+    {
+        IReadsItsFilter reads = _strategy;
+        var tests = Tests(arguments.Length == 0 ? "units|--reporter|console" : $"units|--reporter|console|{arguments}");
+        var program = tests with { Command = reads.Unfiltered(tests)! };
+
+        Assert.Equal("units --reporter console *", Line(program.Command));
+        Assert.Equal(chosen?.Split('|', StringSplitOptions.RemoveEmptyEntries), reads.Chooser(program, KeptCases())(tests)?.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A file of specs, given with no spec beside it, is read as Catch2 reads it: a line each, its blanks cut, an empty one
+    /// or a comment left out, each in quotes unless it begins with one, any of them matching. Not read here: one given beside
+    /// specs, whose order among them Catch2 keeps; one that cannot be read; and on a Windows leg, a spec beyond ASCII or one
+    /// that begins with <c>/</c>.
+    /// </summary>
+    [Fact]
+    public void A_file_of_specs_is_read_and_a_spec_not_read_here_is_said()
+    {
+        IReadsItsFilter reads = _strategy;
+        var file = Path.Combine(_temp.Path, "specs.txt");
+
+        File.WriteAllText(file, "cart adds\r\n# a comment\n\n  private helper  \n");
+
+        var given = Tests($"units|--input-file={file}");
+        var choose = reads.Chooser(given with { Command = reads.Unfiltered(given)! }, KeptCases());
+
+        Assert.Equal("units *", Line(reads.Unfiltered(given)!));
+        Assert.Equal(["Cart adds", "private helper"], choose(given)!.Order(StringComparer.Ordinal));
+        Assert.Null(choose(Tests($"units|-f|{file}|cart adds")));
+        Assert.Null(choose(Tests($"units|--input-file={Path.Combine(_temp.Path, "gone.txt")}")));
+        Assert.Null(choose(Tests("units|café") with { Platform = PlatformNames.Windows }));
+        Assert.Null(choose(Tests("units|/cart") with { Platform = PlatformNames.Windows }));
+        Assert.Equal(["Cart adds"], choose(Tests("units|cart adds") with { Platform = PlatformNames.Windows })!);
+    }
+
+    /// <summary>
+    /// The specs of a program's entries that each name a test, as <c>catch_discover_tests</c> gives one an entry, are read in
+    /// work linear in the entries: a name matched whole asks only the test cases of that name.
+    /// </summary>
+    [Fact]
+    public void Entries_specs_of_names_are_read_in_work_linear_in_the_entries()
+        => LinearWork.Holds(
+            size =>
+            {
+                IReadsItsFilter reads = _strategy;
+                var names = Enumerable.Range(0, size).Select(at => $"t{at:D6}").ToList();
+                var entries = names.Select(name => Tests($"units|{name}")).ToList();
+                var listing = new TestListing([.. names.Select(name => new TestUnit(name, []))], [.. names.Select(name => $"{name}\n[fast]")]);
+
+                return () =>
+                {
+                    var choose = reads.Chooser(entries[0], listing);
+
+                    foreach (var entry in entries)
+                    {
+                        Assert.Single(choose(entry)!);
+                    }
+                };
+            },
+            100,
+            "Catch2's specs of names");
+
+    /// <summary>
+    /// A name and a tag are matched whatever the case of their ASCII letters, as Catch2's <c>toLower</c> folds a byte, and of
+    /// no other letter.
+    /// </summary>
+    [Fact]
+    public void Only_ASCII_letters_are_matched_whatever_their_case()
+    {
+        IReadsItsFilter reads = _strategy;
+        var listing = new TestListing([new TestUnit("Ça marche", [])], ["Ça marche\n[Été]"]);
+
+        Assert.Equal(["Ça marche"], Chosen("ÇA MARCHE"));
+        Assert.Empty(Chosen("ça marche"));
+        Assert.Equal(["Ça marche"], Chosen("[ÉTé]"));
+        Assert.Empty(Chosen("[ÉTÉ]"));
+
+        IReadOnlySet<string> Chosen(string spec)
+        {
+            var tests = Tests($"units|{spec}");
+
+            return reads.Chooser(tests, listing)(tests)!;
+        }
+    }
+
+    /// <summary>A listing of <see cref="Cases"/>, as <see cref="Catch2Shards.ListAsync"/> keeps it.</summary>
+    /// <summary>
+    /// Names given together after an option that gives Catch2 its specs in a file are each read as Catch2 reads that file
+    /// given alone; names given after an option that gives no spec are not read, and said so.
+    /// </summary>
+    [Fact]
+    public void Each_name_given_together_chooses_what_catch2s_specs_choose_of_it_alone()
+    {
+        var file = Path.Combine(_temp.Path, "adds.txt");
+
+        File.WriteAllText(file, "cart adds\n");
+
+        var tests = Tests($"units|--input-file|{file}|--input-file|{Path.Combine(_temp.Path, "gone.txt")}", filter: "--input-file");
+
+        Assert.Equal(["Cart adds"], _strategy.Named(tests, KeptCases(), file).Units!.Select(unit => unit.Name));
+        Assert.Equal(
+            (null, "its names are given after '-c', which is not the filter Catch2 is read here by"),
+            (_strategy.Named(Tests("units|-c|one", filter: "-c"), KeptCases(), "one").Units, _strategy.Named(Tests("units|-c|one", filter: "-c"), KeptCases(), "one").Untold));
+    }
+
+    private static TestListing KeptCases()
+        => new([.. Cases.Select(test => new TestUnit(test.Name, []))], [.. Cases.Select(test => $"{test.Name}\n{test.Tags}")]);
+
     private static string Line(TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);
 
     /// <summary>Where a listing is asked to be written: the file, not the output it is printed to beside it.</summary>

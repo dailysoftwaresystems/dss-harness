@@ -24,6 +24,11 @@ public sealed class GivenTextTests
         Assert.Equal(GivenText.LengthOf("abcd"), GivenText.LengthOf("ab") + 2);
         Assert.InRange(GivenText.LengthOf(string.Empty), 3, 20);
         Assert.Equal(GivenText.LengthOf("abc") + (" !%^&()<>|\"".Length * 3), GivenText.LengthOf("abc !%^&()<>|\"") - " !%^&()<>|\"".Length);
+
+        // A part of an argument - a name among those one filter joins - takes its shell's escapes and nothing around it.
+        Assert.Equal(3, GivenText.LengthWithin("abc"));
+        Assert.Equal(" !%^&()<>|\"".Length * 4, GivenText.LengthWithin(" !%^&()<>|\""));
+        Assert.Equal(GivenText.LengthWithin("a b") + GivenText.LengthOf(string.Empty), GivenText.LengthOf("a b"));
     }
 
     /// <summary>The units that must run together are one part, where the first of them stood, and every other is one alone.</summary>
@@ -37,7 +42,8 @@ public sealed class GivenTextTests
 
     /// <summary>
     /// As many are given in each run as its line holds, in order, and each once; those that must run together are given in
-    /// one, though that leaves room in the one before.
+    /// one, though that leaves room in the one before. Where they are joined in one argument, what stands around them there
+    /// takes its room once a run, with that argument's own blank and quotes.
     /// </summary>
     [Fact]
     public void Each_run_is_given_what_its_line_holds()
@@ -47,19 +53,19 @@ public sealed class GivenTextTests
             "a runner",
             [Unit("aa"), Unit("bb", "x"), Unit("cc", "x"), Unit("dd"), Unit("ee")],
             unit => unit.Name.ToUpperInvariant(),
-            room: 6,
+            room: GivenText.LengthOf("--filter=") + 6,
             given =>
             {
                 made.Add(string.Join(' ', given));
                 return new ShardRun(new TestCommand("runner", given, new Dictionary<string, string>()), made.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
             },
-            given => given.Length);
+            joined: ("--filter=", given => given.Length));
 
         Assert.Equal(["AA BB CC", "DD EE"], made);
         Assert.Equal([("1", "AA BB CC"), ("2", "DD EE")], runs.Select(run => (run.Results, string.Join(' ', run.Command.Arguments))));
 
         made.Clear();
-        GivenText.Runs("a runner", [Unit("aa"), Unit("bb", "x"), Unit("cc", "x")], unit => unit.Name, room: 5, Run, given => given.Length);
+        GivenText.Runs("a runner", [Unit("aa"), Unit("bb", "x"), Unit("cc", "x")], unit => unit.Name, room: GivenText.LengthOf(string.Empty) + 5, Run, joined: (string.Empty, given => given.Length));
 
         Assert.Equal(["aa", "bb cc"], made);
 
@@ -101,9 +107,9 @@ public sealed class GivenTextTests
             "a runner",
             together is null ? [Unit("a"), Unit("bbbbbbb")] : [Unit("a"), Unit("bbbb", together), Unit("cccc", together)],
             unit => unit.Name,
-            room: 6,
+            room: GivenText.LengthOf(string.Empty) + 6,
             _ => throw new InvalidOperationException("A run was made."),
-            given => given.Length));
+            joined: (string.Empty, given => given.Length)));
 
         Assert.Equal(
             (HarnessExit.CommandFailed, $"a runner is told on its command line what to test, and {named} longer than one command line holds. Nothing of them was run."),

@@ -56,6 +56,13 @@ public sealed record JUnitCase(
 {
     /// <summary>What its test printed, as the report holds it; empty where it holds none.</summary>
     public IReadOnlyList<string> Output { get; init; } = Output ?? [];
+
+    /// <summary>
+    /// The class its own <c>class</c> attribute names, as PHPUnit and Pest write it - the class whose dotted form its
+    /// <c>classname</c> is - which says exactly where its <see cref="Id"/> splits into the class and the name, a name that
+    /// holds a dot of its own as much as one that does not; <see langword="null"/> where the report writes none.
+    /// </summary>
+    public string? Owner { get; init; }
 }
 
 /// <summary>
@@ -266,6 +273,8 @@ public sealed class JUnitReport
         var file = (string?)@case.Attribute("file");
         var line = int.TryParse((string?)@case.Attribute("line"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var placed) ? placed : (int?)null;
 
+        var owner = (string?)@case.Attribute("class");
+
         if (failed is null)
         {
             return new(
@@ -275,7 +284,7 @@ public sealed class JUnitReport
                 Time: SecondsIn(@case),
                 File: file,
                 Line: file is null ? null : line,
-                Skipped: !ran || @case.Elements().Any(child => child.Name.LocalName == "skipped"));
+                Skipped: !ran || @case.Elements().Any(child => child.Name.LocalName == "skipped")) { Owner = owner };
         }
 
         // What the failure said: the runner's own summary of it where it gave one, else the first line of the detail
@@ -307,7 +316,7 @@ public sealed class JUnitReport
                 : ctest && said is not null ? CTestParser.OutcomeOf(said) ?? "failed"
                 : "failed",
             Output: [.. Printed(failed), .. Printed(@case, "system-out"), .. Printed(@case, "system-err")],
-            SaysOnlyHowItEnded: said is null || (ctest && CTestParser.OutcomeOf(said) is not null));
+            SaysOnlyHowItEnded: said is null || (ctest && CTestParser.OutcomeOf(said) is not null)) { Owner = owner };
     }
 
     /// <summary>What the case's own <paramref name="stream"/> elements hold, a line at a time; none where it has none.</summary>

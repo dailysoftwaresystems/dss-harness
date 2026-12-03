@@ -1,5 +1,6 @@
 using System.Text;
 using System.Xml.Linq;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -266,6 +267,113 @@ public sealed class GoogleTestShardsTests : IDisposable
     }
 
     private static TestUnit Unit(string name) => new(name, [new ListedTest(name, name)]);
+
+    /// <summary>
+    /// A ctest entry's own <c>--gtest_filter=</c> is taken off its program, which is given <c>--gtest_filter=*</c> in its
+    /// place, and read of the program's listing as GoogleTest reads it: the last given, its names, wildcards and exclusions;
+    /// one given no value chooses only an empty name, so none.
+    /// </summary>
+    [Theory]
+    [InlineData("units|--gtest_filter=Cart.Adds", "Cart.Adds")]
+    [InlineData("units|--gtest_filter=Cart.Removes|--gtest_filter=Cart.Adds:Inst/Shop.Sells/0", "Cart.Adds Inst/Shop.Sells/0")]
+    [InlineData("units|--gtest_filter=Cart.Gone", "")]
+    [InlineData("units|--gtest_filter=Cart.*", "Cart.Adds Cart.Removes")]
+    [InlineData("units|--gtest_filter=-Cart.Adds", "Cart.Removes Inst/Shop.Sells/0")]
+    [InlineData("units|--gtest_filter=", "")]
+    [InlineData("units", "Cart.Adds Cart.Removes Inst/Shop.Sells/0")]
+    public void An_entrys_own_filter_is_read_of_its_programs_listing(string command, string chosen)
+    {
+        IReadsItsFilter reads = _strategy;
+        var tests = Tests(command);
+        var program = tests with { Command = reads.Unfiltered(tests)! };
+        var choose = reads.Chooser(program, new TestListing([new TestUnit("Cart.Adds", []), new TestUnit("Cart.Removes", []), new TestUnit("Inst/Shop.Sells/0", [])]));
+
+        Assert.Equal("units --gtest_filter=*", Line(program.Command));
+        Assert.Equal(chosen.Split(' ', StringSplitOptions.RemoveEmptyEntries), choose(tests)!.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// Each filter GoogleTest's own guide shows (<c>docs/advanced.md</c>, "Running a Subset of the Tests") chooses what the
+    /// guide says it runs, and so does a <c>?</c>, which is one byte of a name's UTF-8, and a filter that holds more than one
+    /// <c>-</c>, of which the first alone starts what it excludes.
+    /// </summary>
+    [Theory]
+    [InlineData("*", "BarDeathTest.Dies BarTest.Constructor BarTest.Foo FooTest.Bar FooTest.Baz FooTest.NullPointer Other.Null Ünits.Test")]
+    [InlineData("FooTest.*", "FooTest.Bar FooTest.Baz FooTest.NullPointer")]
+    [InlineData("*Null*:*Constructor*", "BarTest.Constructor FooTest.NullPointer Other.Null")]
+    [InlineData("-*DeathTest.*", "BarTest.Constructor BarTest.Foo FooTest.Bar FooTest.Baz FooTest.NullPointer Other.Null Ünits.Test")]
+    [InlineData("FooTest.*-FooTest.Bar", "FooTest.Baz FooTest.NullPointer")]
+    [InlineData("FooTest.*:BarTest.*-FooTest.Bar:BarTest.Foo", "BarTest.Constructor FooTest.Baz FooTest.NullPointer")]
+    [InlineData("FooTest.Ba?", "FooTest.Bar FooTest.Baz")]
+    [InlineData("FooTest.Bar-", "FooTest.Bar")]
+    [InlineData("FooTest.*-Foo-Test.Bar", "FooTest.Bar FooTest.Baz FooTest.NullPointer")]
+    [InlineData("?nits.Test", "")]
+    [InlineData("??nits.Test", "Ünits.Test")]
+    [InlineData("*.*z:*.*z", "FooTest.Baz")]
+    public void Each_filter_GoogleTests_guide_shows_chooses_what_it_says(string filter, string chosen)
+    {
+        IReadsItsFilter reads = _strategy;
+        var tests = Tests($"units|--gtest_filter={filter}");
+        var listing = new TestListing(
+        [
+            .. new[] { "FooTest.Bar", "FooTest.Baz", "FooTest.NullPointer", "BarTest.Foo", "BarTest.Constructor", "BarDeathTest.Dies", "Other.Null", "Ünits.Test" }
+                .Select(name => new TestUnit(name, [])),
+        ]);
+
+        Assert.Equal(chosen.Split(' ', StringSplitOptions.RemoveEmptyEntries), reads.Chooser(tests, listing)(tests)!.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// The filters of a program's entries that each name its tests whole, as <c>gtest_discover_tests</c> gives one an entry,
+    /// are read in work linear in the entries: each name is looked up, and no entry asks every name of the listing.
+    /// </summary>
+    [Fact]
+    public void Entries_filters_of_whole_names_are_read_in_work_linear_in_the_entries()
+        => LinearWork.Holds(
+            size =>
+            {
+                IReadsItsFilter reads = _strategy;
+                var names = Enumerable.Range(0, size).Select(at => $"Cart.Test{at}").ToList();
+                var entries = names.Select(name => Tests($"units|--gtest_filter={name}")).ToList();
+                var listing = new TestListing([.. names.Select(name => new TestUnit(name, []))]);
+
+                return () =>
+                {
+                    var choose = reads.Chooser(entries[0], listing);
+
+                    foreach (var entry in entries)
+                    {
+                        Assert.Single(choose(entry)!);
+                    }
+                };
+            },
+            100,
+            "GoogleTest's filters of whole names");
+
+    /// <summary>
+    /// Where the command gives no filter, the environment's <c>GTEST_FILTER</c> is read, else <c>TESTBRIDGE_TEST_ONLY</c>, as
+    /// GoogleTest reads them, and the program's listing is given <c>--gtest_filter=*</c> over either. A command that reads its
+    /// options from a file, and one on a Windows leg whose filter is beyond ASCII, are not read here.
+    /// </summary>
+    [Fact]
+    public void A_filter_the_environment_gives_is_read_and_one_not_read_here_is_said()
+    {
+        IReadsItsFilter reads = _strategy;
+        var listing = new TestListing([new TestUnit("Cart.Adds", []), new TestUnit("Cart.Removes", []), new TestUnit("Shop.Sells", [])]);
+        var tests = Tests("units|--gtest_color=no");
+        var both = tests with { Variable = name => name switch { "GTEST_FILTER" => "Cart.*", "TESTBRIDGE_TEST_ONLY" => "Shop.*", _ => null } };
+        var bridged = tests with { Variable = name => name == "TESTBRIDGE_TEST_ONLY" ? "Shop.*" : null };
+        var given = Tests("units|--gtest_filter=Cart.Adds") with { Variable = both.Variable };
+        var windows = Tests("units|--gtest_filter=Café.*") with { Platform = PlatformNames.Windows };
+
+        Assert.Equal("units --gtest_color=no --gtest_filter=*", Line(reads.Unfiltered(both)!));
+        Assert.Equal(["Cart.Adds", "Cart.Removes"], reads.Chooser(both, listing)(both)!.Order(StringComparer.Ordinal));
+        Assert.Equal(["Shop.Sells"], reads.Chooser(bridged, listing)(bridged)!.Order(StringComparer.Ordinal));
+        Assert.Equal(["Cart.Adds"], reads.Chooser(given, listing)(given)!.Order(StringComparer.Ordinal));
+        Assert.Null(reads.Unfiltered(Tests("units|--gtest_flagfile=flags.txt|--gtest_filter=Cart.Adds")));
+        Assert.Null(reads.Chooser(windows, listing)(windows));
+        Assert.Equal(["Cart.Adds", "Cart.Removes"], reads.Chooser(tests, listing)(Tests("units|--gtest_filter=Cart.*") with { Platform = PlatformNames.Windows })!.Order(StringComparer.Ordinal));
+    }
 
     private static string Line(TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);
 
