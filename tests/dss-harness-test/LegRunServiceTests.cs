@@ -1500,7 +1500,7 @@ public sealed partial class LegRunServiceTests
             harness,
             OneLeg(harness),
             SshAndLocal(harness),
-            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy, Together = _ => new AffectedTogether([], null) },
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy, Together = _ => new AffectedTogether([], [], null) },
             work: work =>
             {
                 worked++;
@@ -1521,13 +1521,14 @@ public sealed partial class LegRunServiceTests
             again,
             OneLeg(again),
             SshAndLocal(again),
-            new LegRunRequest(other.Path, null, Json: true) { Workload = LegWorkload.Copy, Together = _ => new AffectedTogether([], why) },
+            new LegRunRequest(other.Path, null, Json: true) { Workload = LegWorkload.Copy, Together = _ => new AffectedTogether([], [], why) },
             work: _ => throw new InvalidOperationException("the leg's tests could not run"));
 
         var line = Assert.Single(LedgerDocument.Read(Assert.Single(whole.Data))!.Legs!).Entry(said => said);
 
         Assert.Equal(("native", LegVerdict.Poisoned), (line.Leg, line.Verdict));
         Assert.Equal((true, why), (line.Affected!.Whole, line.Affected.WholeBecause));
+        Assert.Equal($"ran whole for the run's work items: {why}", line.Affected.Describe());
     }
 
     /// <summary>

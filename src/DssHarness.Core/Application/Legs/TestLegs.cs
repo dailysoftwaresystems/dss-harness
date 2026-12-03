@@ -60,9 +60,11 @@ public sealed record TestLegsRequest : LegWorkWithSetUpsRequest
 
     /// <summary>
     /// What each leg runs, by its name, where the run's work items are run together (a <c>test</c> step's
-    /// <c>filterFrom: items</c>): its own units as its filter - none where it runs whole, which its line says with why, and
-    /// none for a leg the items kept nothing on, which runs no test (<see cref="AffectedTogether"/>). <see cref="Filters"/>
-    /// is empty then. <see langword="null"/> where every leg is given <see cref="Filters"/>.
+    /// <c>filterFrom: items</c>): the units they kept on it and the units every leg is given, which the test service finds in
+    /// what its runner lists and gives it as a shard of them is given (<see cref="TestRequest.Together"/>) - never as its
+    /// filter; every test of it where it runs whole, which its line says with why; none for a leg the items kept nothing on,
+    /// which runs no test (<see cref="AffectedTogether"/>). Given to a host for each leg it runs as the bytes it is kept as.
+    /// <see cref="Filters"/> is empty then. <see langword="null"/> where every leg is given <see cref="Filters"/>.
     /// </summary>
     public Func<string, AffectedTogether>? Together { get; init; }
 }
@@ -86,7 +88,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
 
         // Read once, for the legs run here and the hosts given theirs alike: which tests run is one
         // choice, and a host told something else would report another suite under the same leg. Where the run's work items
-        // run together, each leg's own units are its filter, given to a host as its own arguments (FiltersOf).
+        // run together, no leg is given a filter: each is given what they kept on it, a host carried it (HostArgumentsFor).
         IReadOnlyList<string> filters = request.Together is null ? request.Filters : [];
         var together = request.Together;
         var hostArguments = request.Affected is not null || together is not null;
@@ -107,7 +109,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                 Split = request.Split,
                 ShardsAtOnce = request.ShardsAtOnce,
 
-                // A host's leg chooses its units by the same ask, after its own build, or is given its own units.
+                // A host's leg chooses its units by the same ask, after its own build, or finds what was kept on it there.
                 RemoteArgumentsOf = hostArguments ? leg => HostArgumentsFor(request, leg.Name) : null,
                 Together = together is null ? null : leg => together(leg.Name),
 
@@ -119,28 +121,16 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                 Priority = request.Priority,
                 KeepGoing = request.KeepGoing,
             },
-            (work, token) => RunLegAsync(_builds, _tests, _toolchains, work, together is null ? filters : FiltersOf(request, work.Leg.Name), request, token),
+            (work, token) => RunLegAsync(_builds, _tests, _toolchains, work, filters, request, token),
             cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// The units <paramref name="leg"/> is given as its filter: where the run's work items run together, its own
-    /// (<see cref="TestLegsRequest.Together"/>) - none where it runs whole, which its line says - and otherwise the
-    /// request's filters, every leg's alike.
-    /// </summary>
-    /// <param name="request">The test's request.</param>
-    /// <param name="leg">The leg, as the configuration names it.</param>
-    internal static IReadOnlyList<string> FiltersOf(TestLegsRequest request, string leg)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-
-        return request.Together is { } together ? together(leg).Units : request.Filters;
-    }
-
-    /// <summary>
-    /// What a host that runs <paramref name="leg"/> is given beside the arguments every leg's host is: a work item's ask,
-    /// carried as the bytes it is kept as, which the host's leg chooses its units by after its own build; or, where the
-    /// run's work items run together, the leg's own units as its filter (<see cref="FiltersOf"/>); none otherwise.
+    /// What a host that runs <paramref name="leg"/> is given beside the arguments every leg's host is: a work item's ask, or,
+    /// where the run's work items run together, what they kept on the leg (<see cref="TestLegsRequest.Together"/>) - each
+    /// carried as the bytes it is kept as, which the host's leg chooses or finds its units by after its own build; none
+    /// otherwise. Never a filter: a unit's name is its listing's key, which a runner reads in another language after its
+    /// filter option.
     /// </summary>
     /// <param name="request">The test's request.</param>
     /// <param name="leg">The leg, as the configuration names it.</param>
@@ -149,7 +139,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
         ArgumentNullException.ThrowIfNull(request);
 
         return request.Affected?.Carried() is { } carried ? [AffectedAsk.Option, HostArgument.Carrying(carried)]
-            : request.Together is not null ? [.. TestService.RemoteArguments(FiltersOf(request, leg), [], [], skipBuild: false, time: false).Select(HostArgument.Of)]
+            : request.Together is { } together ? [AffectedTogether.Option, HostArgument.Carrying(together(leg).Carried())]
             : [];
     }
 
@@ -208,6 +198,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
             Time = work.Time,
             Split = asked.Split,
             Affected = asked.Affected,
+            Together = asked.Together?.Invoke(leg.Name),
             Turns = work.Turns,
             GrantShards = work.GrantShards,
             AdmitUnit = work.AdmitUnit,

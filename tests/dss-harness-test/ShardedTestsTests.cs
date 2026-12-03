@@ -2084,6 +2084,112 @@ public sealed class ShardedTestsTests
             (proved.ExitCode, proved.Message));
     }
 
+    /// <summary>
+    /// A work item's ask that selects nothing - its changes reach no test, leave none in doubt, and no unit is named for it -
+    /// lists nothing and runs none of the leg's tests, wherever the test service is asked: its line says so, and the leg is
+    /// not selected.
+    /// </summary>
+    [Fact]
+    public async Task AnAskThatSelectsNothing_ListsNothing_AndRunsNoneOfTheLegsTests()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1))) { Affected = Ask() };
+
+        var result = await kit.RunAsync(split: null);
+
+        Assert.Equal((LegVerdict.SkippedNotSelected, AffectedAsk.SelectsNone), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Empty(kit.Listings);
+        Assert.Empty(kit.Ran);
+        Assert.True(result.Entry.Affected!.ReachedNothing);
+        Assert.Equal($"{AffectedAsk.SelectsNone}: nothing of it was listed, and none of its tests runs", result.Entry.Affected.Describe());
+    }
+
+    /// <summary>
+    /// A leg given what the run's work items kept on it runs each unit kept, found by its name in what its runner lists of
+    /// its build, and the units its runner lists for the names given every leg - listed together, given as a filter is
+    /// given - all dealt as a shard of them is, never given as the runner's filter; a unit kept that its runner lists no
+    /// more ran nowhere, which its line says. A leg whose kept units its runner lists none of, and that is given no name,
+    /// runs no test and is not selected.
+    /// </summary>
+    [Fact]
+    public async Task ALegGivenWhatTheItemsKept_RunsEachUnitFoundByItsName_AsAShardOfThem_NeverAsItsFilter()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 2), ("C", 1))) { Kept = new AffectedTogether(["B", "Z"], ["C"], null) };
+        using var none = new Kit(Units(("A", 1))) { Kept = new AffectedTogether(["Z"], [], null) };
+
+        var result = await kit.RunAsync(split: null);
+        var gone = await none.RunAsync(split: null);
+
+        Assert.Equal((LegVerdict.Passed, string.Empty), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal(["s1of1: B.1 B.2 C.1"], kit.Ran);
+        Assert.DoesNotContain("--only", kit.Commands.Single(command => command.Process == "s1of1").Arguments);
+        Assert.Equal([("B", AffectedSources.Kept), ("C", AffectedSources.Named)], result.Entry.Affected!.Units.Select(unit => (unit.Name, unit.Source)));
+        Assert.Equal(["Z"], result.Entry.Affected.Gone);
+        Assert.True(result.Entry.Affected.ByItems);
+        Assert.Equal(
+            "the run's work items kept 2 of its 3 unit(s), 1 of them named for it; the run's work items kept 'Z', which its runner lists no more: it ran nowhere here",
+            result.Entry.Affected.Describe());
+        Assert.Equal(2, kit.Listings.Count);
+        Assert.Equal(["--only", "C"], kit.Listings[1].Skip(1).SkipLast(1));
+        Assert.Empty(kit.Listings[0].Skip(1).SkipLast(1));
+
+        Assert.Equal(
+            (LegVerdict.SkippedNotSelected, "its runner lists none of the units the run's work items kept on it now, nor any for the units every leg is given"),
+            (gone.Entry.Verdict, gone.Entry.Detail));
+        Assert.Empty(none.Ran);
+    }
+
+    /// <summary>
+    /// A leg given what the run's work items kept on it whose runner has no exact way to be given a choice of its tests runs
+    /// whole as written, saying why, and lists nothing: what was kept is never given it as its filter.
+    /// </summary>
+    [Fact]
+    public async Task ALegGivenWhatTheItemsKept_WhoseRunnerCannotBeGivenAChoice_RunsWhole_SayingWhy()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1))) { Kept = new AffectedTogether(["B"], [], null) };
+
+        kit.Strategy.Cannot = "it takes no list of its tests";
+
+        var result = await kit.RunAsync(split: null);
+
+        Assert.Equal(LegVerdict.Passed, result.Entry.Verdict);
+        Assert.Equal(["test: A.1 B.1"], kit.Ran);
+        Assert.Empty(kit.Listings);
+        Assert.Equal(
+            "ran whole for the run's work items: runner: a runner of the test's own cannot be given a choice of its tests: it takes no list of its tests",
+            result.Entry.Affected!.Describe());
+    }
+
+    /// <summary>
+    /// What the run's work items kept on a leg is refused beside a filter or an ask, for the units every leg is given are
+    /// in it, and beside a proof of shards, which holds them to the whole command: nothing is run.
+    /// </summary>
+    [Fact]
+    public void WhatTheItemsKept_IsRefusedBesideAFilterAnAskOrAProofOfShards()
+    {
+        using var kit = new Kit(Units(("A", 1))) { Kept = new AffectedTogether(["A"], [], null), Filters = ["A"] };
+
+        var filtered = Assert.Throws<HarnessException>(() => kit.Check(null));
+
+        kit.Filters = [];
+        kit.Affected = Ask(Reached("A"));
+
+        var asked = Assert.Throws<HarnessException>(() => kit.Check(null));
+
+        kit.Affected = null;
+
+        var proved = Assert.Throws<HarnessException>(() => kit.Check(new ShardSplit(2, Proves: true)));
+
+        Assert.Equal(
+            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given what the run's work items kept on it (--together) and --filter beside it, so nothing was run: the leg runs what they kept, and the units every leg is given are in it. Give one or the other."),
+            (filtered.ExitCode, filtered.Message));
+        Assert.Equal(
+            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given what the run's work items kept on it (--together) and --affected beside it, so nothing was run: the leg runs what they kept, and the units every leg is given are in it. Give one or the other."),
+            (asked.ExitCode, asked.Message));
+        Assert.Equal(
+            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given what the run's work items kept on it and --prove-shards, so nothing was run: --prove-shards holds a leg's shards to what its whole command runs, and the leg runs what they kept. Give one or the other."),
+            (proved.ExitCode, proved.Message));
+    }
+
     /// <summary>An item's ask of the tests named, each of the leg's runner's framework unless another is given.</summary>
     private static AffectedAsk Ask(params AffectedReach[] reached) => new("item-1", "cart", [], AffectedAnswer.None with { Tests = [.. reached] });
 
@@ -2209,6 +2315,9 @@ public sealed class ShardedTestsTests
 
         /// <summary>What a work item's changes affect, where its leg is given their ask; none where it runs what its filters choose.</summary>
         public AffectedAsk? Affected { get; set; }
+
+        /// <summary>What the run's work items kept on its leg, where a step that runs them together gives it that; none otherwise.</summary>
+        public AffectedTogether? Kept { get; set; }
 
         /// <summary>The filter units its leg is given.</summary>
         public IReadOnlyList<string> Filters { get; set; } = [];
@@ -2508,6 +2617,7 @@ public sealed class ShardedTestsTests
             HostEnvironment = new Dictionary<string, string> { ["FROM"] = "from the host", ["OF_THE_HOST"] = "the host" },
             Split = split,
             Affected = KnowingAsk,
+            Together = Kept,
             Filters = Filters,
             Excludes = Excludes,
             InCopy = InCopy,

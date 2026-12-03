@@ -10,7 +10,8 @@ namespace DssHarness.Tests;
 /// The run's record of affected tests as schema 2 keeps it, and as a step that runs the run's work items together reads it
 /// leg by leg: a leg any item ran whole runs whole - the union of a whole leg with anything is the whole leg - and so does
 /// one an item owes a choice on and holds none for; what a later visit of an item chose joins what an earlier one did,
-/// never smaller; and a record release 0.7.2 wrote, names alone, reads as it is.
+/// never smaller, and a leg it did not choose on is owed again; what the graph missed is held like with like; and a
+/// record release 0.7.2 wrote, names alone, reads as it is.
 /// </summary>
 public sealed class FlowAffectedRecordTests
 {
@@ -89,8 +90,9 @@ public sealed class FlowAffectedRecordTests
     /// <summary>
     /// A leg one work item ran whole runs whole where the items run together, though another item and a step's names give
     /// it units, saying which item and why; a leg every item chose on runs every unit any kept on it, each once, the names
-    /// every leg is given among them; and a leg an item owes a choice on and holds none for runs whole, saying so of each
-    /// such item. run.affectedTests reads the names alone: a whole leg adds nothing to it.
+    /// every leg is given apart from them, for a unit's name is its listing's key and a name given every leg its runner's
+    /// filter's; and a leg an item owes a choice on and holds none for runs whole, saying so of each such item.
+    /// run.affectedTests reads the names alone: a whole leg adds nothing to it.
     /// </summary>
     [Fact]
     public void ALegOneItemRanWhole_RunsWholeWhereTheItemsRunTogether_ThoughAnotherItemNamedUnitsOnIt()
@@ -111,7 +113,9 @@ public sealed class FlowAffectedRecordTests
         Assert.True(native.Whole);
         Assert.Empty(native.Units);
         Assert.Null(wsl.WholeBecause);
-        Assert.Equal(["A.1", "B.2", "Named.1"], wsl.Units);
+        Assert.Equal(["A.1", "B.2"], wsl.Units);
+        Assert.Equal(["Named.1"], wsl.Named);
+        Assert.Empty(native.Named);
         Assert.Equal(
             "work item 'a' (items[0]) kept no choice of units on it, so what it needs there is not known; "
                 + "work item 'b' (items[1]) kept no choice of units on it, so what it needs there is not known",
@@ -202,17 +206,134 @@ public sealed class FlowAffectedRecordTests
 
         Assert.Null(file.Problem());
         Assert.Equal(["X", "Y"], FlowAffectedTestsFile.UnitsOf(file.Entries));
-        Assert.Equal(["X", "Y"], FlowAffectedTestsFile.Together(file.Entries).Of("native").Units);
+        Assert.Equal(["X", "Y"], FlowAffectedTestsFile.Together(file.Entries).Of("native").Named);
+        Assert.Empty(FlowAffectedTestsFile.Together(file.Entries).Of("native").Units);
         Assert.Equal(
             "its schema is 1, and its entry 'a' says what only a record of schema 2 says",
             (file with { Entries = [file.Entries[0] with { Item = "items[0]" }] }).Problem());
         Assert.Equal("its schema is 3, and this build reads 1 and 2", (file with { Schema = 3 }).Problem());
 
-        var kept = new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "r1", At, [Item("items[0]", "a", [Whole("native", "why"), Chose("wsl", "A.1")])]);
+        var kept = new FlowAffectedTestsFile(
+            FlowAffectedTestsFile.CurrentSchema,
+            "r1",
+            At,
+            [Item("items[0]", "a", [Whole("native", "why"), Chose("wsl", "A.1") with { NamedUnits = [new AffectedNamedUnits("A", ["A.1"])] }, Chose("arm", "R.1") with { Owed = true }])]);
         var read = JsonSerializer.Deserialize<FlowAffectedTestsFile>(JsonSerializer.Serialize(kept, JsonStateFile.Options), JsonStateFile.Options)!;
 
         Assert.Null(read.Problem());
         Assert.Equal("work item 'a' (items[0]) ran it whole: why", FlowAffectedTestsFile.Together(read.Entries).Of("native").WholeBecause);
         Assert.Equal(["A.1"], FlowAffectedTestsFile.Together(read.Entries).Of("wsl").Units);
+        Assert.Equal(
+            "work item 'a' (items[0]) owes it a choice for its newest changes, so what it needs there now is not known",
+            FlowAffectedTestsFile.Together(read.Entries).Of("arm").WholeBecause);
+        Assert.Equal(["A: A.1"], read.Entries[0].Legs![1].NamedUnits.Select(named => $"{named.Unit}: {string.Join(", ", named.Chose)}"));
+    }
+
+    /// <summary>
+    /// A later visit never narrows an earlier one's choice: as it starts it owes every leg a choice, so a leg an earlier
+    /// visit chose on is owed again - its units kept for the record, the gate running it whole - until the later visit
+    /// chooses on it, its units then joined to the earlier ones; a leg the later visit never answers for - its step's leg
+    /// ended before it chose - stays owed, and its entry says so; and while a leg is owed nothing is said missed.
+    /// </summary>
+    [Fact]
+    public void ALaterVisit_NeverNarrowsAnEarlierChoice_ALegItDidNotChooseOnIsOwedAgain_AndRunsWholeAtTheGate()
+    {
+        var first = Item("items[0]", "a", [Chose("native", "A.1"), Chose("wsl", "W.1")]) with { Named = [new AffectedNamed("A", AffectedNamers.Check)] };
+        var started = first.With(Item("items[0]", null, []));
+
+        Assert.Equal([true, true], started.Legs!.Select(leg => leg.Owed));
+        Assert.Equal(["A.1"], started.Legs![0].Names);
+        Assert.Equal(
+            "work item 'a' (items[0]) owes it a choice for its newest changes, so what it needs there now is not known",
+            FlowAffectedTestsFile.Together([started]).Of("native").WholeBecause);
+
+        var answered = started.With(Item("items[0]", null, [Chose("native", "A.2")]));
+        var native = FlowAffectedTestsFile.Together([answered]).Of("native");
+
+        Assert.Equal([false, true], answered.Legs!.Select(leg => leg.Owed));
+        Assert.Equal(["A.2", "A.1"], native.Units);
+        Assert.Null(native.WholeBecause);
+        Assert.Equal(
+            "work item 'a' (items[0]) owes it a choice for its newest changes, so what it needs there now is not known",
+            FlowAffectedTestsFile.Together([answered]).Of("wsl").WholeBecause);
+        Assert.Equal(
+            "work item 'a' (items[0]): named for it: A (by check); leg 'native': its changes chose 2 of its 3 unit(s); "
+                + "leg 'wsl': its newest visit owes it a choice, so what it needs there now is not known and it runs whole at the gate; "
+                + "before, its changes chose 1 of its 3 unit(s)",
+            answered.Told());
+        Assert.Empty(answered.Missed);
+
+        // A visit whose item's changes reach nothing owes no leg: what earlier visits chose stays as it was, owed nowhere.
+        Assert.Equal([false, false], first.With(Item("items[0]", null, null)).Legs!.Select(leg => leg.Owed));
+    }
+
+    /// <summary>
+    /// What the graph missed holds a name a check gave to the units its leg's runner lists for it, and those to what chose
+    /// them - never the name to a unit's name, another language for most runners: a name whose units the changes chose is
+    /// no miss, though its name is no unit's; one with a unit only the name chose is; one its runner lists nothing for ran
+    /// nowhere and is none; and one named by a plan is none, for only a check's judges the graph.
+    /// </summary>
+    [Fact]
+    public void WhatTheGraphMissed_HoldsANameToTheUnitsItsRunnerListsForIt_NeverToAUnitsName()
+    {
+        var leg = new AffectedLeg(
+            "wsl",
+            4,
+            [
+                new AffectedUnit("tests/cart.test.js", AffectedSources.Changes, [], [], []),
+                new AffectedUnit("tests/pay.test.js", AffectedSources.Named, [], [], []),
+                new AffectedUnit("tests/plan.test.js", AffectedSources.Named, [], [], []),
+            ],
+            [],
+            Whole: false,
+            [])
+        {
+            NamedUnits =
+            [
+                new AffectedNamedUnits("cart", ["tests/cart.test.js"]),
+                new AffectedNamedUnits("pay", ["tests/pay.test.js"]),
+                new AffectedNamedUnits("gone", []),
+                new AffectedNamedUnits("plan", ["tests/plan.test.js"]),
+            ],
+        };
+        var entry = Item("items[0]", "a", [leg]) with
+        {
+            Named =
+            [
+                new AffectedNamed("cart", AffectedNamers.Check),
+                new AffectedNamed("pay", AffectedNamers.Check),
+                new AffectedNamed("gone", AffectedNamers.Check),
+                new AffectedNamed("plan", AffectedNamers.Plan),
+            ],
+        };
+
+        Assert.Equal(["pay"], entry.Missed);
+        Assert.Empty((entry with { Legs = [leg, Whole("native", "why")] }).Missed);
+    }
+
+    /// <summary>
+    /// An entry made to keep the units a check named before any test step of its item asked of its changes says it was not
+    /// asked - never that its changes reach no test - until a step asks, whose answer it then says.
+    /// </summary>
+    [Fact]
+    public void AnEntryMadeWithNoAsk_SaysItWasNotAsked_NeverThatItsChangesReachNoTest()
+    {
+        var unasked = new FlowAffectedTests("items[0]", [], "items[0].fix#1.route", At)
+        {
+            Item = "items[0]",
+            Named = [new AffectedNamed("CheckTests", AffectedNamers.Check)],
+            Unasked = true,
+        };
+
+        Assert.Equal(
+            "work item 'items[0]': named for it: CheckTests (by check); no test step of it has asked what its changes reach, so nothing is said of them",
+            unasked.Told());
+
+        var asked = unasked.With(Item("items[0]", null, null));
+
+        Assert.False(asked.Unasked);
+        Assert.Equal(
+            "work item 'items[0]': named for it: CheckTests (by check); no leg owes it a choice: its changes reach no test and leave none in doubt",
+            asked.Told());
     }
 }

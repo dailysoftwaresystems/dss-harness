@@ -6481,11 +6481,12 @@ public sealed class FlowPlanPiecesTests
     /// <summary>
     /// A work item's test step keeps the units it runs under the item's name in the run's record of affected tests, with
     /// the item's instance, written before its runner is asked: the record is on disk as the step starts. A redo of the item - a changed piece
-    /// visited again - replaces the entry with the new visit's units, and an undo - a removed piece - takes it out, while
-    /// another item's entry stands; and the units kept come back whole at a resume, so a write after it loses none.
+    /// visited again - joins the new visit's units to the entry, and so does an undo - a removed piece - for an undo is still
+    /// the item's change, and what it runs the gate runs: nothing kept is ever forgotten by a later visit, while another
+    /// item's entry stands; and the units kept come back whole at a resume, so a write after it loses none.
     /// </summary>
     [Fact]
-    public async Task AnItemsUnits_AreKeptBeforeItsTestRuns_ReplacedByItsRedo_RemovedByItsUndo_AndKeptAcrossAResume()
+    public async Task AnItemsUnits_AreKeptBeforeItsTestRuns_JoinedByItsRedoAndItsUndo_AndKeptAcrossAResume()
     {
         using var temp = new TempDirectory();
         var definition = Parse(TestedFlow);
@@ -6544,24 +6545,24 @@ public sealed class FlowPlanPiecesTests
         {
             var resumed = CoordinatorOf(definition, runner, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
 
-            // A redo of the first item, in a session that took the run up: the entry under its name is the new visit's,
-            // and the second item's, which only the resume could have kept, stands beside it.
+            // A redo of the first item, in a session that took the run up: the new visit's units join the entry under its
+            // name, and the second item's, which only the resume could have kept, stands beside it.
             Assert.True(FlowHandedOver.Taken == resumed.AmendmentHandedOver("the one item is different", "amend-orchestrator-request", out var problem), problem ?? "taken");
             Assert.True(resumed.TryAnswer(resumed.OpenQuestions.Single(question => question.Instance == "rounds.items[0].probe").Id, "go", null, out _));
             _ = await resumed.RunAsync(Token).WaitAsync(Bound, Token);
 
             var redo = Assert.Single(seen.Keys, instance => instance is not "rounds.items[0].verify" and not "rounds.items[1].verify");
             Assert.Equal(["AgainTests"], runner.Asked(redo).Step.Filter!.Written);
-            Assert.Equal([$"one: AgainTests (by {redo})", "two: TwoTests, BuiltTests (by rounds.items[1].verify)"], AffectedOf(harness, layout));
+            Assert.Equal([$"one: OneTests, BuiltTests, AgainTests (by {redo})", "two: TwoTests, BuiltTests (by rounds.items[1].verify)"], AffectedOf(harness, layout));
 
-            // An undo of it takes its entry out, the units it runs to show the rest stands run all the same.
+            // An undo of it is still its change: the units it runs join the entry, which stays for the gate.
             Assert.True(FlowHandedOver.Taken == resumed.AmendmentHandedOver("leave the one item out", "amend-orchestrator-request", out problem), problem ?? "taken");
             Assert.True(resumed.TryAnswer(resumed.OpenQuestions.Single(question => question.Instance == redo.Replace(".verify", ".probe", StringComparison.Ordinal)).Id, "go", null, out _));
             _ = await resumed.RunAsync(Token).WaitAsync(Bound, Token);
 
             var undo = Assert.Single(seen.Keys, instance => instance is not "rounds.items[0].verify" and not "rounds.items[1].verify" && instance != redo);
             Assert.Equal(["AgainTests"], runner.Asked(undo).Step.Filter!.Written);
-            Assert.Equal(["two: TwoTests, BuiltTests (by rounds.items[1].verify)"], AffectedOf(harness, layout));
+            Assert.Equal([$"one: OneTests, BuiltTests, AgainTests (by {undo})", "two: TwoTests, BuiltTests (by rounds.items[1].verify)"], AffectedOf(harness, layout));
         }
     }
 
@@ -6620,7 +6621,7 @@ public sealed class FlowPlanPiecesTests
 
         // The architecture says it where it says what keeps and removes the units.
         Assert.Contains(
-            "removed for a work item a plan update takes back and for a step its `when` skips, wherever that `when` is read (`FlowCoordinator.SkippedByItsWhen`: "
+            "removed for a step its `when` skips, wherever that `when` is read (`FlowCoordinator.SkippedByItsWhen`: "
                 + "as the step is drawn, as a retry or the session that goes on after a failure that ended the run admits it again "
                 + "(`FlowCoordinator.AdmitByItsWhen`), and as a work-item place its add step's `when` skips is drawn)",
             Prose.Document("docs", "architecture.md"),

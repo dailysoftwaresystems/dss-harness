@@ -1,6 +1,9 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Serialization;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Testing.Affected;
 
@@ -49,20 +52,70 @@ public sealed record AffectedLeg(
     /// </summary>
     public IReadOnlyList<AffectedUntold> Untold { get; init; } = [];
 
+    /// <summary>
+    /// The units the run's work items kept on it that its runner lists no more, in the order they were kept: each ran nowhere
+    /// here, which its line says. None where it chose for a work item's changes.
+    /// </summary>
+    public IReadOnlyList<string> Gone { get; init; } = [];
+
+    /// <summary>
+    /// What each unit named for the item chose of its listing, where its runner says it (<see cref="AffectedNamedUnits"/>),
+    /// in the order named: none for a name it lists nothing for, nor for one of which that is not known.
+    /// </summary>
+    public IReadOnlyList<AffectedNamedUnits> NamedUnits { get; init; } = [];
+
+    /// <summary>
+    /// The strategy that chose its units, by the name of the runner it serves (<see cref="Shards.ITestShardStrategy.Runner"/>):
+    /// what holds a test its runner reports to the unit it is listed by (<see cref="Shards.ITestShardStrategy.ListedAs"/>).
+    /// <see langword="null"/> where no one strategy served it, and where it was not listed.
+    /// </summary>
+    public string? Runner { get; init; }
+
+    /// <summary>
+    /// Whether it was given what the run's work items kept on it (<see cref="AffectedTests.Kept"/>) rather than chosen for one
+    /// item's changes: its line says which.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ByItems { get; init; }
+
+    /// <summary>
+    /// Whether its work item's changes select nothing at all (<see cref="AffectedAsk.SelectsNothing"/>): nothing of it was
+    /// listed, and none of its tests runs - the one owner of that, which a flow's step and the proof of affected tests both
+    /// reach through the test service.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReachedNothing { get; init; }
+
+    /// <summary>
+    /// Whether the newest visit of its work item's test steps owes it a choice - it started, and it ended before it chose
+    /// here, or ran every test as its <c>filterWhen</c> said - so what the item's changes need on it now is not known, and the
+    /// run's gate runs it whole; its units are what earlier visits chose, kept for the record. Said only in a run's record
+    /// of affected tests (<c>FlowAffectedTests.With</c>).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Owed { get; init; }
+
     /// <summary>The units the leg is given, each once: none where it runs whole, which is given no choice.</summary>
     [JsonIgnore]
     public IReadOnlyList<string> Names => Whole ? [] : [.. Units.Select(unit => unit.Name)];
 
     /// <summary>
-    /// The choice as the leg's line says it: that it ran whole, and why; or how many of its listed units were chosen - those
-    /// named for the item among them, and those that hold no test the codebase graph knows (<see cref="AffectedDoubt.Units"/>);
-    /// and each name its runner lists nothing for, and those of which that is not known.
+    /// The choice as the leg's line says it: that its item's changes select nothing, so nothing of it was listed; that it ran
+    /// whole, and why; or how many of its listed units were chosen - for the item's changes, or kept by the run's work items
+    /// - those named for the item among them, and those that hold no test the codebase graph knows
+    /// (<see cref="AffectedDoubt.Units"/>); each name its runner lists nothing for, and those of which that is not known; and
+    /// each unit kept that its runner lists no more.
     /// </summary>
     public string Describe()
     {
+        if (ReachedNothing)
+        {
+            return $"{AffectedAsk.SelectsNone}: nothing of it was listed, and none of its tests runs";
+        }
+
         var said = Whole
-            ? $"ran whole for its changes: {WholeBecause}"
-            : $"its changes chose {(Names.Count == 0 ? "none" : Number(Names.Count))} of its {ReportText.Counted(Listed, "unit")}";
+            ? $"ran whole for {(ByItems ? "the run's work items" : "its changes")}: {WholeBecause}"
+            : $"{(ByItems ? "the run's work items kept" : "its changes chose")} {(Names.Count == 0 ? "none" : Number(Names.Count))} of its {ReportText.Counted(Listed, "unit")}";
 
         if (!Whole && Units.Count(unit => unit.Source == AffectedSources.Named) is > 0 and var named)
         {
@@ -77,6 +130,11 @@ public sealed record AffectedLeg(
         if (Unlisted.Count > 0)
         {
             said += $"; its runner lists nothing for {Quoted(Unlisted)}, named for it";
+        }
+
+        if (Gone.Count > 0)
+        {
+            said += $"; the run's work items kept {Quoted(Gone)}, which its runner lists no more: {(Gone.Count == 1 ? "it" : "each")} ran nowhere here";
         }
 
         // Each reason once, with every name it is said of.
@@ -108,8 +166,11 @@ public sealed record AffectedLeg(
     /// </summary>
     public string? Problem()
         => string.IsNullOrWhiteSpace(Leg) ? "a leg's selection names no leg"
-            : Units is null || Doubts is null || Programs is null || Elsewhere is null || Unlisted is null || Untold is null
+            : Units is null || Doubts is null || Programs is null || Elsewhere is null || Unlisted is null || Untold is null || Gone is null || NamedUnits is null
                 ? $"leg '{Leg}' says its selection and not every list it is made of"
+            : NamedUnits.Any(named => named is null || string.IsNullOrWhiteSpace(named.Unit) || named.Chose is null || named.Chose.Any(string.IsNullOrWhiteSpace))
+                ? $"leg '{Leg}' says what a name named for its item chose, and not which name, or a unit it chose that is empty"
+            : Gone.Any(string.IsNullOrWhiteSpace) ? $"leg '{Leg}' says a unit kept on it that is empty is listed no more"
             : Listed < 0 ? $"leg '{Leg}' says it listed {Number(Listed)} units"
             : Whole != (WholeBecause is not null) ? $"leg '{Leg}' says it runs whole and not why, or why and not that it does"
             : Units.Select(one => one is null ? $"leg '{Leg}' chooses a unit it says nothing of" : one.Problem()).FirstOrDefault(problem => problem is not null) is { } unit ? unit
@@ -149,31 +210,81 @@ public sealed record AffectedUnit(string Name, string Source, IReadOnlyList<stri
 
 /// <summary>
 /// What one leg of a step that runs a run's work items together runs (a <c>test</c> step's <c>filterFrom: items</c>): the
-/// units the items kept on it, given as its filter as written units are; or every test of it, where an item ran it whole
-/// or an item that chose leg by leg chose nothing on it, saying which items and why. Made by the one owner of the run's
-/// record of affected tests read together.
+/// units of its own listing the items kept on it, and the units every leg is given - a step's filter's units, those named
+/// for an item - as the test service runs them (<see cref="AffectedTests.Kept"/>): the units kept found by their names in
+/// what its runner lists after its build, those given every leg listed by its runner as an item's step lists the units
+/// named for it, and all of them given as a shard of them is (<see cref="Shards.ITestShardStrategy.Give"/>), never as the
+/// runner's filter. Or every test of it, where an item ran it whole, or an item that chose leg by leg holds no choice for
+/// it now, saying which items and why. Made by the one owner of the run's record of affected tests read together.
 /// </summary>
-/// <param name="Units">The units it is given, each once; none where it runs whole, and none where nothing was kept for it.</param>
+/// <param name="Units">The units of its listing the items kept on it, by their names, each once; none where it runs whole.</param>
+/// <param name="Named">The units every leg is given, as its runner takes them after its filter option, each once; none where it runs whole.</param>
 /// <param name="WholeBecause">Why every test of it runs, naming each item that leaves it whole; <see langword="null"/> where it is given its units.</param>
-public sealed record AffectedTogether(IReadOnlyList<string> Units, string? WholeBecause)
+public sealed record AffectedTogether(IReadOnlyList<string> Units, IReadOnlyList<string> Named, string? WholeBecause)
 {
     /// <summary>Why a leg the run's work items kept no unit on, and none left whole, runs no test: its line's detail.</summary>
     public const string Nothing = "the run's work items kept no unit on it, and none ran it whole";
 
-    /// <summary>Whether every test of it runs: given no filter, its line saying why (<see cref="Line"/>).</summary>
+    /// <summary>
+    /// The option that carries what one leg runs to a host that runs it for the machine that asked
+    /// (<see cref="Carried"/>): typed by nobody.
+    /// </summary>
+    public const string Option = "--together";
+
+    /// <summary>Whether every test of it runs: given no units, its line saying why (<see cref="Line"/>).</summary>
     [JsonIgnore]
     public bool Whole => WholeBecause is not null;
 
-    /// <summary>Whether it runs no test: nothing was kept for it and nothing leaves it whole, so it ends not selected, nothing of it started.</summary>
+    /// <summary>Whether it runs no test: nothing was kept for it, nothing is given every leg and nothing leaves it whole, so it ends not selected, nothing of it started.</summary>
     [JsonIgnore]
-    public bool RunsNothing => !Whole && Units.Count == 0;
+    public bool RunsNothing => !Whole && Units.Count == 0 && Named.Count == 0;
 
     /// <summary>
-    /// What its line says of it where it runs whole: that it ran whole, and why - as a leg a work item's changes leave whole
-    /// says it - kept on its line however its work then ends; <see langword="null"/> where it is given its units.
+    /// What its line says of it where it runs whole: that it ran whole for the run's work items, and why, kept on its line
+    /// however its work then ends; <see langword="null"/> where it is given its units, which the test service says as it
+    /// finds them.
     /// </summary>
     /// <param name="leg">The leg, as the configuration names it.</param>
-    public AffectedLeg? Line(string leg) => Whole ? new AffectedLeg(leg, 0, [], [], Whole: true, []) { WholeBecause = WholeBecause } : null;
+    public AffectedLeg? Line(string leg) => Whole ? new AffectedLeg(leg, 0, [], [], Whole: true, []) { WholeBecause = WholeBecause, ByItems = true } : null;
+
+    /// <summary>
+    /// It as the bytes a dispatch carries to a host that runs the leg (<see cref="Option"/>): its own shape on one line, so the
+    /// host finds exactly the units kept in what its runner lists after its own build.
+    /// </summary>
+    public byte[] Carried() => JsonSerializer.SerializeToUtf8Bytes(this, JsonStateFile.LineOptions);
+
+    /// <summary>What <paramref name="carried"/> holds, as a host reads what the machine that asked gave it as <see cref="Option"/>.</summary>
+    /// <param name="carried">The base64 text of the bytes <see cref="Carried"/> made.</param>
+    /// <exception cref="HarnessException">It is nothing this build reads, saying why: nothing was run.</exception>
+    public static AffectedTogether OfCarried(string carried)
+    {
+        ArgumentNullException.ThrowIfNull(carried);
+
+        AffectedTogether? together;
+
+        try
+        {
+            together = JsonSerializer.Deserialize<AffectedTogether>(Convert.FromBase64String(carried), JsonStateFile.Options);
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException)
+        {
+            throw Refused(ex.Message, ex);
+        }
+
+        return together is null ? throw Refused("it holds nothing", null)
+            : together.Problem() is { } problem ? throw Refused(problem, null)
+            : together;
+
+        static HarnessException Refused(string why, Exception? inner)
+            => new(HarnessExit.UsageError, $"{Option} carries nothing this build reads as what the run's work items kept on a leg, so no test was run: {why}.", inner);
+    }
+
+    /// <summary>What is wrong with it; <see langword="null"/> where nothing is.</summary>
+    public string? Problem()
+        => Units is null || Named is null ? "it says what a leg runs and not every list it is made of"
+            : Units.Concat(Named).Any(string.IsNullOrWhiteSpace) ? "it gives a unit that is empty, or spaces alone"
+            : WholeBecause is { } why && (string.IsNullOrWhiteSpace(why) || Units.Count + Named.Count > 0) ? "it runs the leg whole and says not why, or gives it units beside"
+            : null;
 }
 
 /// <summary>A unit named for a work item of which it is not known whether a leg's runner lists anything, and why.</summary>

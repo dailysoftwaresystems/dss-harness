@@ -351,7 +351,7 @@ public static partial class FlowRunReport
             foreach (var entry in affected["entries"]!.AsArray())
             {
                 told.Add(entry!["said"]!.GetValue<string>());
-                told.AddRange(entry["missed"]!.AsArray().Select(unit => $"the graph missed '{unit!.GetValue<string>()}' of '{entry["id"]!.GetValue<string>()}': a check named it, and no leg chose it for the changes or a doubt"));
+                told.AddRange(entry["missed"]!.AsArray().Select(unit => $"the graph missed '{unit!.GetValue<string>()}' of '{entry["id"]!.GetValue<string>()}': a check named it, and a unit a leg's runner lists for it was chosen for no change and no doubt"));
             }
 
             var all = affected["totals"]!;

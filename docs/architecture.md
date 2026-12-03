@@ -2994,14 +2994,17 @@ or it gives none; a blank unit, or a value that is no list of names, fails the s
 (`affected`), the entry under the key it fills is written to the run's `affected-tests.json` (`FlowAffectedTestsFile`,
 through `IFlowRecords.AffectedTests`) before its runner is asked, holding the instance of the work item the step is of
 (`FlowAffectedTests.Item`, as every entry of the item holds it; none for a step of no work item), which an entry kept
-under the item itself is told from by its key alone (`FlowAffectedTests.Chosen`) - replaced by a later step under that key, removed
-for a work item a plan update takes back and for a step its `when` skips, wherever that `when` is read
+under the item itself is told from by its key alone (`FlowAffectedTests.Chosen`) - joined by a later step under that key, a
+redo's and an undo's too, for an undo is still its item's change, through the one path every test step keeps its units by
+(`FlowCoordinator.Keep`, `FlowAffectedTests.With`), whatever its `filterFrom`; removed for a step its `when` skips, wherever that `when` is read
 (`FlowCoordinator.SkippedByItsWhen`: as the step is drawn, as a retry or the session that goes on after a failure
 that ended the run admits it again (`FlowCoordinator.AdmitByItsWhen`), and as a work-item place its add
 step's `when` skips is drawn) - and `run.affectedTests` reads every
 entry's names, each once (`FlowAffectedTestsFile.UnitsOf`), restored at a resume from the record alone; and a filter
 that reads no unit ends the step skipped with its `noTests`, its runner never asked (`FlowStepResult.NoTestsReason`,
-the one wording of every such skip). A step whose units are its work item's changes' keeps the item's entry before
+the one wording of every such skip). A work item's test step runs, beside its filter's units, the units a check named
+for the item, read from the item's own entry (`FlowCoordinator.EntryOf`, the one lookup of it, by its key), under every
+`filterFrom`. A step whose units are its work item's changes' keeps the item's entry before
 anything of it runs, owed on every leg (`FlowAffectedTests.Legs` empty), so one that ends before it answers - refused,
 past its time limit, thrown - or that runs every test as its filterWhen says leaves each leg of the run's gate whole for
 the item; it is handed the units named for the item (`FlowStepRun.Named`: its filter's under `both`, then those a check
@@ -3010,28 +3013,38 @@ starts (`FlowStepRunners.ReadsViewAtStart`, `ItemAffected`), keeps the ask in it
 skipped, no leg asked, where it selects nothing (`AffectedAsk.SelectsNothing`, `FlowStepResult.Skipped`), and
 otherwise answers what each leg chose as its line kept it (`FlowStepResult.Affected`) however the legs ended; a step of
 no work item has nothing to ask of, runs every test and says why (`TestStepRunner.NotAsked`). The engine joins each
-answer into the item's entry, never smaller - a unit once chosen stays, a leg once run whole stays whole, and an entry
+answer into the item's entry, never smaller - a unit once chosen stays, a leg once run whole stays whole, a leg a visit
+did not choose on - every leg as the visit starts, one that ended before it chose - is owed again, its earlier units kept
+for the record, until a later answer chooses on it (`AffectedLeg.Owed`), for the item's changes grew since; and an entry
 owed on no leg yet is settled by an answer that owes none (`FlowCoordinator.KeepChosen`, `FlowAffectedTests.With`) -
-in a record of schema 2, which reads release 0.7.2's schema 1, names alone, as it is. A step of `items` reads the
-record together (`FlowAffectedTestsFile.Together`) and is skipped where no leg could run anything; each leg is given its
-own units (`FlowAffectedTogether.Of`), runs whole where an item ran it whole or holds no choice for it - its step's leg
-ended before it chose, ran every test, or was never one of its legs - its line saying which items and why, and ends
-`skipped-not-selected`, nothing of it started, where nothing was kept for it (`LegRunRequest.Together`, a host given
-its own units as its filter). Past the first iteration of the nearest loop a read is made in, as `iteration` reads it,
+in a record of schema 2, which reads release 0.7.2's schema 1, names alone, as it is. An entry made to keep the units a
+check named before any step of its item asked of its changes - under `filterFrom: named`, always - says it was not asked
+(`FlowAffectedTests.Unasked`), never that its changes reach no test. A step of `items` reads the record together
+(`FlowAffectedTestsFile.Together`) and is skipped where no leg could run anything; each leg is given the units of its
+listing the items kept on it, apart from the units given every leg (`FlowAffectedTogether.Of`, `AffectedTogether`):
+two languages - a unit's name is its listing's key, a name given every leg is its runner's filter's - which the test
+service holds apart (`TestRequest.Together`, `AffectedTests.Kept`): each unit kept found by its name in what the leg's
+runner lists after its build, the names given every leg listed as an item step lists the units named for it, and all of
+them given as a shard of them is (`ITestShardStrategy.Give`), never as the runner's filter; a unit kept its runner lists
+no more ran nowhere, which its line says (`AffectedLeg.Gone`). A leg runs whole where an item ran it whole or holds no
+choice for it now - its step's leg ended before it chose, ran every test, was never one of its legs, or the newest
+visit owes it one - its line saying which items and why, and ends `skipped-not-selected`, nothing of it started, where
+nothing was kept for it (`LegRunRequest.Together`, a host carried what was kept on its leg, `AffectedTogether.Option`). Past the first iteration of the nearest loop a read is made in, as `iteration` reads it,
 `run.laterFilterFrom` is `both`, and it is absent elsewhere (`WorkflowExpressions.LaterFilterFrom`), so a later round's
 work, given by a check of the round before, reads `run.laterFilterFrom ?? input.affectedFrom`: a missing member of `run`
 reads as missing, which `??` takes. A review's finding names, in its `tests`, the tests the item should run
 (`FindingRoutes.TestsMember`, held at the reviewer's answer to units that are text); the route keeps every one, whatever
 the finding is routed to (`FindingRoutes.TestsOf`, `FlowStepResult.Named`), under the item it works in - joined to the
 item's entry with all else of it as it was (`FlowCoordinator.KeepNamed`, `FlowAffectedTests.Naming`) - so the item's next
-test step that chooses by its changes runs them and the gate gives them every leg. What the record holds is text a
+test step runs them, whatever its `filterFrom`, and the gate gives them every leg. What the record holds is text a
 template reads (`FlowAffectedTests.Told`, the one owner of how an entry reads): `{run.affected}` every entry, for the
 self-audit, and `{run.itemAffected}` the work item's the template is filled in, for its review, whatever its test steps
 ran or skipped. The shipped flow's verify steps take their `filterFrom` from the input `affectedFrom` - `changes` its
 default, the approved plan's items as it says, a later round's items, a remedy's and a way to split tests' `both`, for
 no baseline ran their tests - and its gate says `filterFrom: items`; each prompt that names an item's tests or judges
-them reads how they are chosen as one text, `affected.md` (`{text.affected}`). The runner gives the units to
-`TestService` as a list (`TestRequest.Filters`), and `TestInvocationResolver.CommandFor` joins them into one value
+them reads how they are chosen as one text, `affected.md` (`{text.affected}`). A step of a filter gives its units to
+`TestService` as a list (`TestRequest.Filters`) - the gate gives none, its legs given what was kept on each as a shard is
+(`TestRequest.Together`) - and `TestInvocationResolver.CommandFor` joins them into one value
 after `filterArg` by the join `FilterUnits.JoinOf` says and gives each its own `filterArg` where nothing joins them.
 `FilterUnits` owns what the runners `init` seeds make of several units: none of ctest, `dotnet test` and `dart test`
 runs the tests any of them names given its filter option apart - ctest keeps the last `-R`, `dotnet test` refuses a
@@ -5151,7 +5164,9 @@ never the last attempt's), the questions people answered with their waits and re
 left, what loops left), the affected tests (each entry of the run's record of affected tests as it reads,
 `FlowAffectedTests.Told`, each of its legs' choice counted by what chose each unit, the units named for an item that
 no leg's runner listed - named, and run nowhere - and what the graph missed, `FlowAffectedTests.Missed`: each unit a
-check named that no leg chose for the changes or a doubt, said only where every leg of the entry chose; and the run's
+check named of which a leg's runner lists a unit no change and no doubt chose - the name held to the units its runner
+lists for it (`AffectedLeg.NamedUnits`), never to a unit's name, another language for most runners, each leg read once -
+said only where every leg of the entry chose now and none ran whole; and the run's
 totals of each - a record that does not read is a note, `OrchestrationStore.ReadAffectedTestsOrWhy`) and the signals a
 reader starts from - the slowest and most
 expensive steps, the most retried, every fallback, the longest wait for a person, queue waits past a share of a step's
@@ -7163,7 +7178,9 @@ implementation that breaks it) hold it to fixtures for each claim, determinism w
 from many threads, a sound model, tolerance of any cut of a fixture, pure content tests that never both say yes with
 another's, the same answer read over a file in blocks of three characters as from its string, each test that holds no other to
 saying what a runner lists it by, the extracts stored with the tests for its version (`fixtures/codebase-graph/<language>/v<version>/`,
-written where missing with `DSSHARNESS_STORE_EXTRACTS=1`), and the edges its fixtures name through the linker. A test
+written where missing with `DSSHARNESS_STORE_EXTRACTS=1`; an implementation raises its `Version` for each change of what it
+extracts, so a graph kept by an older one is extracted again and its stored extracts are written anew), and the edges its
+fixtures name through the linker. A test
 over the registry (`CodebaseAffectedFixtureTests`) holds every implementation to a fixture of its own
 (`AffectedFixture`) as well: a file of its kind that a test reads by its path, through a helper, by its folder and by a
 glob, and what its own language or format says that leads from a file to a test - the same four in code, a file

@@ -3093,7 +3093,8 @@ public sealed class ImplementationFlowTests
 
             if (finalTests is null)
             {
-                Assert.Equal(["ReportTests", "FrameTests"], gate.Together!.Of("local").Units);
+                Assert.Equal(["ReportTests", "FrameTests"], gate.Together!.Of("local").Named);
+                Assert.Empty(gate.Together.Of("local").Units);
             }
             else
             {
@@ -3132,7 +3133,7 @@ public sealed class ImplementationFlowTests
             Assert.Equal(
                 ["one: ReportTests, FrameTests"],
                 kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => $"{entry.Key}: {string.Join(", ", entry.Units)}"));
-            Assert.Equal(["ReportTests", "FrameTests"], Assert.Single(tests, run => run.Step.Name == "gate").Together!.Of("local").Units);
+            Assert.Equal(["ReportTests", "FrameTests"], Assert.Single(tests, run => run.Step.Name == "gate").Together!.Of("local").Named);
         }
 
         /// <summary>
@@ -3309,11 +3310,13 @@ public sealed class ImplementationFlowTests
                     + string.Concat(entry.Named.Select(named => $", named {named.Unit} by {named.By}"))
                     + string.Concat(entry.Untested.Select(untested => $", untested {untested.Change.Path}"))).Order(StringComparer.Ordinal));
 
-            // The gate ran what the items kept, leg by leg: the check's unit and what the changes chose.
+            // The gate ran what the items kept, leg by leg: what the changes chose, and apart from it the check's unit, given
+            // every leg as a name.
             var gate = Assert.Single(tests, run => run.Step.Name == "gate");
 
             Assert.Equal((WorkflowStep.FilterFromItems, (FlowList?)null), (gate.Step.FilterFrom, gate.Step.Filter));
-            Assert.Equal(["FrameTests", "ReportTests"], gate.Together!.Of("local").Units);
+            Assert.Equal(["ReportTests"], gate.Together!.Of("local").Units);
+            Assert.Equal(["FrameTests"], gate.Together.Of("local").Named);
         }
 
         /// <summary>
