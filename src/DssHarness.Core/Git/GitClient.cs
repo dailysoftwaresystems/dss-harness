@@ -714,22 +714,15 @@ public sealed partial class GitClient(
             Ensure(written, "write the index");
         }
 
-        // Put in place by git's own lock protocol, through the index's directory held: the staging renamed to the index's
-        // lock where none is there - a git that holds it is never written past - and the lock over the index. Where the tree
-        // is one an isolated agent works over, git wrote the staging in the mirror, and the way back carried it in.
+        // Put in place whole, the staging renamed over the index through the index's directory held, never by the path
+        // alone. A lock another git left on the index stops nothing: a git stopped part way - a dropped connection kills it
+        // where it stands - leaves its lock for good, and every sync after it would fail until somebody removed it by hand.
+        // Where the tree is one an isolated agent works over, git wrote the staging in the mirror, and the way back carried
+        // it in.
         try
         {
             using var held = IndexDirectory(directory, index);
-
-            if (held.KindOf(name + ".lock") is not PathKind.None)
-            {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
-                    $"The index built for '{directory}' could not replace '{index}': '{index}.lock' is there - a git holds the index's lock - and git's own protocol writes nothing past it.");
-            }
-
-            held.Move(name + StagingIndexSuffix, held, name + ".lock", replace: false);
-            held.Move(name + ".lock", held, name, replace: true);
+            held.Move(name + StagingIndexSuffix, held, name, replace: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -1660,12 +1660,13 @@ public sealed class GitMirrorTests
     /// <summary>
     /// An index the caller names at or below a pinned git directory is given git under the same name in that directory's
     /// mirror, never as it stands: the staging of an exact index over a pinned tree builds in the mirror, the way back
-    /// carries it in, and the tool puts it in place by git's own lock protocol through the git directory held - the index
-    /// then holding exactly the files named, no git ever given a name of the pinned git directory.
+    /// carries it in, and the tool renames it over the index through the git directory held - the index then holding
+    /// exactly the files named, no git ever given a name of the pinned git directory; a lock a stopped git left on the
+    /// index stops nothing, and is left as it was.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
-    public async Task AnIndexTheCallerNamesInAPinnedGitDirectory_IsGivenGitInItsMirror_AndPutInPlaceByGitsLocks_OverTheRealGit()
+    public async Task AnIndexTheCallerNamesInAPinnedGitDirectory_IsGivenGitInItsMirror_AndPutInPlaceThroughItsDirectoryHeld_OverTheRealGit()
     {
         Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
 
@@ -1687,18 +1688,15 @@ public sealed class GitMirrorTests
         Assert.Contains(Path.Combine(git, GitMirrors.PlaceName, "git", "index.harness-sync"), runner.Indexes);
         Assert.False(File.Exists(Path.Combine(git, "index.harness-sync")) || File.Exists(Path.Combine(git, "index.lock")));
 
-        // A git that holds the index's lock is never written past: refused, said, the lock and the index as they were.
+        // A lock a stopped git left on the index stops nothing: the index holds what was asked, the lock as it was.
         var index = Path.Combine(git, "index");
-        File.WriteAllText(index + ".lock", "held");
-        var before = File.ReadAllBytes(index);
+        File.WriteAllText(index + ".lock", "left");
 
-        var refused = await Assert.ThrowsAsync<HarnessException>(() => pinned.IndexExactlyAsync(tree, ["a.txt"], token));
+        await pinned.IndexExactlyAsync(tree, ["a.txt"], token);
 
-        Assert.Equal(
-            $"The index built for '{tree}' could not replace '{index}': '{index}.lock' is there - a git holds the index's lock - and git's own protocol writes nothing past it.",
-            refused.Message);
-        Assert.Equal("held", File.ReadAllText(index + ".lock"));
-        Assert.Equal(before, File.ReadAllBytes(index));
+        Assert.Equal(["a.txt"], (await harness.RunGitAsync(tree, ["ls-files"], token)).OutputLines);
+        Assert.Equal("left", File.ReadAllText(index + ".lock"));
+        Assert.False(File.Exists(Path.Combine(git, "index.harness-sync")));
     }
 
     /// <summary>

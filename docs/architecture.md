@@ -4625,8 +4625,8 @@ objects, that mirror synced and held until it has run (`GitMet.Objects`, `GitMet
 read objects of a pinned tree that no mirror of the repository it is met for stands in for is refused, said
 (`GitMirrors.ObjectsUnmet`). An index the caller names at or below a pinned git directory is the one of the same name in
 that directory's mirror (`GitMet.Index`), carried back as every file of it - git opens no name of a pinned git
-directory - and an index the tool puts in place itself is written beside as `<name>.lock` and renamed over it, git's
-own protocol (`GitClient.IndexExactlyAsync`). A file of a git directory the tool reads or copies itself by a name git
+directory - and an index the tool puts in place itself is built beside it and renamed over it through its directory
+held, a lock a stopped git left on it stopping nothing (`GitClient.IndexExactlyAsync`). A file of a git directory the tool reads or copies itself by a name git
 answered - `MERGE_HEAD`, `shallow`, an index it copies - is reached through its directory held by its handle from the
 repository's top, a link on the way refused, and opened only as a regular file, a pipe refused unopened
 (`GitDirectoryFiles`), never by the path alone. A question in a directory below the tree is asked in that directory of the

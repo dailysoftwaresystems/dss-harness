@@ -2632,11 +2632,11 @@ public sealed class TreeMirrorTests
     /// <summary>What a sync back says of a reflog it does not carry beside a ref it did not carry.</summary>
     private const string ReflogNotCarried = "a reflog git wrote beside a ref the way back did not carry, which would record a move the git directory never made: the git directory's is left as it is";
 
-    /// <summary>A tree of its own with an empty git directory, and the place its mirror is made at.</summary>
     /// <summary>
     /// A file whose identity the system cannot tell - a volume that gives no file identity, as some network shares do on
     /// Windows - is taken nothing of and said, never left out in silence: here a file of the git directory, its identity
-    /// untold by the way of acting the test stands in (<see cref="Untelling"/>); the rest mirrored as ever.
+    /// untold by the way of acting the test stands in (<see cref="Untelling"/>); the rest mirrored as ever. What is left out
+    /// is named by the system's own separators, as every path the mirror says is.
     /// </summary>
     [Fact]
     public void AFileWhoseIdentityTheSystemCannotTell_IsTakenNothingOf_AndSaid()
@@ -2651,9 +2651,10 @@ public sealed class TreeMirrorTests
         mirror.SyncGit(Token);
 
         Assert.Equal(["HEAD", "config"], GitMirror(place));
-        Assert.Equal([(".git/description", "a file this system cannot tell from another, on a volume that gives no file identity: taken nothing of")], Sorted(mirror.LeftOut));
+        Assert.Equal([(Path.Join(".git", "description"), "a file this system cannot tell from another, on a volume that gives no file identity: taken nothing of")], Sorted(mirror.LeftOut));
     }
 
+    /// <summary>A tree of its own with an empty git directory, and the place its mirror is made at.</summary>
     private static (string Tree, string Place) Scene(TempDirectory temp)
     {
         var tree = temp.Combine("tree");
