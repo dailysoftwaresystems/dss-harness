@@ -2290,6 +2290,38 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
+    /// The project beside the targets file that reads a response file and each it names in turn splits a line's names from
+    /// what its pattern returns unescaped, as every split of the targets file is - MSBuild escapes what a function returns,
+    /// so a split of it as it is splits nothing - and marks the file it reads before it looks at what the file names, so one
+    /// that names itself, or any it is reading, is a cycle it never calls itself for; where the mark is not made, nothing is
+    /// called, and the mark is gone when it ends.
+    /// </summary>
+    [Fact]
+    public void TheProjectThatReadsAResponseFile_SplitsItsNamesUnescaped_AndMarksItBeforeWhatItNames()
+    {
+        using var leg = new Leg();
+
+        leg.Witness.BeginBuild();
+
+        var targets = leg.Witness.Saying(new Dictionary<string, string?>(), [])[MSBuildWitness.Imports]!;
+        var held = XElement.Parse(File.ReadAllText(Path.Combine(Path.GetDirectoryName(targets)!, "witness.responses.proj")))
+            .Elements("Target").Single(target => (string?)target.Attribute("Name") == "Held");
+        var steps = held.Elements().ToList();
+
+        int At(Func<XElement, bool> step) => steps.FindIndex(one => step(one));
+
+        var mark = At(step => step.Name == "MakeDir" && (string?)step.Attribute("Directories") == "$(_DssHarnessMark)" && step.Attribute("Condition") is null);
+        var names = At(step => step.Name == "ItemGroup" && step.Element("_DssHarnessName") is not null);
+        var call = At(step => step.Name == "MSBuild");
+        var unmark = At(step => step.Name == "RemoveDir" && (string?)step.Attribute("Directories") == "$(_DssHarnessMark)" && step.Attribute("Condition") is null);
+
+        Assert.True(mark >= 0 && mark < names && names < call && call < unmark && unmark == steps.Count - 1, string.Join(", ", steps.Select(step => step.Name.LocalName)));
+        Assert.StartsWith("$([MSBuild]::Unescape($([System.Text.RegularExpressions.Regex]::Replace(", (string?)steps[names].Element("_DssHarnessName")!.Attribute("Include"), StringComparison.Ordinal);
+        Assert.StartsWith("Exists('$(_DssHarnessMark)') and ", (string?)steps[names].Element("_DssHarnessNext")!.Attribute("Condition"), StringComparison.Ordinal);
+        Assert.Equal("'@(_DssHarnessNext)' != ''", (string?)steps[call].Attribute("Condition"));
+    }
+
+    /// <summary>
     /// A process is started with the targets file in the variable MSBuild reads, over what it was started with before:
     /// what that variable named is imported still, but for another leg's file of this one, which this process can be below,
     /// and not for one that only has its name, or is only in a directory of that name; and what the legs build is each

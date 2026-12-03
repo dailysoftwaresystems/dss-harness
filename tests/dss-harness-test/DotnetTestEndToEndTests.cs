@@ -748,10 +748,11 @@ public sealed class DotnetTestEndToEndTests
     /// leaves tests out, test targets by those the SDK imported, which a value set after that changes nothing of, and a
     /// listing only where it lists. On Microsoft.Testing.Platform, what a test application is started with is named by each
     /// option of it that can leave tests out, and leaves nothing out where none does, with what a response file and a
-    /// configuration file it names hold; a variable the project gives its tests, or the leg's environment does, is named
-    /// where it can leave tests out or pass tests that failed, and the configuration file beside the test application by
-    /// what it holds, unless what the application is started with names another. A response file MSBuild reads by itself
-    /// is named with the property it gives, and one among the args excuses nothing by itself.
+    /// configuration file it names hold, and each response file one names in turn, read once however many name it, but for
+    /// one that names itself, a cycle, which is never read; a variable the project gives its tests, or the leg's
+    /// environment does, is named where it can leave tests out or pass tests that failed, and the configuration file beside
+    /// the test application by what it holds, unless what the application is started with names another. A response file
+    /// MSBuild reads by itself is named with the property it gives, and one among the args excuses nothing by itself.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -788,10 +789,15 @@ public sealed class DotnetTestEndToEndTests
             ("ignoring", "plain", giving, [("TESTINGPLATFORM_EXITCODE_IGNORE", "98;99")]),
         };
 
-        // The run settings file dotnet test is given is VSTest's alone.
+        // The run settings file dotnet test is given is VSTest's alone; a response file that names itself is read by the
+        // platform alone.
         if (!testingPlatform)
         {
             legs.Add(("settled", "set", ["--settings", "s3cret-given.runsettings", .. giving], []));
+        }
+        else
+        {
+            legs.Add(("cycle", "cycle", [], []));
         }
 
         foreach (var (name, chooses, more, variables) in legs)
@@ -820,8 +826,14 @@ public sealed class DotnetTestEndToEndTests
         temp.WriteFile("s3cret-given.runsettings", "<RunSettings><RunConfiguration><TestCaseFilter>Name=s3cret</TestCaseFilter></RunConfiguration></RunSettings>\n");
 
         // Read from where dotnet test starts the application: the tree's root, where the leg runs it. Each file an option
-        // names is named so that its path in a record would show: the targets file says each by a digest alone.
-        temp.WriteFile("s3cret.rsp", "--no-progress\n--timeout 1h\n");
+        // names is named so that its path in a record would show: the targets file says each by a digest alone. The
+        // response file names two in turn that each name a third, read once however many name it; and one names itself,
+        // a cycle, which the platform refuses and the project that reads them never calls itself for.
+        temp.WriteFile("s3cret.rsp", "--no-progress\n@s3cret-a.rsp\n@s3cret-b.rsp\n");
+        temp.WriteFile("s3cret-a.rsp", "--timeout 1h\n@s3cret-c.rsp\n");
+        temp.WriteFile("s3cret-b.rsp", "@s3cret-c.rsp\n");
+        temp.WriteFile("s3cret-c.rsp", "# nothing\n");
+        temp.WriteFile("s3cret-self.rsp", "@s3cret-self.rsp\n");
         temp.WriteFile("s3cret.testconfig.json", """{ "commandLineOptions": { "no-progress": true } }""");
 
         // Read by dotnet itself from where it starts, for the leg whose args name it.
@@ -857,6 +869,9 @@ public sealed class DotnetTestEndToEndTests
                 <RunSettingsFilePath>s3cret-plain.runsettings</RunSettingsFilePath>
                 <VSTestTargets>$(MSBuildThisFileDirectory)nothing.targets</VSTestTargets>
                 <VSTestListTests>false</VSTestListTests>
+              </PropertyGroup>
+              <PropertyGroup Condition="'$(CHOOSES)' == 'cycle'">
+                <TestingPlatformCommandLineArguments>@s3cret-self.rsp</TestingPlatformCommandLineArguments>
               </PropertyGroup>
               <Target Name="AddArguments" BeforeTargets="ComputeRunArguments">
                 <PropertyGroup>
@@ -934,6 +949,14 @@ public sealed class DotnetTestEndToEndTests
 
                 // A response file among the args that names nothing is the leg's own.
                 await ExpectAsync("typed", null, "--no-build");
+
+                // A response file that names itself is a cycle, which the platform refuses: read through no link, as no
+                // file a reader cannot finish is, and never a fault of the build.
+                await ExpectAsync(
+                    "cycle",
+                    "what TestingPlatformCommandLineArguments gives its tests could not be read through no link as it was when "
+                        + "dotnet test began, so nothing says it leaves no test out; remove it there, or give it with the leg's args",
+                    "--no-build");
 
                 File.WriteAllText(beside, """{ "commandLineOptions": { "filter-uid": ["s3cret"] } }""");
                 await ExpectAsync("theirs", Leaving($"commandLineOptions/filter-uid in '{beside}'"), "--no-build");

@@ -166,8 +166,11 @@ internal sealed partial class MSBuildWitness
     /// as the platform reads one - read from where the application starts (<c>Base</c>), as the platform reads one: it
     /// calls itself for each, so MSBuild, which builds a project once for the same properties, hashes each file once,
     /// however many name it. Which ones are being read is marked by a directory each, named by its path's digest, below
-    /// <c>Marks</c>: one a file names that is being read is a cycle, which the platform refuses, and is not read again.
-    /// What it returns is each file's hash, with the file: never said but by a digest (<see cref="ReportDigest"/>).
+    /// <c>Marks</c>, made before what the file names is looked at: one a file names that is being read - the file itself
+    /// among them - is a cycle, which the platform refuses, and is not read again, so the project never calls itself as it
+    /// runs; where the mark cannot be made, nothing it names is. The names of a line are split as every split of the
+    /// targets file is, from the text the pattern returns unescaped. What it returns is each file's hash, with the file:
+    /// never said but by a digest (<see cref="ReportDigest"/>).
     /// </summary>
     private static string ResponsesText => $"""
         <Project>
@@ -181,6 +184,7 @@ internal sealed partial class MSBuildWitness
             <PropertyGroup>
               <_DssHarnessMark>$(Marks)$([MSBuild]::StableStringHash('$({DigestKey})$(File)', 'Sha256'))</_DssHarnessMark>
             </PropertyGroup>
+            <MakeDir Directories="$(_DssHarnessMark)" ContinueOnError="true" />
             <GetFileHash Files="$([MSBuild]::Escape($(File)))" Condition="Exists('$(File)')" ContinueOnError="true">
               <Output TaskParameter="Items" ItemName="_DssHarnessHeld" />
             </GetFileHash>
@@ -188,17 +192,16 @@ internal sealed partial class MSBuildWitness
               <Output TaskParameter="Lines" ItemName="_DssHarnessLine" />
             </ReadLinesFromFile>
             <ItemGroup>
-              <_DssHarnessName Include="$([System.Text.RegularExpressions.Regex]::Replace('%(_DssHarnessLine.Identity)', '^\s*#.*$|(?:^|\s)@(\S+)|(?:^|\s)\S+', ';$1'))" />
+              <_DssHarnessName Include="$([MSBuild]::Unescape($([System.Text.RegularExpressions.Regex]::Replace('%(_DssHarnessLine.Identity)', '^\s*#.*$|(?:^|\s)@(\S+)|(?:^|\s)\S+', ';$1'))))" />
               <_DssHarnessNamed Include="$([MSBuild]::NormalizePath('$(Base)', '%(_DssHarnessName.Identity)'))" Condition="'%(_DssHarnessName.Identity)' != ''" />
               <_DssHarnessNext Include="@(_DssHarnessNamed)"
-                               Condition="Exists('%(_DssHarnessNamed.Identity)') and !Exists('$(Marks)$([MSBuild]::StableStringHash('$({DigestKey})%(_DssHarnessNamed.Identity)', 'Sha256'))')" />
+                               Condition="Exists('$(_DssHarnessMark)') and Exists('%(_DssHarnessNamed.Identity)') and !Exists('$(Marks)$([MSBuild]::StableStringHash('$({DigestKey})%(_DssHarnessNamed.Identity)', 'Sha256'))')" />
             </ItemGroup>
-            <MakeDir Directories="$(_DssHarnessMark)" Condition="'@(_DssHarnessNext)' != ''" />
             <MSBuild Projects="$(MSBuildThisFileFullPath)" Targets="Held" Properties="File=%(_DssHarnessNext.Identity);Base=$(Base);Marks=$(Marks)"
                      Condition="'@(_DssHarnessNext)' != ''" ContinueOnError="true">
               <Output TaskParameter="TargetOutputs" ItemName="_DssHarnessHeld" />
             </MSBuild>
-            <RemoveDir Directories="$(_DssHarnessMark)" Condition="'@(_DssHarnessNext)' != ''" ContinueOnError="true" />
+            <RemoveDir Directories="$(_DssHarnessMark)" ContinueOnError="true" />
           </Target>
 
         </Project>

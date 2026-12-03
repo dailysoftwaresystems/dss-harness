@@ -11601,8 +11601,10 @@ Microsoft.Testing.Platform, with the .NET SDKs 10.0.115 and 11.0.100:
   of the old kinds by its extension. A small project beside the targets file (`witness.responses.proj`) hashes each
   response file and each one it names in turn - a line that starts with `#` skipped, each read from where the application
   starts - calling itself for each, so MSBuild, which builds a project once for the same properties, hashes each file
-  once however many name it; one being read already, marked by a directory named by its digest, is a cycle, which the
-  platform refuses, and is not read again. The harness finds each file by its digest among the files of the tree, which
+  once however many name it; one being read already - marked by a directory named by its digest, made before what the
+  file names is looked at, so a file that names itself is one - is a cycle, which the platform refuses, and is not read
+  again: the project never calls itself as it runs, and where the mark cannot be made nothing the file names is read. A
+  line's names are split as every split of the targets file is, from what the pattern returns unescaped. The harness finds each file by its digest among the files of the tree, which
   it walks once, through no link, the first time one is asked (`MSBuildWitness.FileOf`); a file outside the tree is not
   read. Each option is then counted by the one rule a `testconfig.json`'s options are, the files read as a run settings
   file is, from where the application starts: where `dotnet test` starts it (RunWorkingDirectory, or where it was
