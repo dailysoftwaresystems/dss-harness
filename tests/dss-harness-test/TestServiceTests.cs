@@ -2439,34 +2439,49 @@ public sealed partial class TestServiceTests
     /// Where where dotnet test starts its test applications is not known - the leg's build said more directories than one
     /// for them, or a record did not say - what they are handed that each reads from there proves nothing of what they read:
     /// each response file, after '--' or by a property, and each results directory, configuration file and run settings
-    /// that is not whole, named. Nothing where it is known, where what they are handed names no such file, or where the
-    /// command is not on Microsoft.Testing.Platform.
+    /// that is not whole, named. So too where it is known, and the run's own records say the applications started
+    /// elsewhere - a property only the tests are given moved them - naming where, once each, or that a record does not say:
+    /// what they were held to before the run was read where they did not start. Nothing where it is known and they started
+    /// there, where what they are handed names no such file, or where the command is not on Microsoft.Testing.Platform.
     /// </summary>
     /// <param name="arguments">What the command is given.</param>
     /// <param name="platform">Whether global.json puts dotnet test on Microsoft.Testing.Platform.</param>
     /// <param name="known">Whether where the applications start is known.</param>
+    /// <param name="ran">
+    /// Where the run's records say its two applications started, of the tree, where that is not where the build said: <c>-</c>
+    /// where a record does not say; none where <see langword="null"/>.
+    /// </param>
     /// <param name="named">What the clause names; none where <see langword="null"/>.</param>
     [Theory]
-    [InlineData(new[] { "test", "--", "@b.rsp", "--config-file", "c.json" }, true, false, "'@b.rsp', 'c.json'")]
-    [InlineData(new[] { "test", "-p:TestingPlatformCommandLineArguments=@b.rsp", "--", "-Results-Directory:x", "--settings", "s.runsettings" }, true, false, "'@b.rsp', 'x', 's.runsettings'")]
-    [InlineData(new[] { "test", "--", "@b.rsp" }, true, true, null)]
-    [InlineData(new[] { "test", "--results-directory", "r", "--", "--report-trx" }, true, false, null)]
-    [InlineData(new[] { "test", "--", "@b.rsp" }, false, false, null)]
-    public void WhatTheApplicationsReadFromWhereTheyStart_ProvesNothingWhereThatIsNotKnown(string[] arguments, bool platform, bool known, string? named)
+    [InlineData(new[] { "test", "--", "@b.rsp", "--config-file", "c.json" }, true, false, null, "'@b.rsp', 'c.json'")]
+    [InlineData(new[] { "test", "-p:TestingPlatformCommandLineArguments=@b.rsp", "--", "-Results-Directory:x", "--settings", "s.runsettings" }, true, false, null, "'@b.rsp', 'x', 's.runsettings'")]
+    [InlineData(new[] { "test", "--", "@b.rsp" }, true, true, null, null)]
+    [InlineData(new[] { "test", "--results-directory", "r", "--", "--report-trx" }, true, false, null, null)]
+    [InlineData(new[] { "test", "--", "@b.rsp" }, false, false, null, null)]
+    [InlineData(new[] { "test", "--", "@b.rsp" }, true, true, "run", "'@b.rsp'")]
+    [InlineData(new[] { "test", "--", "@b.rsp" }, true, true, "-", "'@b.rsp'")]
+    [InlineData(new[] { "test", "--", "@b.rsp" }, true, false, "run", "'@b.rsp'")]
+    [InlineData(new[] { "test", "--results-directory", "r", "--", "--report-trx" }, true, true, "run", null)]
+    [InlineData(new[] { "test", "--", "@b.rsp" }, false, true, "run", null)]
+    public void WhatTheApplicationsReadFromWhereTheyStart_ProvesNothingWhereThatIsNotKnown(string[] arguments, bool platform, bool known, string? ran, string? named)
     {
         using var temp = new TempDirectory();
 
         temp.WriteFile("global.json", platform ? """{ "test": { "runner": "Microsoft.Testing.Platform" } }""" : """{ "sdk": {} }""");
 
         var invocation = new ResolvedTestInvocation("dotnet", arguments, null, null, null, null, null, [], [], new Dictionary<string, string>(), string.Empty, null, temp.Path);
+        var where = ran is null or "-" ? null : temp.Combine(ran);
+        IReadOnlyList<(string, string?)> elsewhere = ran is null ? [] : [(temp.Combine("A.dll"), where), (temp.Combine("B.dll"), where)];
+        var why = !known
+            ? "the leg's build said no one such directory for them all"
+            : where is null ? "the run started them where a record does not say, not where the leg's build said" : $"the run started them in '{where}', not where the leg's build said";
 
         Assert.Equal(
             named is null
                 ? null
                 : $"what its test applications are handed names {named}, which each reads from where dotnet test starts it - its "
-                    + "project's RunWorkingDirectory - and the leg's build said no one such directory for them all, so what they read "
-                    + "is not known",
-            DotnetTest.Unplaced(arguments, invocation, new HarnessFactory().FileSystem, temp.Path, known ? temp.Path : null));
+                    + $"project's RunWorkingDirectory - and {why}, so what they read is not known",
+            DotnetTest.Unplaced(arguments, invocation, new HarnessFactory().FileSystem, temp.Path, known ? temp.Path : null, elsewhere));
     }
 
     /// <summary>
@@ -2518,8 +2533,8 @@ public sealed partial class TestServiceTests
     /// the directory the process gave them, or the one their projects give, said as a digest too - and two that name one
     /// such file prove nothing, naming it; two digests alike that no file read is are one file, said on the leg's line
     /// without its name; a value the targets file did not say tells nothing of where they wrote, and proves nothing where
-    /// the results read anything; a file a note before the run named is not said again; and a file system that compares
-    /// names in any case is asked in any case.
+    /// the results read anything, saying each reason MSBuild said no digest of it that is believed once; a file a note
+    /// before the run named is not said again; and a file system that compares names in any case is asked in any case.
     /// </summary>
     [Fact]
     public void AReportFileTheProjectsName_IsPlacedByItsDigest_NeverByItsValue()
@@ -2536,6 +2551,8 @@ public sealed partial class TestServiceTests
 
         HandedApplication Application(string application, string? directory, params string[] words)
             => new(application, directory, temp.Path, [($"the TestingPlatformCommandLineArguments of '{Path.GetFileName(application)}'", [.. words.Select(word => new AskedArgument(word, null, Own: false))])], digests);
+
+        static HandedApplication Undigested(HandedApplication application, string why) => application with { Undigested = why };
 
         static (string?, string?) Verdict(string? unproved, string? note) => (unproved, note);
 
@@ -2563,21 +2580,103 @@ public sealed partial class TestServiceTests
             Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/r.trx"))], [other], StringComparer.OrdinalIgnoreCase));
         Assert.Equal(Verdict(null, left), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/r.trx"))], [other], StringComparer.Ordinal));
 
-        // A value the targets file did not say.
-        var unknown = $"2 test applications were each given one file for a report by {by}, whose value the targets file did not say, as an "
-            + $"MSBuild older than {MSBuildWitness.DigestsSince} makes no digest of one, so nothing says whether they wrote one file";
+        // A value the targets file did not say, with each reason MSBuild said no digest of it that is believed, once.
+        string Unknown(string? why)
+            => $"2 test applications were each given one file for a report by {by}, whose value the targets file did not say"
+                + $"{(why is null ? string.Empty : $" ({why})")}, so nothing says whether they wrote one file";
+
+        const string Older = "MSBuild 17.9.8 is older than 17.10, whose StableStringHash is the first to take an algorithm, and made no digest";
+        const string Otherwise = "MSBuild 18.0.37 made its digest of the harness's calibration text otherwise than the harness does, and none of its digests is believed";
+        var (first, second) = (Application(a, results, "--report-trx-filename=_"), Application(b, results, "--report-trx-filename", "_"));
 
         Assert.Equal(
-            Verdict($"{unknown}, and the leg's results may hold one application's report of it alone; {DotnetTest.OwnReportFiles}", null),
-            Judged([Application(a, results, "--report-trx-filename=_"), Application(b, results, "--report-trx-filename", "_")], [read], StringComparer.Ordinal));
+            Verdict($"{Unknown(null)}, and the leg's results may hold one application's report of it alone; {DotnetTest.OwnReportFiles}", null),
+            Judged([first, second], [read], StringComparer.Ordinal));
+        Assert.Equal(Verdict(null, $"its {Unknown(null)}. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}"), Judged([first, second], [], StringComparer.Ordinal));
         Assert.Equal(
-            Verdict(null, $"its {unknown}. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}"),
-            Judged([Application(a, results, "--report-trx-filename=_"), Application(b, results, "--report-trx-filename", "_")], [], StringComparer.Ordinal));
+            Verdict($"{Unknown($"{Older}; {Otherwise}")}, and the leg's results may hold one application's report of it alone; {DotnetTest.OwnReportFiles}", null),
+            Judged([Undigested(first, Otherwise), Undigested(second, Older)], [read], StringComparer.Ordinal));
+        Assert.Equal(
+            Verdict(null, $"its {Unknown(Older)}. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}"),
+            Judged([first, Undigested(second, Older)], [], StringComparer.Ordinal));
+        Assert.Equal(
+            Verdict(null, $"its {Unknown(Older)}. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}"),
+            Judged([Undigested(first, Older), Undigested(second, Older)], [], StringComparer.Ordinal));
 
-        // A file a note before the run named.
+        // A file a note before the run named, said as it is or as a digest, whether the results read it or not: said once.
         Assert.Equal(
             Verdict(null, null),
             Judged([Application(a, results, "--report-trx-filename", "sub/r.trx"), Application(b, results, "--report-trx-filename=sub/r.trx")], [], StringComparer.Ordinal, read));
+        Assert.Equal(Verdict(null, null), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/r.trx"))], [], StringComparer.Ordinal, read));
+        Assert.Equal(Verdict(null, null), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/r.trx"))], [read], StringComparer.Ordinal, read));
+        Assert.Equal(Verdict(null, null), Judged([Application(a, null, Under("results"), Name("sub/r.trx")), Application(b, null, Under("results"), Name("sub/r.trx"))], [], StringComparer.Ordinal, read));
+    }
+
+    /// <summary>
+    /// What placing a run's reports costs grows with its places and with the files and how deep they are, never with their
+    /// product: each file the results read is hashed once, whatever the number of places, and the places no file is are
+    /// grouped by a key of each, never compared one with another - fewer comparisons of paths more than places more.
+    /// </summary>
+    [Fact]
+    public void PlacingARunsReports_CostsItsPlacesAndItsFiles_NeverTheirProduct()
+    {
+        using var temp = new TempDirectory();
+        var hashed = 0;
+        var digests = new ReportDigests("k3y", temp.Combine("witness")) { Hashing = (key, form) => { hashed++; return ReportDigest.Hash(key, form); } };
+        var results = temp.Combine("results");
+        IReadOnlyList<string> found = [.. Enumerable.Range(0, 20).Select(at => Path.Combine(results, "sub", $"f{at}.trx"))];
+
+        string Name(string value)
+        {
+            var form = Path.GetFullPath(value, ReportDigest.DirectoryForm(digests.StandIn));
+
+            return $"--report-trx-filename={ReportDigest.Mark}{ReportDigest.PartKind}{ReportDigest.Hash(digests.Key, form)}{ReportDigest.Apart}{ReportDigest.Hash(digests.Key, form.ToUpperInvariant())}";
+        }
+
+        (int Hashed, int Compared) Work(int places)
+        {
+            var paths = new CountingPaths(StringComparer.Ordinal);
+
+            hashed = 0;
+            _ = DotnetTest.OneReportFileHanded(
+                [[
+                    .. Enumerable.Range(0, places).Select(at => new HandedApplication(
+                        temp.Combine($"A{at}.dll"),
+                        results,
+                        temp.Path,
+                        [($"the TestingPlatformCommandLineArguments of 'A{at}.dll'", [new AskedArgument(Name($"sub/n{at}.trx"), null, Own: false)])],
+                        digests)),
+                ]],
+                _ => true,
+                found,
+                [],
+                paths);
+
+            return (hashed, paths.Compared);
+        }
+
+        var (few, many) = (Work(10), Work(300));
+
+        Assert.True(few.Hashed > 0);
+        Assert.Equal(few.Hashed, many.Hashed);
+        Assert.InRange(many.Compared - few.Compared, 0, 290);
+    }
+
+    /// <summary>A comparer of paths that counts how many times two are compared.</summary>
+    private sealed class CountingPaths(StringComparer inner) : StringComparer
+    {
+        public int Compared { get; private set; }
+
+        public override int Compare(string? x, string? y) => inner.Compare(x, y);
+
+        public override bool Equals(string? x, string? y)
+        {
+            Compared++;
+
+            return inner.Equals(x, y);
+        }
+
+        public override int GetHashCode(string obj) => inner.GetHashCode(obj);
     }
 
     /// <summary>

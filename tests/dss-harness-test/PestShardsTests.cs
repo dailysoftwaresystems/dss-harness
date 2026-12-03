@@ -173,19 +173,62 @@ public sealed class PestShardsTests : IDisposable, IListsItsFixture<PestShards>
 
     /// <summary>
     /// A test was listed by the class its report gives it - its unit's name with the prefix, or without it for a test class -
-    /// and, as its description may hold a dot, by each class its dotted name begins with, the longest first.
+    /// and by nothing its description holds.
     /// </summary>
     [Fact]
-    public void A_test_was_listed_by_each_class_its_dotted_name_may_begin_with()
+    public void A_test_was_listed_by_its_class()
     {
-        Assert.Equal(
-            [
-                @"P\Shop\tests\Unit\ExampleTest\it adds a", "Shop\\tests\\Unit\\ExampleTest\\it adds a", Classes[3], @"Shop\tests\Unit\ExampleTest",
-                @"P\Shop\tests\Unit", @"Shop\tests\Unit", @"P\Shop\tests", @"Shop\tests", @"P\Shop", "Shop",
-            ],
-            _strategy.ListedAs(new ReportedTest("it adds a.b", "Shop.tests.Unit.ExampleTest", 0.02)));
-        Assert.Equal([@"P\Tests\Unit\CartClassTest", Classes[1], @"P\Tests\Unit", @"Tests\Unit", @"P\Tests", "Tests"], _strategy.ListedAs(new ReportedTest(@"Adds with data set ""one""", "Tests.Unit.CartClassTest", 0.02)));
+        Assert.Equal([Classes[3], @"Shop\tests\Unit\ExampleTest"], _strategy.ListedAs(new ReportedTest("it adds a.b", "Shop.tests.Unit.ExampleTest", 0.02)));
+        Assert.Equal([@"P\Tests\Unit\CartClassTest", Classes[1]], _strategy.ListedAs(new ReportedTest(@"Adds with data set ""one""", "Tests.Unit.CartClassTest", 0.02)));
         Assert.Empty(_strategy.ListedAs(new ReportedTest("adds", null, 0.02)));
+    }
+
+    /// <summary>
+    /// A test whose description holds a dot is of the class its report's <c>class</c> names, as Pest writes it: never of a
+    /// class its dotted name would begin with, which may be another unit's - <c>Item.adds</c> of <c>Cart</c> is no test of
+    /// <c>Cart\Item</c>.
+    /// </summary>
+    [Fact]
+    public void A_test_is_of_the_class_its_report_names_whatever_dots_its_description_holds()
+    {
+        var reported = new List<ReportedTest>();
+
+        Assert.Null(ResultFiles.ReadTests(
+            () => new MemoryStream(Encoding.UTF8.GetBytes("""<testsuites><testsuite name="Cart"><testcase name="Item.adds" class="Cart" classname="Cart" time="0.001"/></testsuite></testsuites>""")),
+            reported.Add));
+        Assert.Equal([@"P\Cart", "Cart"], _strategy.ListedAs(Assert.Single(reported)));
+    }
+
+    /// <summary>
+    /// A test of a class Pest runs that depends on one of a class another shard was given - by its method, or by the whole
+    /// class - is skipped by PHPUnit beneath Pest, as its log says, where the whole run would run it: the shard is red,
+    /// naming it. One of a class the shard was given, or one no unit lists, says nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(@"Tests\Unit\CartClassTest::testWaits", @"Tests\Unit\CartClassTest::testWaits")]
+    [InlineData(@"Tests\Unit\CartClassTest::class", @"Tests\Unit\CartClassTest::class")]
+    [InlineData(@"Tests\Unit\CartClassTest::testGone", null)]
+    [InlineData(@"P\Shop\tests\Unit\ExampleTest::__pest_evaluable_it_adds", null)]
+    public async Task A_test_skipped_for_one_of_another_shards_is_said(string dependency, string? named)
+    {
+        foreach (var file in Files)
+        {
+            _temp.WriteFile(file, "<?php\n");
+        }
+
+        var tests = Tests("php|vendor/bin/pest|--test-directory=shop/tests|-c|shop/phpunit.xml", Writing([]));
+        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+        var run = Assert.Single(_strategy.Give(tests, listing, [.. listing.Units.Where(unit => unit.Name == Classes[3])], Shards.Next(tests)));
+
+        Directory.CreateDirectory(run.Results);
+        File.WriteAllText(run.About[0], $"##teamcity[testIgnored name='it uses' message='This test depends on \"{dependency}\" to pass' details=' ' duration='0' flowId='1']\n");
+
+        Assert.Equal(
+            named is null
+                ? null
+                : $"it skipped tests that depend on ones of other classes, which it was not given: {named}. A listing of Pest's says no test's "
+                    + "dependencies, so run the leg's tests without --shards",
+            _strategy.Otherwise(tests, listing, run));
     }
 
     /// <summary>

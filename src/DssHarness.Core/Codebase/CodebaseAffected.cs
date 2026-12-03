@@ -531,6 +531,45 @@ public sealed class CodebaseAffected
         {
             yield return unlinked;
         }
+
+        foreach (var unfound in UnfoundAt(@as, of))
+        {
+            yield return unfound;
+        }
+    }
+
+    /// <summary>
+    /// Where the place of <paramref name="as"/> and <paramref name="of"/> is a declaration a program begins at
+    /// (<see cref="ExtractNode.Entry"/>), the doubt of each project that builds the program's to run it and gives no key a
+    /// path to it is found by that anything the graph links names (<see cref="ExtractRun.Key"/>): which of its tests run
+    /// the program as a process, which no edge says, is not known, so they all may.
+    /// </summary>
+    private IEnumerable<GraphAffectedDoubt> UnfoundAt(string @as, string of)
+    {
+        if (@as != CodebaseAffectedPlaces.Declaration)
+        {
+            yield break;
+        }
+
+        var programs = _queries.PartsOf(of).Where(part => part.Node.Entry).SelectMany(part => _queries.Affecting.ProjectsOf(part.Path)).Distinct(StringComparer.Ordinal);
+
+        foreach (var program in programs)
+        {
+            foreach (var (runner, keys) in _queries.Affecting.ProgramRunnersOf(program))
+            {
+                if (keys.Any(key => _places.Steps(CodebaseAffectedPlaces.Key(CodebaseAffectedPlaces.Located, key)).Count > 0))
+                {
+                    continue;
+                }
+
+                var built = NameOf(program);
+                var why = keys.Count == 0
+                    ? $"it builds what {built} builds to run it, and gives no key of its own a path to that is found by, so which of its tests run it is not known"
+                    : $"it builds what {built} builds to run it, and nothing the graph links names {string.Join(" or ", keys.Select(NameOf))}, the key it gives a path to that under, so which of its tests run it is not known";
+
+                yield return new GraphAffectedDoubt(GraphAffectedDoubts.Program, _queries.PartsOf(runner)[0].Path, why) { Projects = [runner] };
+            }
+        }
     }
 
     /// <summary>The doubt at <paramref name="place"/>, as <paramref name="queries"/>' view says it, where something the graph does not link may be what makes or calls what it is of; null where none may.</summary>
@@ -757,8 +796,15 @@ public static class GraphAffectedDoubts
     /// </summary>
     public const string Untold = "untold";
 
+    /// <summary>
+    /// A program a change reaches is run as a process by tests nothing says which of: a project builds it to run it and
+    /// gives no key a path to it is found by that linked code names (<see cref="ExtractRun"/>), or a leg's runner runs
+    /// programs whole and nothing says which unit runs it.
+    /// </summary>
+    public const string Program = "program";
+
     /// <summary>Every kind of doubt.</summary>
-    public static IReadOnlyList<string> All { get; } = [Unheld, NotRead, UnreadLanguage, UnreadCode, Generated, Unlinked, Untold];
+    public static IReadOnlyList<string> All { get; } = [Unheld, NotRead, UnreadLanguage, UnreadCode, Generated, Unlinked, Untold, Program];
 }
 
 /// <summary>One place where what a change affects cannot be told.</summary>

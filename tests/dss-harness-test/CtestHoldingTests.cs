@@ -1,4 +1,6 @@
+using System.Text.Json.Nodes;
 using DssHarness.Core.Json;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Testing.Shards;
@@ -24,8 +26,8 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
     /// doc_units)</c> declares it, which would run its tests if asked another framework's listing option - a script, one of
     /// another language, and one its framework's strategy would refuse (<c>--no-run</c>) are unknown, and the listing names
     /// each; with any of them, no entry is answered for any test - a doubt, so the leg runs whole, never a wrong pass. Each
-    /// known command is asked once, by its own strategy's listing alone: two entries of one command and one directory share
-    /// an answer.
+    /// known program is asked once for each directory, by its own strategy's listing alone, its entries' own filters - a
+    /// wildcard that may choose more among them - taken off and read of that one answer.
     /// </summary>
     [Fact]
     public async Task An_entry_no_strategy_knows_makes_every_test_a_doubt()
@@ -42,21 +44,57 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
         Assert.Equal(["doc_one", "doc_none", "fails", "from_a_directory", "disabled", "will_fail"], Entries(listing.Programs.Keys));
         Assert.All(listing.Programs.Values, programs => Assert.IsType<DoctestShards>(Assert.Single(programs).Strategy));
         Assert.Equal(
-            [
-                "--test-case=in* --list-test-cases",
-                "--test-case=matches_nothing --list-test-cases",
-                "--test-case=fails --list-test-cases",
-                "--test-case=adds --list-test-cases",
-                "--test-case=adds --list-test-cases",
-            ],
+            ["--list-test-cases", "--list-test-cases"],
             asked.Skip(2).Select(command => string.Join(' ', command.Arguments.TakeWhile(argument => argument != "--reporters=xml"))));
+        Assert.Equal(["D:/a/app/app/build", "D:/a/app/app"], asked.Skip(2).Select(command => command.WorkingDirectory));
         Assert.Empty(_strategy.Holding(listing, Doctest("adds")));
+    }
+
+    /// <summary>
+    /// A listing only to deal the tests to shards starts ctest alone - its version, and its description of the entries - and
+    /// nothing of any entry's program, which only the selection reads: it names no program, so the selection, were it asked,
+    /// would answer no entry - a doubt, never a wrong pass.
+    /// </summary>
+    [Fact]
+    public async Task A_listing_to_deal_the_tests_starts_nothing_of_an_entrys()
+    {
+        var asked = new List<TestCommand>();
+        var listing = await _strategy.ListAsync(
+            Tests(ShardFixtures.Text("ctest", "programs-show-only.json"), asked) with { ForSelection = false },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(["4.3.2"], listing.About);
+        Assert.Empty(listing.Programs);
+        Assert.Equal(["--version", $"--test-dir build {CtestEntries.ShowOnly}"], asked.Select(command => string.Join(' ', command.Arguments)));
+        Assert.Equal(11, listing.Units.Count);
+        Assert.Empty(_strategy.Holding(listing, Doctest("adds")));
+    }
+
+    /// <summary>
+    /// An entry whose program's listing fails however it does - here, where it starts from another directory than the
+    /// others, the file it writes cannot be written - is one whose program no strategy can say, as any other unknown entry
+    /// is: the listing still lists every entry, and names it; the entries whose own listing did not fail are known.
+    /// </summary>
+    [Fact]
+    public async Task An_entry_whose_listing_fails_in_any_way_is_unknown()
+    {
+        var listing = await _strategy.ListAsync(
+            Tests(ShardFixtures.Text("ctest", "programs-show-only.json"), [], fails: command => command.WorkingDirectory == "D:/a/app/app"),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [
+                "4.3.2", $"{CtestShards.Unknown}doc", $"{CtestShards.Unknown}doc_no_run", $"{CtestShards.Unknown}plain", $"{CtestShards.Unknown}script",
+                $"{CtestShards.Unknown}python", $"{CtestShards.Unknown}from_a_directory",
+            ],
+            listing.About);
+        Assert.Equal(["doc_one", "doc_none", "fails", "disabled", "will_fail"], Entries(listing.Programs.Keys));
     }
 
     /// <summary>
     /// Where every entry's program is known, an entry holds a test where its program's own strategy says what it listed
     /// holds it - doctest's, by the test's name - and a test no program lists is held by none, which is a doubt. The entry
-    /// is the capture's <c>doc</c>, given an option of doctest's own that chooses nothing (<c>--no-colors</c>), so its
+    /// is the capture's <c>doc</c>, given an option only doctest takes that chooses nothing (<c>--no-intro</c>), so its
     /// program lists itself as the capture shows.
     /// </summary>
     [Fact]
@@ -70,9 +108,216 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
         Assert.Empty(_strategy.Holding(listing, Doctest("is listed by no program")));
     }
 
+    /// <summary>
+    /// Entries that start one program alike, each with a filter of its own its strategy reads here - doctest's test-case
+    /// filter, as doctest_discover_tests adds one, a wildcard among them - list the program once, their filters taken off, and
+    /// each holds what its filter chooses of that listing: among several entries, only those that choose a test hold it; one
+    /// whose filter chooses no listed name holds none. One that starts it otherwise - given an option only doctest takes,
+    /// that chooses nothing, and no filter - lists it as it starts it, and holds every test; and one whose filter is not read
+    /// here - a name beyond ASCII on a Windows leg, whose program reads its command line in the system's code page - is
+    /// listed by its own command, and holds what that lists.
+    /// </summary>
+    [Fact]
+    public async Task Entries_of_one_program_list_it_once_and_each_holds_what_its_filter_chooses()
+    {
+        var asked = new List<TestCommand>();
+        var document = JsonDepth.ParseNode(Kept(ShardFixtures.Text("ctest", "programs-show-only.json"), "doc", "doc_one", "doc_none", "fails", "will_fail"))!;
+        var entries = document["tests"]!.AsArray();
+        var beyond = entries[2]!.DeepClone();
+
+        entries[0]!["command"]!.AsArray().Add("--no-intro");
+        beyond["name"] = "beyond";
+        beyond["command"] = new JsonArray("D:/a/app/app/build/doc_units.exe", "--test-case=caf\u00e9");
+        entries.Add(beyond);
+
+        var listing = await _strategy.ListAsync(Tests(document.ToJsonString(), asked) with { Platform = PlatformNames.Windows }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            ["--no-intro --list-test-cases --reporters=xml", "--list-test-cases --reporters=xml", "--test-case=caf\u00e9 --list-test-cases --reporters=xml"],
+            asked.Where(command => Path.GetFileName(command.Program) == "doc_units.exe")
+                .Select(command => string.Join(' ', command.Arguments.Where(argument => !argument.StartsWith("--out=", StringComparison.Ordinal)))));
+        Assert.Equal(["doc", "fails", "will_fail", "beyond"], _strategy.Holding(listing, Doctest("fails")).Select(unit => unit.Name));
+        Assert.Equal(["doc", "doc_one", "beyond"], _strategy.Holding(listing, Doctest("in a suite")).Select(unit => unit.Name));
+        Assert.Equal(["doc", "beyond"], _strategy.Holding(listing, Doctest("adds")).Select(unit => unit.Name));
+        Assert.Empty(_strategy.Holding(listing, Doctest("is listed by no program")));
+    }
+
+    /// <summary>
+    /// Which entries hold each test a change reaches is found in work linear in the entries and the tests: the entries are
+    /// indexed once for the listing, and a test asks the program they share once and finds its entries by one lookup - one
+    /// entry a test, as <c>gtest_discover_tests</c> makes them, is never their product.
+    /// </summary>
+    [Fact]
+    public void Which_entries_hold_each_test_is_found_in_work_linear_in_the_entries()
+        => LinearWork.Holds(
+            size =>
+            {
+                var names = Enumerable.Range(0, size).Select(at => $"Cart.Test{at}").ToList();
+                var program = new TestListing([.. names.Select(name => new TestUnit(name, []))]);
+                var googleTest = new GoogleTestShards();
+                var listing = new TestListing([.. names.Select(name => new TestUnit(name, []))], "4.3.2")
+                {
+                    Programs = names.ToDictionary(
+                        name => name,
+                        name => (IReadOnlyList<ProgramListing>)[new ProgramListing(googleTest, program) { Chosen = new HashSet<string>([name], StringComparer.Ordinal) }],
+                        StringComparer.Ordinal),
+                };
+                var tests = Enumerable.Range(0, size)
+                    .Select(at => new AffectedTest($"units.cpp:{at}", $"Cart.Test{at}", "tests/units.cpp", at, at, ["googletest"]) { Groups = ["Cart"], Name = $"Test{at}" })
+                    .ToList();
+
+                return () =>
+                {
+                    foreach (var test in tests)
+                    {
+                        Assert.Equal([test.Qualified], _strategy.Holding(listing, test).Select(unit => unit.Name));
+                    }
+                };
+            },
+            100,
+            "which ctest entries hold each test");
+
+    /// <summary>
+    /// Which entries hold each test is found in work linear in the programs too: a program an entry, a test a program, as a
+    /// leg of one test program a test makes them, is never the tests times the programs - the listings of one strategy are
+    /// asked as one.
+    /// </summary>
+    [Fact]
+    public void Which_entries_hold_each_test_is_found_in_work_linear_in_the_programs()
+        => LinearWork.Holds(
+            size =>
+            {
+                var names = Enumerable.Range(0, size).Select(at => $"Cart.Test{at}").ToList();
+                var googleTest = new GoogleTestShards();
+                var listing = new TestListing([.. names.Select(name => new TestUnit(name, []))], "4.3.2")
+                {
+                    Programs = names.ToDictionary(
+                        name => name,
+                        name => (IReadOnlyList<ProgramListing>)[new ProgramListing(googleTest, new TestListing([new TestUnit(name, [])])) { Chosen = new HashSet<string>([name], StringComparer.Ordinal) }],
+                        StringComparer.Ordinal),
+                };
+                var tests = Enumerable.Range(0, size)
+                    .Select(at => new AffectedTest($"units.cpp:{at}", $"Cart.Test{at}", "tests/units.cpp", at, at, ["googletest"]) { Groups = ["Cart"], Name = $"Test{at}" })
+                    .ToList();
+
+                return () =>
+                {
+                    foreach (var test in tests)
+                    {
+                        Assert.Equal([test.Qualified], _strategy.Holding(listing, test).Select(unit => unit.Name));
+                    }
+                };
+            },
+            100,
+            "which ctest entries of many programs hold each test");
+
+    /// <summary>
+    /// An entry whose filter its strategy reads here is weighed as the program its filter leaves: Boost.Test's own
+    /// <c>--run_test</c>, which that strategy refuses where it is to run shards, is read of its program's tree, and each
+    /// entry holds what it chooses - a test it depends on among them.
+    /// </summary>
+    [Fact]
+    public async Task An_entrys_filter_its_strategy_refuses_for_shards_is_read_of_its_program()
+    {
+        var document = JsonDepth.ParseNode(Kept(ShardFixtures.Text("ctest", "programs-show-only.json"), "doc_one", "doc_none"))!;
+        var entries = document["tests"]!.AsArray();
+
+        entries[0]!["command"] = new JsonArray("D:/a/app/app/build/boost_units.exe", "--log_level=test_suite", "--run_test=shop/removes");
+        entries[1]!["command"] = new JsonArray("D:/a/app/app/build/boost_units.exe", "--log_level=test_suite", "--run_test=other");
+
+        var tests = Shards.Tests(
+            _temp.Path,
+            Ctest.Program,
+            _ => ["--test-dir", "build"],
+            new Answers((command, _) =>
+            {
+                if (command.Program == Ctest.Program)
+                {
+                    return command.Arguments is ["--version"]
+                        ? new ShardAnswer(0, "ctest version 4.3.2\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).\n", string.Empty)
+                        : new ShardAnswer(0, document.ToJsonString(), string.Empty);
+                }
+
+                var sink = command.Arguments.Single(argument => argument.StartsWith("--report_sink=", StringComparison.Ordinal))["--report_sink=".Length..];
+
+                File.WriteAllText(sink, command.Arguments.Contains("--list_content=DOT") ? BoostTestShardsTests.Drawn : BoostTestShardsTests.Listed);
+                return new ShardAnswer(0, string.Empty, string.Empty);
+            })) with { ForSelection = true };
+        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["doc_one"], _strategy.Holding(listing, Boost("shop", "adds")).Select(unit => unit.Name));
+        Assert.Equal(["doc_none"], _strategy.Holding(listing, Boost("other", "one")).Select(unit => unit.Name));
+        Assert.Empty(_strategy.Holding(listing, Boost(null, "top")));
+
+        static AffectedTest Boost(string? suite, string name)
+            => new($"units.cpp:{name}", name, "tests/units.cpp", 1, 2, ["boost"]) { Groups = suite is null ? [] : [suite], Name = name };
+    }
+
+    /// <summary>
+    /// Entries that start one xUnit.net program, each with a filter of its own runner's, list the program once, those
+    /// filters taken off, and each holds the classes its filter chooses of that listing as xUnit.net matches it.
+    /// </summary>
+    [Fact]
+    public async Task Entries_of_one_xunit_program_list_it_once_and_each_holds_what_its_filter_chooses()
+    {
+        const string Program = "D:/a/app/app/build/xunit_units.exe";
+        const string Listed = """
+            [{"Assembly":"D:\\a\\app\\app\\build\\xunit_units.dll","DisplayName":"Shop.Cart.Adds","ID":"1","Class":"Shop.Cart","Method":"Adds"},
+            {"Assembly":"D:\\a\\app\\app\\build\\xunit_units.dll","DisplayName":"Shop.Cart+Line.Totals","ID":"2","Class":"Shop.Cart+Line","Method":"Totals","Traits":{"Category":["Slow"]}}]
+            """;
+        var document = JsonDepth.ParseNode(Kept(ShardFixtures.Text("ctest", "programs-show-only.json"), "doc_one", "doc_none"))!;
+        var entries = document["tests"]!.AsArray();
+        var asked = new List<TestCommand>();
+
+        entries[0]!["command"] = new JsonArray(Program, "-class", "Shop.Cart");
+        entries[1]!["command"] = new JsonArray(Program, "-trait", "Category=Slow");
+
+        var tests = Shards.Tests(
+            _temp.Path,
+            Ctest.Program,
+            _ => ["--test-dir", "build"],
+            new Answers((command, _) =>
+            {
+                if (command.Program == Ctest.Program)
+                {
+                    return command.Arguments is ["--version"]
+                        ? new ShardAnswer(0, "ctest version 4.3.2\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).\n", string.Empty)
+                        : new ShardAnswer(0, document.ToJsonString(), string.Empty);
+                }
+
+                asked.Add(command);
+
+                return command.Arguments is ["-assemblyInfo"]
+                    ? new ShardAnswer(0, """{"core-framework":"4.0.2"}""", string.Empty)
+                    : new ShardAnswer(0, Listed, string.Empty);
+            })) with { ForSelection = true };
+        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal([["-list", "full/json"], ["-assemblyInfo"]], asked.Select(command => command.Arguments));
+        Assert.Equal(["doc_one"], _strategy.Holding(listing, Xunit("Cart")).Select(unit => unit.Name));
+        Assert.Equal(["doc_none"], _strategy.Holding(listing, Xunit("Cart", "Line")).Select(unit => unit.Name));
+
+        static AffectedTest Xunit(params string[] types)
+            => new("CartTests.cs:Adds", "Adds", "tests/CartTests.cs", 1, 2, ["xunit"]) { Types = types, Scope = "Shop", Name = "Adds" };
+    }
+
+    /// <summary>ctest's description of its entries with only those named <paramref name="names"/> kept, as they are.</summary>
+    private static string Kept(string described, params string[] names)
+    {
+        var document = JsonDepth.ParseNode(described)!;
+        var tests = document["tests"]!.AsArray();
+
+        foreach (var entry in tests.Where(entry => !names.Contains(entry!["name"]!.GetValue<string>(), StringComparer.Ordinal)).ToList())
+        {
+            tests.Remove(entry);
+        }
+
+        return document.ToJsonString();
+    }
+
     /// <inheritdoc/>
     /// <remarks>
-    /// ctest lists the capture's <c>doc</c> entry alone, given doctest's <c>--no-colors</c>, and its program lists itself as
+    /// ctest lists the capture's <c>doc</c> entry alone, given doctest's <c>--no-intro</c>, and its program lists itself as
     /// its capture shows: the program is built of the fixture's project, wherever it is.
     /// </remarks>
     Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
@@ -93,7 +338,7 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
         return names.OrderBy(name => Array.IndexOf(order, name));
     }
 
-    /// <summary>ctest's description of its entries with only the one named <paramref name="name"/> kept, given doctest's <c>--no-colors</c> as well.</summary>
+    /// <summary>ctest's description of its entries with only the one named <paramref name="name"/> kept, given doctest's <c>--no-intro</c> as well.</summary>
     private static string Only(string described, string name)
     {
         var document = JsonDepth.ParseNode(described)!;
@@ -104,15 +349,16 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
             tests.Remove(entry);
         }
 
-        tests.Single()!["command"]!.AsArray().Add("--no-colors");
+        tests.Single()!["command"]!.AsArray().Add("--no-intro");
         return document.ToJsonString();
     }
 
     /// <summary>
-    /// ctest's leg, answering ctest as 4.3.2 did and the entries' doctest program as it listed itself, its listing written where
-    /// it is asked to; every other command is no question it was measured to answer.
+    /// ctest's leg listed for the selection, answering ctest as 4.3.2 did and the entries' doctest program as it listed itself,
+    /// its listing written where it is asked to - but where <paramref name="fails"/> says of its command, which fails as a file
+    /// that cannot be written does; every other command is no question it was measured to answer.
     /// </summary>
-    private SplitTests Tests(string described, List<TestCommand> asked)
+    private SplitTests Tests(string described, List<TestCommand> asked, Func<TestCommand, bool>? fails = null)
         => Shards.Tests(
             _temp.Path,
             Ctest.Program,
@@ -129,8 +375,14 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
                 }
 
                 Assert.Equal("doc_units.exe", Path.GetFileName(command.Program));
+
+                if (fails?.Invoke(command) == true)
+                {
+                    throw new IOException("The process cannot access the file because it is being used by another process.");
+                }
+
                 File.WriteAllText(command.Arguments.Single(argument => argument.StartsWith("--out=", StringComparison.Ordinal))["--out=".Length..], ShardFixtures.Text("ctest", "doc-list.xml"));
 
                 return new ShardAnswer(0, string.Empty, string.Empty);
-            }));
+            })) with { ForSelection = true };
 }

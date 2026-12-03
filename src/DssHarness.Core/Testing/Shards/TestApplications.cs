@@ -90,20 +90,24 @@ internal static class TestApplications
     /// <param name="tests">The leg's tests.</param>
     /// <param name="own">What the program that starts the applications keeps of its arguments; none where each is started by itself.</param>
     /// <param name="handed">What each application reads, each word as it reads it (<see cref="DotnetTest.ApplicationGiven"/>).</param>
-    public static string? Problem(SplitTests tests, IReadOnlyList<string> own, IReadOnlyList<string> handed)
+    /// <param name="writtenUnder">
+    /// The results directory the applications write under, as it is spelt, with where it is read from - of <c>dotnet test</c>,
+    /// its one owner's (<see cref="DotnetTest.ResultsDirectoryGiven"/>) - where the tests start where that is not known;
+    /// <see langword="null"/> where none is given.
+    /// </param>
+    public static string? Problem(SplitTests tests, IReadOnlyList<string> own, IReadOnlyList<string> handed, (string Spelt, string? From)? writtenUnder)
     {
         ArgumentNullException.ThrowIfNull(tests);
         ArgumentNullException.ThrowIfNull(own);
-
-        IReadOnlyList<string> directories = [.. DotnetOptions.Values(own, DotnetOptions.ResultsDirectory), .. DotnetTest.OptionValues(handed, DotnetOptions.ResultsDirectoryName)];
 
         return Asks(handed, ById) ? $"its args give '{ById}', which is how each shard is given its tests"
             : Asks(handed, ByTree) ? $"its args give '{ByTree}', beside which the platform takes no test by its id, as a shard may be given its tests"
             : own.Any(argument => DotnetOptions.Is(argument, DotnetOptions.MinimumExpected)) || Asks(handed, DotnetOptions.MinimumExpected)
                 ? $"its args give '{DotnetOptions.MinimumExpected}', a count of all the tests, of which each shard runs some"
-                : directories.Select(directory => ShardReports.Apart(tests, directory))
-                    .Concat(ReportNamesIn(handed).Select(name => ShardReports.Apart(tests, name, directories.LastOrDefault() ?? tests.Results)))
-                    .FirstOrDefault(problem => problem is not null);
+                : (writtenUnder is { } directory ? ShardReports.Apart(tests, directory.Spelt, directory.From) : null)
+                    ?? ReportNamesIn(handed)
+                        .Select(name => ShardReports.Apart(tests, name, writtenUnder is { } under ? ShardReports.At(tests, under.Spelt, under.From) : tests.Results))
+                        .FirstOrDefault(problem => problem is not null);
     }
 
     /// <summary>
@@ -158,13 +162,24 @@ internal static class TestApplications
             kept[at] = !reports;
         }
 
+        // The words of each argument, by an index of them made in one pass: each argument's are asked once, a step each
+        // (Work), so the work is linear in the arguments and their words.
+        var byArgument = new List<int>?[arguments.Count];
+
+        for (var at = 0; at < words.Count; at++)
+        {
+            Work.Step();
+            (byArgument[words[at].From] ??= []).Add(at);
+        }
+
         var listing = new List<string>();
 
         for (var from = 0; from < arguments.Count; from++)
         {
-            var of = Enumerable.Range(0, words.Count).Where(at => words[at].From == from).ToList();
+            Work.Step();
+            IReadOnlyList<int> of = byArgument[from] ?? [];
 
-            if (of.All(at => kept[at]))
+            if (Work.Each(of).All(at => kept[at]))
             {
                 listing.Add(arguments[from]);
             }
@@ -348,8 +363,8 @@ internal static class TestApplications
     {
         var named = DotnetTest.OptionValues(handed, TestingPlatformConfiguration.Option.TrimStart('-')).LastOrDefault() ?? TestingPlatformConfiguration.Beside(application.Path);
 
-        // As the application reads it: from where it starts, where that is known (SplitTests.ApplicationsStart).
-        if (SpeltPath.Whole(named, tests.ApplicationsStart ?? (Path.IsPathFullyQualified(named) ? named : null)) is not { } file || !tests.Files.FileExists(file))
+        // As the application reads it: from where it starts, where that is known (SplitTests.StartOf).
+        if (SpeltPath.Whole(named, tests.StartOf(application.Path) ?? (Path.IsPathFullyQualified(named) ? named : null)) is not { } file || !tests.Files.FileExists(file))
         {
             return;
         }
@@ -402,7 +417,7 @@ internal static class TestApplications
         IReadOnlyList<string> handed,
         CancellationToken cancellationToken)
     {
-        var listing = Listing(arguments, tests.Files, null, tests.ApplicationsStart, own: false);
+        var listing = Listing(arguments, tests.Files, null, tests.StartOf(application.Path), own: false);
         var json = await AskAsync(tests, application, [.. listing, "--list-tests", "json"], cancellationToken).ConfigureAwait(false);
 
         // None chosen is an answer, which it exits 8 over, and a listing of none.
@@ -680,7 +695,8 @@ internal static class TestApplications
     /// <summary>
     /// xUnit's own listing: an array of tests, each with its <c>ID</c>, its <c>Class</c> and its <c>Method</c>; why it would
     /// be skipped, as <c>Skip</c>, where its code says so as it is compiled; and, from 4.0, whether it is <c>Explicit</c>,
-    /// which is run only where the runner is told <c>on</c> or <c>only</c>, the last of which runs no other.
+    /// which is run only where the runner is told <c>on</c> or <c>only</c>, the last of which runs no other. Its
+    /// <c>Assembly</c> and its <c>Traits</c> - each name with a list of its values - are what its filters read beside them.
     /// </summary>
     private static IEnumerable<ApplicationTest>? OfXunit(JsonElement root, string? explicitly)
     {
@@ -695,11 +711,24 @@ internal static class TestApplications
             {
                 Off = TextOf(test, "Skip") is not null
                     || (test.TryGetProperty("Explicit", out var said) && (said.ValueKind == JsonValueKind.True ? !on && !only : only)),
+                Assembly = TextOf(test, "Assembly"),
+                Traits = TraitsOf(test),
             })
             : null;
 
         bool Told(string value) => string.Equals(explicitly, value, StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>The traits xUnit's listing gives <paramref name="test"/>, each name with its values, in its order; none where it gives none.</summary>
+    /// <exception cref="FormatException">A trait's values are not a list of text.</exception>
+    private static IReadOnlyList<KeyValuePair<string, IReadOnlyList<string>>> TraitsOf(JsonElement test)
+        => test.TryGetProperty("Traits", out var traits) && traits.ValueKind == JsonValueKind.Object
+            ? [.. traits.EnumerateObject().Select(trait => new KeyValuePair<string, IReadOnlyList<string>>(
+                trait.Name,
+                trait.Value.ValueKind == JsonValueKind.Array && trait.Value.EnumerateArray().All(value => value.ValueKind == JsonValueKind.String)
+                    ? [.. trait.Value.EnumerateArray().Select(value => value.GetString()!)]
+                    : throw new FormatException($"A test's trait '{trait.Name}' is no list of text.")))]
+            : [];
 
     private static string? TextOf(JsonElement element, string name)
         => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
@@ -727,4 +756,10 @@ internal sealed record ApplicationTest(string Id, string? Class, string? Method,
 
     /// <summary>As <see cref="ListedTest.Off"/>.</summary>
     public bool Off { get; init; }
+
+    /// <summary>The file of the assembly it is in, where the application says it.</summary>
+    public string? Assembly { get; init; }
+
+    /// <summary>Its traits, each name with its values, as the application lists them; none where it says none.</summary>
+    public IReadOnlyList<KeyValuePair<string, IReadOnlyList<string>>> Traits { get; init; } = [];
 }

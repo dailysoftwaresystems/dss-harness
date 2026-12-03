@@ -13,8 +13,9 @@ public sealed class CommandAnalysisTests
     /// The program a runner runs is the word past its own options, each with the value it takes, and past the words it
     /// reads before the command - a wrapper's among them, through each in turn; a runner that runs none of its words on
     /// this machine runs none - ssh's is its host's, wsl's without -e and watch's without -x are command lines read on
-    /// their own, flock's -c and runuser's without -u a shell's, and a process's settings by its id run nothing. cmd's
-    /// start may take its first word for a title. Every runner has its reading.
+    /// their own, flock's -c a shell's, and a process's settings by its id run nothing; runuser, which reads its options
+    /// among its command's words too, runs a command it is given one among unread. cmd's start may take its first word for
+    /// a title. Every runner has its reading.
     /// </summary>
     [Fact]
     public void ProgramsAt_IsTheCommandEachRunnerRunsPastItsOwnOptions()
@@ -42,7 +43,7 @@ public sealed class CommandAnalysisTests
             ("valgrind --tool=memcheck ./x", [0, 2]),
             ("caffeinate -t 60 ./x", [0, 3]),
             ("chroot /srv/root ./x", [0, 2]),
-            ("runuser -u bob -- ./x", [0, 4]), ("runuser bob -c make", [0]),
+            ("runuser -u bob -- ./x", [0, 4]), ("runuser -u bob ./x", [0, 3]), ("runuser bob -c make", [0, 1, 2, 3]),
             ("call x.bat 1", [0, 1]),
             ("start /b /d c:/x prog.exe", [0, 4]), ("start title prog.exe", [0, 1, 2]),
             ("dtach -c /tmp/s -z ./x", [0, 4]),
@@ -225,6 +226,201 @@ public sealed class CommandAnalysisTests
         Assert.Empty(Commands("nice"));
     }
 
+    /// <summary>
+    /// Each wrapper the reading strips reads its own options by its own grammar, from the one table of them, never one of its
+    /// options as the program it runs: nice's glued, long, prefixed, signed and ended niceness, nohup's end, exec's name and
+    /// flags, GNU time's format, output and flags, timeout's duration in any form, command's and builtin's end, busybox's
+    /// applet; bash's own time reads its -p and its -- before what it times, a group or a subshell among it, and a word with
+    /// a dash after them - quoted or not, after a redirect - makes it the program time, as bash in POSIX mode and a shell with
+    /// no time of its own read it; cross-env's pairs are the command's environment as env's are. An option a whole grammar does not name - none
+    /// of its own, or the start of more than one - is refused, named, as env's is: another of the program's name may take it
+    /// as one of its own, with a value, and what it runs would be another word.
+    /// </summary>
+    [Fact]
+    public void AWrappersOwnOptions_AreReadByItsGrammar_NeverAsTheProgram()
+    {
+        foreach (var command in new[]
+        {
+            "nice -n10 git push", "nice -n 10 git push", "nice --adjustment=5 git push", "nice --adjustment 5 git push", "nice --adj=5 git push",
+            "nice -5 git push", "nice --5 git push", "nice -+5 git push", "nice -- git push", "nice -n 1 -- git push",
+            "nohup -- git push", "exec -a name git push", "exec -aname git push", "exec -c git push", "exec -cl -- git push",
+            "time -v git push", "time -f %e git push", "time --format=%e git push", "time -o t.txt -a git push", "time -p -- git push",
+            "/usr/bin/time -qp git push", "timeout .5 git push", "timeout -k 5 -s KILL 1e3 git push", "timeout --sig=KILL 5 git push",
+            "timeout --s KILL 5 git push",
+            "command -p -- git push", "builtin -- git push", "busybox nice -n10 git push",
+            "time -- git push", "time -p -v git push", "time \"-v\" git push", "time -p { git push; }", "time -- { git push; }",
+            "time -p -- ( git push )", "! time -v git push",
+        })
+        {
+            Assert.Equal([["git", "push"]], Commands(command));
+        }
+
+        Assert.Equal(["git", "push"], Assert.Single(CommandAnalysis.Commands("time >t.txt -v git push")).Words);
+
+        Assert.Equal([["A=1", "B=2", "git", "push"]], Commands("cross-env A=1 B=2 git push"));
+        Assert.Equal([["command", "-pv", "git"]], Commands("command -pv git"));
+        Assert.Equal([["nohup", "--help"]], Commands("nohup --help"));
+
+        foreach (var (command, said) in new[]
+        {
+            ("nice -x git push", "'-x' gives nice '-x', no option of its own this reads, which nice refuses or another of its name may take as one of its own, which this does not read"),
+            ("nohup -n git push", "'-n' gives nohup '-n', no option of its own this reads, which nohup refuses or another of its name may take as one of its own, which this does not read"),
+            ("time --frob git push", "'--frob' names no option of time's alone - none of them, or the start of more than one - which time refuses or another of its name may take as one of its own, which this does not read"),
+            ("timeout --ver 5 git push", "'--ver' names no option of timeout's alone - none of them, or the start of more than one - which timeout refuses or another of its name may take as one of its own, which this does not read"),
+            ("exec -x git push", "'-x' gives exec '-x', no option of its own this reads, which exec refuses or another of its name may take as one of its own, which this does not read"),
+        })
+        {
+            Assert.Equal(said, Assert.Throws<NotSupportedException>(() => CommandAnalysis.Commands(command)).Message);
+        }
+    }
+
+    /// <summary>
+    /// cmd's start is read by cmd's own syntax: its first word, where it stood in double quotes, is its window's title, then
+    /// its options, then the program, walked on through it - a wrapper and a runner among what it runs; a word whose quoting
+    /// the words no longer say may be either, and both are read.
+    /// </summary>
+    [Fact]
+    public void CmdsStart_IsReadByCmdsOwnSyntax()
+    {
+        static IReadOnlyList<int> Run(string shell) => CommandAnalysis.Commands(shell) is [var command] ? CommandAnalysis.ProgramsRun(command.Words, command.Quoted).Run : [];
+
+        Assert.Equal([6], Run("cmd /c 'start \"build\" /wait cmake -E time ninja'"));
+        Assert.Equal([3], Run("cmd /c 'start setsid nohup ninja'"));
+        Assert.Equal([3], Run("cmd /c 'start \"t\" /b git status'"));
+        Assert.Equal([3], Run("cmd /c 'start /b \"\" git status'"));
+
+        var (run, unread) = CommandAnalysis.ProgramsRun(["start", "title", "prog.exe"]);
+
+        Assert.Equal([1, 2], run);
+        Assert.Null(unread);
+    }
+
+    /// <summary>
+    /// Every runner reads its own options by its whole grammar, as the tool reads them: each option a word of its own, its
+    /// value after an '=' alone (firejail, valgrind); by its exact spelling (torsocks, proxychains, faketime, dtach, abduco,
+    /// call); or as getopt does - optional values glued alone, long options by any start that names one alone - among its
+    /// command's words too (runuser); wsl's, cmd's start's and watch's alike; strace's every option its help names, each
+    /// taking its value as strace 6.8 does. A word none of its options names, one with a dash where it runs its command past
+    /// the words it reads first, one among the command's words of a runner that reads its options there, or an option whose
+    /// value one version takes glued and another from the next word given none in its own word (nsenter's -W), leaves what
+    /// it runs unread, any word after it a program it may run - never read as an option that takes no value, nor as the
+    /// program.
+    /// </summary>
+    [Fact]
+    public void ARunnersOwnOptions_AreReadByItsWholeGrammar_AnyOtherLeavesWhatItRunsUnread()
+    {
+        (string Command, int[] Programs)[] read =
+        [
+            ("unshare --map-user 1000 --mount ./x", [0, 4]), ("unshare --mount=/p -fr ./x", [0, 3]),
+            ("nsenter -t 1 -m/p -S 0 ./x", [0, 6]), ("nsenter -t 1 -W/w ./x", [0, 4]), ("nsenter --wdns=/w -t 1 ./x", [0, 4]),
+            ("strace -Y --quiet=all --verbose all -k ./x", [0, 6]), ("strace --stack-trace --decode-pids comm ./x", [0, 4]),
+            ("prlimit -n1024 --cpu=5 ./x", [0, 3]),
+            ("numactl -N 0 -l ./x", [0, 4]),
+            ("cpulimit -l 50 -i ./x", [0, 4]),
+            ("firejail --private --net=none ./x", [0, 3]),
+            ("flock -s -w 5 /tmp/l ./x", [0, 5]),
+            ("torsocks -i -a 127.0.0.1 ./x", [0, 4]),
+            ("proxychains4 -q -f p.conf ./x", [0, 4]),
+            ("faketime -f --date-prog d 2020 ./x", [0, 5]),
+            ("strace -fo t.txt -e trace=all ./x", [0, 5]),
+            ("ltrace -C -n 2 ./x", [0, 4]),
+            ("valgrind -q --tool=memcheck ./x", [0, 3]),
+            ("caffeinate -di ./x", [0, 2]),
+            ("chroot --userspec=u:g /r ./x", [0, 3]),
+            ("runuser -u bob ./x a", [0, 3]),
+            ("dtach -n s -E ./x", [0, 4]),
+            ("abduco -n s ./x", [0, 3]),
+            ("daemonize -a -o o.txt ./x", [0, 4]),
+            ("watch -d -n 1 -x ./x", [0, 5]),
+            ("wsl --cd=/w -u bob -e ./x", [0, 5]),
+            ("start /machine amd64 ./x", [0, 3]), ("start /Dc:/w ./x", [0, 2]),
+        ];
+
+        foreach (var (command, programs) in read)
+        {
+            var unread = CommandAnalysis.ProgramsRun(command.Split(' ')).Unread;
+
+            Assert.True(programs.SequenceEqual(CommandAnalysis.ProgramsAt(command.Split(' ')).Order()), $"'{command}' runs {string.Join(", ", CommandAnalysis.ProgramsAt(command.Split(' ')).Order())}");
+            Assert.True(unread is null, $"'{command}' is unread at {unread}");
+        }
+
+        (string Command, int Unread)[] unreadAt =
+        [
+            ("setsid -x ./x", 0), ("stdbuf --frob ./x", 0), ("ionice -x ./x", 0), ("chrt -x 1 ./x", 0), ("taskset -x 1 ./x", 0),
+            ("unshare -x ./x", 0), ("unshare --map-u 1 ./x", 0), ("nsenter -x ./x", 0), ("prlimit -j ./x", 0), ("numactl -x ./x", 0),
+            ("cpulimit -x ./x", 0), ("flock -j /tmp/l ./x", 0), ("flock /tmp/l -x ./x", 0), ("torsocks -x ./x", 0),
+            ("torsocks -di ./x", 0), ("torsocks --user=u ./x", 0), ("proxychains -x ./x", 0), ("proxychains4 -qf p ./x", 0),
+            ("proxychains -- ./x", 0), ("faketime -x 2020 ./x", 0), ("strace -j ./x", 0), ("strace --frob ./x", 0),
+            ("ltrace -j ./x", 0), ("caffeinate -x ./x", 0), ("chroot --frob /r ./x", 0), ("chroot /r -x ./x", 0),
+            ("runuser -x ./x", 0), ("runuser -u bob ./x -v", 0), ("runuser bob -c make", 0), ("call -x ./x", 0),
+            ("dtach -c s -j ./x", 0), ("dtach -cs ./x", 0), ("abduco -j s ./x", 0), ("abduco -c s -r ./x", 0),
+            ("daemonize -x ./x", 0), ("watch -j ./x", 0), ("wsl --frob ./x", 0), ("wsl -dU ./x", 0), ("start /frob ./x", 0),
+            ("timeout 5 -s KILL ./x", 0), ("busybox -x ./x", 0), ("setsid nice -x ./x", 1), ("nsenter -W /w ./x", 0),
+            ("nsenter -t 1 --wdns /w ./x", 0),
+        ];
+
+        foreach (var (command, at) in unreadAt)
+        {
+            var words = command.Split(' ');
+
+            Assert.True(CommandAnalysis.ProgramsRun(words).Unread == at, $"'{command}' is unread at {CommandAnalysis.ProgramsRun(words).Unread}");
+            Assert.Equal(Enumerable.Range(0, words.Length).Where(word => word >= at), CommandAnalysis.ProgramsAt(words).Order().Where(word => word >= at));
+        }
+
+        foreach (var (words, said) in new (string[] Words, string Said)[]
+        {
+            (["busybox", "-x", "ls"], "'-x' is no option busybox reads, which reads each of its own by its exact spelling, a whole word: busybox refuses it or runs it, or another of its name may take it as one of its own, which this does not read"),
+            (["runuser", "-u", "bob", "ls", "-l"], "'-l' stands among the words of the command runuser runs, where runuser reads it as an option of its own - as it reads its options among them up to a '--' - which this does not read"),
+            (["timeout", "5", "-s", "KILL", "ls"], "'-s' stands where timeout runs its command, past the words it reads first, and begins with a dash: another of its name may read it as an option of its own, which this does not read"),
+            (["nsenter", "-aW", "/w", "ls"], "'-aW' gives nsenter '-W' with no value in its own word, which one nsenter takes from the next word and another does not, which this does not read"),
+            (["nsenter", "--w", "/w", "ls"], "'--w' names no option of nsenter's alone - none of them, or the start of more than one - which nsenter refuses or another of its name may take as one of its own, which this does not read"),
+            (["nsenter", "--wdn", "/w", "ls"], "'--wdn' gives nsenter '--wdns' with no value after an '=', which one nsenter takes from the next word and another does not, which this does not read"),
+        })
+        {
+            Assert.Equal(said, Assert.Throws<NotSupportedException>(() => CommandAnalysis.WrapperOptions(words)).Message);
+        }
+
+        Assert.Equal("'--frob' names no option of wsl's, which wsl refuses or a later wsl may read as one of its own, which this does not read", Assert.Throws<NotSupportedException>(() => CommandAnalysis.Commands("wsl --frob ls")).Message);
+    }
+
+    /// <summary>
+    /// ssh reads its options before its destination and again after it, up to its command, as OpenSSH does - a command
+    /// its -o setting runs read wherever it stands - but not past a '--' before its destination, after which every word is
+    /// the remote command's; a letter none of its options names is refused, named.
+    /// </summary>
+    [Fact]
+    public void SshsOptions_AreReadBeforeItsDestinationAndAfterIt()
+    {
+        Assert.Contains(["git", "push"], Commands("ssh host -o ProxyCommand='git push' true"));
+        Assert.Contains(["ls"], Commands("ssh host -p 22 -- ls"));
+        Assert.DoesNotContain(["-p", "22", "ls"], Commands("ssh host -p 22 ls"));
+        Assert.Contains(["-p", "22", "ls"], Commands("ssh -- host -p 22 ls"));
+        Assert.Throws<NotSupportedException>(() => Commands("ssh host -F cfg true"));
+        Assert.Equal("'-j' gives ssh '-j', no option of its own, which ssh refuses or a later ssh may take as one of its own, which this does not read", Assert.Throws<NotSupportedException>(() => CommandAnalysis.Commands("ssh -j host true")).Message);
+        Assert.Throws<NotSupportedException>(() => Commands("ssh host -j true"));
+    }
+
+    /// <summary>
+    /// cross-env reads its pairs by its own pattern - a name of word characters before an '=' anywhere in a word - each the
+    /// command's environment as env's are, and a word it rewrites before it runs it - a quote or a backslash it takes away,
+    /// a variable it puts in place - is refused, wherever it runs; cross-env-shell's words, rewritten as it rewrites them,
+    /// are the one command line it hands a shell, read as a script, its pairs that script's environment.
+    /// </summary>
+    [Fact]
+    public void CrossEnv_ReadsItsPairsAndWordsAsCrossEnvDoes()
+    {
+        Assert.Equal([["A=1", "B=2", "git", "push"]], Commands("cross-env A=1 B=2 git push"));
+        Assert.Equal([["inspect=1", "Y=2", "git", "push"]], Commands("cross-env --inspect=1 x-Y='2' git push"));
+        Assert.Equal([["A=1", "git", "push"]], Commands("cross-env-shell A=1 'git push'"));
+        Assert.Equal([["echo", "x"], ["git", "push"]], Commands("cross-env-shell \"echo 'x; git push'\""));
+        Assert.Contains(["git", "push"], Commands("setsid cross-env-shell 'git push'"));
+
+        foreach (var command in new[] { "cross-env \"gi't\" push", "cross-env git push 'a\\$b'", "cross-env git '$HOME'", "setsid cross-env \"gi't\" push" })
+        {
+            Assert.StartsWith("cross-env rewrites ", Assert.Throws<NotSupportedException>(() => CommandAnalysis.Commands(command)).Message);
+        }
+    }
+
     [Fact]
     public void EnvSplitStringIsReadAsTheCommandLineItIs()
     {
@@ -278,11 +474,16 @@ public sealed class CommandAnalysisTests
             Assert.True(Commands(command).Any(words => words.SequenceEqual(["git", "push"])), $"'{command}' is read as [{string.Join("], [", Commands(command).Select(words => string.Join(", ", words)))}]");
         }
 
-        // A word these run as a program's own, or as no command at all, is no script.
-        foreach (var command in new[] { "npm run 'git push'", "nodemon 'git push'", "entr 'git push' < list", "ssh -o 'SetEnv git push' h true", "ubuntu config 'git push'" })
+        // A word these run as a program's own, or as no command at all, is no script; nor is watch's, another program's
+        // argument, whatever options of none of its own follow it - where it runs, they are refused.
+        foreach (var command in new[] { "npm run 'git push'", "nodemon 'git push'", "entr 'git push' < list", "ssh -o 'SetEnv git push' h true", "ubuntu config 'git push'", "grep -r watch -i 'git push'" })
         {
             Assert.DoesNotContain(Commands(command), words => words.SequenceEqual(["git", "push"]));
         }
+
+        Assert.Equal(
+            "'-i' gives watch '-i', no option of its own this reads, which watch refuses or another of its name may take as one of its own, which this does not read",
+            Assert.Throws<NotSupportedException>(() => Commands("setsid watch -i 'git push'")).Message);
 
         Assert.Equal(["a", "b", "$v", "c", "d", "x"], CommandAnalysis.ArithmeticAssigned("a = 1, b += 2, $v = 3, c++, --d, e == f, g <= h, i < $n, x[1] <<= 2"));
         Assert.Empty(CommandAnalysis.ArithmeticAssigned("i < n && $x != y"));
@@ -928,6 +1129,15 @@ public sealed class CommandAnalysisTests
         Assert.Equal([["echo", "x"], ["git", "push", "$(xargs)"]], Commands("echo x | xargs git push"));
         Assert.Equal([["echo", "x"], ["git", "push", "$(xargs)"]], Commands("echo x | xargs -I{} git push {}"));
         Assert.Equal([["echo", "x"], ["echo", "$(xargs)"]], Commands("echo x | xargs"));
+
+        // An xargs within xargs runs its command with what each fills in, read through views of the words, nothing copied:
+        // each one's after the words, or at the one replace string; another replace string within one is refused.
+        Assert.Equal([["echo", "x"], ["git", "push", "$(xargs)", "$(xargs)"]], Commands("echo x | xargs xargs git push"));
+        Assert.Equal([["echo", "x"], ["git", "$(xargs)", "$(xargs)"]], Commands("echo x | xargs -I{} xargs git {}"));
+        Assert.Equal([["echo", "x"], ["git", "$(xargs)"]], Commands("echo x | xargs -I{} xargs -i git {}"));
+        Assert.Equal(
+            "xargs fills its command at '%' within an xargs that fills it at '{}', which this does not read",
+            Assert.Throws<NotSupportedException>(() => CommandAnalysis.Commands("echo x | xargs -I{} xargs -I% git {} %")).Message);
     }
 
     [Fact]

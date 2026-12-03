@@ -14,7 +14,8 @@ public sealed class ShardForm
     /// each test that command chooses, run none of them, and exit 0. Required, and no name is filled in here. Each line
     /// that is not blank is one test, by the name its report gives it, or the unit it can be run in, a tab and that name,
     /// and then may be a tab and the test's file from where the tests start, which says which unit holds a test a change
-    /// reaches (<see cref="Testing.Shards.TestUnit.Sources"/>).
+    /// reaches (<see cref="Testing.Shards.TestUnit.Sources"/>) where every line names one. A line's tabs part its columns, so
+    /// a name holds none.
     /// </summary>
     /// <remarks>
     /// It is the runner that lists them, never a file somebody keeps: nothing in an ordinary run shows that the list names

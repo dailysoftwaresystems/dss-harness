@@ -606,14 +606,19 @@ public sealed class CSharpMarksTests
 
     /// <summary>
     /// A program begins at a static Main the compiler takes for one - of no type parameter, taking nothing or a string[]
-    /// alone, returning nothing, an int or a task of one - and at a file's top statements; at no other Main, nor at a
-    /// declaring half.
+    /// alone, returning nothing, an int or a task of one, however nullable its strings or its task are written and whatever
+    /// alias of the file names them, or where it writes a type as a name the file cannot read, which may be a global alias
+    /// another file declares - and at a file's top statements; at no other Main, nor at a declaring half, nor at one that
+    /// returns an int?, what an alias names otherwise, or a type the file declares.
     /// </summary>
     [Fact]
     public void AProgram_BeginsAtAMainTheCompilerTakes_AndAtAFilesTopStatements()
     {
         var extract = Read("""
             using System.Threading.Tasks;
+            using Code = System.Int32;
+            using Args = string[];
+            using Text = string;
             namespace App;
             static class Program { static int Main(string[] args) => 0; }
             class Second { public static void Main() { } }
@@ -627,10 +632,27 @@ public sealed class CSharpMarksTests
             class Method { static void Main<T>() { } }
             partial class Split { static partial void Main(); }
             class Mains { static void Mains() { } }
+            class Annotated { static int Main(string[]? args) => 0; }
+            class Elements { static void Main(string?[] args) { } }
+            class Aliased { static Code Main() => 0; }
+            class AliasedArgs { static void Main(Args args) { } }
+            class Later { static Task? Main() => null; }
+            class Maybe { static int? Main() => 0; }
+            class Wrong { static Text Main() => ""; }
+            class Global { static void Main(Strings args) { } }
+            class GlobalElements { static void Main(Word[] args) { } }
+            class GlobalExit { static Exit Main() => default!; }
+            class GlobalLater { static Task<Exit> Main() => null!; }
+            class Own { static Second Main() => null!; }
             """);
 
         Assert.Equal(
-            ["csharp:App.Program.Main(string[])", "csharp:App.Second.Main()", "csharp:App.Third.Main()", "csharp:App.Fourth.Main(string[])"],
+            [
+                "csharp:App.Program.Main(string[])", "csharp:App.Second.Main()", "csharp:App.Third.Main()", "csharp:App.Fourth.Main(string[])",
+                "csharp:App.Annotated.Main(string[]?)", "csharp:App.Elements.Main(string?[])", "csharp:App.Aliased.Main()", "csharp:App.AliasedArgs.Main(Args)",
+                "csharp:App.Later.Main()", "csharp:App.Global.Main(Strings)", "csharp:App.GlobalElements.Main(Word[])",
+                "csharp:App.GlobalExit.Main()", "csharp:App.GlobalLater.Main()",
+            ],
             extract.Nodes.Where(node => node.Entry).Select(node => node.Id.Whole()));
         Assert.Equal(["csharp:src/T.cs:Program.<Main>$(string[])"], Read("System.Console.WriteLine();\n").Nodes.Where(node => node.Entry).Select(node => node.Id.Whole()));
     }

@@ -75,6 +75,12 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>A generated file left out of the graph's links.</summary>
     public const string Generated = "generated";
 
+    /// <summary>
+    /// A key a project gives a path to a program it builds to run it under (<see cref="ExtractRun.Key"/>), as what finds
+    /// the program by it: whoever names it.
+    /// </summary>
+    public const string Located = "located";
+
     // ---- How a step no edge is leads from one place to another: what the one reached does to the one before ----
 
     /// <summary>It declares it, holds it, or is the project it is built with.</summary>
@@ -94,6 +100,9 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
     /// <summary>It is generated code that holds the name of it.</summary>
     private const string Names = "names";
+
+    /// <summary>It is given a path to what the project of the program it begins builds.</summary>
+    private const string Locates = "locates";
 
     // ---- The edges each place is gone on from by ----
 
@@ -223,6 +232,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         RunBy => $"is run by {from}",
         Finds => $"may find {from} as it runs",
         Names => $"is generated code that names {from}",
+        Locates => $"is given where the program {from} begins is built",
         _ => CodebaseContextPack.Phrase(step, from),
     };
 
@@ -250,6 +260,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
                 .Concat(Follow(of, Bases, to => Key(Based, to.To))),
             Holding => _index.GeneratedHolding(of).Select(path => Step(Key(Generated, CodeGraphIds.FileId(path)), Names, CodeConfidences.Candidates)),
             Reading => _index.GeneratedReading(of).Select(path => Step(Key(Generated, CodeGraphIds.FileId(path)), CodeEdgeKinds.Reads, CodeConfidences.Candidates)),
+            Located => Follow(of, Naming, Namer),
             _ => [],
         };
     }
@@ -338,6 +349,16 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
             foreach (var project in ProjectsOf(path))
             {
                 yield return Step(project, RunsIt);
+            }
+        }
+
+        // A program is run as a process by what finds it, which no edge of code reaches: by each key a project that builds
+        // the program's to run it gives a path to it under, and what names that key. Where none does, it is a doubt.
+        if (node.Entry)
+        {
+            foreach (var key in _index.ProjectsOf(path).SelectMany(_index.ProgramRunnersOf).SelectMany(runner => runner.Keys).Distinct(StringComparer.Ordinal))
+            {
+                yield return Step(Key(Located, key), Locates);
             }
         }
 

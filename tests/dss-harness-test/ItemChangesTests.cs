@@ -8,6 +8,7 @@ using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 using NSubstitute;
 
 namespace DssHarness.Tests;
@@ -2350,6 +2351,89 @@ public sealed class ItemChangesTests
         Assert.DoesNotContain("lines", File.ReadAllText(kit.Layout.OwnChangesFile("f1")), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// An item's ask in a run that graphs no codebase leaves every leg whole, saying why - its units named for it kept - and
+    /// reads no view: what its changes changed was before them is not asked either.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsAsk_InARunWithNoGraph_LeavesEveryLegWhole_ReadingNoView()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        Edit(await items.AgentAsync(ItemSteps.One, "a1"), Pricer, Answer);
+        var (graph, affected) = Asking(kit, viewless: false);
+        var named = new AffectedNamed("CartTests", AffectedNamers.Plan);
+        var own = await items.ChangesAsync(ItemSteps.One);
+
+        var ask = await affected.AskAsync(items.Place(), await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token), ItemSteps.One, null, "cart", [named], Token);
+
+        Assert.NotNull(ask);
+        var doubt = Assert.Single(ask.Answer.Doubts);
+        Assert.Equal(
+            (own.Item, "cart", named, AffectedDoubtKinds.NoGraph, "the run graphs no codebase, so nothing says which tests its changes reach", true),
+            (ask.Item, ask.Name, Assert.Single(ask.Named), doubt.Kind, doubt.Why, doubt.Unbounded));
+        Assert.Equal([false], graph.Reach.Distinct());
+        Assert.Empty(graph.Viewed);
+    }
+
+    /// <summary>
+    /// An item's ask in a run whose graph holds no view of the tree its tests run in leaves every leg whole, naming that
+    /// tree - the main one, or an agent's worktree - and what its changes changed was before them is asked.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsAsk_WithNoViewOfItsTree_LeavesEveryLegWhole_NamingTheTree()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
+        Edit(await items.AgentAsync(ItemSteps.One, "a1"), Pricer, Answer);
+        var (graph, affected) = Asking(kit, viewless: true);
+        var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+
+        var main = await affected.AskAsync(items.Place(), context, ItemSteps.One, null, "cart", [], Token);
+        var agents = await affected.AskAsync(items.Place(), context, ItemSteps.One, "a1", "cart", [], Token);
+
+        Assert.Equal(
+            [
+                "noGraph the graph holds no view of the main tree, so nothing says which tests its changes reach True",
+                "noGraph the graph holds no view of agent 'a1''s worktree, so nothing says which tests its changes reach True",
+            ],
+            new[] { main, agents }.Select(ask => Assert.Single(ask!.Answer.Doubts)).Select(doubt => $"{doubt.Kind} {doubt.Why} {doubt.Unbounded}"));
+        Assert.Equal([true], graph.Reach.Distinct());
+        Assert.Equal([null, "a1"], graph.Viewed);
+    }
+
+    /// <summary>
+    /// An item's ask in a run with a graph is what its changes reach over the view of its tree, each of its changes asked
+    /// of, what each was before them asked too; a part whose record says what it changed was before it could not be told
+    /// is said with its fold, and each of that part's changes is held in doubt.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsAsk_InARunWithAGraph_IsWhatItsChangesReach_WithEachPartThatCouldNotSayWhatWasBefore()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        Edit(mine, Planner, (Rank, string.Empty));
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
+        Edit(mine, Pricer, Answer);
+        var (graph, affected) = Asking(kit, viewless: false);
+        var own = await items.ChangesAsync(ItemSteps.One);
+
+        var ask = await affected.AskAsync(items.Place(), await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token), ItemSteps.One, null, "cart", [], Token);
+
+        Assert.NotNull(ask);
+        Assert.Equal([new AffectedUnheld("the run has no codebase graph") { Fold = "f1" }], ask.Unheld);
+        Assert.Equal(own.Declarations.Select(node => node.Id).Distinct(), ask.Answer.Changes.Select(change => change.Id));
+        Assert.Equal(
+            own.Declarations.Where(node => node.Fold == "f1").Select(node => node.Id).Distinct(),
+            ask.Answer.Doubts.Where(doubt => doubt.Kind == GraphAffectedDoubts.Unheld).Select(doubt => doubt.Id));
+        Assert.DoesNotContain(ask.Answer.Doubts, doubt => doubt.Kind == AffectedDoubtKinds.NoGraph);
+        Assert.Equal([true], graph.Reach.Distinct());
+        Assert.Equal([null], graph.Viewed);
+    }
+
     /// <summary>The kit with sources of four files committed, and the steps of its two items.</summary>
     private static async Task<(OrchestrationKit Kit, ItemSteps Items)> ReadyAsync(TempDirectory temp)
     {
@@ -2391,6 +2475,18 @@ public sealed class ItemChangesTests
         await kit.Harness.CommitAllAsync(kit.Main, "code", Token);
 
         return (kit, new ItemSteps(kit));
+    }
+
+    /// <summary>
+    /// An item's ask over the kit, through a graph that says what it is asked (<see cref="Told"/>) and, where
+    /// <paramref name="viewless"/>, holds no view.
+    /// </summary>
+    private static (Told Graph, ItemAffected Affected) Asking(OrchestrationKit kit, bool viewless)
+    {
+        var graph = new Told(kit.Harness.CodebaseGraph) { Viewless = viewless };
+        var changes = new ItemChanges(kit.Harness.OrchestrationStore, kit.Harness.AgentService, graph, kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.FilePermissions, kit.Harness.Output);
+
+        return (graph, new ItemAffected(changes, graph, kit.Harness.FileSystem));
     }
 
     /// <summary>The sync of the kit's base view as the run's steps ask it.</summary>
@@ -2609,5 +2705,53 @@ public sealed class ItemChangesTests
         public HashSet<string> Opened { get; } = new(StringComparer.Ordinal);
 
         protected override void Opening(string path) => _ = Opened.Add(path);
+    }
+
+    /// <summary>
+    /// The kit's graph, saying whether each comparison of a file's sides asked what was before them, and which tree each view
+    /// was read of; one that holds no view where <see cref="Viewless"/>.
+    /// </summary>
+    private sealed class Told(ICodebaseGraphService graph) : ICodebaseGraphService
+    {
+        /// <summary>Whether it answers that it holds no view.</summary>
+        public bool Viewless { get; init; }
+
+        /// <summary>Whether each comparison asked what was before the sides, in order.</summary>
+        public List<bool> Reach { get; } = [];
+
+        /// <summary>The agent of each view read, <see langword="null"/> for the main tree's, in order.</summary>
+        public List<string?> Viewed { get; } = [];
+
+        public Task<CodebaseGraphSynced> SyncAsync(CodebaseGraphSync request, CancellationToken cancellationToken = default)
+            => graph.SyncAsync(request, cancellationToken);
+
+        public Task<CodebaseGraphSynced?> SyncPathsAsync(CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
+            => graph.SyncPathsAsync(request, paths, cancellationToken);
+
+        public Task<CodebaseGraphChecked> CheckAsync(CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
+            => graph.CheckAsync(request, paths, cancellationToken);
+
+        public Task DropViewAsync(OrchestratorLayout run, string agent, CancellationToken cancellationToken = default)
+            => graph.DropViewAsync(run, agent, cancellationToken);
+
+        public Task<CodebaseGraphRead?> ReadOnlyAsync(OrchestratorLayout run, string? agent, CancellationToken cancellationToken = default)
+        {
+            Viewed.Add(agent);
+
+            return Viewless ? Task.FromResult<CodebaseGraphRead?>(null) : graph.ReadOnlyAsync(run, agent, cancellationToken);
+        }
+
+        public Task<IReadOnlyList<string>> DifferingAsync(CodebaseGraphSync request, string baseCommit, CancellationToken cancellationToken = default)
+            => graph.DifferingAsync(request, baseCommit, cancellationToken);
+
+        public Task<CodebaseGraphChanges> ChangesAsync(CodebaseGraphSync request, CodebaseGraphRead read, string baseCommit, CancellationToken cancellationToken = default)
+            => graph.ChangesAsync(request, read, baseCommit, cancellationToken);
+
+        public Task<CodebaseGraphCompared> CompareAsync(CodebaseGraphSync request, IReadOnlyList<CodeFileSides> files, bool reach, CancellationToken cancellationToken = default)
+        {
+            Reach.Add(reach);
+
+            return graph.CompareAsync(request, files, reach, cancellationToken);
+        }
     }
 }

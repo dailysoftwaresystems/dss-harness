@@ -1,3 +1,5 @@
+using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Text;
@@ -92,8 +94,7 @@ public sealed class ShardReporterTests : IDisposable
     }
 
     /// <summary>
-    /// A module Node.js loads is named by a <c>file:</c> URL, with its blanks escaped, that names the file again; a path that
-    /// is none is refused.
+    /// A module Node.js loads is named by a <c>file:</c> URL that names the file again; a path that is none is refused.
     /// </summary>
     [Fact]
     public void A_module_is_given_to_node_by_a_file_url()
@@ -105,5 +106,197 @@ public sealed class ShardReporterTests : IDisposable
         Assert.DoesNotContain(" ", url, StringComparison.Ordinal);
         Assert.Equal(path, new Uri(url).LocalPath);
         Assert.Throws<ArgumentNullException>(() => ShardReporters.UrlOf(null!));
+    }
+
+    /// <summary>
+    /// Every byte of a path's UTF-8 a URL would read as more than itself is escaped - a blank, a <c>%</c>, a <c>#</c>, a
+    /// <c>?</c>, a letter beyond ASCII, a backslash in a POSIX name - by the path's own form, whatever machine writes it: a
+    /// drive's and a share's parted by either slash, a POSIX one by <c>/</c> alone.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\runs\a b\50%#1?\é.mjs", "file:///C:/runs/a%20b/50%25%231%3F/%C3%A9.mjs")]
+    [InlineData(@"\\host\share\r\x.mjs", "file://host/share/r/x.mjs")]
+    [InlineData(@"/home/u/a b/x#1.mjs", "file:///home/u/a%20b/x%231.mjs")]
+    [InlineData(@"/tmp/a\b/x.mjs", "file:///tmp/a%5Cb/x.mjs")]
+    public void A_modules_url_escapes_what_a_url_reads_otherwise(string path, string url)
+        => Assert.Equal(url, ShardReporters.UrlOf(path));
+
+    /// <summary>
+    /// node:test's reporter, run by Node over the events Node 22.12.0 was measured to tell it (<c>events.jsonl</c>), tells a
+    /// test skipped by its option or by itself as one that did not run, and a todo so too, though Node ends each with
+    /// <c>test:pass</c>; one that passed or failed as one that ran; each with its file; and no suite, nor a file, as a test.
+    /// </summary>
+    [Fact]
+    public async Task Nodes_reporter_tells_each_test_as_its_events_say()
+    {
+        var harness = new HarnessFactory();
+
+        BuildTools.Need(harness.ProcessRunner, "a run of the reporter the harness gives Node", "node");
+
+        _temp.WriteFile("reporter.mjs", ShardReporters.TextOf(ShardReporters.Node));
+        _temp.WriteFile("events.jsonl", ShardFixtures.Text("node", "events.jsonl"));
+        _temp.WriteFile(
+            "driver.mjs",
+            """
+            import reporter from './reporter.mjs';
+            import { readFileSync, writeFileSync } from 'node:fs';
+
+            const events = readFileSync(process.argv[2], 'utf8').split('\n').filter(line => line.trim()).map(line => JSON.parse(line));
+            let written = '';
+
+            for await (const chunk of reporter((async function* () { yield* events; })())) {
+              written += chunk;
+            }
+
+            writeFileSync(process.argv[3], written);
+
+            """);
+
+        var ran = await harness.ProcessRunner.RunAsync(
+            new ProcessRequest { FileName = harness.ProcessRunner.FindExecutable("node")!, Arguments = ["driver.mjs", "events.jsonl", "report.json"], WorkingDirectory = _temp.Path },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, ran.ExitCode);
+
+        var tests = new List<ReportedTest>();
+
+        Assert.Null(ResultFiles.ReadTests(() => File.OpenRead(_temp.Combine("report.json")), tests.Add));
+        Assert.Equal(
+            [("adds", true), ("fails", true), ("is a todo", false), ("is pending by option", false), ("skips itself", false)],
+            tests.Where(test => test.Name is "adds" or "fails" or "is a todo" or "is pending by option" or "skips itself").Select(test => (test.Name, test.Ran)).Distinct().OrderBy(test => test.Name, StringComparer.Ordinal));
+        Assert.DoesNotContain(tests, test => !test.Loaded && (test.Name is "cart" or "when empty" || test.Name.EndsWith(".mjs", StringComparison.Ordinal)));
+        Assert.All(tests.Where(test => test.Loaded), test => Assert.Equal((test.Source, false), (test.Name, test.Ran)));
+        Assert.All(tests, test => Assert.EndsWith(".mjs", test.Source, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// jasmine's reporter, run by Node over the events jasmine 7.0.0 was measured to tell it of a filtered run
+    /// (<c>events-filter.jsonl</c>), writes a test of each spec the run ran or held pending, with its file, and names apart
+    /// each spec the filter left out, which is no test of the run: a shard's report holds what it was dealt and no more.
+    /// </summary>
+    [Fact]
+    public async Task Jasmines_reporter_writes_what_ran_and_names_what_the_filter_left_out_apart()
+    {
+        var harness = new HarnessFactory();
+
+        BuildTools.Need(harness.ProcessRunner, "a run of the reporter the harness gives jasmine", "node");
+
+        _temp.WriteFile("reporter.cjs", ShardReporters.TextOf(ShardReporters.Jasmine));
+        _temp.WriteFile("events.jsonl", ShardFixtures.Text("jasmine", "events-filter.jsonl"));
+        _temp.WriteFile(
+            "driver.cjs",
+            """
+            const Reporter = require('./reporter.cjs');
+            const { readFileSync } = require('node:fs');
+
+            const reporter = new Reporter();
+
+            for (const line of readFileSync(process.argv[2], 'utf8').split('\n').filter(text => text.trim())) {
+              const { event, ...result } = JSON.parse(line);
+
+              if (typeof reporter[event] === 'function') {
+                reporter[event](result);
+              }
+            }
+
+            """);
+
+        var report = _temp.Combine("report.xml");
+        var ran = await harness.ProcessRunner.RunAsync(
+            new ProcessRequest
+            {
+                FileName = harness.ProcessRunner.FindExecutable("node")!,
+                Arguments = ["driver.cjs", "events.jsonl"],
+                WorkingDirectory = _temp.Path,
+                Environment = new Dictionary<string, string?> { [ShardReporters.ReportVariable] = report },
+            },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, ran.ExitCode);
+
+        var tests = new List<ReportedTest>();
+
+        Assert.Null(ResultFiles.ReadTests(() => File.OpenRead(report), tests.Add));
+        Assert.Equal(4, tests.Count);
+        Assert.Equal(2, tests.Count(test => test.Ran));
+        Assert.All(tests, test => Assert.EndsWith("Spec.js", test.Source, StringComparison.Ordinal));
+        Assert.Equal(13, LinearRegex.Compile("<property name=\"excluded\" value=\"").Matches(File.ReadAllText(report)).Count);
+    }
+
+    /// <summary>
+    /// unittest's program, run by Python over a project whose module prints as it is imported: told to list, it writes each
+    /// test's id to the file the variable names, and nothing of what was printed; told to run them, it writes one report
+    /// where a class whose <c>setUpClass</c> skips tells each of its tests skipped, and a test whose subtest skips is its own
+    /// outcome, with no test of the subtest's own.
+    /// </summary>
+    [Fact]
+    public async Task Unittests_program_lists_and_reports_each_test_as_unittest_ran_it()
+    {
+        var harness = new HarnessFactory();
+        var python = harness.ProcessRunner.FindExecutable("python3") ?? harness.ProcessRunner.FindExecutable("python");
+
+        BuildTools.Need(harness.ProcessRunner, "a run of the program the harness gives unittest", python is null ? "python3" : Path.GetFileName(python));
+
+        _temp.WriteFile("tests/__init__.py", string.Empty);
+        _temp.WriteFile(
+            "tests/test_cart.py",
+            """
+            import unittest
+
+            print("connecting to the database")
+
+
+            class Cart(unittest.TestCase):
+                def test_adds(self):
+                    pass
+
+                def test_sizes(self):
+                    with self.subTest(size=1):
+                        self.skipTest("not this size")
+
+
+            class Store(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls):
+                    raise unittest.SkipTest("no database")
+
+                def test_keeps(self):
+                    pass
+
+            """);
+
+        var list = _temp.Combine("list.txt");
+        var listed = await RunAsync(new Dictionary<string, string?> { [ShardReporters.ReportVariable] = list, [UnittestShards.ListVariable] = "1" }, "discover", "-s", "tests", "-t", ".");
+
+        Assert.Equal(0, listed.ExitCode);
+        Assert.Equal("tests.test_cart.Cart.test_adds\ntests.test_cart.Cart.test_sizes\ntests.test_cart.Store.test_keeps\n", File.ReadAllText(list));
+
+        var report = _temp.Combine("report.xml");
+        var run = await RunAsync(
+            new Dictionary<string, string?> { [ShardReporters.ReportVariable] = report, [UnittestShards.TopLevelVariable] = _temp.Path },
+            "-v",
+            "tests.test_cart.Cart.test_adds",
+            "tests.test_cart.Cart.test_sizes",
+            "tests.test_cart.Store.test_keeps");
+
+        Assert.Equal(0, run.ExitCode);
+
+        var tests = new List<ReportedTest>();
+
+        Assert.Null(ResultFiles.ReadTests(() => File.OpenRead(report), tests.Add));
+        Assert.Equal(
+            [("tests.test_cart.Cart.test_adds", true), ("tests.test_cart.Cart.test_sizes", true), ("tests.test_cart.Store.test_keeps", false)],
+            tests.Select(test => (test.Full, test.Ran)));
+
+        Task<ProcessResult> RunAsync(IReadOnlyDictionary<string, string?> environment, params string[] arguments)
+            => harness.ProcessRunner.RunAsync(
+                new ProcessRequest
+                {
+                    FileName = python!,
+                    Arguments = ["-c", ShardReporters.TextOf(ShardReporters.Unittest), .. arguments],
+                    WorkingDirectory = _temp.Path,
+                    Environment = environment,
+                },
+                TestContext.Current.CancellationToken);
     }
 }

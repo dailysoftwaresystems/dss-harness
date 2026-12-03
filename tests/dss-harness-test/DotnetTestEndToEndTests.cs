@@ -741,17 +741,20 @@ public sealed class DotnetTestEndToEndTests
     /// and never what it says: one that a file the project imports sets, before the SDK's own targets or as a target runs,
     /// where it is one that the platform it runs on is given, whatever it holds. One that the leg's args give outranks that
     /// file and is theirs, as a part of what the tests are started with too, but for what a target adds to that. On VSTest,
-    /// a run settings file a project names is named by each element of it that leaves tests out, and leaves nothing out
-    /// where none does, a console program or a task of another path is named, as is a listing of the tests in place of a
+    /// a run settings file a project names - in its own file, in one at the tree's root it imports, or below the NuGet
+    /// package root, each shown by its path, and nowhere else, where it is read nowhere and said so, as every value given
+    /// at run time is said by a digest alone and never shows in a record - is named by each element of it that leaves
+    /// tests out, and leaves nothing out where none does, a console program or a task of another path is named, as is a listing of the tests in place of a
     /// run, and what a response file gives that MSBuild reads by itself is named too, unless the args give it; the run
     /// settings file the args give is theirs. The run settings VSTest is given on its command line are named by each that
     /// leaves tests out, test targets by those the SDK imported, which a value set after that changes nothing of, and a
     /// listing only where it lists. On Microsoft.Testing.Platform, what a test application is started with is named by each
     /// option of it that can leave tests out, and leaves nothing out where none does, with what a response file and a
-    /// configuration file it names hold; a variable the project gives its tests, or the leg's environment does, is named
-    /// where it can leave tests out or pass tests that failed, and the configuration file beside the test application by
-    /// what it holds, unless what the application is started with names another. A response file MSBuild reads by itself
-    /// is named with the property it gives, and one among the args excuses nothing by itself.
+    /// configuration file it names hold, and each response file one names in turn, read once however many name it, but for
+    /// one that names itself, a cycle, which is never read; a variable the project gives its tests, or the leg's
+    /// environment does, is named where it can leave tests out or pass tests that failed, and the configuration file beside
+    /// the test application by what it holds, unless what the application is started with names another. A response file
+    /// MSBuild reads by itself is named with the property it gives, and one among the args excuses nothing by itself.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -772,6 +775,13 @@ public sealed class DotnetTestEndToEndTests
             Projects = { new ProjectConfig { Name = "main", Type = "dotnet", Path = "App.csproj", BuildOutputs = ["bin/App/release/App.dll"] } },
         };
 
+        // A package root of the leg's own, and a place in neither it nor the tree.
+        using var packages = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var outside = elsewhere.WriteFile("outside.runsettings", "<RunSettings><NUnit><Where>cat == s3cret</Where></NUnit></RunSettings>\n");
+
+        packages.WriteFile("pkg/1.0.0/build/pkg.runsettings", "<RunSettings><NUnit><Where>cat == s3cret</Where></NUnit></RunSettings>\n");
+
         string[] giving = testingPlatform
             ? ["-p:StartArguments=--filter one", "-p:TestingPlatformCommandLineArguments=--filter two"]
             : ["--filter", "Name=two", "--", "RunConfiguration.MaxCpuCount=2"];
@@ -788,10 +798,20 @@ public sealed class DotnetTestEndToEndTests
             ("ignoring", "plain", giving, [("TESTINGPLATFORM_EXITCODE_IGNORE", "98;99")]),
         };
 
-        // The run settings file dotnet test is given is VSTest's alone.
+        // The run settings file dotnet test is given is VSTest's alone, as is one the project names - in its own file, in a
+        // file it imports at the tree's root, below the NuGet package root (the leg's own, which nothing of the user's is),
+        // or anywhere else, which is read nowhere; a response file that names itself is read by the platform alone.
         if (!testingPlatform)
         {
-            legs.Add(("settled", "set", ["--settings", "s3cret-given.runsettings", .. giving], []));
+            legs.Add(("settled", "set", ["--settings", "given.runsettings", .. giving], []));
+            legs.Add(("csproj", "csproj", [], []));
+            legs.Add(("props", "props", [], []));
+            legs.Add(("nuget", "nuget", [], [("NuGetPackageRoot", packages.Path + Path.DirectorySeparatorChar)]));
+            legs.Add(("outside", "outside", [], [("OUTSIDE", outside)]));
+        }
+        else
+        {
+            legs.Add(("cycle", "cycle", [], []));
         }
 
         foreach (var (name, chooses, more, variables) in legs)
@@ -813,16 +833,32 @@ public sealed class DotnetTestEndToEndTests
             temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
         }
 
-        temp.WriteFile("App.csproj", testingPlatform ? Application : Project);
+        temp.WriteFile(
+            "App.csproj",
+            testingPlatform
+                ? Application
+                : Project.Replace(
+                    "<IsTestProject>true</IsTestProject>",
+                    "<IsTestProject>true</IsTestProject>\n    <RunSettingsFilePath Condition=\"'$(CHOOSES)' == 'csproj'\">settings/csproj.runsettings</RunSettingsFilePath>",
+                    StringComparison.Ordinal));
+        temp.WriteFile("settings/csproj.runsettings", "<RunSettings><RunConfiguration><TestCaseFilter>Name=s3cret</TestCaseFilter></RunConfiguration></RunSettings>\n");
+        temp.WriteFile("props.runsettings", "<RunSettings><NUnit><Where>cat == s3cret</Where></NUnit></RunSettings>\n");
         temp.WriteFile("App.cs", "public static class App { public static void Main() { } }\n");
-        temp.WriteFile("s3cret-chosen.runsettings", "<RunSettings><NUnit><Where>cat == s3cret</Where></NUnit><RunConfiguration><MaxCpuCount>1</MaxCpuCount></RunConfiguration></RunSettings>\n");
-        temp.WriteFile("s3cret-plain.runsettings", "<RunSettings><RunConfiguration><MaxCpuCount>1</MaxCpuCount><ResultsDirectory>s3cret</ResultsDirectory></RunConfiguration></RunSettings>\n");
-        temp.WriteFile("s3cret-given.runsettings", "<RunSettings><RunConfiguration><TestCaseFilter>Name=s3cret</TestCaseFilter></RunConfiguration></RunSettings>\n");
+        temp.WriteFile("chosen.runsettings", "<RunSettings><NUnit><Where>cat == s3cret</Where></NUnit><RunConfiguration><MaxCpuCount>1</MaxCpuCount></RunConfiguration></RunSettings>\n");
+        temp.WriteFile("plain.runsettings", "<RunSettings><RunConfiguration><MaxCpuCount>1</MaxCpuCount><ResultsDirectory>s3cret</ResultsDirectory></RunConfiguration></RunSettings>\n");
+        temp.WriteFile("given.runsettings", "<RunSettings><RunConfiguration><TestCaseFilter>Name=s3cret</TestCaseFilter></RunConfiguration></RunSettings>\n");
 
-        // Read from where dotnet test starts the application: the tree's root, where the leg runs it. Each file an option
-        // names is named so that its path in a record would show: the targets file says each by a digest alone.
-        temp.WriteFile("s3cret.rsp", "--no-progress\n--timeout 1h\n");
-        temp.WriteFile("s3cret.testconfig.json", """{ "commandLineOptions": { "no-progress": true } }""");
+        // Read from where dotnet test starts the application: the tree's root, where the leg runs it. Each value given at
+        // run time is named s3cret, so that it would show in a record: the targets file says each by a digest alone. A file
+        // of the tree is the repository's content, shown by its path from the tree's root, and named otherwise. The
+        // response file names two in turn that each name a third, read once however many name it; and one names itself,
+        // a cycle, which the platform refuses and the project that reads them never calls itself for.
+        temp.WriteFile("named.rsp", "--no-progress\n@named-a.rsp\n@named-b.rsp\n");
+        temp.WriteFile("named-a.rsp", "--timeout 1h\n@named-c.rsp\n");
+        temp.WriteFile("named-b.rsp", "@named-c.rsp\n");
+        temp.WriteFile("named-c.rsp", "# nothing\n");
+        temp.WriteFile("self.rsp", "@self.rsp\n");
+        temp.WriteFile("named.testconfig.json", """{ "commandLineOptions": { "no-progress": true } }""");
 
         // Read by dotnet itself from where it starts, for the leg whose args name it.
         temp.WriteFile("cli.rsp", "--no-restore\n");
@@ -834,6 +870,9 @@ public sealed class DotnetTestEndToEndTests
               <PropertyGroup Condition="'$(CHOOSES)' == 'set'">
                 <VSTestTargets>$(MSBuildThisFileDirectory)wrapped.targets</VSTestTargets>
               </PropertyGroup>
+              <PropertyGroup Condition="'$(CHOOSES)' == 'props'">
+                <RunSettingsFilePath>$(MSBuildThisFileDirectory)props.runsettings</RunSettingsFilePath>
+              </PropertyGroup>
             </Project>
             """);
         temp.WriteFile("Directory.Build.targets", """
@@ -843,7 +882,7 @@ public sealed class DotnetTestEndToEndTests
                 <TestingPlatformCommandLineArguments>--filter s3cret</TestingPlatformCommandLineArguments>
                 <VSTestTestCaseFilter>Name=s3cret</VSTestTestCaseFilter>
                 <VSTestCLIRunSettings>RunConfiguration.TestCaseFilter=Name=s3cret</VSTestCLIRunSettings>
-                <RunSettingsFilePath>$(MSBuildThisFileDirectory)s3cret-chosen.runsettings</RunSettingsFilePath>
+                <RunSettingsFilePath>$(MSBuildThisFileDirectory)chosen.runsettings</RunSettingsFilePath>
                 <VSTestConsolePath>$(MSBuildThisFileDirectory)other/vstest.console.dll</VSTestConsolePath>
                 <VSTestTaskAssemblyFile>$(MSBuildThisFileDirectory)other/Tasks.dll</VSTestTaskAssemblyFile>
                 <VSTestListTests>true</VSTestListTests>
@@ -852,11 +891,20 @@ public sealed class DotnetTestEndToEndTests
                 <RuntimeEnvironmentVariable Include="xUnit__explicit" Value="only" />
               </ItemGroup>
               <PropertyGroup Condition="'$(CHOOSES)' == 'plain'">
-                <TestingPlatformCommandLineArguments>--results-directory s3cret --report-trx --Report-Trx-Filename:s3cret.trx @s3cret.rsp --config-file s3cret.testconfig.json</TestingPlatformCommandLineArguments>
+                <TestingPlatformCommandLineArguments>--results-directory s3cret --report-trx --Report-Trx-Filename:s3cret.trx @named.rsp --config-file named.testconfig.json</TestingPlatformCommandLineArguments>
                 <VSTestCLIRunSettings>RunConfiguration.MaxCpuCount=1</VSTestCLIRunSettings>
-                <RunSettingsFilePath>s3cret-plain.runsettings</RunSettingsFilePath>
+                <RunSettingsFilePath>plain.runsettings</RunSettingsFilePath>
                 <VSTestTargets>$(MSBuildThisFileDirectory)nothing.targets</VSTestTargets>
                 <VSTestListTests>false</VSTestListTests>
+              </PropertyGroup>
+              <PropertyGroup Condition="'$(CHOOSES)' == 'nuget'">
+                <RunSettingsFilePath>$(NuGetPackageRoot)pkg/1.0.0/build/pkg.runsettings</RunSettingsFilePath>
+              </PropertyGroup>
+              <PropertyGroup Condition="'$(CHOOSES)' == 'outside'">
+                <RunSettingsFilePath>$(OUTSIDE)</RunSettingsFilePath>
+              </PropertyGroup>
+              <PropertyGroup Condition="'$(CHOOSES)' == 'cycle'">
+                <TestingPlatformCommandLineArguments>@self.rsp</TestingPlatformCommandLineArguments>
               </PropertyGroup>
               <Target Name="AddArguments" BeforeTargets="ComputeRunArguments">
                 <PropertyGroup>
@@ -918,6 +966,18 @@ public sealed class DotnetTestEndToEndTests
             {
                 await ExpectAsync("settled", Leaving("VSTestConsolePath, VSTestListTests, VSTestTargets, VSTestTaskAssemblyFile"), "--no-build");
 
+                // A run settings file the project names, in its own file or in one at the tree's root it imports, and below
+                // the package root: each shown by its path, and read; one in neither place is read nowhere, saying why.
+                await ExpectAsync("csproj", Leaving("RunSettingsFilePath (RunConfiguration/TestCaseFilter)"), "--no-build");
+                await ExpectAsync("props", Leaving("RunSettingsFilePath (NUnit/Where)"), "--no-build");
+                await ExpectAsync("nuget", Leaving("RunSettingsFilePath (NUnit/Where)"), "--no-build");
+                await ExpectAsync(
+                    "outside",
+                    "what RunSettingsFilePath gives its tests could not be read through no link as it was when dotnet test began "
+                        + $"({MSBuildWitness.Unshown}), so nothing says it leaves no test out; remove it there, or give it with the "
+                        + "leg's args",
+                    "--no-build");
+
                 temp.WriteFile(MSBuildResponseFiles.AboveName, "-p:VSTestTestCaseFilter=Name=s3cret");
                 var above = Path.Combine(temp.Path, MSBuildResponseFiles.AboveName);
 
@@ -934,6 +994,14 @@ public sealed class DotnetTestEndToEndTests
 
                 // A response file among the args that names nothing is the leg's own.
                 await ExpectAsync("typed", null, "--no-build");
+
+                // A response file that names itself is a cycle, which the platform refuses: read through no link, as no
+                // file a reader cannot finish is, and never a fault of the build.
+                await ExpectAsync(
+                    "cycle",
+                    "what TestingPlatformCommandLineArguments gives its tests could not be read through no link as it was when "
+                        + "dotnet test began, so nothing says it leaves no test out; remove it there, or give it with the leg's args",
+                    "--no-build");
 
                 File.WriteAllText(beside, """{ "commandLineOptions": { "filter-uid": ["s3cret"] } }""");
                 await ExpectAsync("theirs", Leaving($"commandLineOptions/filter-uid in '{beside}'"), "--no-build");

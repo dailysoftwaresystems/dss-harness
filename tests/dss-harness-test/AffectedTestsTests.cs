@@ -59,7 +59,7 @@ public sealed class AffectedTestsTests
         Assert.Equal([new ChangeAsked("src/Shop/Box.cs") { Id = "csharp:Box.Fill()" }, new ChangeAsked("src/Shop/Hosted.cs") { Id = "csharp:Hosted.Run()" }], answer.Changes);
         Assert.Empty(answer.Untested);
         Assert.Empty(answer.Programs);
-        Assert.False(answer.SelectsNothing);
+        Assert.False(answer.ReachesNothing);
         Assert.Null(new AffectedAsk("item-1", "cart", [], answer).Problem());
     }
 
@@ -154,7 +154,7 @@ public sealed class AffectedTestsTests
         Assert.Empty(answer.Tests);
 
         // A program reached is something the changes select, though no test is: a leg whose units run programs runs whole for it.
-        Assert.False(answer.SelectsNothing);
+        Assert.False(answer.ReachesNothing);
         Assert.Equal(graph.Untested.Select(ChangeAsked.Of), answer.Untested.Select(untested => untested.Change));
         Assert.Equal(graph.Untested.SelectMany(graph.ReachedBy).Select(step => step.Id), answer.Untested.SelectMany(untested => untested.Reached).Select(step => step.Id));
     }
@@ -229,6 +229,30 @@ public sealed class AffectedTestsTests
             },
             200,
             "the units of one group, each holding a test");
+    }
+
+    /// <summary>
+    /// Units of one name a listing holds are one choice, holding each one's tests and changes: the leg's line names a unit by
+    /// its name, and its runner is given the name, which runs every unit of it - so the choice names no unit twice, and its
+    /// line reads back as the choice it is, never refused.
+    /// </summary>
+    [Fact]
+    public void UnitsOfOneName_AreOneChoice_HoldingEachOnesTests()
+    {
+        var first = new TestUnit("cart adds", []);
+        var second = new TestUnit("cart adds", []);
+        var other = new TestUnit("cart sums", []);
+        var one = Test("One");
+        var two = Test("Two");
+
+        var leg = AffectedTests.Units(
+            "unit",
+            Ask(tests: [Reached(one, "src/One.cs"), Reached(two, "src/Two.cs")]),
+            Holds((one, [first]), (two, [second, other])),
+            new TestListing([first, other, second]));
+
+        Assert.Equal(["cart adds changes One,Two src/One.cs,src/Two.cs", "cart sums changes Two src/Two.cs"], leg.Units.Select(Said));
+        Assert.Null(leg.Problem());
     }
 
     /// <summary>Only a unit of the listing is ever chosen, by itself: a unit a strategy answers that it did not list is passed over, and a test only such units hold is a doubt.</summary>
@@ -361,8 +385,8 @@ public sealed class AffectedTestsTests
     }
 
     /// <summary>
-    /// A leg no one strategy serves, and every leg of a run with no codebase graph, runs whole, saying why; an answer of
-    /// nothing selects nothing.
+    /// A leg no one strategy serves, and every leg of a run with no codebase graph, runs whole, saying why; an ask whose
+    /// answer reaches nothing selects nothing, unless a unit is named for its item, which always runs.
     /// </summary>
     [Fact]
     public void ALegNoStrategyServes_AndARunWithNoGraph_RunWhole_AndNothingSelectsNothing()
@@ -381,13 +405,15 @@ public sealed class AffectedTestsTests
         var leg = AffectedTests.Units("unit", none, Holds(), listing);
 
         Assert.Null(none.Problem());
-        Assert.False(none.Answer.SelectsNothing);
+        Assert.Equal((false, false), (none.Answer.ReachesNothing, none.SelectsNothing));
         Assert.Equal([named], none.Named);
         Assert.Equal((true, "noGraph: the run keeps no codebase graph"), (leg.Whole, leg.WholeBecause));
 
         var nothing = AffectedTests.Units("unit", Ask(), Holds(), listing);
 
-        Assert.True(AffectedAnswer.None.SelectsNothing);
+        Assert.Equal(
+            (true, true, false),
+            (AffectedAnswer.None.ReachesNothing, Ask().SelectsNothing, new AffectedAsk("item-1", "cart", [named], AffectedAnswer.None).SelectsNothing));
         Assert.Equal((false, null), (nothing.Whole, nothing.WholeBecause));
         Assert.Empty(nothing.Units);
         Assert.Empty(nothing.Names);

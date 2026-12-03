@@ -104,6 +104,14 @@ public interface ITestShardStrategy
     string? OneAtATime => null;
 
     /// <summary>
+    /// Whether a run's console still holds what its runner prints at its end - its count of what passed, its word that all
+    /// did - which the leg's success pattern is matched on. False where the report the run is given takes the place of what
+    /// the runner prints, and its runner prints the summary to nothing else: a run of it that ended 0, and whose report was
+    /// read whole, is then asked for no match of the pattern, held instead to its report naming every test it was dealt.
+    /// </summary>
+    bool PrintsItsSummary => true;
+
+    /// <summary>
     /// What a run that has ended did otherwise than the leg's whole run would, because another shard runs what one of its
     /// tests needs, and which its reports do not tell from what the whole run does: to follow what the shard came to.
     /// <see langword="null"/> where nothing says so.
@@ -195,16 +203,27 @@ public sealed record TestListing(IReadOnlyList<TestUnit> Units, params IReadOnly
     /// For each unit that runs a test program another strategy knows, by the unit's name: that strategy, and what it listed
     /// of the program as the unit starts it - how a runner whose units start other runners' programs (ctest's entries) says
     /// which of its units holds a test, by the rule of the program's own strategy. A unit it does not name is one whose
-    /// program no strategy knows; empty for every runner whose units are its own tests.
+    /// program no strategy knows; empty for every runner whose units are its own tests, and for a listing not asked for the
+    /// selection (<see cref="SplitTests.ForSelection"/>).
     /// </summary>
     public IReadOnlyDictionary<string, IReadOnlyList<ProgramListing>> Programs { get; init; }
         = new Dictionary<string, IReadOnlyList<ProgramListing>>(StringComparer.Ordinal);
 }
 
-/// <summary>A test program a unit starts, as the one strategy that knows it listed it, with the unit's own command.</summary>
+/// <summary>
+/// A test program a unit starts, as the one strategy that knows it listed it: with the unit's own command, or without the
+/// filter of its own that strategy reads here (<see cref="IReadsItsFilter"/>), which then says what of it the unit chooses.
+/// </summary>
 /// <param name="Strategy">The strategy whose runner the program is.</param>
-/// <param name="Listing">What it listed of the program.</param>
-public sealed record ProgramListing(ITestShardStrategy Strategy, TestListing Listing);
+/// <param name="Listing">What it listed of the program, one listing for every unit that starts the program alike.</param>
+public sealed record ProgramListing(ITestShardStrategy Strategy, TestListing Listing)
+{
+    /// <summary>
+    /// The names of the units of <see cref="Listing"/> the unit's own filter chooses; <see langword="null"/> where it runs
+    /// every unit listed - its own command is what was listed.
+    /// </summary>
+    public IReadOnlySet<string>? Chosen { get; init; }
+}
 
 /// <summary>A leg's tests, as its whole command would run them in one process: what a strategy splits.</summary>
 public sealed record SplitTests
@@ -232,6 +251,21 @@ public sealed record SplitTests
     public required string? ApplicationsStart { get; init; }
 
     /// <summary>
+    /// Where each of the runner's test applications starts, by its path, whole, as the leg's build said each project's
+    /// (<see cref="Build.MSBuildWitness.ApplicationStarts"/>): where the projects name different directories, each is started
+    /// in its own; <see langword="null"/> where that is not known, and <see cref="ApplicationsStart"/> is asked for all.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? ApplicationStarts { get; init; }
+
+    /// <summary>
+    /// Where <paramref name="application"/> starts, whole: where its own project says (<see cref="ApplicationStarts"/>), else
+    /// where they all start (<see cref="ApplicationsStart"/>); <see langword="null"/> where neither is known.
+    /// </summary>
+    /// <param name="application">The application, as the runner names it.</param>
+    public string? StartOf(string application)
+        => ApplicationStarts is { } starts && starts.TryGetValue(application, out var start) ? start : ApplicationsStart;
+
+    /// <summary>
     /// The tree of the leg whose tests these are, whole: what a strategy reads of the files its runner reads is read through
     /// no link, from it where they are below it.
     /// </summary>
@@ -252,6 +286,14 @@ public sealed record SplitTests
     /// </summary>
     public Func<TestCommand, CancellationToken, Task<ShardAnswer>> Ask { get; init; }
         = (_, _) => throw new InvalidOperationException("Nothing is asked of a runner before its leg is built.");
+
+    /// <summary>
+    /// Whether they are listed for the affected-tests selection, which asks which units hold a test
+    /// (<see cref="ITestShardStrategy.Holding"/>), and not only to be dealt to shards: a strategy whose units start other
+    /// runners' programs lists those then (<see cref="TestListing.Programs"/>), and never for a run that only deals them, which
+    /// starts nothing to know them.
+    /// </summary>
+    public bool ForSelection { get; init; }
 }
 
 /// <summary>What a command that runs no test answered.</summary>
@@ -290,6 +332,13 @@ public sealed record ShardRun(TestCommand Command, string Results)
 
     /// <summary>What the strategy that made it reads of it once it has ended, and nothing else does.</summary>
     public IReadOnlyList<string> About { get; init; } = [];
+
+    /// <summary>
+    /// The one file every test it runs is of, where it is given that file alone and its report names no test's file: what a
+    /// test its report names with no file of its own is read as of (<see cref="ShardReports.Read"/>), as its runner was
+    /// given it; <see langword="null"/> where a report names each test's file, or none is known.
+    /// </summary>
+    public string? Source { get; init; }
 
     /// <summary>The run with <paramref name="arguments"/> after its command's own.</summary>
     /// <param name="arguments">What is added.</param>
