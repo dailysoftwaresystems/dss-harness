@@ -81,7 +81,6 @@ public sealed class CodebaseGraphQueries
         _read = read;
         _graph = new(() => GraphOf(read));
         _folded = new(() => read.Files.Keys.ToLookup(key => key, StringComparer.OrdinalIgnoreCase));
-        _keptOut = [.. Work.Each(read.Files).Where(file => KeptOut(file.Value)).Select(file => file.Key).Order(StringComparer.Ordinal)];
         var symbols = read.Symbols;
 
         var nodes = new Dictionary<string, IReadOnlyList<NodeAt>>(StringComparer.Ordinal);
@@ -94,9 +93,11 @@ public sealed class CodebaseGraphQueries
 
         // Each file's extract is read once: a view read from disk reads it from its record at each ask. A file whose entry
         // names an extract that no longer reads - every file read is a node of the link - has its declarations in no
-        // answer, and is said.
+        // answer, and is said. A file kept out of the links is listed as its entry is met here: every file of the view is
+        // a node of the link, so no pass over the view's files is made for them.
         var extracts = new Dictionary<string, FileExtract?>(StringComparer.Ordinal);
         var unheld = new SortedSet<string>(StringComparer.Ordinal);
+        var keptOut = new SortedSet<string>(StringComparer.Ordinal);
 
         foreach (var path in symbols.Nodes.SelectMany(symbol => symbol.Paths))
         {
@@ -104,14 +105,23 @@ public sealed class CodebaseGraphQueries
             {
                 extracts[path] = read.Extract(path);
 
-                if (extracts[path] is null && read.Files.TryGetValue(path, out var entry) && entry.Extract is not null)
+                if (read.Files.TryGetValue(path, out var entry))
                 {
-                    unheld.Add(path);
+                    if (extracts[path] is null && entry.Extract is not null)
+                    {
+                        unheld.Add(path);
+                    }
+
+                    if (KeptOut(entry))
+                    {
+                        keptOut.Add(path);
+                    }
                 }
             }
         }
 
         _extracts = extracts;
+        _keptOut = [.. keptOut];
         _references = new(() => extracts
             .SelectMany(file => (file.Value?.References ?? []).Where(reference => !reference.Probe).Select(reference => (reference.Name, Place: (file.Key, reference.From.Whole(), reference.Line))))
             .ToLookup(reference => reference.Name, reference => reference.Place, StringComparer.Ordinal));
@@ -339,7 +349,7 @@ public sealed class CodebaseGraphQueries
     /// <summary>The files of <see cref="Unheld"/>, looked up by path.</summary>
     private readonly IReadOnlySet<string> _unheld;
 
-    /// <summary>The files the view keeps out of its links (<see cref="IsKeptOut"/>), by path in order: listed once, as the view is indexed.</summary>
+    /// <summary>The files the view keeps out of its links (<see cref="IsKeptOut"/>), by path in order: listed as the view is indexed, each as its node is met.</summary>
     private readonly IReadOnlyList<string> _keptOut;
 
     /// <summary>
@@ -897,8 +907,9 @@ public sealed class CodebaseGraphQueries
     internal bool IsKeptOut(string path) => _read.Files.TryGetValue(path, out var entry) && KeptOut(entry);
 
     /// <summary>
-    /// The files the view keeps out of its links, by path in order (<see cref="IsKeptOut"/>): listed once, as the view is
-    /// indexed, so what reads only them goes through them alone, however many files the view holds.
+    /// The files the view keeps out of its links, by path in order (<see cref="IsKeptOut"/>): listed as the view is indexed,
+    /// each as its node is met - no pass over the view's files made for them - so what reads only them goes through them
+    /// alone, however many files the view holds.
     /// </summary>
     internal IReadOnlyList<string> KeptOutFiles => _keptOut;
 

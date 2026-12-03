@@ -5627,7 +5627,7 @@ internal sealed class JsReading
             { Kind: CodeQualifierKinds.This, Name: null } => new ExtractQualifier(CodeQualifierKinds.This, name),
             { Kind: CodeQualifierKinds.This } => new ExtractQualifier(CodeQualifierKinds.Value) { Link = link.Reference },
             { Kind: CodeQualifierKinds.Prefix } => new ExtractQualifier(CodeQualifierKinds.Named) { Link = link.Reference },
-            { Kind: CodeQualifierKinds.Named or CodeQualifierKinds.Value } named when named.Name is not null || named.Link is not null
+            { Kind: CodeQualifierKinds.Named or CodeQualifierKinds.Value, WritesNames: true } named
                 => new ExtractQualifier(named.Kind) { Link = link.Reference },
             _ => new ExtractQualifier(CodeQualifierKinds.Value),
         };

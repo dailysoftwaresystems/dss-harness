@@ -270,6 +270,44 @@ public sealed class CodebaseGraphRecordsTests
     }
 
     /// <summary>
+    /// A chain goes on as a link from a reference only where that reference's qualifier writes names - one of its own, or a
+    /// link to one that writes them in turn (<see cref="ExtractQualifier.WritesNames"/>): the one rule the extract holds every
+    /// link to and every reader asks before it writes one, so a reader never writes a link the extract refuses.
+    /// </summary>
+    /// <param name="kind">The kind of the qualifier a chain links to.</param>
+    /// <param name="name">The name it writes; none where it writes none.</param>
+    /// <param name="linked">Whether it links on to a reference made before it.</param>
+    /// <param name="writes">Whether it writes names.</param>
+    [Theory]
+    [InlineData(CodeQualifierKinds.Value, null, false, false)]
+    [InlineData(CodeQualifierKinds.Value, "cart", false, true)]
+    [InlineData(CodeQualifierKinds.Value, null, true, true)]
+    [InlineData(CodeQualifierKinds.Named, "app", false, true)]
+    [InlineData(CodeQualifierKinds.Named, null, true, true)]
+    [InlineData(CodeQualifierKinds.Type, null, true, true)]
+    [InlineData(CodeQualifierKinds.This, null, false, false)]
+    [InlineData(CodeQualifierKinds.This, "cart", false, true)]
+    [InlineData(CodeQualifierKinds.Base, null, false, false)]
+    public void AChainLinksOn_OnlyFromAQualifierThatWritesNames(string kind, string? name, bool linked, bool writes)
+    {
+        var qualifier = new ExtractQualifier(kind, name) { Link = linked ? 0 : null };
+        var extract = new FileExtract([Node])
+        {
+            References =
+            [
+                new ExtractReference("toy:A", CodeEdgeKinds.Uses, "app", 1) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Named, "root") },
+                new ExtractReference("toy:A", CodeEdgeKinds.Uses, "lines", 2) { Qualifier = qualifier },
+                new ExtractReference("toy:A", CodeEdgeKinds.Calls, "Go", 3) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Value) { Link = 1 } },
+            ],
+        };
+
+        Assert.Equal(writes, qualifier.WritesNames);
+        Assert.Equal(
+            writes ? null : "a reference to 'Go' links its qualifier to the reference to 'lines', whose qualifier writes no name",
+            extract.Problem("toy", 3));
+    }
+
+    /// <summary>
     /// Every field an extract may set is written by the store and read back as it was: a node's element selectors, its templates, the
     /// type it extends, whether its members are reached by a receiver alone, whether it is a test by its type and whether tests are built on it,
     /// the names it parametrizes the tests of the types built on it by, whether it is the own member of the type it extends; an import's prefix

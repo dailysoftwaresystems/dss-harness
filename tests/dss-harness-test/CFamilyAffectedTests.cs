@@ -884,6 +884,57 @@ public sealed class CFamilyAffectedTests
             edge => edge is { From: "cpp:tests/list_test.cpp:suites/grows", Kind: CodeEdgeKinds.Calls, To: "cpp:tests/list_test.cpp:grows" });
     }
 
+    /// <summary>
+    /// A chain of two scopes or more reaches the repository's declaration through each scope it writes as a link: a
+    /// templated scope between two <c>::</c> is a use of its type, as an untemplated one is, and the call after it the
+    /// type's member; a type a brace initializes behind two scopes is made; and a chain written from inside a namespace is
+    /// looked for from there - each edge as sure as a chain of one scope is.
+    /// </summary>
+    [Fact]
+    public void AChainOfScopes_ReachesTheRepositorysDeclarations_ThroughEachScope()
+    {
+        var linked = Link(
+            ("include/app/util.hpp", """
+                #pragma once
+                namespace app::util {
+                template <class T> struct Box { static int make(); };
+                struct Point { int x, y; };
+                struct Plain { static int make(); };
+                }
+                """),
+            ("src/use.cpp", """
+                #include "app/util.hpp"
+                int made()
+                {
+                    return app::util::Box<int>::make() + app::util::Plain::make();
+                }
+                void point()
+                {
+                    take(app::util::Point{1, 2});
+                }
+                namespace app {
+                int relative()
+                {
+                    return util::Box<int>::make();
+                }
+                }
+                """));
+        string[] declared = ["cpp:app.util.Box", "cpp:app.util.Box.make()", "cpp:app.util.Point", "cpp:app.util.Plain", "cpp:app.util.Plain.make()"];
+
+        Assert.Equal(
+            [
+                "cpp:app.relative() calls cpp:app.util.Box.make() 13 exact",
+                "cpp:app.relative() uses cpp:app.util.Box 13 exact",
+                "cpp:made() calls cpp:app.util.Box.make() 4 exact",
+                "cpp:made() calls cpp:app.util.Plain.make() 4 exact",
+                "cpp:made() uses cpp:app.util.Box 4 exact",
+                "cpp:made() uses cpp:app.util.Plain 4 exact",
+                "cpp:point() instantiates cpp:app.util.Point 8 exact",
+            ],
+            linked.Edges.Where(edge => declared.Contains(edge.To) && edge.From.StartsWith("cpp:", StringComparison.Ordinal) && !edge.From.StartsWith("cpp:app.util", StringComparison.Ordinal))
+                .Select(edge => $"{edge.From} {edge.Kind} {edge.To} {edge.Line} {edge.Confidence}").Order(StringComparer.Ordinal));
+    }
+
     /// <summary>An enumerator ends where its value does, and so holds a test its value registers.</summary>
     [Fact]
     public void AnEnumerator_EndsWhereItsValueDoes()

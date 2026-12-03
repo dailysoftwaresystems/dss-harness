@@ -118,7 +118,7 @@ internal sealed class CodebaseAffectedIndex
     /// <param name="end">The last line, inclusive, no earlier than <paramref name="start"/>.</param>
     public IReadOnlyList<ExtractDynamic> Unread(string path, int start = 1, int end = int.MaxValue)
     {
-        var marks = _unread.GetOrAdd(path, of => [.. (_queries.ExtractOf(of)?.Dynamic ?? []).Where(mark => mark.Unread).OrderBy(mark => mark.Line)]);
+        var marks = _unread.GetOrAdd(path, of => [.. Work.Each(_queries.ExtractOf(of)?.Dynamic ?? []).Where(mark => mark.Unread).OrderBy(mark => mark.Line)]);
         var from = Bisect.First(marks.Length, at => marks[at].Line >= start);
 
         return new ArraySegment<ExtractDynamic>(marks, from, Bisect.First(marks.Length, at => marks[at].Line > end) - from);
@@ -486,9 +486,10 @@ internal sealed class CodebaseAffectedIndex
     /// What the generated files a view keeps out of its links read: their strings and the paths their code makes, joined
     /// to the tree as those of the files it links are. Where the view keeps the join its link made
     /// (<see cref="CodebaseGraphQueries.Join"/>), they are read against that, and the tree is not joined again - the
-    /// kept-out files the view lists (<see cref="CodebaseGraphQueries.KeptOutFiles"/>) gone through alone, each a counted
-    /// step, however many files it holds; where it does not, a view read back from the store, the tree is joined once for
-    /// them.
+    /// kept-out files the view lists as it is indexed (<see cref="CodebaseGraphQueries.KeptOutFiles"/>) gone through alone,
+    /// and of the join's sets those they read alone indexed, each a counted step, however many files the view holds and
+    /// however many sets the rest of its code reads; where it does not, a view read back from the store, the tree is joined
+    /// once for them.
     /// </summary>
     private sealed class GeneratedReads
     {
@@ -503,13 +504,15 @@ internal sealed class CodebaseAffectedIndex
                 : queries.Join is { } join ? new CodeFilesJoined([.. Work.Each(kept).Select(path => new CodeGraphFile(path, queries.Files[path].Language, Read(path))).SelectMany(join.ReadsOf)], join.Joined.Sets, join.Joined.Names)
                 : CodeFileJoin.Of([.. Work.Each(queries.Files).Select(file => new CodeGraphFile(file.Key, file.Value.Language, Read(file.Key)))]);
 
-            _sets = joined is null ? new CodeFileSets([]) : new CodeFileSets(joined.Sets.Values);
             _names = joined?.Names ?? new Dictionary<string, CodeFileNames>(StringComparer.Ordinal);
-            _readers = (joined?.Edges ?? [])
+            _readers = Work.Each(joined?.Edges ?? [])
                 .Where(edge => edge.Kind == CodeEdgeKinds.Reads)
                 .Select(edge => (edge.To, Path: CodeGraphIds.PathOf(edge.From)!))
                 .Distinct()
                 .ToLookup(read => read.To, read => read.Path, StringComparer.Ordinal);
+
+            // Of the sets of the view's join, those the generated files read alone: what any other file reads is no answer here.
+            _sets = new CodeFileSets(joined is { Sets: var sets } ? Work.Each(_readers).Select(read => sets.GetValueOrDefault(read.Key)).OfType<CodeFileSet>() : []);
 
             // Of a generated file, what it reads, each the file's own; of any other, what its project takes in.
             FileExtract? Read(string path)
@@ -629,14 +632,14 @@ internal sealed class CodebaseAffectedIndex
 
             foreach (var (path, entry) in Work.Each(queries.Files).Where(file => !queries.IsKeptOut(file.Key)))
             {
-                if (queries.ExtractOf(path) is not { } extract || !extract.Dynamic.Any(mark => mark.Reflects))
+                if (queries.ExtractOf(path) is not { } extract || !Work.Each(extract.Dynamic).Any(mark => mark.Reflects))
                 {
                     continue;
                 }
 
                 // The code each mark stands in: what it finds by a name holds that in a string of its own, or one on the mark's line.
                 var itself = CodeGraphIds.FileId(path);
-                var finding = extract.Dynamic.Where(mark => mark.Reflects).Select(mark => mark.Line).Distinct().ToDictionary(line => line, line => queries.IdAtLine(path, line) ?? itself);
+                var finding = Work.Each(extract.Dynamic).Where(mark => mark.Reflects).Select(mark => mark.Line).Distinct().ToDictionary(line => line, line => queries.IdAtLine(path, line) ?? itself);
                 var ids = finding.Values.ToHashSet(StringComparer.Ordinal);
 
                 Ids.UnionWith(ids);
@@ -644,7 +647,7 @@ internal sealed class CodebaseAffectedIndex
 
                 foreach (var literal in Work.Each(extract.Literals ?? []))
                 {
-                    var holding = literal.Places
+                    var holding = Work.Each(literal.Places)
                         .Select(place => (Node: place.Node?.Whole() ?? itself, place.Line))
                         .Select(place => ids.Contains(place.Node) ? place.Node : finding.GetValueOrDefault(place.Line))
                         .OfType<string>()

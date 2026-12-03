@@ -816,56 +816,152 @@ public sealed class CodebaseAffectedTests
 
     /// <summary>
     /// What the generated files a view keeps out of its links read is read against the join its link made, where the view
-    /// keeps it: the first asking costs the kept-out files alone, which the view lists as it is indexed, the same for a
-    /// tree of five hundred files as for one of fifty (each step counted, by <c>Work.Counted</c>) - never the tree joined
-    /// again, nor gone through for its kept-out files. A view read back from the store, which keeps no join, joins the
-    /// tree once for them, and answers the same.
+    /// keeps it: the first asking costs the kept-out files and what they read alone - the same for a tree of five hundred
+    /// files, each reading a glob of its own, as for one of fifty (each step counted, by <c>Work.Counted</c>), of the join's
+    /// sets only those the generated file reads indexed - never the tree joined again. And the view lists its kept-out files
+    /// as it is indexed with no pass over its files of their own: from the view's making to the first answer, its files
+    /// are looked up by path and never gone through. A view read back from the store, which keeps no join, joins the tree
+    /// once for them, and answers the same.
     /// </summary>
     [Fact]
     public void WhatGeneratedCodeReads_IsReadAgainstTheLinksOwnJoin_NeverTheTreeJoinedAgain()
     {
-        const string Blob = "0000000000000000000000000000000000000000";
         const string Generated = "src/Generated.cs";
+        string[] read = [CodeGraphIds.FileId("docs/a.md"), CodeFileSet.Under("docs", "*.md").Id];
 
-        static CodebaseAffectedIndex View(int many, bool kept)
+        static (CodebaseAffectedIndex View, long Steps, int GoneThrough) Asked(int many, bool kept)
         {
-            List<CodeGraphFile> files =
+            // Each file of the code reads a folder of data of its own; the generated one reads a file and a glob of docs.
+            var (view, entries, linked) = Viewed(
             [
-                .. Enumerable.Range(0, many).Select(at => new CodeGraphFile($"src/F{at}.cs", "csharp", new FileExtract([]))),
-                new(Generated, "csharp", new FileExtract([]) { Literals = [new ExtractLiteral("docs/a.md", [new ExtractLiteralPlace(1)])] }),
+                .. Enumerable.Range(0, many).Select(at => new CodeGraphFile($"src/F{at}.cs", "csharp", new FileExtract([]) { Paths = [new ExtractPath($"data{at}", 1) { Within = "*.json" }] })),
+                .. Enumerable.Range(0, many).Select(at => new CodeGraphFile($"data{at}/a.json", "json", new FileExtract([]))),
+                new(Generated, "csharp", new FileExtract([]) { Literals = [new ExtractLiteral("docs/a.md", [new ExtractLiteralPlace(1)])], Paths = [new ExtractPath("docs", 1) { Within = "*.md" }] }),
                 new("docs/a.md", "markdown", new FileExtract([])),
-            ];
-            var linked = CodeGraphLinker.Link(files);
-            var handles = CodeGraphIds.Handles(linked.Symbols.Select(symbol => symbol.Id));
-            var symbols = new CodeGraphSymbolsFile(
-                CodeGraphManifest.CurrentSchema,
-                Blob,
-                CodeGraphLinker.Revision,
-                [.. linked.Symbols.Select(symbol => new CodeGraphSymbolEntry(symbol.Id, handles[symbol.Id], symbol.Kind, symbol.Paths) { Names = symbol.Names, Set = symbol.Set })],
-                linked.Edges,
-                linked.External)
-            {
-                Signs = linked.Signs,
-            };
-            var entries = files.ToDictionary(
-                file => file.Path,
-                file => new CodeGraphFileEntry(Blob, file.Path == Generated ? CodeFileStates.Generated : CodeFileStates.Parsed, 1) { Language = file.Language, Lines = 1, Extract = CodeGraphIds.ExtractName(Blob, file.Path, file.Language!, 1) },
-                StringComparer.Ordinal);
-            var read = new CodebaseGraphRead("base", "tree", null, entries, null, files.ToDictionary(file => file.Path, file => file.Extract!, StringComparer.Ordinal), () => symbols, (_, _) => null, kept ? linked.Join : null);
+            ], Generated, kept);
+            Assert.Equal(many, linked.Join!.Joined.Sets.Count);
 
-            return new CodebaseGraphQueries(read).Affecting;
+            var affecting = new CodebaseGraphQueries(view).Affecting;
+            var steps = DssHarness.Core.Work.Counted(() => affecting.ReadInGenerated("docs/a.md").ToList());
+
+            return (affecting, steps, entries.GoneThrough);
         }
 
-        var small = View(50, kept: true);
-        var large = View(500, kept: true);
-        var steps = new[] { small, large }.Select(view => DssHarness.Core.Work.Counted(() => view.ReadInGenerated("docs/a.md").ToList())).ToArray();
+        var small = Asked(50, kept: true);
+        var large = Asked(500, kept: true);
 
-        Assert.Equal([CodeGraphIds.FileId("docs/a.md")], small.ReadInGenerated("docs/a.md"));
-        Assert.Equal([CodeGraphIds.FileId("docs/a.md")], large.ReadInGenerated("docs/a.md"));
-        Assert.Equal(steps[0], steps[1]);
+        Assert.Equal(read, small.View.ReadInGenerated("docs/a.md"));
+        Assert.Equal(read, large.View.ReadInGenerated("docs/a.md"));
+        Assert.Equal(small.Steps, large.Steps);
+        Assert.Equal((0, 0), (small.GoneThrough, large.GoneThrough));
 
         // A view read back from the store keeps no join: the tree is joined once for the generated files, and answers the same.
-        Assert.Equal([CodeGraphIds.FileId("docs/a.md")], View(50, kept: false).ReadInGenerated("docs/a.md"));
+        Assert.Equal(read, Asked(50, kept: false).View.ReadInGenerated("docs/a.md"));
+    }
+
+    /// <summary>
+    /// Where a view's code finds declarations as it runs is found going through each file's marks a counted step each: a
+    /// file whose one mark that finds them is its last costs two steps more for each mark more before it - one in asking
+    /// whether any of its marks does, one in gathering those that do - so the pass over the marks is in what the first
+    /// asking counts, and a regression of it would show.
+    /// </summary>
+    [Fact]
+    public void WhereCodeFindsDeclarations_IsFoundInAStepOfEachMark()
+    {
+        Assert.Equal(2L * (500 - 50), Steps(500) - Steps(50));
+
+        static long Steps(int marks)
+        {
+            var extract = new FileExtract([])
+            {
+                Dynamic = [.. Enumerable.Range(0, marks).Select(_ => new ExtractDynamic(1, "a call through a pointer", "pointer-call")), new ExtractDynamic(1, "a type found by its name", "reflection") { Reflects = true }],
+            };
+            var affecting = new CodebaseGraphQueries(Viewed([new CodeGraphFile("src/R.cs", "csharp", extract)], generated: null, kept: true).Read).Affecting;
+
+            return DssHarness.Core.Work.Counted(() => Assert.True(affecting.Finds(CodeGraphIds.FileId("src/R.cs"))));
+        }
+    }
+
+    /// <summary>
+    /// A view of <paramref name="files"/> as a sync of this run leaves it: linked - a generated file listed and its
+    /// declarations left out, its extract kept - with the link's join where <paramref name="kept"/>, as a view read back
+    /// from the store has none; its entries count each time they are gone through.
+    /// </summary>
+    /// <param name="files">The files, each with its extract.</param>
+    /// <param name="generated">The one that is generated code; none where none is.</param>
+    /// <param name="kept">Whether the view keeps the join its link made.</param>
+    private static (CodebaseGraphRead Read, CountedEntries Entries, CodeGraphLinked Linked) Viewed(IReadOnlyList<CodeGraphFile> files, string? generated, bool kept)
+    {
+        const string Blob = "0000000000000000000000000000000000000000";
+
+        var linked = CodeGraphLinker.Link([.. files.Select(file => file.Path == generated ? file with { Extract = null } : file)]);
+        var handles = CodeGraphIds.Handles(linked.Symbols.Select(symbol => symbol.Id));
+        var symbols = new CodeGraphSymbolsFile(
+            CodeGraphManifest.CurrentSchema,
+            Blob,
+            CodeGraphLinker.Revision,
+            [.. linked.Symbols.Select(symbol => new CodeGraphSymbolEntry(symbol.Id, handles[symbol.Id], symbol.Kind, symbol.Paths) { Names = symbol.Names, Set = symbol.Set })],
+            linked.Edges,
+            linked.External)
+        {
+            Signs = linked.Signs,
+        };
+        var entries = new CountedEntries(files.ToDictionary(
+            file => file.Path,
+            file => new CodeGraphFileEntry(Blob, file.Path == generated ? CodeFileStates.Generated : CodeFileStates.Parsed, 1) { Language = file.Language, Lines = 1, Extract = CodeGraphIds.ExtractName(Blob, file.Path, file.Language!, 1) },
+            StringComparer.Ordinal));
+
+        return (new CodebaseGraphRead("base", "tree", null, entries, null, files.ToDictionary(file => file.Path, file => file.Extract!, StringComparer.Ordinal), () => symbols, (_, _) => null, kept ? linked.Join : null), entries, linked);
+    }
+
+    /// <summary>A view's entries that count each time they are gone through - whole, by their keys or by their values - and are looked up by path as they are.</summary>
+    /// <param name="entries">The entries.</param>
+    private sealed class CountedEntries(IReadOnlyDictionary<string, CodeGraphFileEntry> entries) : IReadOnlyDictionary<string, CodeGraphFileEntry>
+    {
+        /// <summary>How many times they were gone through.</summary>
+        public int GoneThrough { get; private set; }
+
+        /// <inheritdoc/>
+        public int Count => entries.Count;
+
+        /// <inheritdoc/>
+        public IEnumerable<string> Keys
+        {
+            get
+            {
+                GoneThrough++;
+                return entries.Keys;
+            }
+        }
+
+        /// <inheritdoc/>
+        public IEnumerable<CodeGraphFileEntry> Values
+        {
+            get
+            {
+                GoneThrough++;
+                return entries.Values;
+            }
+        }
+
+        /// <inheritdoc/>
+        public CodeGraphFileEntry this[string key] => entries[key];
+
+        /// <inheritdoc/>
+        public bool ContainsKey(string key) => entries.ContainsKey(key);
+
+        /// <inheritdoc/>
+        public bool TryGetValue(string key, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out CodeGraphFileEntry value) => entries.TryGetValue(key, out value);
+
+        /// <inheritdoc/>
+        public IEnumerator<KeyValuePair<string, CodeGraphFileEntry>> GetEnumerator()
+        {
+            GoneThrough++;
+            return entries.GetEnumerator();
+        }
+
+        /// <inheritdoc/>
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     /// <summary>

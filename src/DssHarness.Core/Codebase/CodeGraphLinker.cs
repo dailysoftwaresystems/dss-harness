@@ -1611,7 +1611,7 @@ public static class CodeGraphLinker
             // a call of their own. A chain written as links is two names or more, and so no import's prefix.
             if (reference.Qualifier is { Kind: CodeQualifierKinds.Value } value)
             {
-                if (value.Name is not null || value.Link is not null)
+                if (value.WritesNames)
                 {
                     if (ValuesOf(from, value, place) is { Values: { } values } chain)
                     {

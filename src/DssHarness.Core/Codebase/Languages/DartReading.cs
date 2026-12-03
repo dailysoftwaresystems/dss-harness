@@ -2724,7 +2724,7 @@ internal sealed class DartReading
         return _extract.ReferenceAt(chained.Reference).Qualifier switch
         {
             { Kind: CodeQualifierKinds.This } => new ExtractQualifier(CodeQualifierKinds.Value, scan.Text(at)),
-            { Kind: CodeQualifierKinds.Value, Name: not null } or { Kind: CodeQualifierKinds.Value, Link: not null } => new ExtractQualifier(CodeQualifierKinds.Value) { Link = chained.Reference },
+            { Kind: CodeQualifierKinds.Value, WritesNames: true } => new ExtractQualifier(CodeQualifierKinds.Value) { Link = chained.Reference },
             { Kind: CodeQualifierKinds.Named or CodeQualifierKinds.Prefix } => new ExtractQualifier(CodeQualifierKinds.Named) { Link = chained.Reference },
             _ => new ExtractQualifier(CodeQualifierKinds.Value),
         };

@@ -2489,7 +2489,7 @@ internal sealed class PhpReading
         return _extract.ReferenceAt(link).Qualifier switch
         {
             { Kind: CodeQualifierKinds.This } => new ExtractQualifier(CodeQualifierKinds.Value, MemberName(scan, before, scan.Text(at))),
-            { Kind: CodeQualifierKinds.Value, Name: not null } or { Kind: CodeQualifierKinds.Value, Link: not null } => new ExtractQualifier(CodeQualifierKinds.Value) { Link = link },
+            { Kind: CodeQualifierKinds.Value, WritesNames: true } => new ExtractQualifier(CodeQualifierKinds.Value) { Link = link },
             _ => new ExtractQualifier(CodeQualifierKinds.Value),
         };
     }

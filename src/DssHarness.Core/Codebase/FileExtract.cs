@@ -377,7 +377,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
                 return $"{named} links its qualifier and names '{qualifier.Name}' too: a linked chain's names are its links'";
             }
 
-            if (references[link]?.Qualifier is not ({ Link: not null } or { Name: not null }))
+            if (references[link]?.Qualifier is not { WritesNames: true })
             {
                 return $"{named} links its qualifier to the reference to '{references[link]?.Name}', whose qualifier writes no name";
             }
@@ -1345,6 +1345,13 @@ public sealed record ExtractQualifier(string Kind, QualifiedName? Name = null)
     /// qualifier writes its names itself.
     /// </summary>
     public int? Link { get; init; }
+
+    /// <summary>
+    /// Whether it writes names - a name of its own, or a link to a reference whose qualifier writes them in turn - so a chain
+    /// may go on as a link to the reference it qualifies: the one rule the extract holds every link to, and every reader asks
+    /// before it writes one, so no reader writes a link the extract refuses.
+    /// </summary>
+    internal bool WritesNames => Link is not null || Name is not null;
 }
 
 /// <summary>The kinds of qualifier.</summary>

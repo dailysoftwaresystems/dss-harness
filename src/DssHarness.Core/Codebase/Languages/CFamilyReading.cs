@@ -3968,7 +3968,7 @@ internal sealed class CFamilyReading
             return _extract.ReferenceAt(member).Qualifier switch
             {
                 { Kind: CodeQualifierKinds.This } => new ExtractQualifier(CodeQualifierKinds.Value, scan.Text(last)),
-                { Link: not null } or { Kind: CodeQualifierKinds.Value, Name: not null } => new ExtractQualifier(CodeQualifierKinds.Value) { Link = member },
+                { WritesNames: true } and ({ Link: not null } or { Kind: CodeQualifierKinds.Value }) => new ExtractQualifier(CodeQualifierKinds.Value) { Link = member },
                 _ => new ExtractQualifier(CodeQualifierKinds.Value),
             };
         }
@@ -4050,7 +4050,7 @@ internal sealed class CFamilyReading
             if (qualifier is null)
             {
                 // The first: by its one name, where no reference made for it writes the scopes before it - the global scope's.
-                qualifier = _scopes.TryGetValue((scan, at), out var made) && _extract.ReferenceAt(made).Qualifier is { Link: not null } or { Name: not null }
+                qualifier = _scopes.TryGetValue((scan, at), out var made) && _extract.ReferenceAt(made).Qualifier is { WritesNames: true }
                     ? new ExtractQualifier(CodeQualifierKinds.Named) { Link = made }
                     : new ExtractQualifier(CodeQualifierKinds.Named, Meant(scan.Text(at)));
                 continue;
