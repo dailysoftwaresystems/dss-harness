@@ -571,6 +571,30 @@ public sealed class DotnetShardsTests : IDisposable
     }
 
     /// <summary>
+    /// Each application a listing asks by itself is started where dotnet test starts it (SplitTests.ApplicationsStart) - its
+    /// project's RunWorkingDirectory - and a response file it is handed is read from there, never from where dotnet test
+    /// starts, which holds another of that name.
+    /// </summary>
+    [Fact]
+    public async Task An_application_a_listing_asks_starts_and_reads_where_dotnet_test_starts_it()
+    {
+        var run = Path.Combine(_temp.Path, "run");
+
+        Directory.CreateDirectory(run);
+        File.WriteAllText(Path.Combine(_temp.Path, "plain.rsp"), "--report-trx --filter-not-namespace Y\n");
+        File.WriteAllText(Path.Combine(run, "plain.rsp"), "--report-trx --filter-not-namespace Z\n");
+
+        var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"), only: "T");
+        var tests = PlatformTests(answers, ["--no-build", "--", "@plain.rsp"]) with { ApplicationsStart = run };
+
+        _ = await new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal(tests.Command.WorkingDirectory, answers.Asked[0].WorkingDirectory);
+        Assert.Equal(run, answers.Asked[1].WorkingDirectory);
+        Assert.Equal(["--filter-not-namespace", "Z", "--list-tests", "json"], answers.Asked[1].Arguments.Skip(1));
+    }
+
+    /// <summary>
     /// A report's one name over several applications is refused whatever spelling of its option the platform reads, and
     /// wherever each application reads it: a word of a line of a response file after the command's --.
     /// </summary>

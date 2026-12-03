@@ -12307,8 +12307,16 @@ reads it (`DotnetTest.ApplicationsRead`): what `dotnet test` hands it, a respons
 option by one dash or two and in any case (`DotnetTest.IsOption`) - its ids, a tree filter, a least count, the codes it
 passes over, its explicit tests, its filters, its results directory and a report's name; what `dotnet test` keeps for
 itself, by its own spelling, each of them from its one list (`DotnetTest.PropertyOptions`,
-`DotnetTest.VariableOptions` among `DotnetTest.OwnValues`), joined to its value or not. The witness asks the same of a
-configuration file the command names. Its `environmentVariables` section is refused whatever it
+`DotnetTest.VariableOptions` among `DotnetTest.OwnValues`), joined to its value or not. Each application reads a
+response file, its results directory, its configuration file and its run settings from where `dotnet test` starts it:
+its project's RunWorkingDirectory, which the SDK makes whole from the project's directory as it reads the project, as
+the last build's record says it for every test project (`MSBuildWitness.ApplicationsStart`, carried by
+`SplitTests.ApplicationsStart`), or where `dotnet test` starts where the project names none; `dotnet test`'s own
+response files are read from where it starts. A listing starts each application there. Where the records say more
+directories than one, or one does not say it, none of what the applications read from there is read, and the leg's
+tests prove nothing for what it names (`DotnetTest.Unplaced`). A target that changes RunWorkingDirectory as the tests
+start (`ComputeRunArguments` runs after the build's record is written) is not seen. The witness asks the same of a
+configuration file the command names, from where each record says its application started. Its `environmentVariables` section is refused whatever it
 names and in any case of its name: the platform reads it from 2.3.3 on, and every variable in it reaches the process that
 runs the tests, which the leg's command alone is read of - a variable goes in the invocation's `env`. On 1.9.1 the section
 did nothing, and no version is kept, so it is refused there too, and the refusal says so. The file has one reader (`TestingPlatformConfiguration`),
@@ -13617,8 +13625,9 @@ after them: what a project hands its applications - a property, a file one names
 them - since no targets file is imported to read it; the configuration file beside each application,
 since nothing says which applications the build made; and in a run whole a report the args name one
 file for, since nothing says how many applications write it - in shards the listing says it, and it is
-refused over several (`DotnetOptions.RefuseOneReportOf`). Only the args are read then - their response files, a
-property after `-p`, the variables the applications start with and the configuration file
+refused over several (`DotnetOptions.RefuseOneReportOf`); and where `dotnet test` starts each application, since
+nothing says a project's RunWorkingDirectory. Only the args are read then, from where `dotnet test` starts - their
+response files, a property after `-p`, the variables the applications start with and the configuration file
 `--config-file` names - and a report they ask for runs the applications one at a time all the same.
 
 A report the leg's tests name one file for - on Microsoft.Testing.Platform an option that begins

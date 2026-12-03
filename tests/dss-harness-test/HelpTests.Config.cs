@@ -232,10 +232,10 @@ public sealed partial class HelpTests
     public void EveryDocument_SaysWhatIsNotJudgedWithoutTheWitness()
     {
         const string Said = "elsewhere none of it is judged, before the tests or after them - what a project hands its applications, the "
-            + "configuration file beside each application, and in a run whole a report the args name one file for, of which nothing "
-            + "then says how many applications write it, as a listing does in shards - and only the args are read: their response "
-            + "files, a property after -p:, the variables the applications start with and the configuration file "
-            + TestingPlatformConfiguration.Option + " names.";
+            + "configuration file beside each application, where dotnet test starts each application, and in a run whole a report the "
+            + "args name one file for, of which nothing then says how many applications write it, as a listing does in shards - and "
+            + "only the args are read, from where dotnet test starts: their response files, a property after -p:, the variables the "
+            + "applications start with and the configuration file " + TestingPlatformConfiguration.Option + " names.";
 
         Assert.Contains(
             $"All that MSBuild says is heard where the args name {{{LegPathNames.BuildArgs}}} and the leg built its project; {Said}",
@@ -244,12 +244,47 @@ public sealed partial class HelpTests
         Assert.Contains(
             $"All that MSBuild says is heard where the args name `{{{LegPathNames.BuildArgs}}}` and the leg built its project; "
                 + Said.Replace("-p:", "`-p:`", StringComparison.Ordinal)
+                    .Replace("dotnet test", "`dotnet test`", StringComparison.Ordinal)
                     .Replace(TestingPlatformConfiguration.Option, $"`{TestingPlatformConfiguration.Option}`", StringComparison.Ordinal),
             Prose.Document("README.md"),
             StringComparison.Ordinal);
         Assert.Contains(
             $"All that MSBuild says is heard by the witness alone, which there is where the args name `{{{LegPathNames.BuildArgs}}}` and "
                 + $"the leg built its project (`{nameof(TestService)}`). Elsewhere none of it is judged, before the tests or after them",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "and where `dotnet test` starts each application, since nothing says a project's RunWorkingDirectory. Only the args are "
+                + "read then, from where `dotnet test` starts",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The config topic, the README and the architecture each say that what the args hand the test applications is read from
+    /// where dotnet test starts each - its project's RunWorkingDirectory, as the build said it - and proves nothing where the
+    /// projects said different ones, naming the owners in the architecture.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysWhatTheApplicationsAreHandedIsReadFromWhereTheyStart()
+    {
+        const string Said = "A response file, a results directory, a configuration file or run settings the args hand the applications, "
+            + "each reads from where dotnet test starts it - its project's RunWorkingDirectory, as the build said it - and the harness "
+            + "reads it there; where the projects of the leg's build said different ones, it is not read, and the tests prove nothing.";
+
+        Assert.Contains(Said, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains(
+            Said.Replace("dotnet test", "`dotnet test`", StringComparison.Ordinal)
+                .Replace("RunWorkingDirectory", "`RunWorkingDirectory`", StringComparison.Ordinal),
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "as the last build's record says it for every test project "
+                + $"(`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.ApplicationsStart)}`, carried by `{nameof(SplitTests)}."
+                + $"{nameof(SplitTests.ApplicationsStart)}`), or where `dotnet test` starts where the project names none; `dotnet test`'s "
+                + "own response files are read from where it starts. A listing starts each application there. Where the records say "
+                + "more directories than one, or one does not say it, none of what the applications read from there is read, and the "
+                + $"leg's tests prove nothing for what it names (`{nameof(DotnetTest)}.{nameof(DotnetTest.Unplaced)}`).",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }

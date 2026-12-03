@@ -335,6 +335,122 @@ public sealed partial class ShardsEndToEndTests
     }
 
     /// <summary>
+    /// A response file the leg's args hand the test applications after <c>--</c> is read from where <c>dotnet test</c> starts
+    /// them - each project's RunWorkingDirectory, one directory for both here, as the build said it - never from where
+    /// <c>dotnet test</c> starts, where no such file is: what it asks there, one file both applications would write their
+    /// report to, which the leg's results read, is refused before any test runs, naming the option and the file.
+    /// </summary>
+    [Fact]
+    public async Task AResponseFileTheApplicationsAreHanded_IsReadFromTheRunWorkingDirectoryTheirProjectsName()
+    {
+        using var temp = new TempDirectory();
+
+        // A real build, ordered by the times of the files it writes: on a clock that steps, it proves nothing.
+        using var clock = new ClockWatch();
+        var token = TestContext.Current.CancellationToken;
+
+        temp.WriteFile("run/a.rsp", "--report-xunit-trx --report-xunit-trx-filename one.trx\n");
+
+        await DotnetRepositoryAsync(
+            temp,
+            testingPlatform: true,
+            extension: false,
+            (seeded, _) => new TestInvocation
+            {
+                Runner = seeded.Runner,
+                Args = [.. seeded.Args!, DotnetOptions.Ends, "@a.rsp"],
+                WorkingDirectory = seeded.WorkingDirectory,
+                FilterArg = seeded.FilterArg,
+                Env = seeded.Env,
+                SuccessPattern = seeded.SuccessPattern,
+                CountPattern = seeded.CountPattern,
+                Results = ["{resultsDir}/*.trx"],
+            },
+            projectsOwn: "    <RunWorkingDirectory>$(MSBuildProjectDirectory)/../run</RunWorkingDirectory>\n");
+
+        try
+        {
+            await BuildAsync(temp);
+
+            var tested = await CliRunner.RunAsync(["test", "--no-build", "--json", "-C", temp.Path], token);
+
+            using var document = JsonDocument.Parse(tested.StandardOutput);
+            var leg = document.RootElement.GetProperty("legs")[0];
+            var results = Path.Combine(document.RootElement.GetProperty("runDirectory").GetString()!, "debug", "results", "test");
+
+            Assert.True(tested.ExitCode == HarnessExit.CommandFailed, tested.StandardError + tested.StandardOutput);
+            Assert.Equal(
+                ("failed",
+                    "The leg's 2 test applications each write their report to 'one.trx', as '--report-xunit-trx-filename' in 'a.rsp' "
+                        + "names it, over the one before it, and its results are read from that file, which would say one application's "
+                        + $"tests alone. No test was run. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}"),
+                (leg.GetProperty("verdict").GetString(), leg.GetProperty("detail").GetString()));
+            Assert.False(Directory.Exists(results) && Directory.EnumerateFiles(results, "*.trx", SearchOption.AllDirectories).Any());
+        }
+        catch (Exception ex) when (clock.Explains(ex))
+        {
+            Assert.Skip($"Its builds did not run on an honest clock - {clock.Seen}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Where the projects of the leg's build name different RunWorkingDirectories - each its own <c>run</c> - nothing says one
+    /// directory a response file the args hand the applications is read from: <c>dotnet test</c> starts each application in
+    /// its own, where each finds the file, and the tests run and pass, and prove nothing, naming the file.
+    /// </summary>
+    [Fact]
+    public async Task AResponseFileTheApplicationsAreHanded_WhereTheirProjectsNameDifferentRunWorkingDirectories_ProvesNothing()
+    {
+        using var temp = new TempDirectory();
+
+        // A real build, ordered by the times of the files it writes: on a clock that steps, it proves nothing.
+        using var clock = new ClockWatch();
+        var token = TestContext.Current.CancellationToken;
+
+        // Only where each application starts: started anywhere else, it would refuse the file it cannot find.
+        temp.WriteFile("First/run/a.rsp", "--no-progress\n");
+        temp.WriteFile("Second/run/a.rsp", "--no-progress\n");
+
+        await DotnetRepositoryAsync(
+            temp,
+            testingPlatform: true,
+            extension: false,
+            (seeded, _) => new TestInvocation
+            {
+                Runner = seeded.Runner,
+                Args = [.. seeded.Args!, DotnetOptions.Ends, "@a.rsp"],
+                WorkingDirectory = seeded.WorkingDirectory,
+                FilterArg = seeded.FilterArg,
+                Env = seeded.Env,
+                SuccessPattern = seeded.SuccessPattern,
+                CountPattern = seeded.CountPattern,
+            },
+            projectsOwn: "    <RunWorkingDirectory>run</RunWorkingDirectory>\n");
+
+        try
+        {
+            await BuildAsync(temp);
+
+            var tested = await CliRunner.RunAsync(["test", "--no-build", "--json", "-C", temp.Path], token);
+
+            using var document = JsonDocument.Parse(tested.StandardOutput);
+            var leg = document.RootElement.GetProperty("legs")[0];
+
+            Assert.True(tested.ExitCode == LegExit.Unwitnessed, tested.StandardError + tested.StandardOutput);
+            Assert.Equal(
+                ("unwitnessed",
+                    "its tests passed, and prove nothing of this leg: what its test applications are handed names '@a.rsp', which each "
+                        + "reads from where dotnet test starts it - its project's RunWorkingDirectory - and the leg's build said no one "
+                        + "such directory for them all, so what they read is not known"),
+                (leg.GetProperty("verdict").GetString(), leg.GetProperty("detail").GetString()));
+        }
+        catch (Exception ex) when (clock.Explains(ex))
+        {
+            Assert.Skip($"Its builds did not run on an honest clock - {clock.Seen}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// xUnit v3's own executable, on its own command line, runs in three shards every test of its run that was not split, by
     /// name and by count.
     /// </summary>
