@@ -5968,7 +5968,10 @@ The session then goes on from those records alone, where the run stood, whatever
 and whichever engine wrote them. Every question in `questions.json` comes back with every answer it
 was given - the next id after the highest of any state, and what a configuration's counted answers
 spent and every `more` a bound was granted counted again from the answers - and a step waits on each
-one still open. What was running or stopped runs again as a new attempt, and so does a failure that
+one still open, its record completed from the question where a crash came between the question's write and its own:
+paused where its own work asked, its failure's question among it, and a failure that record still holds `owed` the
+question's to decide, as the decision that asked took that mark back, so no session's start decides it again and asks
+it twice. What was running or stopped runs again as a new attempt, and so does a failure that
 ended the run (its record's `failure` is `endedRun`) save one an answer `fail` ended, which stands and
 keeps the run stopped - its `when` read again first, as a retry reads it, so no attempt runs past a `when`
 nobody read: false skips it, unreadable fails it again, and a step of a work-item place that is not the item's - an
@@ -5985,10 +5988,13 @@ ended, and the session's always phase draws it anew as a new visit and reads its
 step of a scope that draws its own once a session; the write that settles it says `retried`, so a session cut off
 before that phase leaves the new visit owed to the next. A `retry` answered to an always step's failure does the same
 (`FlowCoordinator.LeaveToTheAlwaysPhase`): the always phase runs it once, its `when` read there and never at the
-answer. An always step whose question is open is left to its answer, never drawn again beside it at a session's start,
-and one in a group's visit that has ended runs once in that visit, its failure that ended the run decided anew where
-that visit still draws it. A work-item place drawn while its item was of another kind, none of it started, is drawn
-again for its kind before any failure is run again, so a step of that
+answer. An always step whose question is open is left to its answer, whatever the question asks - its failure's, where
+it stands paused, or its ending's, a handler or the recovery at its bound, where it stands as it ended
+(`FlowCoordinator.StandsOnAQuestion`) - never drawn again beside it at a session's start, nor what its ending owes
+raised there, and a group it is a member of stands open over it until the answer decides it; and one in a group's visit
+that has ended runs once in that visit, its failure that ended the run decided anew where that visit still draws it. A
+work-item place drawn while its item was of another kind, none of it started, is drawn again for its kind before any
+failure is run again, so a step of that
 drawing that failed is no step of the item's when it is admitted (`FlowCoordinator.LeaveAPlaceDrawnForAnotherKind`);
 what a stop left NotRun (`notRunCause` `RunEnded`, or `DependencyFailed` where the failure no longer blocks it) is
 drawn again under the same id - a step of a work-item place with every step of its place's drawing its scope holds,
@@ -5999,7 +6005,8 @@ update is bringing to rest, which draws nothing again, so what the stop left the
 (`FlowCoordinator.ScopeDraws`) - and a group stands
 open over such a member, never ended done over it. What the run owed is made before anything runs: a
 failure recorded `owed` - one that ended while a pause recorded what it left running, or before what
-decides it was written - an ending whose handlers its record holds `owed`, issues a step's record
+decides it was written - an ending whose handlers its record holds `owed`, save one whose question is open (a handler
+at its bound), which its answer makes, issues a step's record
 holds owed their triage (`issuesOwed`), an issue a triage answered fix for whose recovery was never
 raised, and every redirect in `flow.json`'s `redirects`, each in its turn (a rerun of the recovery read back with
 the step it sends back, `sentBack`, which it resets nothing for where an earlier redirect has left that step by its
@@ -6020,9 +6027,9 @@ build left holding a raise owed beside its visit is read raised, its visit that 
 owed until it is decided, every visit a redirect leaves marked `leftBy` before the redirect leaves
 the run's records, and a handler a redirect leaves before it ended marked `left` in its source's
 record, for it took nothing: the ending it was raised for is abandoned, settled by none of its handlers
-and never rebuilt by a resume - so a crash between any two writes leaves records the next session completes: an
-answer written is carried out once, a configured answer never written is given, a handler is never
-raised twice, and an ending whose handlers all ended is settled. What a visit of the recovery that ended done puts right
+and never rebuilt by a resume - so a crash between any two writes leaves records the next session completes: a
+question written is asked once, an answer written is carried out once, a configured answer never written is given, a
+handler is never raised twice, and an ending whose handlers all ended is settled. What a visit of the recovery that ended done puts right
 runs again as decided from the records, once: the visit's done record starts the list of what it sent the run back to
 (`reruns`), and each redirect it decides puts the step in that list in the redirect's own write - with the question
 the redirect asks where it would leave an agent open, so no crash and no answer taken at once loses the question - and
