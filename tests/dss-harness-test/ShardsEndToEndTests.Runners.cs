@@ -315,6 +315,7 @@ public sealed partial class ShardsEndToEndTests
             { "name": "units", "lockfileVersion": 3, "packages": {
               "": { "name": "units", "devDependencies": { "a": "1.0.0", "mine": "file:mine" } },
               "node_modules/a": { "version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "integrity": "sha512-WBQM9fuLkpBn60cFcU9GUnOBEyhwVxbOpyle0gD/abK/W01QtcFtEsDGj3RZYWrpP2UxasHjQ2plCE6FrzLYdg==", "dev": true },
+              "node_modules/mine/node_modules/a": { "version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "integrity": "sha512-WBQM9fuLkpBn60cFcU9GUnOBEyhwVxbOpyle0gD/abK/W01QtcFtEsDGj3RZYWrpP2UxasHjQ2plCE6FrzLYdg==", "dev": true },
               "node_modules/mine": { "resolved": "mine", "link": true } } }
             """);
         var before = Listed(user.Path);

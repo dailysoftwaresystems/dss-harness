@@ -214,8 +214,8 @@ internal sealed class ToolCaches(string root)
 
     /// <summary>
     /// Each package a <c>package-lock.json</c> names that npm fetches - below <c>packages</c>, each with a <c>resolved</c>
-    /// address and an <c>integrity</c> -: its address and its integrity. One of the project's own, or linked, is fetched
-    /// from nowhere.
+    /// address and an <c>integrity</c> -: its address and its integrity, once however many places the lock installs it in,
+    /// as npm fetches and keeps it once. One of the project's own, or linked, is fetched from nowhere.
     /// </summary>
     /// <param name="lockFile">The lock, whole.</param>
     public static IReadOnlyList<(string Address, string Integrity)> NpmLocked(string lockFile)
@@ -226,7 +226,8 @@ internal sealed class ToolCaches(string root)
         [
             .. read.RootElement.GetProperty("packages").EnumerateObject()
                 .Where(package => package.Value.TryGetProperty("resolved", out _) && package.Value.TryGetProperty("integrity", out _))
-                .Select(package => (package.Value.GetProperty("resolved").GetString()!, package.Value.GetProperty("integrity").GetString()!)),
+                .Select(package => (package.Value.GetProperty("resolved").GetString()!, package.Value.GetProperty("integrity").GetString()!))
+                .Distinct(),
         ];
     }
 

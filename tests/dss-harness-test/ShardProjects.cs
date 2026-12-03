@@ -28,7 +28,12 @@ internal sealed record ShardProject
     /// </summary>
     public (string Folder, string Name)? Lock { get; init; }
 
-    /// <summary>Writes its files, and its lock, to <paramref name="directory"/>.</summary>
+    /// <summary>
+    /// Writes its files, and then its lock, to <paramref name="directory"/>: the lock written last, as its package manager
+    /// leaves it, never older than the manifest it locks - pub takes a lock older than its <c>pubspec.yaml</c> for one that
+    /// manifest has changed since, and <c>dart test</c> then resolves the project again and rewrites it, an input of the leg
+    /// changed as its tests run. A copy would keep the time the fixture was written at.
+    /// </summary>
     /// <param name="directory">Where they go.</param>
     public void WriteTo(TempDirectory directory)
     {
@@ -39,7 +44,7 @@ internal sealed record ShardProject
 
         if (Lock is { } locked)
         {
-            File.Copy(ShardFixtures.PathOf(locked.Folder, locked.Name), directory.Combine(locked.Name));
+            directory.WriteFile(locked.Name, ShardFixtures.Text(locked.Folder, locked.Name));
         }
     }
 }
