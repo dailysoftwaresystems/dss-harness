@@ -94,6 +94,12 @@ public sealed class VitestShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Vitest];
 
     /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("vitest reads a name as a regular expression of JavaScript's, matched anywhere in a test's name, which is not read here");
+
+    /// <inheritdoc/>
     /// <remarks>Each unit of its file: its units are the files of its tests (<see cref="SourceFiles.Holding"/>).</remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
 

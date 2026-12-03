@@ -32,6 +32,12 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => DotnetClasses.Frameworks;
 
     /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("a .NET runner reads a name as a filter expression - a test's name that holds it, its case folded - which is not read here");
+
+    /// <inheritdoc/>
     /// <remarks>The class that runs it, by the name its listing gives a class (<see cref="DotnetClasses.Holding"/>).</remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => DotnetClasses.Holding(listing, test);
 
@@ -74,14 +80,14 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        var listing = DotnetTest.Added(TestApplications.Listing(tests.Command.Arguments), tests.Files, tests.Start, DotnetTest.ListTests);
+        var listing = DotnetTest.Added(TestApplications.Listing(tests.Command.Arguments, tests.Files, tests.Start, tests.ApplicationsStart, own: true), tests.Files, tests.Start, DotnetTest.ListTests);
         var answer = await tests.Ask(DotnetOptions.InEnglish(tests.Command with { Arguments = listing }), cancellationToken).ConfigureAwait(false);
         var applications = LineEnds.Lines(answer.Output)
             .Select(line => ApplicationLine.Match(line))
             .Where(line => line.Success)
             .Select(line => new TestApplication(
                 line.Groups["application"].Value,
-                Starting(tests.Command, line.Groups["application"].Value),
+                Starting(tests, line.Groups["application"].Value),
                 int.Parse(line.Groups["count"].ValueSpan, CultureInfo.InvariantCulture)))
             .DistinctBy(application => application.Path, StringComparer.Ordinal)
             .OrderBy(application => application.Path, StringComparer.Ordinal)
@@ -111,8 +117,8 @@ public sealed class TestingPlatformShards : ITestShardStrategy
 
         var run = next();
         var arguments = run.Command.Arguments;
-        var handed = DotnetTest.ApplicationsRead(arguments, tests.Files, tests.Start);
-        IReadOnlyList<string> own = [.. DotnetTest.Given(arguments, tests.Files, tests.Start).Where(word => word.Own).Select(word => word.Text)];
+        var handed = DotnetTest.ApplicationsRead(arguments, tests.Files, tests.Start, tests.ApplicationsStart);
+        IReadOnlyList<string> own = [.. DotnetTest.Given(arguments, tests.Files, tests.Start, applicationsStart: null).Where(word => word.Own).Select(word => word.Text)];
 
         // Where neither dotnet test's own arguments nor what the applications read give one, in any spelling they read it by.
         if (DotnetOptions.Values(own, DotnetOptions.ResultsDirectory).Count == 0 && DotnetTest.OptionValues(handed, DotnetOptions.ResultsDirectoryName).Count == 0)
@@ -122,7 +128,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
 
         // What the applications are given follows where dotnet's own arguments end: at a '--' of the command's, or of a
         // response file it names, as dotnet reads them (DotnetTest.Given).
-        IReadOnlyList<string> ends = DotnetTest.Given(arguments, tests.Files, tests.Start).All(word => word.Own) ? [DotnetOptions.Ends] : [];
+        IReadOnlyList<string> ends = DotnetTest.Given(arguments, tests.Files, tests.Start, applicationsStart: null).All(word => word.Own) ? [DotnetOptions.Ends] : [];
 
         return [TestApplications.Given(tests, listing, units, run, [.. arguments, .. ends], handed)];
     }
@@ -130,11 +136,18 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     /// <inheritdoc/>
     public IEnumerable<string> ListedAs(ReportedTest test) => DotnetOptions.ListedAs(test);
 
-    /// <summary>How an application is started by itself: an assembly by the program that runs <c>dotnet test</c>, anything else as it is.</summary>
-    private static TestCommand Starting(TestCommand command, string application)
-        => application.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+    /// <summary>
+    /// How an application is started by itself: an assembly by the program that runs <c>dotnet test</c>, anything else as it
+    /// is; where <c>dotnet test</c> starts it (<see cref="SplitTests.ApplicationsStart"/>), or else where the leg's tests start.
+    /// </summary>
+    private static TestCommand Starting(SplitTests tests, string application)
+    {
+        var command = tests.Command with { WorkingDirectory = tests.ApplicationsStart ?? tests.Start };
+
+        return application.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
             ? command with { Arguments = [application] }
             : command with { Program = application, Arguments = [] };
+    }
 
     /// <summary>What of <c>dotnet test</c>'s arguments the applications are given, as it hands them on (<see cref="DotnetTest.HandedOn"/>).</summary>
     private static IReadOnlyList<string> Applications(SplitTests tests) => DotnetTest.HandedOn(tests.Command.Arguments, tests.Files, tests.Start);
@@ -144,10 +157,10 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     /// their own spelling - those it hands each application itself among them.
     /// </summary>
     private static IReadOnlyList<string> Own(SplitTests tests)
-        => [.. DotnetTest.Given(tests.Command.Arguments, tests.Files, tests.Start).Where(word => word.Own).Select(word => word.Text)];
+        => [.. DotnetTest.Given(tests.Command.Arguments, tests.Files, tests.Start, applicationsStart: null).Where(word => word.Own).Select(word => word.Text)];
 
     /// <summary>What the applications read of the leg's command, each option as the platform reads one (<see cref="DotnetTest.ApplicationsRead"/>).</summary>
-    private static IReadOnlyList<string> Handed(SplitTests tests) => DotnetTest.ApplicationsRead(tests.Command.Arguments, tests.Files, tests.Start);
+    private static IReadOnlyList<string> Handed(SplitTests tests) => DotnetTest.ApplicationsRead(tests.Command.Arguments, tests.Files, tests.Start, tests.ApplicationsStart);
 
     private static HarnessException Unlisted(string why) => new(HarnessExit.CommandFailed, $"{why}. No test was run.");
 }

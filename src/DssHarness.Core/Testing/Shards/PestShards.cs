@@ -180,6 +180,12 @@ public sealed class PestShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Pest, Codebase.CodeTestFrameworks.PhpUnit];
 
     /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("Pest reads a name as a regular expression of PHP's, matched anywhere in a test's name, which is not read here");
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -365,17 +371,6 @@ public sealed class PestShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
-
-    /// <summary>The units that hold a test the graph places in the file at <paramref name="path"/>: the unit of that file, whatever its tests.</summary>
-    /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
-    /// <param name="path">The test's file, from the tree's root, with <c>/</c> between.</param>
-    internal IEnumerable<TestUnit> Holding(TestListing listing, string path)
-    {
-        ArgumentNullException.ThrowIfNull(listing);
-        ArgumentNullException.ThrowIfNull(path);
-
-        return ListingIndex.OfFile(listing, path);
-    }
 
     /// <summary>
     /// How <paramref name="command"/> starts Pest: PHP given Pest's file, or Pest's own program; either of them Composer's batch

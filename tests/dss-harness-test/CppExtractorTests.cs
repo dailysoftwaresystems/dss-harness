@@ -1150,6 +1150,29 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
     }
 
     /// <summary>
+    /// A chain of scopes is read by every name it writes, however many: each scope written between two <c>::</c> is a use
+    /// of its own - a template's name before its arguments too - and what follows a <c>::</c> is qualified by a link to it
+    /// (<see cref="ExtractQualifier.Link"/>), the chain's first scope by its one name; so sixty scopes are sixty references
+    /// of one name each, and the call's qualifier reads them all.
+    /// </summary>
+    [Fact]
+    public void AChainOfSixtyScopes_IsReadByThemAll_AsLinks()
+    {
+        var names = Enumerable.Range(0, 60).Select(at => $"n{at}").ToList();
+        var extract = Read("src/t.cpp", $"void run()\n{{\n    {string.Join("::", names)}::Box<int>::go();\n}}\n");
+
+        Assert.Equal(
+            [
+                .. names.Skip(1).Select((name, at) => (CodeEdgeKinds.Uses, name, (string?)CodeQualifierKinds.Named, at == 0 ? (QualifiedName?)"n0" : null, at == 0 ? null : (int?)(at - 1))),
+                (CodeEdgeKinds.Uses, "Box", CodeQualifierKinds.Named, (QualifiedName?)null, 58),
+                (CodeEdgeKinds.Calls, "go", CodeQualifierKinds.Named, (QualifiedName?)null, 59),
+            ],
+            extract.References.Select(reference => (reference.Kind, reference.Name, reference.Qualifier?.Kind, reference.Qualifier?.Name, reference.Qualifier?.Link)));
+        Assert.Equal($"{string.Join('.', names)}.Box", extract.Written(extract.References[^1].Qualifier));
+        Assert.Equal("n0.n1.n2", extract.Written(extract.References[2].Qualifier));
+    }
+
+    /// <summary>
     /// A type C++ writes in a body is a reference and no use - a declaration's with its pointer's, reference's and
     /// template's marks, a lambda's, a catch's and a range-for's parameter's, a cast's, a named cast's, a call's type
     /// arguments, a scope's - and a type a brace initializes is made; a template's argument that is a value - a macro's

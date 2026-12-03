@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Output;
@@ -122,27 +123,54 @@ internal static class TestApplications
 
     /// <summary>
     /// <paramref name="arguments"/> as a listing is given them: without the options that have an application write a report,
-    /// in every spelling the platform reads one by (<see cref="DotnetTest.OptionName"/>), and their values. A listing has
-    /// nothing to report, and the platform's TRX extension refuses the two together.
+    /// in every spelling the platform reads one by (<see cref="DotnetTest.OptionName"/>), and their values - read as they
+    /// are read (<see cref="DotnetTest.Words"/>), so one a response file holds is left out too: that file is given as the
+    /// words it holds but those, and one that holds none is given as it is named. A word that names a response file is
+    /// never an option's value: the platform reads it as the file's words. A listing has nothing to report, and the
+    /// platform's TRX extension refuses the two together.
     /// </summary>
     /// <param name="arguments">A run's arguments.</param>
-    public static IReadOnlyList<string> Listing(IReadOnlyList<string> arguments)
+    /// <param name="fileSystem">What a response file is read through.</param>
+    /// <param name="start">Where a <c>dotnet test</c> starts; <see langword="null"/> where they are an application's.</param>
+    /// <param name="applicationsStart">Where the applications start, whole; <see langword="null"/> where that is not known.</param>
+    /// <param name="own">Whether they are a <c>dotnet test</c>'s, read as it reads them; an application's where not.</param>
+    public static IReadOnlyList<string> Listing(IReadOnlyList<string> arguments, IFileSystem fileSystem, string? start, string? applicationsStart, bool own)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
-        var listing = new List<string>();
+        var words = DotnetTest.Words(arguments, fileSystem, start, applicationsStart, own);
+        var kept = new bool[words.Count];
         var reports = false;
 
-        foreach (var argument in arguments)
+        for (var at = 0; at < words.Count; at++)
         {
-            if (argument.StartsWith('-'))
+            var text = words[at].Text;
+
+            if (text.StartsWith('@'))
             {
-                reports = DotnetTest.OptionName(argument) is { } name && name.StartsWith(DotnetTest.ReportOptionsName, StringComparison.OrdinalIgnoreCase);
+                reports = false;
+            }
+            else if (text.StartsWith('-'))
+            {
+                reports = DotnetTest.OptionName(text) is { } name && name.StartsWith(DotnetTest.ReportOptionsName, StringComparison.OrdinalIgnoreCase);
             }
 
-            if (!reports)
+            kept[at] = !reports;
+        }
+
+        var listing = new List<string>();
+
+        for (var from = 0; from < arguments.Count; from++)
+        {
+            var of = Enumerable.Range(0, words.Count).Where(at => words[at].From == from).ToList();
+
+            if (of.All(at => kept[at]))
             {
-                listing.Add(argument);
+                listing.Add(arguments[from]);
+            }
+            else
+            {
+                listing.AddRange(of.Where(at => kept[at]).Select(at => words[at].Text));
             }
         }
 
@@ -168,7 +196,7 @@ internal static class TestApplications
 
         // Each argument as each application reads it: a response file it names by its words. Its options are read of that,
         // in every spelling the platform reads one by; the arguments themselves are what it is given.
-        var read = DotnetTest.ApplicationGiven(arguments, tests.Files, tests.Start);
+        var read = DotnetTest.ApplicationGiven(arguments, tests.Files, tests.ApplicationsStart);
         IReadOnlyList<string> handed = [.. read.Select(word => word.Text)];
 
         // Wherever its name is asked: by the arguments, or a response file they name, as each application reads it. A
@@ -319,9 +347,9 @@ internal static class TestApplications
     private static void RefuseConfigured(SplitTests tests, TestApplication application, IReadOnlyList<string> handed)
     {
         var named = DotnetTest.OptionValues(handed, TestingPlatformConfiguration.Option.TrimStart('-')).LastOrDefault() ?? TestingPlatformConfiguration.Beside(application.Path);
-        var file = Path.GetFullPath(named, tests.Start);
 
-        if (!tests.Files.FileExists(file))
+        // As the application reads it: from where it starts, where that is known (SplitTests.ApplicationsStart).
+        if (SpeltPath.Whole(named, tests.ApplicationsStart ?? (Path.IsPathFullyQualified(named) ? named : null)) is not { } file || !tests.Files.FileExists(file))
         {
             return;
         }
@@ -374,7 +402,7 @@ internal static class TestApplications
         IReadOnlyList<string> handed,
         CancellationToken cancellationToken)
     {
-        var listing = Listing(arguments);
+        var listing = Listing(arguments, tests.Files, null, tests.ApplicationsStart, own: false);
         var json = await AskAsync(tests, application, [.. listing, "--list-tests", "json"], cancellationToken).ConfigureAwait(false);
 
         // None chosen is an answer, which it exits 8 over, and a listing of none.

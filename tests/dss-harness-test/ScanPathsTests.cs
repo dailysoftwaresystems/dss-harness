@@ -183,9 +183,11 @@ public sealed class ScanPathsTests
     /// value may stand behind - a C++ separator behind a namespace written again and again, a JavaScript chain that goes on
     /// past a name of <c>path</c> through its <c>posix</c> again and again, a Dart one past <c>package:path</c>'s through
     /// its <c>context</c>, and a Python one whose every name ends the dotted name of a value. Each chain is joined to a text,
-    /// as a path is read only from one, so its every name that could end a value is asked. The whole file is read so, its
-    /// calls and references too: each C++ name of the chain qualified by the scopes before it, and a Dart chain's members
-    /// never asked for a declaration's type.
+    /// as a path is read only from one, so its every name that could end a value is asked - and each name a rule looks at is
+    /// a step, however the rule is written. The whole file is read so, its calls and references too: each C++ name of the
+    /// chain qualified by the scopes before it, and a Dart chain's members never asked for a declaration's type. And what the
+    /// file's extract writes grows as the chain does: no reference writes again the names of the chain before it, each a
+    /// link to the one made before it where it is qualified by two names or more.
     /// </summary>
     /// <param name="path">The file.</param>
     /// <param name="head">What the code begins with.</param>
@@ -199,7 +201,12 @@ public sealed class ScanPathsTests
     [InlineData("src/a.dart", "final made = 'a' + p", ".context", ".join", ".context.separator", " + 'b.json';")]
     [InlineData("src/a.py", "return 'a' + os", "", "", ".path", "")]
     public void AChainOfNames_IsReadInStepsLinearInItsLength(string path, string head, string before, string middle, string after, string tail)
-        => LinearWork.Holds(count => () => Read(path, head + Times(before, count) + middle + Times(after, count) + tail), 200, path);
+    {
+        LinearWork.Holds(count => () => Read(path, Code(count)), 200, path);
+        LinearWork.Grows(count => Writes(Read(path, Code(count))), 200, $"what {path}'s extract writes");
+
+        string Code(int count) => head + Times(before, count) + middle + Times(after, count) + tail;
+    }
 
     /// <summary>A word an expression may begin with is no function's name, so a parenthesis after it is a group of the expression around it.</summary>
     [Fact]
@@ -339,4 +346,8 @@ public sealed class ScanPathsTests
         => string.Join(' ', (extract.Literals ?? []).Where(literal => literal.Places.Any(place => place.Joined)).Select(literal => literal.Value));
 
     private static string Times(string text, int count) => string.Concat(Enumerable.Repeat(text, count));
+
+    /// <summary>The characters the references of <paramref name="extract"/> write: each one's name, and its qualifier's where it writes one itself.</summary>
+    private static long Writes(FileExtract extract)
+        => (extract.References ?? []).Sum(reference => (long)reference.Name.Length + (reference.Qualifier?.Name?.ToString().Length ?? 0));
 }

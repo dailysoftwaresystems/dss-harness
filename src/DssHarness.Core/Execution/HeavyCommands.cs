@@ -480,6 +480,7 @@ public static class HeavyCommands
             Command = new TestCommand(program, arguments, none, place.Start),
             Results = place.Start,
             Start = place.Start,
+            ApplicationsStart = place.Start,
             Tree = place.Tree,
             Platform = place.Platform,
             Files = place.Files,

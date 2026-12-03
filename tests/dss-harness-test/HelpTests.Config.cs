@@ -232,10 +232,10 @@ public sealed partial class HelpTests
     public void EveryDocument_SaysWhatIsNotJudgedWithoutTheWitness()
     {
         const string Said = "elsewhere none of it is judged, before the tests or after them - what a project hands its applications, the "
-            + "configuration file beside each application, and in a run whole a report the args name one file for, of which nothing "
-            + "then says how many applications write it, as a listing does in shards - and only the args are read: their response "
-            + "files, a property after -p:, the variables the applications start with and the configuration file "
-            + TestingPlatformConfiguration.Option + " names.";
+            + "configuration file beside each application, where dotnet test starts each application, and in a run whole a report the "
+            + "args name one file for, of which nothing then says how many applications write it, as a listing does in shards - and "
+            + "only the args are read, from where dotnet test starts: their response files, a property after -p:, the variables the "
+            + "applications start with and the configuration file " + TestingPlatformConfiguration.Option + " names.";
 
         Assert.Contains(
             $"All that MSBuild says is heard where the args name {{{LegPathNames.BuildArgs}}} and the leg built its project; {Said}",
@@ -244,12 +244,47 @@ public sealed partial class HelpTests
         Assert.Contains(
             $"All that MSBuild says is heard where the args name `{{{LegPathNames.BuildArgs}}}` and the leg built its project; "
                 + Said.Replace("-p:", "`-p:`", StringComparison.Ordinal)
+                    .Replace("dotnet test", "`dotnet test`", StringComparison.Ordinal)
                     .Replace(TestingPlatformConfiguration.Option, $"`{TestingPlatformConfiguration.Option}`", StringComparison.Ordinal),
             Prose.Document("README.md"),
             StringComparison.Ordinal);
         Assert.Contains(
             $"All that MSBuild says is heard by the witness alone, which there is where the args name `{{{LegPathNames.BuildArgs}}}` and "
                 + $"the leg built its project (`{nameof(TestService)}`). Elsewhere none of it is judged, before the tests or after them",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "and where `dotnet test` starts each application, since nothing says a project's RunWorkingDirectory. Only the args are "
+                + "read then, from where `dotnet test` starts",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The config topic, the README and the architecture each say that what the args hand the test applications is read from
+    /// where dotnet test starts each - its project's RunWorkingDirectory, as the build said it - and proves nothing where the
+    /// projects said different ones, naming the owners in the architecture.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysWhatTheApplicationsAreHandedIsReadFromWhereTheyStart()
+    {
+        const string Said = "A response file, a results directory, a configuration file or run settings the args hand the applications, "
+            + "each reads from where dotnet test starts it - its project's RunWorkingDirectory, as the build said it - and the harness "
+            + "reads it there; where the projects of the leg's build said different ones, it is not read, and the tests prove nothing.";
+
+        Assert.Contains(Said, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains(
+            Said.Replace("dotnet test", "`dotnet test`", StringComparison.Ordinal)
+                .Replace("RunWorkingDirectory", "`RunWorkingDirectory`", StringComparison.Ordinal),
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "as the last build's record says it for every test project "
+                + $"(`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.ApplicationsStart)}`, carried by `{nameof(SplitTests)}."
+                + $"{nameof(SplitTests.ApplicationsStart)}`), or where `dotnet test` starts where the project names none; `dotnet test`'s "
+                + "own response files are read from where it starts. A listing starts each application there. Where the records say "
+                + "more directories than one, or one does not say it, none of what the applications read from there is read, and the "
+                + $"leg's tests prove nothing for what it names (`{nameof(DotnetTest)}.{nameof(DotnetTest.Unplaced)}`).",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }
@@ -278,9 +313,9 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             $"refused over several assemblies, naming the option (`{nameof(DotnetOptions)}.{nameof(DotnetOptions.RefuseOneReportOf)}`); "
-                + "in a run whole it is refused before the tests start where the run's `results` are read from that file, which would "
-                + "then say one application's tests alone, and said on the leg's line where they are not "
-                + $"(`{nameof(DotnetTest)}.{nameof(DotnetTest.OneReportFile)}`, over the test applications the witness says the build "
+                + "in a run whole every such report is judged, and the run is refused before the tests start where the run's `results` "
+                + "are read from any such file, which would then say one application's tests alone, and each other is said on the leg's "
+                + $"line (`{nameof(DotnetTest)}.{nameof(DotnetTest.OneReportFile)}`, over the test applications the witness says the build "
                 + $"made, and `{nameof(DeclaredFiles)}.{nameof(DeclaredFiles.Names)}`",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
@@ -299,11 +334,48 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             $"is held to the same rule after the tests ran (`{nameof(DotnetTest)}.{nameof(DotnetTest.OneReportFileHanded)}`, over "
-                + $"`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.ReportsHanded)}`): the targets file says where a report is written as "
-                + "it is, never as `_` - `--results-directory`, and an option that begins `--report-` and ends `-filename` "
-                + $"(`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.KeptValues)}`) - and the harness alone judges it.",
+                + $"`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.ReportsHanded)}`): the targets file never says the value of "
+                + "`--results-directory`, nor of an option that begins `--report-` and ends `-filename` "
+                + $"(`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.KeptValues)}`), as a value may be a secret, but a digest of the "
+                + $"path it names, keyed by a key of the witness's own that no file holds (`{nameof(ReportDigest)}`, the variable "
+                + $"`{MSBuildWitness.DigestKey}`), and the harness alone judges it, by asking whether each file the leg's results read "
+                + "is the one a digest was made of.",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
+        // How each option the platform's applications read is read, said wherever it is: each sentence the code holds to.
+        foreach (var sentence in new[]
+        {
+            "a response file before its `--` read as `dotnet` reads one, its lines in its place, a file a line names in turn, a `--` "
+                + "among them ending what `dotnet` keeps (`DotnetTest.Given`)",
+            "What the command gives the applications is read as each reads it (`DotnetTest.ApplicationsRead`): what `dotnet test` "
+                + "hands it, a response file it names by its words, and each option by one dash or two and in any case (`DotnetTest.IsOption`)",
+            "what `dotnet test` keeps for itself, by its own spelling, each of them from its one list (`DotnetTest.PropertyOptions`, "
+                + "`DotnetTest.VariableOptions` among `DotnetTest.OwnValues`), joined to its value or not.",
+            "by one dash or two and in any case, as `DotnetTest.OptionBegins` reads one)",
+            "each record with the strictest way its processes were to meet it, and each ask with whether the targets file read it (`DotnetTest.Lost`).",
+            "what it could not read, of a record nothing of which MSBuild refused, is why the tests prove nothing - of one it refused, "
+                + "it is said of none, as that process ran no test; said, a note on the leg's line.",
+            "word by word, a response file among them read as the application reads one (`DotnetTest.Handed`)",
+            "Elsewhere none of it is judged, before the tests or after them: what a project hands its applications - a property, a file "
+                + "one names, a variable it gives them - since no targets file is imported to read it; the configuration file beside "
+                + "each application, since nothing says which applications the build made; and in a run whole a report the args name "
+                + "one file for, since nothing says how many applications write it",
+            "in shards over what `DotnetTest.ApplicationGiven` reads of what each application is given and the response files it names",
+            "in a run whole every such report is judged, and the run is refused before the tests start where the run's `results` are "
+                + "read from any such file",
+            "compared as the directory's file system compares names, by which `Find` finds it there - asked once of the leg, of the "
+                + "nearest directory of the results directory that is made, as a run whole judges it before that one is: `PathCase.Nearest`).",
+            "The file is placed under the results directory the applications read, wherever they read it - a property, after `--`, in a "
+                + "response file, in any spelling - else the one `dotnet test`'s own arguments give them (`DotnetTest.WrittenUnder`).",
+            "read as each reader reads them (`TestApplications.Listing`, over `DotnetTest.Words`): `dotnet test`'s listing and each "
+                + "application's are given a response file that holds one as the words it holds but those, one that holds none as it is "
+                + "named, and a response file after a report's option is never taken for its value.",
+            "Every property is held to it after the run, whoever gave it, and a file a note before the run named is not said again.",
+        })
+        {
+            Assert.Contains(sentence, Prose.Document("docs", "architecture.md"), StringComparison.Ordinal);
+        }
+
         Assert.Contains(
             "Given no name, VSTest's TRX logger loses nothing: it names its file by the user, the machine and the second, and makes "
                 + "it new, taking the next name - `[1]` after it, and so on - where another process made that one first",
@@ -721,8 +793,8 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "by the rule's own reading, first: one of those properties after any spelling the SDK gives that option - `--property`, "
-                + $"`-property`, `/property`, `/p`, `-p`, `--p` (its `CommonOptions.PropertyOption`) - word by word (`{nameof(DotnetTest)}."
-                + $"{nameof(DotnetTest.Handed)}`)",
+                + "`-property`, `/property`, `/p`, `-p`, `--p` (its `CommonOptions.PropertyOption`) - word by word, a response file among "
+                + $"them read as the application reads one (`{nameof(DotnetTest)}.{nameof(DotnetTest.Handed)}`)",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }

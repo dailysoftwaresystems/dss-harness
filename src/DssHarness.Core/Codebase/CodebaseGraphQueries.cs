@@ -81,6 +81,7 @@ public sealed class CodebaseGraphQueries
         _read = read;
         _graph = new(() => GraphOf(read));
         _folded = new(() => read.Files.Keys.ToLookup(key => key, StringComparer.OrdinalIgnoreCase));
+        _keptOut = [.. Work.Each(read.Files).Where(file => KeptOut(file.Value)).Select(file => file.Key).Order(StringComparer.Ordinal)];
         var symbols = read.Symbols;
 
         var nodes = new Dictionary<string, IReadOnlyList<NodeAt>>(StringComparer.Ordinal);
@@ -337,6 +338,9 @@ public sealed class CodebaseGraphQueries
 
     /// <summary>The files of <see cref="Unheld"/>, looked up by path.</summary>
     private readonly IReadOnlySet<string> _unheld;
+
+    /// <summary>The files the view keeps out of its links (<see cref="IsKeptOut"/>), by path in order: listed once, as the view is indexed.</summary>
+    private readonly IReadOnlyList<string> _keptOut;
 
     /// <summary>
     /// The file at <paramref name="full"/> by the path the view names its files by - relative to the tree the view is of,
@@ -890,7 +894,16 @@ public sealed class CodebaseGraphQueries
 
     /// <summary>Whether the file at <paramref name="path"/> is generated code whose declarations are left out of the view's links.</summary>
     /// <param name="path">A file's path, relative to the tree with forward separators.</param>
-    internal bool IsKeptOut(string path) => _read.Files.TryGetValue(path, out var entry) && string.Equals(entry.State, CodeFileStates.Generated, StringComparison.Ordinal);
+    internal bool IsKeptOut(string path) => _read.Files.TryGetValue(path, out var entry) && KeptOut(entry);
+
+    /// <summary>
+    /// The files the view keeps out of its links, by path in order (<see cref="IsKeptOut"/>): listed once, as the view is
+    /// indexed, so what reads only them goes through them alone, however many files the view holds.
+    /// </summary>
+    internal IReadOnlyList<string> KeptOutFiles => _keptOut;
+
+    /// <summary>Whether a file of <paramref name="entry"/> is kept out of the view's links: generated code.</summary>
+    private static bool KeptOut(CodeGraphFileEntry entry) => string.Equals(entry.State, CodeFileStates.Generated, StringComparison.Ordinal);
 
     /// <summary>
     /// The join of the tree's files its link made, where the view is of a tree linked in this run
@@ -1196,17 +1209,17 @@ public sealed class CodebaseGraphQueries
     /// <param name="edges">The kinds to follow, each with the side it is followed from.</param>
     internal IReadOnlyList<GraphStep> StepsBySet(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges) => Followed(id, edges, into: null, bySet: true);
 
-    /// <summary>What <see cref="Steps"/> and <see cref="StepsBySet"/> give.</summary>
+    /// <summary>What <see cref="Steps"/> and <see cref="StepsBySet"/> give: each edge of the node looked at, and each one through its sets, a counted step (<see cref="Work.Each{T}"/>).</summary>
     private IReadOnlyList<GraphStep> Followed(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges, string? into, bool bySet)
     {
         ArgumentNullException.ThrowIfNull(edges);
 
         return [.. edges
-            .SelectMany((edge, order) => (edge.Side == GraphSide.Out ? _out[id] : _in[id])
+            .SelectMany((edge, order) => Work.Each(edge.Side == GraphSide.Out ? _out[id] : _in[id])
                 .Where(found => string.Equals(found.Kind, edge.Kind, StringComparison.Ordinal))
                 .Where(found => into is null || string.Equals(SubKindOf(found.To), into, StringComparison.Ordinal))
                 .SelectMany(found => Ends(edge.Side == GraphSide.Out ? found.To : found.From, bySet).Select(to => (To: to, edge.Side, edge.Kind, found.Confidence, Order: order)))
-                .Concat(OfSets(id, edge, bySet).Select(found => (found.To, edge.Side, found.Kind, found.Confidence, Order: order))))
+                .Concat(Work.Each(OfSets(id, edge, bySet)).Select(found => (found.To, edge.Side, found.Kind, found.Confidence, Order: order))))
             .Where(step => _symbols.ContainsKey(step.To) || (bySet && _sets.ContainsKey(step.To)))
             .GroupBy(step => (step.To, step.Side, step.Kind, step.Order))
             .Select(group => new GraphStep(group.Key.To, group.Key.Side, group.Key.Kind, group.Select(step => step.Confidence).Aggregate(CodeConfidences.Surer)) { Order = group.Key.Order })
