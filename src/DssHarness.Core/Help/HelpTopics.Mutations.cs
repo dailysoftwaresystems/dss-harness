@@ -556,16 +556,23 @@ public static partial class HelpTopics
             + "the tree - made, synced from the tree as it stands and built as every leg command makes its copy - and the copy's "
             + "change is given to the selection a work item's test step makes of its item's changes: the codebase graph's view "
             + "of the copy, walked from each declaration and file the change touched, and the leg's runner choosing among what "
-            + "it lists after its build. The leg is then run twice: the units selected, built first, and every test. The arm "
-            + $"is {ProofVerdicts.Caught} where every test it reddened in the whole run ran in the selected one, and "
-            + $"{ProofVerdicts.Missed} otherwise, each such test named with where the graph knows it, or that it knows none of "
-            + "that name, and each test the change reached with the walk's path to it, so the fix starts there. A miss is "
-            + "fixed in the graph, the walk or the unit match, with a fixture, and never added to a list of exceptions.");
+            + "it lists after its build, through the one owner of the choice a flow's step takes too - a change that reaches "
+            + "no test, leaves none in doubt and names no unit selects nothing, and nothing runs. The leg is then run twice: "
+            + "the units selected, built first, and every test. A test is held to what ran by the names its runner lists it by "
+            + "- its file, its project and its name, as the strategy that chose reads them - never by its name alone, which two "
+            + $"files or two projects may share. The arm is {ProofVerdicts.Caught} where every test it reddened in the whole "
+            + $"run ran in the selected one, and {ProofVerdicts.Missed} otherwise, each such test named with where the graph "
+            + "knows it, or that it knows none of that name, and each test the change reached with the walk's path to it, so "
+            + "the fix starts there. A miss is fixed in the graph, the walk or the unit match, with a fixture, and never added "
+            + "to a list of exceptions.");
         builder.AppendLine();
         AppendWrapped(
             builder,
-            $"An arm is {ProofVerdicts.Unjudged} where its texts do not apply in the copy, its mutant does not build, a run "
-            + "writes no report the proof reads, or a test its C rows name does not redden; a BUILD-RED arm reddens no test "
+            $"An arm is {ProofVerdicts.Unjudged} where its texts do not apply in the copy, its mutant does not build, its "
+            + "selection ran the leg whole - which proves nothing of what the changes choose - a run writes no report the "
+            + "proof reads, the whole run's reds are not all seen - a report did not read whole, the run came to no pass or "
+            + "failure, a process of it crashed, it failed with no red test read, or a red names no unit its runner lists it "
+            + "by, as a hook's failure does - or a test its C rows name does not redden; a BUILD-RED arm reddens no test "
             + $"and is {ProofVerdicts.LeftOut}. Which tests reddened, and which ran, is read from every report each run wrote, "
             + "never from a digest's first failures. Each arm's files are put back and held to what they were before the next "
             + "arm, however it ended. The leg's line carries each arm's proof - what it came to, the units selected of those "

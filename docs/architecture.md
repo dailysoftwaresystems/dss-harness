@@ -14031,16 +14031,27 @@ item's changes are (`ItemAffected.Affecting`, `CodebaseAffected.Of`, `AffectedTe
 chooses. The ask is kept beside the arm's records.
 
 **The runs and the judge.** The leg is built and its tests run as `test` runs a leg (`TestLegs.RunLegAsync`): first the
-units the ask selects, chosen among what the leg's runner lists of the build, then every test of that build. Which
+units the ask selects, chosen among what the leg's runner lists of the build by the one owner of that choice a flow's
+step takes too (`TestService.ChooseAsync`) - an ask that selects nothing (`AffectedAsk.SelectsNothing`) lists nothing
+and runs none of them (`AffectedTests.Nothing`), as the flow's step is skipped - then every test of that build. Which
 tests reddened, and which ran, is read from every report each run wrote (`ResultFiles.ReadTests`, `ReportedTest.Red`:
-each form's test red by the one rule the form's failures are read by, every one named however many), never from a
-digest's first failures. The arm is `caught` where every test it reddened in the whole run ran in the selected one - a
-unit chosen runs every test of it, a selection that ran the leg whole runs them all, and a source file the form says
-could not be loaded, red as its loading, counts as run where the selected run loaded it - and `missed` otherwise: each such test is named with where the graph knows a test of its name,
-or that it knows none, and each test the change reached with the walk's path to it (`AffectedReach.Path`), so the fix
-starts there. A miss is fixed in the graph, the walk or the unit match, with a fixture, and never added to a list of
-exceptions. An arm is `unjudged` where its texts do not apply in the copy, its mutant does not build, a run wrote no
-report the proof reads, or a test its C rows name did not redden; a BUILD-RED arm reddens no test and is `leftOut`.
+each form's test red by the one rule the form's failures are read by, every one named however many; a failure Mocha
+names no test by - a hook's - told as a red failure of its file that is no test, as jest's file that failed of itself
+is), never from a digest's first failures. One judge decides (`AffectedProof.Judged`). A selection that ran the leg whole
+proves nothing of what the changes choose: the arm is `unjudged`, and no whole run is made. The whole run is judged only
+where every red it had is seen: an arm is `unjudged` where a report of it did not read whole, the run came to no pass or
+failure, a process of it crashed (its digest counts a test crashed), it failed with no red test read, or a red names no
+unit its runner lists it by. A test is held to what ran through the one mapping of a reported test to the names its
+runner lists it by (`ITestShardStrategy.ListedAs`, of the strategy that chose, named on the leg's choice as
+`AffectedLeg.Runner`): its source file, its project and its name - never its name alone, which two files or two projects
+may share. The arm is `caught` where every test it reddened in the whole run ran in the selected one - a unit chosen
+runs every test of it, and a source file the form says failed of itself counts as run where the selected run ran it -
+and `missed` otherwise (`AffectedProof.RedOutside`), a selection of nothing missing every red test: each such test is
+named, with its file and project, with where the graph knows a test of its name, or that it knows none, and each test
+the change reached with the walk's path to it (`AffectedReach.Path`), so the fix starts there. A miss is fixed in the
+graph, the walk or the unit match, with a fixture, and never added to a list of exceptions. An arm is `unjudged` too
+where its texts do not apply in the copy, its mutant does not build, a run wrote no report the proof reads, or a test
+its C rows name did not redden; a BUILD-RED arm reddens no test and is `leftOut`.
 
 **What it answers.** Each arm's `ProofEntry` - its verdict and why, the units selected of those listed or why the
 selection ran the leg whole, the tests it reddened, each missed with what the graph knows of it and what the change

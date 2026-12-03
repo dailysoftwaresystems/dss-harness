@@ -13,6 +13,8 @@ using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Affected;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Core.Mutations;
 
@@ -171,20 +173,217 @@ public sealed class AffectedProof(
 
     /// <summary>
     /// The tests <paramref name="whole"/> says reddened that <paramref name="selected"/> did not run, each once, in the order
-    /// the whole run named them: the judge of an arm. A test counts as run where the selected run ran it - a unit chosen
-    /// runs every test of it - and a source file whose loading the form says red (<see cref="ReportedTest.Red"/>) where the
-    /// selected run loaded it; names are held to each other with a nested class's '+' read as the '.' the graph writes.
+    /// the whole run named them; and those it says reddened that name no unit their runner lists them by: the judge of an
+    /// arm. A test is held to what ran through the one mapping of a reported test to the names its runner lists it by
+    /// (<see cref="ITestShardStrategy.ListedAs"/>: its source file, its project and its name, as its runner's listing keys
+    /// it) - never by its name alone, which two files or two projects may share. It counts as run where a test, or a source
+    /// file's loading, the selected run reported as run is listed by the same names: a unit chosen runs every test of it. A
+    /// red one listed by no name - a hook's failure, a test no listing holds - is placed nowhere, and nothing of the arm can
+    /// be judged by it. Names are held with a nested class's '+' read as the '.' the graph writes. Linear: each test once.
     /// </summary>
     /// <param name="whole">Every test and loaded file the reports of the leg's whole run named.</param>
     /// <param name="selected">Every test and loaded file the reports of the run of what the arm selected named.</param>
-    public static IReadOnlyList<string> RedOutside(IEnumerable<ReportedTest> whole, IEnumerable<ReportedTest> selected)
+    /// <param name="listedAs">The names the leg's runner lists a reported test by, as the strategy that chose its units reads them.</param>
+    public static (IReadOnlyList<ReportedTest> Outside, IReadOnlyList<ReportedTest> Unplaced) RedOutside(
+        IEnumerable<ReportedTest> whole,
+        IEnumerable<ReportedTest> selected,
+        Func<ReportedTest, IEnumerable<string>> listedAs)
     {
         ArgumentNullException.ThrowIfNull(whole);
         ArgumentNullException.ThrowIfNull(selected);
+        ArgumentNullException.ThrowIfNull(listedAs);
 
-        var ran = selected.Where(test => test.Ran || test.Loaded).Select(test => Comparable(test.Full)).ToHashSet(StringComparer.Ordinal);
+        var ran = new HashSet<string>(StringComparer.Ordinal);
 
-        return [.. whole.Where(test => test.Red).Select(test => test.Full).Distinct(StringComparer.Ordinal).Where(test => !ran.Contains(Comparable(test)))];
+        foreach (var test in selected)
+        {
+            if ((test.Ran || test.Loaded) && Listed(test, listedAs) is { } names)
+            {
+                ran.Add(names);
+            }
+        }
+
+        var outside = new List<ReportedTest>();
+        var unplaced = new List<ReportedTest>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var test in whole)
+        {
+            if (!test.Red)
+            {
+                continue;
+            }
+
+            if (Listed(test, listedAs) is not { } names)
+            {
+                if (seen.Add($"\0{Said(test)}"))
+                {
+                    unplaced.Add(test);
+                }
+            }
+            else if (!ran.Contains(names) && seen.Add(names))
+            {
+                outside.Add(test);
+            }
+        }
+
+        return (outside, unplaced);
+    }
+
+    /// <summary>A reported test as the proof says it: its name, and the file and the project its report names it in, where it names them.</summary>
+    /// <param name="test">The test.</param>
+    public static string Said(ReportedTest test)
+    {
+        ArgumentNullException.ThrowIfNull(test);
+
+        return test.Full
+            + (test.Source is { } source && source != test.Full ? $" in '{source}'" : string.Empty)
+            + (test.Project is { } project ? $" of project '{project}'" : string.Empty);
+    }
+
+    /// <summary>Every name <paramref name="test"/> is listed by, held as one; <see langword="null"/> where it is listed by none.</summary>
+    private static string? Listed(ReportedTest test, Func<ReportedTest, IEnumerable<string>> listedAs)
+        => listedAs(test).Select(Comparable).ToList() is [_, ..] names ? string.Join('\n', names) : null;
+
+    /// <summary>
+    /// What the proof finds of an arm on a leg, from both its runs: the one judge of an arm. Only a run of what the changes
+    /// choose is judged: a selection that ran the leg whole proves nothing of them, and is not judged. The whole run is
+    /// judged only where every red it had is seen - none is where a report could not be read whole, the run came to no
+    /// pass or failure its reports say, a process of it crashed, it failed with no red test read, or a red test names no
+    /// unit its runner lists it by (a hook's failure) - and where each test the arm's C rows name reddened. Then every
+    /// red test must have run in the selected run (<see cref="RedOutside"/>): caught where each did, missed otherwise,
+    /// each such test named with where the graph knows it. A selection of nothing - the changes reach no test and leave
+    /// none in doubt, and no unit is named (<see cref="AffectedLeg.ReachedNothing"/>) - ran no test, and every red one is
+    /// outside it: the proof selects as the flow selects, through the one owner of it beneath both.
+    /// </summary>
+    /// <param name="arm">The arm's id.</param>
+    /// <param name="reds">The tests its C rows name.</param>
+    /// <param name="ask">What its change was asked of.</param>
+    /// <param name="chose">What the test service chose of the leg for it.</param>
+    /// <param name="selected">The leg's line of the run of what it chose.</param>
+    /// <param name="whole">The leg's line of its whole run; <see langword="null"/> where the selection ran it whole, which needs none.</param>
+    /// <param name="ran">What the reports of the selected run name.</param>
+    /// <param name="ranUnread">Why none of them read, where none did.</param>
+    /// <param name="reported">What the reports of the whole run name.</param>
+    /// <param name="wholeUnread">Why a report of the whole run did not read whole, where one did not.</param>
+    internal static ProofEntry Judged(
+        string arm,
+        IReadOnlyList<string> reds,
+        AffectedAsk ask,
+        AffectedLeg chose,
+        LegEntry selected,
+        LegEntry? whole,
+        IReadOnlyList<ReportedTest> ran,
+        string? ranUnread,
+        IReadOnlyList<ReportedTest> reported,
+        string? wholeUnread)
+    {
+        var proved = new ProofEntry
+        {
+            Arm = arm,
+            Verdict = ProofVerdicts.Caught,
+            Listed = chose.Whole || chose.ReachedNothing ? null : chose.Listed,
+            Selected = chose.Names,
+            WholeBecause = chose.WholeBecause,
+            Red = [.. reported.Where(test => test.Red).Select(test => test.Full).Distinct(StringComparer.Ordinal)],
+            SelectedSeconds = selected.TestCount is null ? null : selected.CommandTime.TotalSeconds,
+            WholeSeconds = whole is { TestCount: not null } ? whole.CommandTime.TotalSeconds : null,
+        };
+
+        ProofEntry Unjudged(string why) => proved with { Verdict = ProofVerdicts.Unjudged, Detail = why };
+
+        // A selection that ran the leg whole chose nothing to hold the reds to.
+        if (chose.Whole || whole is null)
+        {
+            return Unjudged("the selection ran the leg whole, so it proves nothing of what the changes choose");
+        }
+
+        if (reported.Count == 0)
+        {
+            return Unjudged($"the leg's whole run wrote no report the proof reads, so which tests reddened is not known: {wholeUnread ?? "its invocation declares no test.results"}");
+        }
+
+        // Every red the whole run had is seen, or none of the arm is judged by part of them.
+        if (wholeUnread is { } unread)
+        {
+            return Unjudged($"a report of the leg's whole run could not be read whole, so a test it reddened may be on none: {unread}");
+        }
+
+        if (whole.Verdict is not (LegVerdict.Passed or LegVerdict.Failed))
+        {
+            return Unjudged($"the leg's whole run came to {Verdicts.Display(whole.Verdict)}, not to a pass or a failure its reports say whole: {whole.Detail}");
+        }
+
+        if (whole.Digest is { Crashed: > 0 } crashed)
+        {
+            return Unjudged($"{ReportText.Counted(crashed.Crashed, "test")} of the leg's whole run crashed, and what a crashed process ran may be on no report");
+        }
+
+        if (whole.Verdict == LegVerdict.Failed && proved.Red.Count == 0)
+        {
+            return Unjudged($"the leg's whole run failed, and its reports name no test that did not pass, so what reddened is on none of them: {whole.Detail}");
+        }
+
+        // The arm says which tests its change reddens: one that did not proves nothing of it.
+        var red = proved.Red.Select(Comparable).ToHashSet(StringComparer.Ordinal);
+
+        if (reds.FirstOrDefault(declared => !red.Contains(Comparable(declared))) is { } quiet)
+        {
+            return Unjudged($"its C row's test '{quiet}' did not redden in the leg's whole run, so the arm proves nothing of it");
+        }
+
+        IReadOnlyList<ReportedTest> outside;
+
+        if (chose.ReachedNothing)
+        {
+            // Nothing selected, nothing ran: every red test is outside the selection, each once.
+            outside = [.. reported.Where(test => test.Red).DistinctBy(test => Said(test), StringComparer.Ordinal)];
+        }
+        else
+        {
+            if (TestShardStrategies.All.Where(strategy => strategy.Runner == chose.Runner).ToList() is not [var strategy])
+            {
+                return Unjudged($"no one shard strategy of this build is named '{chose.Runner}', the runner that chose, so which unit a reported test is of is not known");
+            }
+
+            if (ran.Count == 0 && ranUnread is { } unreadSelected && chose.Names.Count > 0)
+            {
+                return Unjudged($"the run of what it selects wrote no report the proof reads, so which tests it ran is not known: {unreadSelected}");
+            }
+
+            (outside, var unplaced) = RedOutside(reported, ran, strategy.ListedAs);
+
+            if (unplaced.Count > 0)
+            {
+                return Unjudged(
+                    $"the leg's whole run says {string.Join(", ", unplaced.Select(test => $"'{Said(test)}'"))} did not pass, and names no unit {strategy.Runner} "
+                    + "lists it by - a hook's failure, or a test no listing holds - so which tests the arm reddens is not wholly known");
+            }
+        }
+
+        if (outside.Count == 0)
+        {
+            return proved with { Detail = $"{ReportText.Counted(proved.Red.Count, "test")} reddened, each run by the selection" };
+        }
+
+        var known = ask.Answer.Known.Concat(ask.Answer.Tests.Select(reach => reach.Test)).Concat(ask.Answer.DoubtTests.Select(reach => reach.Test))
+            .GroupBy(test => Comparable(test.Qualified), StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+
+        return proved with
+        {
+            Verdict = ProofVerdicts.Missed,
+            Detail = chose.ReachedNothing
+                ? $"{ReportText.Counted(outside.Count, "red test")} the selection did not run: {AffectedAsk.SelectsNone}, so it ran none"
+                : $"{ReportText.Counted(outside.Count, "red test")} the selection did not run",
+            Missed =
+            [
+                .. outside.Select(test => new ProofMiss(
+                    Said(test),
+                    known.TryGetValue(Comparable(test.Full), out var held) ? $"'{held.Path}' line {held.Start.ToString(CultureInfo.InvariantCulture)}" : null)),
+            ],
+            Reached = [.. ask.Answer.Tests.Select(reach => new ProofReach(reach.Test.Qualified, [.. reach.Path.Select(step => $"{step.Name} {step.Said}".Trim())]))],
+        };
     }
 
     /// <summary>A test's name as a report and the graph both say it: a nested class's '+' read as the '.' the graph writes.</summary>
@@ -389,85 +588,24 @@ public sealed class AffectedProof(
                 });
             }
 
-            // Every test, run as the build the selected run made left them.
+            // Every test, run as the build the selected run made left them - but where the selection ran the leg whole, which
+            // proves nothing of the arm (Judged), and would only run the same again.
             var wholeRun = Path.Combine(kept, WholeRun);
-            var whole = await TestLegs.RunLegAsync(
-                owner._builds,
-                owner._tests,
-                owner._toolchains,
-                work with { RunDirectory = wholeRun },
-                [],
-                new TestLegsRequest { Directory = leg.HostTreeRoot, LegNames = [leg.Name], SkipBuild = true },
-                cancellationToken).ConfigureAwait(false);
+            var whole = chose.Whole
+                ? null
+                : await TestLegs.RunLegAsync(
+                    owner._builds,
+                    owner._tests,
+                    owner._toolchains,
+                    work with { RunDirectory = wholeRun },
+                    [],
+                    new TestLegsRequest { Directory = leg.HostTreeRoot, LegNames = [leg.Name], SkipBuild = true },
+                    cancellationToken).ConfigureAwait(false);
 
             var (ran, ranUnread) = Reported(selectedRun, leg.Name);
-            var (reported, wholeUnread) = Reported(wholeRun, leg.Name);
-            var proved = new ProofEntry
-            {
-                Arm = arm.Id,
-                Verdict = ProofVerdicts.Caught,
-                Listed = chose.Whole ? null : chose.Listed,
-                Selected = chose.Names,
-                WholeBecause = chose.WholeBecause,
-                Red = [.. reported.Where(test => test.Red).Select(test => test.Full).Distinct(StringComparer.Ordinal)],
-                SelectedSeconds = selected.TestCount is null ? null : selected.CommandTime.TotalSeconds,
-                WholeSeconds = whole.TestCount is null ? null : whole.CommandTime.TotalSeconds,
-            };
+            (IReadOnlyList<ReportedTest> reported, string? wholeUnread) = whole is null ? ([], null) : Reported(wholeRun, leg.Name);
 
-            if (reported.Count == 0)
-            {
-                return Done(proved with
-                {
-                    Verdict = ProofVerdicts.Unjudged,
-                    Detail = $"the leg's whole run wrote no report the proof reads, so which tests reddened is not known: {wholeUnread ?? "its invocation declares no test.results"}",
-                });
-            }
-
-            // The arm says which tests its change reddens: one that did not proves nothing of it.
-            var red = proved.Red.Select(Comparable).ToHashSet(StringComparer.Ordinal);
-
-            if (arm.Reds.FirstOrDefault(declared => !red.Contains(Comparable(declared))) is { } quiet)
-            {
-                return Done(proved with
-                {
-                    Verdict = ProofVerdicts.Unjudged,
-                    Detail = $"its C row's test '{quiet}' did not redden in the leg's whole run, so the arm proves nothing of it",
-                });
-            }
-
-            // Whatever reddened ran where the selected run ran it: a run of the leg whole ran them all.
-            IReadOnlyList<string> outside = chose.Whole ? [] : RedOutside(reported, ran);
-
-            if (!chose.Whole && ran.Count == 0 && ranUnread is { } unreadSelected && chose.Names.Count > 0)
-            {
-                return Done(proved with
-                {
-                    Verdict = ProofVerdicts.Unjudged,
-                    Detail = $"the run of what it selects wrote no report the proof reads, so which tests it ran is not known: {unreadSelected}",
-                });
-            }
-
-            if (outside.Count == 0)
-            {
-                return Done(proved with { Detail = $"{ReportText.Counted(proved.Red.Count, "test")} reddened, each run by the selection" });
-            }
-
-            var known = ask.Answer.Known.Concat(ask.Answer.Tests.Select(reach => reach.Test)).Concat(ask.Answer.DoubtTests.Select(reach => reach.Test))
-                .GroupBy(test => Comparable(test.Qualified), StringComparer.Ordinal)
-                .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
-
-            return Done(proved with
-            {
-                Verdict = ProofVerdicts.Missed,
-                Detail = $"{ReportText.Counted(outside.Count, "red test")} the selection did not run",
-                Missed =
-                [
-                    .. outside.Select(test => new ProofMiss(
-                        test,
-                        known.TryGetValue(Comparable(test), out var held) ? $"'{held.Path}' line {held.Start.ToString(CultureInfo.InvariantCulture)}" : null)),
-                ],
-                Reached = [.. ask.Answer.Tests.Select(reach => new ProofReach(reach.Test.Qualified, [.. reach.Path.Select(step => $"{step.Name} {step.Said}".Trim())]))],
-            });
+            return Done(Judged(arm.Id, arm.Reds, ask, chose, selected, whole, ran, ranUnread, reported, wholeUnread));
 
             ProofEntry Done(ProofEntry entry)
             {
