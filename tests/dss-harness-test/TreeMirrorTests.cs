@@ -1145,7 +1145,7 @@ public sealed class TreeMirrorTests
     [UnsupportedOSPlatform("windows")]
     public void OnLinux_ANameThatIsNoUtf8_IsListedAsItself_SaidInLeftOut_AndTakenNothingOf()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux keeps a name that is no UTF-8, as macOS's keeps none; on Windows see OnWindows_NoMirrorIsMade_AsAnOpenWaitsOnNothing.");
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux keeps a name that is no UTF-8, as macOS's keeps none; Windows keeps names of UTF-16.");
 
         using var temp = new TempDirectory();
         var (tree, place) = Scene(temp);
@@ -2285,23 +2285,43 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
-    /// On Windows no mirror is made: no file an open waits on is kept among a directory's entries there, so a program is
-    /// asked over the tree itself (<see cref="HeldDirectory.SystemNative"/>).
+    /// On Windows no file an open waits on is kept among a directory's entries, and the mirror holds the git directories alone:
+    /// its work tree holds nothing - no <c>.git</c> link, as no git is given it there but an init - and the mirror of the git
+    /// directory holds each regular file as the very file, linked by its handle; what git writes there is carried back to the
+    /// git directory by git's own lock protocol, as on every system.
     /// </summary>
     [Fact]
-    public void OnWindows_NoMirrorIsMade_AsAnOpenWaitsOnNothing()
+    public void OnWindows_TheGitDirectoryAloneIsMirrored_ItsFilesTheVeryFiles_WhatGitWroteCarriedBack()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows keeps no file an open waits on; see the tests of the mirror, which skip here.");
 
         using var temp = new TempDirectory();
         var (tree, place) = Scene(temp);
+        var git = Path.Combine(tree, ".git");
+        Write(temp, "a.txt", "the work's");
+        Write(temp, Path.Combine(".git", "HEAD"), "ref: refs/heads/main\n");
+        Write(temp, Path.Combine(".git", "refs", "heads", "main"), "1111111111111111111111111111111111111111\n");
+
+        using var mirror = Hold(tree, place);
+        mirror.SyncGit(Token);
 
         Assert.False(HeldDirectory.SystemNative.WaitsOnOpens);
-        Assert.Throws<ArgumentException>(() => Hold(tree, place));
-        Assert.False(Directory.Exists(place));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(mirror.Path));
+        Assert.NotNull(Identity(git, "HEAD"));
+        Assert.Equal(Identity(git, "HEAD"), Identity(mirror.GitPath, "HEAD"));
+        Assert.Equal(Identity(Path.Combine(git, "refs", "heads"), "main"), Identity(Path.Combine(mirror.GitPath, "refs", "heads"), "main"));
+        Assert.Empty(mirror.LeftOut);
+
+        // What git wrote in the mirror: a ref made, carried into the git directory through its lock.
+        var baseline = mirror.Listed(Token, tree: false);
+        File.WriteAllText(Path.Combine(mirror.GitPath, "refs", "heads", "other"), "2222222222222222222222222222222222222222\n");
+
+        Assert.Empty(mirror.SyncBack(baseline));
+        Assert.Equal("2222222222222222222222222222222222222222\n", File.ReadAllText(Path.Combine(git, "refs", "heads", "other")));
+        Assert.False(File.Exists(Path.Combine(git, "refs", "heads", "other.lock")));
     }
 
-    private const string Why = "An open of a pipe waits for ever on Linux and macOS alone; on Windows see OnWindows_NoMirrorIsMade_AsAnOpenWaitsOnNothing.";
+    private const string Why = "An open of a pipe waits for ever on Linux and macOS alone; on Windows see OnWindows_TheGitDirectoryAloneIsMirrored_*.";
 
     private const string WhyLinux = "The one inotify instance is Linux's alone; InotifyHubTests run everywhere over calls a test answers.";
 

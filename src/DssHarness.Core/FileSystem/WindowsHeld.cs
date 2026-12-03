@@ -12,8 +12,9 @@ namespace DssHarness.Core.FileSystem;
 /// <c>NtCreateFile</c> (its object attributes' root directory), as itself (<c>FILE_OPEN_REPARSE_POINT</c>), then asked
 /// what it is by its handle (<c>FileAttributeTagInfo</c>) - a name surrogate, a symbolic link or a junction, being a link -
 /// and listed, removed and renamed through handles alone: <c>FileFullDirectoryInfo</c>, <c>FileDispositionInfoEx</c>,
-/// and a rename naming the directory it lands in by its handle (<c>NtSetInformationFile</c>'s
-/// <c>FileRenameInformationEx</c>, which Win32's own call does not pass on with a relative name). How an entry stands,
+/// and a rename or a hard link naming the directory it lands in by its handle (<c>NtSetInformationFile</c>'s
+/// <c>FileRenameInformationEx</c> and <c>FileLinkInformation</c>, which Win32's own calls do not pass on with a relative
+/// name). How an entry stands, what tells it from every other file (<c>FILE_ID_INFO</c>),
 /// where a link leads and the name the system keeps for one are read by its handle opened as itself, so what a walk
 /// passes through is never a path looked up again, and a link to another machine is never followed to say.
 /// </summary>
@@ -74,6 +75,9 @@ internal sealed class WindowsHeld : IHeldNative
     /// <summary>The native information classes of a rename: FileRenameInformation and FileRenameInformationEx.</summary>
     private const int FileRenameInformation = 10;
     private const int FileRenameInformationEx = 65;
+
+    /// <summary>The native information class of a hard link: FileLinkInformation, laid out as a rename's.</summary>
+    private const int FileLinkInformation = 11;
 
     /// <summary>FILE_DISPOSITION_FLAG_DELETE, _POSIX_SEMANTICS and _IGNORE_READONLY_ATTRIBUTE.</summary>
     private const uint DeletePosix = 0x1 | 0x2 | 0x10;
@@ -649,15 +653,34 @@ internal sealed class WindowsHeld : IHeldNative
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Never: Windows keeps no pipe, socket or device among a directory's entries, so no open waits there and no mirror is
-    /// made (<see cref="TreeMirror"/>).
+    /// Never: Windows keeps no pipe, socket or device among a directory's entries, so no open waits there, and a mirror is
+    /// made of git directories alone (<see cref="TreeMirror"/>).
     /// </remarks>
     public bool WaitsOnOpens => false;
 
     /// <inheritdoc/>
-    /// <exception cref="PlatformNotSupportedException">Always: a mirror is made on no Windows (<see cref="WaitsOnOpens"/>).</exception>
+    /// <remarks>
+    /// The entry opened relative to <paramref name="parent"/> as itself - a link not followed, no directory - for its
+    /// attributes alone, and linked by that handle into the directory <paramref name="into"/> holds
+    /// (<c>FileLinkInformation</c>), so no name on either way is looked up again.
+    /// </remarks>
     public void Link(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path)
-        => throw new PlatformNotSupportedException("An entry is linked into a mirror on Linux and macOS alone, where an open can wait.");
+    {
+        var status = Create(parent, name, ReadAttributes | Synchronize, ShareAll, OpenExisting, NonDirectoryFile | OpenReparsePoint | SynchronousIo, out var handle);
+
+        using (handle)
+        {
+            if (status != 0)
+            {
+                var error = RtlNtStatusToDosError(status);
+
+                throw error == AccessDenied && StandingAt(parent, name, path) is { Directory: true } ? new IOException($"'{path}' is a directory, which is never hard-linked")
+                    : Failed(error, path);
+            }
+
+            Named(handle, into, newName, FileLinkInformation, 0, path);
+        }
+    }
 
     /// <inheritdoc/>
     /// <exception cref="PlatformNotSupportedException">Always: a mirror is made on no Windows (<see cref="WaitsOnOpens"/>).</exception>
@@ -670,8 +693,27 @@ internal sealed class WindowsHeld : IHeldNative
         => throw new PlatformNotSupportedException("A link is made again in a mirror on Linux and macOS alone, where an open can wait.");
 
     /// <inheritdoc/>
-    /// <remarks>Null: nothing needs a file's identity where no mirror is made.</remarks>
-    public byte[]? EntryIdentityOf(SafeFileHandle parent, string name, string path) => null;
+    /// <remarks>
+    /// Its volume's serial number and its 128-bit file id (<see cref="IdentityOf"/>), read by the entry opened relative to
+    /// <paramref name="parent"/> as itself for its attributes alone, nothing of it read; NTFS keeps a sequence number in each
+    /// id, so a file made anew in a record the volume gave again is told from the one that had it.
+    /// </remarks>
+    public byte[]? EntryIdentityOf(SafeFileHandle parent, string name, string path)
+    {
+        var status = Create(parent, name, ReadAttributes | Synchronize, ShareAll, OpenExisting, OpenReparsePoint | SynchronousIo | ForBackup, out var handle);
+
+        using (handle)
+        {
+            if (status != 0)
+            {
+                var error = RtlNtStatusToDosError(status);
+
+                return error is FileNotFound or PathNotFound ? null : throw Failed(error, path);
+            }
+
+            return IdentityOf(handle, path);
+        }
+    }
 
     /// <inheritdoc/>
     public string NameAt(SafeFileHandle parent, string name, string path)
@@ -718,28 +760,40 @@ internal sealed class WindowsHeld : IHeldNative
     /// </summary>
     private static void RenameHandle(SafeFileHandle handle, SafeFileHandle into, string name, bool replace, string path)
     {
+        if (!Named(handle, into, name, FileRenameInformationEx, (replace ? ReplaceFlag : 0) | PosixFlag, path, unsupported: true))
+        {
+            Named(handle, into, name, FileRenameInformation, replace ? 1u : 0u, path);
+        }
+    }
+
+    /// <summary>
+    /// Gives what <paramref name="handle"/> holds the name <paramref name="name"/> in the directory <paramref name="into"/>
+    /// holds, by the information class <paramref name="informationClass"/> - a rename's, or a hard link's - with
+    /// <paramref name="flags"/>; false where <paramref name="unsupported"/> and the volume takes no such class, so the caller
+    /// gives the one it does.
+    /// </summary>
+    /// <exception cref="IOException">Something is there already, which is not replaced; or the system refused it.</exception>
+    private static bool Named(SafeFileHandle handle, SafeFileHandle into, string name, int informationClass, uint flags, string path, bool unsupported = false)
+    {
         var added = false;
 
         try
         {
             into.DangerousAddRef(ref added);
 
-            var error = Rename(handle, into.DangerousGetHandle(), name, FileRenameInformationEx, (replace ? ReplaceFlag : 0) | PosixFlag);
+            var error = Rename(handle, into.DangerousGetHandle(), name, informationClass, flags);
 
-            if (error != 0 && Unsupported.Contains(error))
+            if (error != 0 && unsupported && Unsupported.Contains(error))
             {
-                error = Rename(handle, into.DangerousGetHandle(), name, FileRenameInformation, replace ? 1u : 0u);
+                return false;
             }
 
-            if (error is AlreadyExists or FileExists && !replace)
+            if (error is AlreadyExists or FileExists && (flags & ReplaceFlag) == 0)
             {
                 throw new IOException($"'{path}' is there already, and it is not replaced");
             }
 
-            if (error != 0)
-            {
-                throw Failed(error, path);
-            }
+            return error == 0 ? true : throw Failed(error, path);
         }
         finally
         {
@@ -751,8 +805,9 @@ internal sealed class WindowsHeld : IHeldNative
     }
 
     /// <summary>
-    /// NtSetInformationFile's rename of <paramref name="handle"/>: FILE_RENAME_INFORMATION - the flags, or the replace flag,
-    /// padded to a pointer; the root directory; the name's length in bytes; the name, ended by a null. Called natively, as
+    /// NtSetInformationFile's rename or hard link of <paramref name="handle"/>: FILE_RENAME_INFORMATION, or
+    /// FILE_LINK_INFORMATION, laid out alike - the flags, or the replace flag, padded to a pointer; the root directory; the
+    /// name's length in bytes; the name, ended by a null. Called natively, as
     /// Win32's SetFileInformationByHandle makes a relative name a full path of the current directory's and refuses it beside
     /// a root directory. The error Windows gave, or 0 where it was done.
     /// </summary>

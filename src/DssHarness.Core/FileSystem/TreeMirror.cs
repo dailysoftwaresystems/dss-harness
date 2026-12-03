@@ -75,7 +75,14 @@ namespace DssHarness.Core.FileSystem;
 /// to read instead of the tree's own: taken again where the tree's index changed, and said fresh for the owner to refresh
 /// once in place (measured: one refresh 177 ms, a status over the refreshed copy 14 ms). Let go, all the mirror's place
 /// holds is removed, the place kept (<see cref="Dispose"/>); what a crash left is removed before one is made anew
-/// (<see cref="Hold"/>). Linux and macOS only, where an open can wait (<see cref="IHeldNative.WaitsOnOpens"/>).
+/// (<see cref="Hold"/>).
+/// </para>
+/// <para>
+/// The work tree is mirrored where an open can wait (<see cref="IHeldNative.WaitsOnOpens"/>), on Linux and macOS. Where none
+/// can, on Windows, the git directories alone are (<see cref="SyncGit"/>), for a git given the tree itself as its work tree,
+/// as nothing there holds it, and the configuration the mirror holds of a repository of its own's - the work's - in place of
+/// the work's; the mirror's work tree holds no <c>.git</c> link there, and is made anew, a directory at a time, for an init
+/// alone (<see cref="Way"/>).
 /// </para>
 /// </remarks>
 internal sealed partial class TreeMirror : IDisposable
@@ -300,7 +307,9 @@ internal sealed partial class TreeMirror : IDisposable
     /// first from what it left (<see cref="Finished"/>) - in the place, and in each mirror of a nested repository kept in its
     /// <see cref="Below"/>, by the tree and the common directory each names (<see cref="Of"/>) - then everything in the place
     /// removed but its lock (<see cref="MirrorLock"/>), the place itself kept, as the isolation hides it by what it is; then in it the work tree's root, holding one
-    /// link named <c>.git</c> to the mirror of the tree's own git directory (<see cref="GitDirectoryPath"/>), and the root of
+    /// link named <c>.git</c> to the mirror of the tree's own git directory (<see cref="GitDirectoryPath"/>) where an open can
+    /// wait (<see cref="IHeldNative.WaitsOnOpens"/>) and none where none can, as no git is given the mirror's work tree there
+    /// but an init, which makes its own, and the root of
     /// the mirror of its common one (<see cref="GitPath"/>). Nothing of the tree is in it until <see cref="Sync"/>, and nothing
     /// of its git directories until <see cref="SyncGit"/>.
     /// </summary>
@@ -329,7 +338,7 @@ internal sealed partial class TreeMirror : IDisposable
     /// The configuration files the isolation seals, the person's own, whole, asked at each sync: an include of one in a
     /// configuration the tool makes is carried whole (<see cref="SealedConfigurations"/>); none where null.
     /// </param>
-    /// <exception cref="ArgumentException">This system's opens wait on nothing, so no mirror is made; or <paramref name="place"/> is no whole path below a root.</exception>
+    /// <exception cref="ArgumentException"><paramref name="place"/> is no whole path below a root.</exception>
     /// <exception cref="IOException">
     /// What was there could not be removed, or the place could not be made; or <paramref name="gitDirectory"/> is neither its
     /// common directory nor a linked worktree's record in it, which no mirror holds.
@@ -342,11 +351,6 @@ internal sealed partial class TreeMirror : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(tree);
         ArgumentException.ThrowIfNullOrWhiteSpace(gitDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(place);
-
-        if (!native.WaitsOnOpens)
-        {
-            throw new ArgumentException("No mirror is made on this system: an open of a file waits on nothing here.", nameof(native));
-        }
 
         if (!System.IO.Path.IsPathFullyQualified(place) || System.IO.Path.GetDirectoryName(place) is not { })
         {
@@ -369,7 +373,11 @@ internal sealed partial class TreeMirror : IDisposable
             using var own = HeldDirectory.Hold(native, System.IO.Path.GetDirectoryName(place)!, place, make: true);
             using var root = own.Below(Work, make: true);
             own.Below(GitRoot, make: true).Dispose();
-            root.MakeLink(within.Length == 0 ? System.IO.Path.Join(place, GitRoot) : System.IO.Path.Join(place, GitRoot, within.Replace('/', System.IO.Path.DirectorySeparatorChar)), GitFile.Name);
+            if (native.WaitsOnOpens)
+            {
+                root.MakeLink(within.Length == 0 ? System.IO.Path.Join(place, GitRoot) : System.IO.Path.Join(place, GitRoot, within.Replace('/', System.IO.Path.DirectorySeparatorChar)), GitFile.Name);
+            }
+
             own.Write(Of, stream => stream.Write(Encoding.UTF8.GetBytes(tree + "\0" + common)));
         }
         catch (Exception ex) when (finished.Count > 0 && ex is IOException or UnauthorizedAccessException)
@@ -616,6 +624,64 @@ internal sealed partial class TreeMirror : IDisposable
 
         _known = walking.Take(real, mirror, string.Empty, walking.TreeNamed, _known, root: true);
         walking.Weighed(mirror);
+    }
+
+    /// <summary>
+    /// Makes the mirror's work tree anew for an init where no work tree is mirrored (<see cref="IHeldNative.WaitsOnOpens"/>
+    /// false): emptied, then for each of <paramref name="ways"/> each directory on the way from the tree's root to it that the
+    /// tree holds as a directory of its own and outside every hidden place, entered from the root by handles, never through a
+    /// link, and made empty in it - so the init runs where it is asked as the tree has it, and the sync back weighs what it made
+    /// against the directories alone (<see cref="Listed"/>), carrying what it made and nothing of the tree's.
+    /// </summary>
+    /// <param name="ways">Paths of the tree from its root, their names parted by the system's separator; empty for the root.</param>
+    /// <returns>For each way, how many of its names the tree holds so, and the mirror now does.</returns>
+    /// <exception cref="IOException">The tree or the mirror's work tree could not be held, or a directory made.</exception>
+    internal IReadOnlyList<int> Way(IReadOnlyList<string> ways)
+    {
+        ArgumentNullException.ThrowIfNull(ways);
+
+        using (var top = HeldDirectory.Hold(_native, Path, Path, make: false))
+        {
+            top.Empty();
+        }
+
+        var made = new List<int>();
+
+        foreach (var way in ways)
+        {
+            var count = 0;
+            var real = Anchored(_native, _anchor, _tree);
+            var mirror = HeldDirectory.Hold(_native, Path, Path, make: false);
+
+            try
+            {
+                foreach (var name in way.Split(System.IO.Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (real.KindOf(name) != PathKind.Directory || _hidden.Holding(System.IO.Path.Join(real.FinalPath(), name)) is not null)
+                    {
+                        break;
+                    }
+
+                    var realBelow = real.Below(name, make: false);
+                    real.Dispose();
+                    real = realBelow;
+
+                    var mirrorBelow = mirror.Below(name, make: true);
+                    mirror.Dispose();
+                    mirror = mirrorBelow;
+                    count++;
+                }
+            }
+            finally
+            {
+                real.Dispose();
+                mirror.Dispose();
+            }
+
+            made.Add(count);
+        }
+
+        return made;
     }
 
     /// <summary>

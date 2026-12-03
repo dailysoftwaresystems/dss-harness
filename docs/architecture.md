@@ -4375,7 +4375,7 @@ browsers, which the moved `XDG_CACHE_HOME` would hide, named where the user has 
 hidden, every credential slot (`AgentPolicyGround.SlotDirectories`) and every Claude Code directory - one list for a
 launch and an execution alike, `ClaudeCodeDirectories.Of`: `~/.claude`, the tool's own and the one the slot names for
 the claude-code client's logins - with `~/.claude.json` beside `~/.claude`, the shell snapshots Claude Code sources
-read again (`Reopened`); hidden too, where mirrors are made (`GitMirrors.MadeHere`), each tree's mirror place in its git
+read again (`Reopened`); hidden too, on every system, each tree's mirror place in its git
 directory, `dssharness-mirror`, made first where it is not there, which holds the mirror of the tree, of its git
 directories and of every repository of its own below the tree - a main checkout's walks every agent tree below it - and
 the file of the lock every git of the tool's over them holds (`MirrorLock`): a command that could write the place could
@@ -4729,6 +4729,19 @@ sync, linear in the tree. A wait for another's hold is told (`GitMirrors.Waiting
 as long as that hold stands; the place is hidden from the work, so no command holds it. No hook ever runs over a
 mirror: the one git of the tool's that runs the repository's hooks, a run's commit and push, runs inside the isolation
 over the tree itself, and every other runs none.
+On Windows no open waits (`IHeldNative.WaitsOnOpens`), and a git of the tool's meets a pinned tree as it stands, but
+where it would read what the work wrote or write through what the work made (`GitMirrors.MeetAsync`, `ReadsTheWorks`):
+in a repository of its own, whose configuration is the work's (`GitDirectoryPin.GitMirrored`), a git runs over the
+mirror of its git directories alone - linked by their handles (`WindowsHeld.Link`: `NtSetInformationFile`'s
+`FileLinkInformation`, the entry opened relative to its directory, a link never followed; each told by its volume's
+serial and its 128-bit file id, `WindowsHeld.EntryIdentityOf`), the configuration the tool made of the work's in place
+of the work's - with `GIT_WORK_TREE` the tree itself and the index of the mirror of its git directory, the repository's
+own, which a question reads with no copy made and writes none, a writer's work carried back as on every system; a git
+at a `.git` the tool neither made nor pinned is refused, as everywhere; and an init runs in the mirror's work tree,
+made anew for it holding nothing but the directories on the way to where it is asked and to what it makes, each one the
+tree holds as a directory of its own (`TreeMirror.Way`), and is carried into the tree by the way back, refused where a
+repository stands where it would make one, as that mirror holds none to make again. The mirror's work tree holds no
+`.git` link there, as no git but an init is given it, and the mirror places are hidden on every system.
 `agentPolicy.isolation` (`AgentIsolationMode`: `required` where nothing is said, any other word than the two a
 problem of the configuration) turns no mechanism into the launch's refusal (`LaunchIsolation.Refusal`: a step ends
 failed, 14; the advisor's advice is not obtained; `run-side-task` exits 14 having started nothing) - every mode but

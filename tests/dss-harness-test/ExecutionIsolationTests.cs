@@ -78,10 +78,9 @@ public sealed class ExecutionIsolationTests
             [
                 .. HarnessLayout.SecretSlotDirectoriesUnder(kit.Main).Where(Directory.Exists).Select(slot => new IsolatedPath(slot, Directory: true)),
 
-                // Where mirrors are made, each tree's mirror place in its git directory, made first: the main checkout's and the agent's.
-                .. (GitMirrors.MadeHere
-                    ? new[] { new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true), new IsolatedPath(Path.Combine(worktree, ".git", GitMirrors.PlaceName), Directory: true) }
-                    : []),
+                // On every system, each tree's mirror place in its git directory, made first: the main checkout's and the agent's.
+                new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true),
+                new IsolatedPath(Path.Combine(worktree, ".git", GitMirrors.PlaceName), Directory: true),
             ],
             isolated.Profile!.Hidden);
         Assert.Equal(writes.OrderBy(write => write.Path, StringComparer.Ordinal), isolated.Profile.Writes.OrderBy(write => write.Path, StringComparer.Ordinal));

@@ -172,6 +172,41 @@ public sealed class HeldDirectoryTests
         Assert.Equal(refused, Assert.Throws<InvalidOperationException>(() => HeldDirectory.SystemNative.StandingAt(nothing, [0x63, 0x61, 0x66, 0xE9], temp.Combine("caf\uFFFD.txt"))).Message);
     }
 
+    /// <summary>
+    /// On Windows an entry is hard-linked by its handle, opened relative to its directory as itself, into a directory named by
+    /// its own handle: the link is the very file, told by the same identity - its volume's serial and its file id - and what
+    /// is written through either is the other's; a directory is never linked, refused as an I/O failure that says so, and an
+    /// entry that is not there is not found. The identity of an entry is read by it opened relative to its directory, and
+    /// none is told where nothing is there.
+    /// </summary>
+    [Fact]
+    public void OnWindows_AnEntryIsHardLinkedByItsHandle_TheVeryFile_ADirectoryNever()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Linux and macOS link by linkat; the mirror's tests hold it there.");
+
+        using var temp = new TempDirectory();
+        Directory.CreateDirectory(temp.Combine("into"));
+        Directory.CreateDirectory(temp.Combine("d"));
+        File.WriteAllText(temp.Combine("a.txt"), "first");
+
+        using var held = HeldDirectory.Hold(HeldDirectory.SystemNative, temp.Path, temp.Path, make: false);
+        using var into = held.Below("into", make: false);
+
+        held.Link("a.txt", into, "b.txt");
+        File.AppendAllText(temp.Combine("a.txt"), " and more");
+
+        Assert.NotNull(held.IdentityOf("a.txt"));
+        Assert.Equal(held.IdentityOf("a.txt"), into.IdentityOf("b.txt"));
+        Assert.NotEqual(held.IdentityOf("a.txt"), held.IdentityOf("d"));
+        Assert.Equal("first and more", File.ReadAllText(temp.Combine("into", "b.txt")));
+        Assert.Null(held.IdentityOf("absent"));
+        Assert.Equal(
+            $"'{temp.Combine("d")}' is a directory, which is never hard-linked",
+            Assert.Throws<IOException>(() => held.Link("d", into, "e")).Message);
+        Assert.Throws<FileNotFoundException>(() => held.Link("absent", into, "f"));
+        Assert.Equal(["b.txt"], Directory.GetFileSystemEntries(temp.Combine("into")).Select(Path.GetFileName).ToArray());
+    }
+
     private static readonly (string Name, PathKind Kind)[] Files = [("a.txt", PathKind.File), ("d", PathKind.Directory), ("l", PathKind.Link)];
 
     private static readonly (string Name, PathKind Kind)[] FilesWithPipe = [.. Files, ("p", PathKind.File)];

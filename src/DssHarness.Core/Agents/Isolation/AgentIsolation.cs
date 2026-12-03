@@ -1394,10 +1394,10 @@ public sealed class AgentIsolation(
             }
         }
 
-        // Where mirrors are made, each tree's mirror's place in its git directory too, made first where it is not there: a
-        // mirror the work could write would have git open what the work put there, and one it could read would let it hold
-        // the place's lock (MirrorLock) for ever, and every git of the tool's over the tree wait on it.
-        IReadOnlyList<string> mirrorPlaces = GitMirrors.MadeHere ? [.. gitPlaces.Directories.Select(directory => Path.Combine(directory.GitDirectory, GitMirrors.PlaceName))] : [];
+        // Each tree's mirror's place in its git directory too, on every system, made first where it is not there: a mirror the
+        // work could write would have git open what the work put there, and one it could read would let it hold the place's
+        // lock (MirrorLock) for ever, and every git of the tool's over the tree wait on it.
+        IReadOnlyList<string> mirrorPlaces = [.. gitPlaces.Directories.Select(directory => Path.Combine(directory.GitDirectory, GitMirrors.PlaceName))];
 
         foreach (var place in mirrorPlaces)
         {

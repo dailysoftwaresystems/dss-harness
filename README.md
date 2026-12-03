@@ -1813,7 +1813,7 @@ empty place under bubblewrap, refused by macOS's sandbox, denied by MXC's contai
 credential slot of the main checkout and every Claude Code directory - `~/.claude`, the tool's own
 and the one the slot names for the `claude-code` client's logins (`ClaudeCodeDirectories`, one list
 for a launch and for the tool's executions alike) - with `~/.claude.json` beside each, the shell
-snapshots Claude Code sources read again, on Linux and macOS each tree's place for its mirror,
+snapshots Claude Code sources read again, each tree's place for its mirror,
 `dssharness-mirror` in its git directory, made first where it is not there - which holds the mirror of
 the tree, of its git directories and of every repository of its own below it, and the lock every git
 of the tool's over them holds, which a command that could open it could hold for ever - and on Windows
@@ -1891,9 +1891,13 @@ many refs it lists, told every five minutes while it is waited for
 (`core.fsmonitor=false`), no object replaced (`GIT_NO_REPLACE_OBJECTS=1`) and, in a tree an isolated
 agent or execution works over - a worktree or the main checkout - with the git directories git
 named before it ran (`GIT_DIR`, `GIT_COMMON_DIR`), whatever the tree's own files say later
-(`GitOwnSettings`). On Windows, where no open of the tool's waits on what is no regular file, no mirror is
-made yet: a git of the tool's there meets such a tree as it always did, no verb classed or refused by what it opens,
-but a git that runs hooks, judged as below. On Linux and macOS no git of the tool's opens a name of such a tree or of its
+(`GitOwnSettings`). On Windows, where no open of the tool's waits on what is no regular file, a git of the
+tool's meets such a tree as it stands - no verb classed or refused by what it opens, but a git that runs hooks, judged
+as below - but where it would read what the work wrote or write through what it made: in a repository of its own,
+whose configuration is the work's, it runs over a mirror of its git directories alone, made and classed as below, the
+tree itself its work tree; at a `.git` the tool neither made nor pinned it is refused; and an init runs in the mirror,
+made anew for it, and is carried into the tree, refused where a repository stands where it would make one. On Linux
+and macOS no git of the tool's opens a name of such a tree or of its
 git directories, which the work could have written: each runs over a mirror made in the tree's git
 directory, which the isolation seals - the tree's files and its git directories' as hard links of
 their regular files, each linked first beside the mirror and told regular there before it is renamed

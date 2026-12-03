@@ -175,7 +175,9 @@ internal sealed partial class TreeMirror
         foreach (var step in HeldDirectory.WalkWhere(top, (_, entry, relative) => entry.Kind == PathKind.Directory && held(relative, entry), cancellationToken))
         {
             var (prefix, toldOnTheWay) = at.Peek();
-            var said = System.IO.Path.Join(step.Relative, step.Entry.Said);
+
+            // Parted by '/' on every system, as every step of the way back reads a path (InNestedGit, Carried, Depth).
+            var said = step.Relative.Length == 0 ? step.Entry.Said : step.Relative.Replace(System.IO.Path.DirectorySeparatorChar, '/') + "/" + step.Entry.Said;
             var bytes = Joined(prefix, step.Entry.Bytes ?? Encoding.UTF8.GetBytes(step.Entry.Name));
             var told = toldOnTheWay && step.Entry.Told;
             var key = Keyed(said, told);
@@ -216,7 +218,7 @@ internal sealed partial class TreeMirror
                         step.Entry.Kind switch
                         {
                             PathKind.File => (told ? CopiedFrom(known, said) : null) ?? identity,
-                            PathKind.Link when told && KnownOf(known, System.IO.Path.GetDirectoryName(said) ?? string.Empty) is { } holding && holding.Links.TryGetValue(step.Entry.Name, out var linked) => linked,
+                            PathKind.Link when told && KnownOf(known, said[..Math.Max(0, said.LastIndexOf('/'))]) is { } holding && holding.Links.TryGetValue(step.Entry.Name, out var linked) => linked,
                             _ => null,
                         },
                         bytes);
