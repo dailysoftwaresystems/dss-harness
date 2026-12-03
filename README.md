@@ -180,7 +180,7 @@ of the command built a mask - an answer handed to an engine running elsewhere, a
 layout marks as holding files as they came is left out, each named: `logs/*/` (each agent's transcripts), `work/`,
 `plans/`, `inputs/`, `artifacts/`, `remote-workflows/`, the `contents/` of `changes/` (both sides of what agents
 changed), each agent's `shared/`, `rows/`, `evidence/` and `sessions/`, and in each step's directory, each advice's,
-ask's and analysis's, the red legs' and CI jobs' `logs/`, a measure call's `logs/`, `handed/`, a side agent's `work/` and
+ask's and analysis's, the red legs' and CI jobs' `logs/`, a leg tool call's `logs/`, `handed/`, a side agent's `work/` and
 `sessions/`, and the continuation record in `tool-results/`. A path that
 is a directory, inside `.orchestrators/`, inside the repository's main checkout or one of its agents'
 trees where that tree does not ignore it - it would be
@@ -1119,7 +1119,7 @@ reaches the run's reserve for the grant that stands, so the run asks, and a gran
 on, each launch held to what is left as far as the dollars were counted. Where an agent
 gave no handoff of its own - a limit ended its run, a crash cut the attempt off, its handoff turn
 passed its bound or failed - the engine writes one from the stored stream of the step, its first
-line saying why: the files the attempt wrote, the last commands it ran and how each ended, its last
+line saying why: the files the attempt wrote, every command and leg tool call it ran and how each ended, its last
 messages word for word, and the steps before it that left notes, named by step; a step's `writes`
 given as an expression is read where the step starts, the names it yielded narrowing what it may
 write as a written-out list does.
@@ -2295,8 +2295,8 @@ place of a client's own - the `claude-api` and `glm` clients below - and serving
 the `claude-code` client every one of them through the engine's tool server: `view_file`, `find_files`,
 `search_files`, `read_result`, `git_history` and `harness_read` (read), `create_file`, `replace_in_file`, `insert_in_file`, `create_directory`, `delete_file`,
 `delete_directory` and `move_path` (write), `run_command` (run) and `web_fetch` and `web_search` (web), each under
-the capability that gives it, and the run's own `graph` (read) and `measure` (run), offered only where the run
-gives them; the run's reporter is given those that read and no other.
+the capability that gives it, and the run's own `graph` (read) and leg tools `measure`, `build_leg` and `run_runner`
+(run), offered only where the run gives them; the run's reporter is given those that read and no other.
 [Agent tools](docs/tools.md) says each tool: its name on each client, its input, what it answers and
 may touch, and what it refuses. Each
 call is decided before it runs and recorded: a tool the step was not given, or an input its schema
@@ -3056,8 +3056,9 @@ in the schema that says it, and which the step's start holds it to again before 
 a definition with the schema files beside it, a `$ref` of the form `plan.schema.json#/$defs/workItem` naming one, and
 where the schema is read - the check, a run, a path typed by it - the definition is taken into the schema's own
 `$defs`, so the shipped plan, self-audit and diagnosis schemas hold one work-item definition between them; and where
-the repository declares legs, a step whose agent runs commands (its capabilities hold `run`) is given the `measure`
-tool on every client: one call takes a leg, its variant (the build configuration the leg's own configuration
+the repository declares legs, a step whose agent runs (its capabilities hold `run`) is given the leg tools on every
+client - a side-task's agent alike, over the main tree - and first the `measure` tool: one call takes a leg, its
+variant (the build configuration the leg's own configuration
 declares), a test filter and the cell of a universe being measured, runs those tests of that leg through the test
 service as a `test` step's legs are run - in the agent's worktree where it has one (an agent that only reads measures
 its own tree, at the main checkout's HEAD or the commit its step names), in a local copy of the main tree where it does
@@ -3065,10 +3066,19 @@ not, under the agents'
 isolation and the step's own record of what its legs start - and answers what
 they showed: `passed` where the leg passed, `failed` where its build or its tests failed, and `unmeasured` with why
 for anything else (a leg refused by another run's lock, skipped, stopped, a filter that matched no test, a leg not
-declared), the verdict spelt as the ledger spells it, with the run's directory and the call's own records
-(`measures/<call id>/` of the step's directory: the ledger, and what the call answered, which is what the
-`class-closure` check reads of what it measured); the call is a tool call of
-the step's stored stream whose id a closure record's `measuredBy` cites. The leg
+declared), the verdict spelt as the ledger spells it, a failed leg's `red` entry as a leg step hands it (the phase,
+the digest of what it printed with the lines it does not hold, its log only where the agent may read it), with the
+run's directory and the call's own records (`measures/<call id>/` of the step's directory: the ledger, and what the
+call answered, which is what the `class-closure` check reads of what it measured); the call is a tool call of the
+step's stored stream whose id a closure record's `measuredBy` cites. Beside it, `build_leg` builds the legs a call names
+as a `build` step builds them, and - where the repository declares runners - `run_runner` runs one as a `run` step
+runs it, on the legs and with the values of its action's inputs the call gives, never a command of the agent's; a
+runner that writes the tree (`writesTree`) runs in the agent's tree itself, and is refused where the agent writes no
+file, where its step's `writes` narrow what it writes, and where it has no tree of its own. Each answers what a leg
+step of the same work answers, with the run's own summary and the isolation it ran under, its records in
+`builds/<call id>/` or `runner-runs/<call id>/` of the step's directory; every leg tool's call asks the machine's queue at
+the run's priority - a side-task's at the least, for it belongs to no run - runs nothing where `agentPolicy.isolation`
+is `required` and this machine has none, and refuses a call holding a secret of the run. The leg
 steps `build`, `test`, `run` and `check-mutations`, which run their legs as the commands do, in the worktree of the agent
 they name with `in` or in the main checkout, each leg's verdict read on its own and its red legs answered alone - a leg
 that failed with the phase that did not pass, what it printed digested and said for a model (`digest`: the first

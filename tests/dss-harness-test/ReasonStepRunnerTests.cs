@@ -143,8 +143,7 @@ public sealed class ReasonStepRunnerTests
             kit.Harness.Output,
             TimeProvider.System,
             isolation ?? new TestIsolation(),
-            tests ?? new MeasuredTests(),
-            kit.Harness.ChildSessions,
+            new FlowLegTools(kit.Harness.FileSystem, kit.Harness.Output, kit.Harness.ChildSessions, isolation ?? new TestIsolation(), tests ?? new MeasuredTests(), NoLegs.One, NoLegs.One),
             kit.Harness.GitClient,
             updates,
             graphService,
@@ -1413,7 +1412,7 @@ public sealed class ReasonStepRunnerTests
 
     /// <summary>
     /// The engine's account of a stored stream holds what the stream shows and no more: the files the newest attempt
-    /// wrote, the last commands it ran and how each ended, and its last messages word for word - an earlier attempt's
+    /// wrote, every call it ran and how each ended, and its last messages word for word - an earlier attempt's
     /// events left out - beside the steps before it that left notes, named by step and not by path. Where the step
     /// streamed nothing there is no account, and the handoff stands on its first line alone.
     /// </summary>
@@ -1449,7 +1448,7 @@ public sealed class ReasonStepRunnerTests
         Assert.DoesNotContain("src/one.cs", account, StringComparison.Ordinal);
         Assert.Contains("The files the attempt wrote:", account, StringComparison.Ordinal);
         Assert.Contains("- src/two.cs (create_file)", account, StringComparison.Ordinal);
-        Assert.Contains("The commands it ran and how each ended, in order:", account, StringComparison.Ordinal);
+        Assert.Contains("What it ran and how each ended, in order:", account, StringComparison.Ordinal);
         Assert.Contains("- dotnet test (failed)", account, StringComparison.Ordinal);
         Assert.Contains("The agent's last messages, word for word:", account, StringComparison.Ordinal);
         Assert.Contains("I wrote the file.", account, StringComparison.Ordinal);
@@ -2665,23 +2664,27 @@ public sealed class ReasonStepRunnerTests
         WithLegs(kit);
         var tests = new MeasuredTests();
 
-        var result = await Runner(kit, agents, tests: tests).RunAsync(Graphing(kit, Graphed()), Token);
+        var result = await Runner(kit, agents, tests: tests).RunAsync(Graphing(kit, Graphed(head: "priority: 5\n")), Token);
 
         Assert.True(result.Passed, result.Error);
 
         var asked = agents.Asked.Single();
 
-        Assert.NotNull(asked.Measure);
+        // The leg tools beside it: build_leg, and no run_runner where the repository declares no runner.
+        Assert.NotNull(asked.Legs?.Measure);
+        Assert.NotNull(asked.Legs.Build);
+        Assert.Null(asked.Legs.RunRunner);
 
         var step = kit.Layout.InstanceDirectory("think", "a9");
         var records = AgentMeasureSupport.RecordsOf(step, "toolu_1");
-        var answer = await asked.Measure!.Measure(new AgentMeasureCall("toolu_1", "windows", "debug", "TheShape", "windows / the plain form", records), Token);
+        var answer = await asked.Legs!.Measure!(new AgentMeasureCall("toolu_1", "windows", "debug", "TheShape", "windows / the plain form", records), Token);
 
         Assert.True(answer.Measured && answer.Passed, answer.Reason ?? answer.Detail);
 
         // The verdict spelt as the ledger and the help spell it, never the enum's own name.
         Assert.Equal("passed", answer.Verdict);
-        Assert.Equal("the tests passed\nlast line of the run", answer.Detail);
+        Assert.Equal("the tests passed", answer.Detail);
+        Assert.Null(answer.Red);
 
         var request = Assert.Single(tests.Asked);
 
@@ -2689,6 +2692,9 @@ public sealed class ReasonStepRunnerTests
         Assert.Equal(["windows"], request.LegNames);
         Assert.Equal(["TheShape"], request.Filters);
         Assert.False(request.LocalCopy);
+
+        // Asked of the machine's dispatch queue at the run's priority, as its step's own legs would be.
+        Assert.Equal(5, request.Priority);
 
         // Where its run's records are, and its ledger kept in the call's own records under the step's directory, by the
         // call's id - none of a red leg's logs, for its one leg passed.
@@ -2700,12 +2706,12 @@ public sealed class ReasonStepRunnerTests
         Assert.False(Directory.Exists(Path.Combine(records, OrchestratorLayout.StepLogsDirectoryName)));
 
         // A configuration the leg does not build, and a leg that is not declared: unmeasured, with the reason, and nothing run.
-        var otherConfig = await asked.Measure.Measure(new AgentMeasureCall("toolu_2", "windows", "release", "TheShape", "windows / release", AgentMeasureSupport.RecordsOf(step, "toolu_2")), Token);
+        var otherConfig = await asked.Legs.Measure!(new AgentMeasureCall("toolu_2", "windows", "release", "TheShape", "windows / release", AgentMeasureSupport.RecordsOf(step, "toolu_2")), Token);
 
         Assert.False(otherConfig.Measured);
         Assert.Equal("the leg 'windows' builds the configuration 'debug'", otherConfig.Reason);
 
-        var noLeg = await asked.Measure.Measure(new AgentMeasureCall("toolu_3", "linux", "debug", "TheShape", "linux", AgentMeasureSupport.RecordsOf(step, "toolu_3")), Token);
+        var noLeg = await asked.Legs.Measure!(new AgentMeasureCall("toolu_3", "linux", "debug", "TheShape", "linux", AgentMeasureSupport.RecordsOf(step, "toolu_3")), Token);
 
         Assert.False(noLeg.Measured);
         Assert.Equal("no leg 'linux' is declared: the run's legs are windows", noLeg.Reason);
@@ -2732,7 +2738,7 @@ public sealed class ReasonStepRunnerTests
         Assert.True(result.Passed, result.Error);
 
         var step = kit.Layout.InstanceDirectory("think", "a9");
-        _ = await agents.Asked.Single().Measure!.Measure(new AgentMeasureCall("toolu_1", "windows", "debug", "", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), Token);
+        _ = await agents.Asked.Single().Legs!.Measure!(new AgentMeasureCall("toolu_1", "windows", "debug", "", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), Token);
 
         var record = Assert.IsType<DssHarness.Core.Processes.ProcessScope>(Assert.Single(tests.Scopes)).Record();
         var file = OrchestratorLayout.ChildFile(step, Environment.ProcessId);
@@ -2776,7 +2782,7 @@ public sealed class ReasonStepRunnerTests
 
         Assert.True(result.Passed, result.Error);
 
-        _ = await agents.Asked.Single().Measure!.Measure(new AgentMeasureCall("toolu_1", "windows", "debug", "", "windows", records), Token);
+        _ = await agents.Asked.Single().Legs!.Measure!(new AgentMeasureCall("toolu_1", "windows", "debug", "", "windows", records), Token);
 
         Assert.Equal((began!.Value, $"/runs/{began.Value}"), (asItBegan!.RunId, asItBegan.RunDirectory));
         Assert.Empty(asItBegan.Legs ?? []);
@@ -2785,7 +2791,8 @@ public sealed class ReasonStepRunnerTests
 
     /// <summary>
     /// A measure call's answer is its leg's verdict as the one owner of what a verdict means reads it
-    /// (<see cref="FlowLegVerdicts.ClassOf"/>): a red leg - its build or its tests failed - is measured and failed; every
+    /// (<see cref="FlowLegVerdicts.ClassOf"/>): a red leg - its build or its tests failed - is measured and failed, with its
+    /// entry as a leg step hands it - the lines it printed among it; every
     /// other verdict that is no pass measured nothing of the cell - a leg another run's lock refused, one skipped as
     /// unavailable or for a missing tool, one not admitted, stopped, whose inputs moved, or one whose filter matched no test
     /// - and is answered unmeasured, the leg's own words as why and the verdict spelt as the ledger spells it.
@@ -2809,10 +2816,12 @@ public sealed class ReasonStepRunnerTests
         _ = await Runner(kit, agents, tests: tests).RunAsync(Graphing(kit, Graphed()), Token);
 
         var step = kit.Layout.InstanceDirectory("think", "a9");
-        var answer = await agents.Asked.Single().Measure!.Measure(new AgentMeasureCall("toolu_1", "windows", "debug", "Shape", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), Token);
+        var answer = await agents.Asked.Single().Legs!.Measure!(new AgentMeasureCall("toolu_1", "windows", "debug", "Shape", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), Token);
         var display = DssHarness.Core.Execution.Verdicts.Display(verdict);
 
-        Assert.Equal((measured, false, display, $"{detail}\nlast line of the run"), (answer.Measured, answer.Passed, answer.Verdict, answer.Detail));
+        Assert.Equal((measured, false, display, detail), (answer.Measured, answer.Passed, answer.Verdict, answer.Detail));
+        Assert.Equal(measured ? ["last line of the run"] : null, answer.Red?["tail"]!.AsArray().Select(line => line!.GetValue<string>()).ToList());
+        Assert.Equal(measured ? detail : null, answer.Red?["detail"]!.GetValue<string>());
         Assert.Equal(measured ? "failed" : "unmeasured", answer.Result);
         Assert.Equal(measured ? null : $"the leg 'windows' came to {display}, which measures nothing of the cell: {detail}", answer.Reason);
         Assert.StartsWith("/runs/", answer.RunDirectory, StringComparison.Ordinal);
@@ -2834,10 +2843,10 @@ public sealed class ReasonStepRunnerTests
 
         _ = await Runner(kit, agents, tests: tests).RunAsync(Graphing(kit, Graphed()), Token);
 
-        var measure = agents.Asked.Single().Measure!;
+        var measure = agents.Asked.Single().Legs!.Measure!;
         var step = kit.Layout.InstanceDirectory("think", "a9");
 
-        Task<AgentMeasureAnswer> MeasureAsync(string id) => measure.Measure(new AgentMeasureCall(id, "windows", "debug", "", "windows", AgentMeasureSupport.RecordsOf(step, id)), Token);
+        Task<AgentMeasureAnswer> MeasureAsync(string id) => measure(new AgentMeasureCall(id, "windows", "debug", "", "windows", AgentMeasureSupport.RecordsOf(step, id)), Token);
 
         var cut = await MeasureAsync("toolu_1");
 
@@ -2862,7 +2871,7 @@ public sealed class ReasonStepRunnerTests
 
         _ = await Runner(kit, isolatedAgents, isolation: TestIsolation.UnavailableToExecutions("this machine has no sandbox", "install one"), tests: unisolated).RunAsync(Graphing(kit, Graphed()), Token);
 
-        var isolated = await isolatedAgents.Asked.Single().Measure!.Measure(new AgentMeasureCall("toolu_4", "windows", "debug", "", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_4")), Token);
+        var isolated = await isolatedAgents.Asked.Single().Legs!.Measure!(new AgentMeasureCall("toolu_4", "windows", "debug", "", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_4")), Token);
 
         Assert.Equal(
             (false, "the measure call 'toolu_4' of 'think' is refused: agentPolicy.isolation is \"required\" and this machine has no sandbox, so nothing the agents wrote is built, tested or run here; install one. Nothing was run."),
@@ -2891,7 +2900,7 @@ public sealed class ReasonStepRunnerTests
 
         Assert.Equal(worktree, asked.Workspace.Worktree);
 
-        var answer = await asked.Measure!.Measure(new AgentMeasureCall("toolu_1", "windows", "debug", "", "windows / the plain form", AgentMeasureSupport.RecordsOf(kit.Layout.InstanceDirectory("think", "a1"), "toolu_1")), Token);
+        var answer = await asked.Legs!.Measure!(new AgentMeasureCall("toolu_1", "windows", "debug", "", "windows / the plain form", AgentMeasureSupport.RecordsOf(kit.Layout.InstanceDirectory("think", "a1"), "toolu_1")), Token);
 
         Assert.True(answer.Measured, answer.Reason);
 
@@ -2912,7 +2921,7 @@ public sealed class ReasonStepRunnerTests
         var result = await Runner(kit, agents).RunAsync(Graphing(kit, Graphed()), Token);
 
         Assert.True(result.Passed, result.Error);
-        Assert.Null(agents.Asked.Single().Measure);
+        Assert.Null(agents.Asked.Single().Legs);
     }
 
     /// <summary>
@@ -2936,7 +2945,7 @@ public sealed class ReasonStepRunnerTests
         var asked = agents.Asked.Single();
 
         Assert.Equal([AgentCapability.Read, AgentCapability.Web], asked.Ground!.Capabilities);
-        Assert.Null(asked.Measure);
+        Assert.Null(asked.Legs);
     }
 
     /// <summary>

@@ -7,6 +7,7 @@ using DssHarness.Core.Agents.Http;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Agents.SideTasks;
 using DssHarness.Core.Agents.ZaiApi;
+using DssHarness.Core.Application.Legs;
 using DssHarness.Core.Ci;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
@@ -479,6 +480,85 @@ public sealed class SideTaskServiceTests
         Assert.Equal((GraphToolOutcome.Answered, kept), await FirstPageAsync(support, "map"));
     }
 
+    /// <summary>
+    /// A side-task's agent, on a repository that declares legs and runners, is given the leg tools a reason step's agent
+    /// is - measure, build_leg, and run_runner with the runners declared - by the ground its turn runs on; each call runs
+    /// over the main tree, as the person's own build there would - no local copy, at the least priority, for a side-task
+    /// belongs to no run - under a process scope over the side-task's own directory, its records kept among the
+    /// side-task's. A repository that declares no leg gives it none.
+    /// </summary>
+    [Fact]
+    public async Task ASideTask_IsGivenTheLegTools_RunOverTheMainTree_ItsRecordsAmongTheSideTasks()
+    {
+        var legs = new AskedLegs();
+        var (harness, temp, service, stored, _) = await RepoAsync(legs: legs);
+        AgentLegRun? built = null;
+        string? records = null;
+
+        stored.Script = async (run, events, token) =>
+        {
+            records = AgentLegCalls.RecordsOf(run.StepDirectory, AgentLegCalls.BuildToolName, "c-1");
+            built = await run.Legs!.Build!(new AgentBuildCall("c-1", ["native"], KeepGoing: false, records), token);
+            return await StoredClient.Answered(run, events, "built");
+        };
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "build it", Model: "glm-5.4", Json: false), Token);
+        var main = (await harness.ContextLoader.LoadAsync(temp.Path, Token)).Layout.MainCheckoutRoot;
+
+        Assert.Equal(0, outcome.ExitCode);
+
+        var run = Assert.Single(stored.Runs);
+        var asked = Assert.IsType<BuildLegsRequest>(Assert.Single(legs.Asked));
+
+        Assert.NotNull(run.Legs!.Measure);
+        Assert.NotNull(run.Legs.RunRunner);
+        Assert.Equal(["probe"], run.Legs.Runners);
+        Assert.True(built!.Passed, built.Refusal);
+        Assert.Equal((main, false, DssHarness.Core.Execution.DispatchOrder.LeastPriority), (asked.Directory, asked.LocalCopy, asked.Priority));
+        Assert.NotNull(Assert.Single(legs.Scopes));
+        Assert.StartsWith(Path.Combine(main, ".side-tasks"), records!, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(records!, DssHarness.Core.Orchestration.OrchestratorLayout.StepLedgerFileName)));
+
+        var (_, plain, none, unlegged, _) = await RepoAsync();
+        _ = await none.RunAsync(new SideTaskCall(plain.Path, Prompt: "hello", Model: "glm-5.4", Json: false), Token);
+
+        Assert.Null(Assert.Single(unlegged.Runs).Legs);
+    }
+
+    /// <summary>The leg use cases a side-task's leg tools run through: each request kept with the process scope it ran under, and every leg passed.</summary>
+    private sealed class AskedLegs : ITestLegs, IBuildLegs, IRunnerLegs
+    {
+        public List<LegCommandRequest> Asked { get; } = [];
+
+        public List<DssHarness.Core.Processes.ProcessScope?> Scopes { get; } = [];
+
+        public Task<DssHarness.Core.Runs.LegRunResult> RunAsync(TestLegsRequest request, RunId run, CancellationToken cancellationToken = default) => Passed(request, run);
+
+        public Task<DssHarness.Core.Runs.LegRunResult> RunAsync(BuildLegsRequest request, RunId run, CancellationToken cancellationToken = default) => Passed(request, run);
+
+        public Task<DssHarness.Core.Runs.LegRunResult> RunAsync(RunnerLegsRequest request, RunId run, CancellationToken cancellationToken = default) => Passed(request, run);
+
+        public Task<DssHarness.Core.Runs.LegRunResult> CheckBeforeAdmissionAsync(RunnerLegsRequest request, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("a side-task's call never checks a run's legs alone");
+
+        private Task<DssHarness.Core.Runs.LegRunResult> Passed(LegCommandRequest request, RunId run)
+        {
+            Asked.Add(request);
+            Scopes.Add(DssHarness.Core.Processes.ProcessScope.Current);
+
+            return Task.FromResult(new DssHarness.Core.Runs.LegRunResult(
+                "build",
+                run,
+                $"/runs/{run.Value}",
+                LedgerReport.From([new LegEntry { Leg = "native", Verdict = LegVerdict.Passed }], 0),
+                HarnessExit.Success,
+                "passed",
+                Cancelled: false,
+                Unfinished: [],
+                Details: []));
+        }
+    }
+
     /// <summary>The context pack a side-task makes of <paramref name="message"/> over <paramref name="view"/>: what its tool's pack gives, from page 1.</summary>
     private static DssHarness.Core.Codebase.ContextPack PackOf(DssHarness.Core.Codebase.CodebaseGraphQueries view, string message)
         => DssHarness.Core.Codebase.CodebaseContextPack.Make(view, new DssHarness.Core.Codebase.ContextPackRequest(message, _ => true));
@@ -795,7 +875,8 @@ public sealed class SideTaskServiceTests
         Func<HarnessFactory, IReadOnlyList<IAgentClient>>? apis = null,
         DssHarness.Core.Agents.Isolation.IAgentIsolation? isolation = null,
         TimeProvider? runnerClock = null,
-        Func<HarnessFactory, DssHarness.Core.Codebase.ICodebaseGraphService>? graphs = null)
+        Func<HarnessFactory, DssHarness.Core.Codebase.ICodebaseGraphService>? graphs = null,
+        AskedLegs? legs = null)
     {
         var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -832,13 +913,23 @@ public sealed class SideTaskServiceTests
         }
 
         temp.WriteFile("file.txt", "content\n");
-        await harness.InitializeHarnessAsync(temp.Path, Token, new HarnessConfig
+        var config = new HarnessConfig
         {
             Defaults = new() { AgentTier = agents.AgentTier },
             Providers = [.. agents.Providers, narrow],
             TierConfig = new Dictionary<string, List<string>>(agents.TierConfig, StringComparer.OrdinalIgnoreCase) { ["narrow"] = ["narrow-1"], ["pair"] = ["narrow-2", "narrow-1"], ["claudes"] = ["claude-sonnet-5-5", "claude-opus-5-5"], ["trio"] = ["claude-sonnet-5-5", "claude-opus-5-5", "glm-5.4"], ["api-first"] = ["glm-5.4", "claude-sonnet-5-5"] },
             AgentClients = clients ?? new(StringComparer.OrdinalIgnoreCase),
-        });
+        };
+
+        // A leg this machine runs and a runner, where the test gives the leg use cases a side-task's leg tools run through.
+        if (legs is not null)
+        {
+            config.BuildConfigs["debug"] = new BuildConfiguration();
+            config.Legs["native"] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = "debug" };
+            config.PredefinedRunners["probe"] = new RunnerConfig { Phases = [new RunnerPhase { Name = "look", Command = ["dotnet", "--version"] }] };
+        }
+
+        await harness.InitializeHarnessAsync(temp.Path, Token, config);
 
         foreach (var (name, value) in new[] { ("zai.env", "ZAI_API_KEY=sk-test-one\n"), ("anthropic.env", "ANTHROPIC_API_KEY=sk-test-two\n"), ("narrow.env", "NARROW_API_KEY=sk-test-three\n") })
         {
@@ -867,6 +958,9 @@ public sealed class SideTaskServiceTests
             new AgentAncestry(new AgentAncestryTests.FixedTable(tree?.Invoke(harness.Identity.CurrentId) ?? AgentAncestryTests.UnderAShell(harness.Identity.CurrentId)), harness.Identity, new AgentAncestryTests.OwnProgramAt(null), harness.Platform, harness.FileSystem),
             isolation ?? new TestIsolation(),
             graphs is null ? new EmptyGraph() : graphs(harness),
+            legs is null
+                ? new FlowLegTools(harness.FileSystem, harness.Output, harness.ChildSessions, isolation ?? new TestIsolation(), NoLegs.One, NoLegs.One, NoLegs.One)
+                : new FlowLegTools(harness.FileSystem, harness.Output, harness.ChildSessions, isolation ?? new TestIsolation(), legs, legs, legs),
             clock,
             environment ?? (_ => null));
 

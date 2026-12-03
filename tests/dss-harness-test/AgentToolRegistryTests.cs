@@ -12,7 +12,7 @@ public sealed class AgentToolRegistryTests
 {
     /// <summary>
     /// The registry names each tool once, in its fixed order: the runtime's own as their table says them, then the run's
-    /// graph and measure tools - the order help and docs/tools.md say them in.
+    /// graph and leg tools - the order help and docs/tools.md say them in.
     /// </summary>
     [Fact]
     public void TheRegistry_NamesEachToolOnce_TheRuntimesOwnThenTheRuns()
@@ -23,6 +23,7 @@ public sealed class AgentToolRegistryTests
                 (AgentTools.CreateFile, false), (AgentTools.ReplaceInFile, false), (AgentTools.InsertInFile, false), (AgentTools.CreateDirectory, false),
                 (AgentTools.DeleteFile, false), (AgentTools.DeleteDirectory, false), (AgentTools.MovePath, false), (AgentTools.RunCommand, false),
                 (AgentTools.WebFetch, false), (AgentTools.WebSearch, false), (AgentGraphSupport.ToolName, true), (AgentMeasureSupport.ToolName, true),
+                (AgentLegCalls.BuildToolName, true), (AgentLegCalls.RunRunnerToolName, true),
             ],
             AgentTools.Registry.Select(tool => (tool.Name, tool.OfTheRun)));
     }

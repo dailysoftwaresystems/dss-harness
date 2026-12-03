@@ -51,8 +51,9 @@ public sealed partial class HelpTests
                 + "mcp__dssharness__replace_in_file, mcp__dssharness__insert_in_file, mcp__dssharness__create_directory, mcp__dssharness__delete_file, "
                 + "mcp__dssharness__delete_directory, mcp__dssharness__move_path; run: mcp__dssharness__run_command; web: mcp__dssharness__web_fetch, "
                 + "mcp__dssharness__web_search; and a step that has a codebase graph (graph: tools) takes mcp__dssharness__graph, only where its "
-                + "step is given one, and a step whose agent runs commands, of a repository that declares legs, takes mcp__dssharness__measure, which measures one cell of the universe "
-                + "a class of the item names on one of the run's legs "
+                + "step is given one, and a step or a side-task whose agent runs, of a repository that declares legs, takes mcp__dssharness__measure, which measures one cell of the universe "
+                + "a class of the item names on one of the run's legs, mcp__dssharness__build_leg, which builds legs, and where the repository declares runners "
+                + "mcp__dssharness__run_runner, which runs one of them "
                 + "- and never Agent, Task, Skill, AskUserQuestion, EnterPlanMode, ExitPlanMode.",
             prose,
             StringComparison.Ordinal);
@@ -80,10 +81,9 @@ public sealed partial class HelpTests
                 + "step's claude-mcp.json), served in the engine's own process over the launch's control channel - its initialize, its tool list "
                 + "and its calls, our own code with no MCP library; each call of it is asked of the engine first, by its ask rule, and run by the "
                 + "tool runtime below as on the API clients, each address decided and recorded, the graph's calls answered by the same owner that "
-                + "answers them on the API clients - its edit operation among them - and each recorded as a line of the step's graph - a step whose "
-                + "agent runs commands, of a repository that "
-                + "declares legs, takes the measure tool from the same server, by the one rule the tool runtime offers it by, its calls answered and "
-                + "recorded as every tool call is. A step's first user message holds what of the graph it is pushed - the run's "
+                + "answers them on the API clients - its edit operation among them - and each recorded as a line of the step's graph - a step or a "
+                + "side-task whose agent runs, of a repository that declares legs, takes the leg tools - measure, build_leg and run_runner - from the "
+                + "same server, by the one rule the tool runtime offers them by, their calls answered and recorded as every tool call is. A step's first user message holds what of the graph it is pushed - the run's "
                 + "repository map first, then its context pack, a step at graph: map both and one with the tool neither, unless its graphPromptTokens pushes its pack - "
                 + "then its task - every launch a conversation of its own, it is given them as every "
                 + "launch is, and the order puts them at the head of the message so every turn after the first reads them from Claude Code's own "

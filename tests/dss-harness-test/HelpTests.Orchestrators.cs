@@ -139,7 +139,8 @@ public sealed partial class HelpTests
                 + "the main tree), agents/*/rows/ (the anchor rows an agent files), agents/*/evidence/ (what an agent's worktree's evidence roots held, "
                 + "copied), agents/*/sessions/ (an agent's conversations with an API client, the provider's messages as they came); and in each attempt's "
                 + "directory (steps/*/, agents/*/steps/*/, steps/*/advice/*/, agents/*/steps/*/advice/*/, asks/*/, analysis/*/): logs/ (each red leg's "
-                + "phase log and each red CI job's log, copied), measures/*/logs/ (each red leg's phase log a measure call kept), handed/ (what the "
+                + "phase log and each red CI job's log, copied), measures/*/logs/ (each red leg's phase log a measure call kept), builds/*/logs/ "
+                + "(each red leg's phase log a build_leg call kept), runner-runs/*/logs/ (each red leg's phase log a run_runner call kept), handed/ (what the "
                 + "attempt's agent was handed to read: its skills, and the copies its continuation record names), work/ (a side agent's work directory), "
                 + "sessions/ (a side agent's conversations with an API client, the provider's messages as they came), "
                 + $"{Path.GetRelativePath(".", DssHarness.Core.Agents.AgentCallRecords.ResultFile(".", DssHarness.Core.Agents.Runtime.KeptResults.ContinuationId)).Replace('\\', '/')} "
@@ -676,7 +677,7 @@ public sealed partial class HelpTests
         Assert.Contains($"{record} in either kind of step, on Linux and macOS: a session a contained child of the step leads while it runs, or the process group a phase of its legs - a set-up's up line apart - its keepAwake command or what carries a leg to a host leads while anything is in it", orchestrators, StringComparison.Ordinal);
         Assert.Contains(
             "What a killed process left running. On Linux and macOS a contained child of a step leads a session of its own, and "
-            + "what a machine step's legs, and a reason step's measure call's, start a process group of its own, apart from the engine's terminal; nothing ends either "
+            + "what a machine step's legs, and an agent's leg tool call's, start a process group of its own, apart from the engine's terminal; nothing ends either "
             + "when the process that started it is killed, so each session, and the group of each phase - a set-up's up line apart - "
             + $"keepAwake command and ssh that carries a leg to a host, is recorded in its step's {OrchestratorLayout.ChildrenDirectoryName}/ "
             + "while it runs, and the record taken back once nothing is left in it: a group still holding what its child left at its "

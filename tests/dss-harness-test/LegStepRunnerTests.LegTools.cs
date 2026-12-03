@@ -1,0 +1,196 @@
+using DssHarness.Core.Agents;
+using DssHarness.Core.Agents.Policy;
+using DssHarness.Core.Application.Legs;
+using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
+using DssHarness.Core.Orchestration;
+using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Results;
+
+namespace DssHarness.Tests;
+
+public sealed partial class LegStepRunnerTests
+{
+    /// <summary>
+    /// The leg tools an agent is given (<see cref="FlowLegTools"/>): none to a ground that does not run, nor where the
+    /// repository declares no leg; else measure and build_leg, and run_runner with the runners declared, by name. A
+    /// build_leg call runs as a build step does - the agent's tree, the legs it names, keep_going, the run's priority, each
+    /// leg's isolation, under the step's process scope - its ledger kept in the call's records, and is answered with the
+    /// step's output: each red leg's entry by its one owner, its log named only where the agent may read it and its last
+    /// lines beside the digest where it may not, with the isolation it ran under and the run's own summary.
+    /// </summary>
+    [Fact]
+    public async Task TheLegTools_AreGivenToAnAgentThatRuns_AndABuildRunsAsABuildStep_ItsLogNamedOnlyWhereTheAgentReadsIt()
+    {
+        var (harness, repository) = await RepositoryAsync(Writing(Config(localCopy: false)));
+        var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
+        var log = repository.Combine("native.build.log");
+        File.WriteAllText(log, "error CS0103: a name is not found\nboom\n");
+        var legs = new FakeLegs
+        {
+            Answer = Result(
+                [new LegEntry { Leg = "native", Verdict = LegVerdict.Failed, TailPhase = "build", Detail = "the build failed", LogTail = ["boom"], Logs = [new PhaseLogFile("build", log)] }],
+                HarnessExit.CommandFailed,
+                "a leg failed"),
+        };
+        var step = repository.Combine("step");
+        var at = new FlowLegToolsGround(context, repository.Path, LocalCopy: false, Ground(repository.Path), step, "'implement'", "reason", RedLogs: false) { Priority = 7 };
+        var tools = Tools(harness, legs, new TestIsolation());
+
+        Assert.Null(tools.Of(at with { Ground = Ground(repository.Path, [AgentCapability.Read, AgentCapability.Write]) }));
+        Assert.Null(tools.Of(at with { Context = context with { Config = new HarnessConfig() } }));
+
+        var given = tools.Of(at)!;
+
+        Assert.NotNull(given.Measure);
+        Assert.Equal(["probe", "writer"], given.Runners);
+
+        var records = Path.Combine(step, "builds", "call-1");
+        var unread = await given.Build!(new AgentBuildCall("call-1", ["native"], KeepGoing: true, records), Token);
+        var asked = Assert.IsType<BuildLegsRequest>(Assert.Single(legs.Asked));
+
+        Assert.Equal((repository.Path, "native", true, false, false, 7), (asked.Directory, Assert.Single(asked.LegNames!), asked.KeepGoing, asked.LocalCopy, asked.InPlace, asked.Priority));
+        Assert.NotNull(asked.Isolation);
+        Assert.NotNull(legs.Scope);
+        Assert.True(File.Exists(Path.Combine(records, OrchestratorLayout.StepLedgerFileName)));
+        Assert.Equal((false, null), (unread.Passed, unread.Refusal));
+        Assert.Equal("a leg failed", unread.Output!["summary"]!.GetValue<string>());
+        Assert.NotNull(unread.Output["isolation"]);
+
+        var red = Assert.Single(unread.Output["red"]!.AsArray())!;
+
+        Assert.Equal(("native", "build", "the build failed", null), (red["leg"]!.GetValue<string>(), red["phase"]!.GetValue<string>(), red["detail"]!.GetValue<string>(), red["log"]?.GetValue<string>()));
+        Assert.Contains("boom", red["tail"]!.AsArray().Select(line => line!.GetValue<string>()));
+
+        var read = await given.Build!(new AgentBuildCall("call-2", ["native"], KeepGoing: false, Path.Combine(step, "builds", "call-2")) { Reads = path => path == log }, Token);
+
+        Assert.Equal(log, read.Output!["red"]![0]!["log"]!.GetValue<string>());
+        Assert.False(Assert.IsType<BuildLegsRequest>(legs.Asked[^1]).KeepGoing);
+    }
+
+    /// <summary>
+    /// A run_runner call runs a runner the configuration declares, by its name in any case, as a run step does: on the legs
+    /// it names - the runner's own where it names none - with the inputs it gives, in a local copy for an agent that only
+    /// reads; one that writes the tree in the agent's tree itself, and said to have written it. It is refused, nothing run,
+    /// where the runner is not declared, and - for one that writes the tree - where the agent writes no file, where its
+    /// step narrows what it writes, and where it has no tree of its own.
+    /// </summary>
+    [Fact]
+    public async Task ARunnerCall_RunsADeclaredRunnerAsARunStep_AndOneThatWritesTheTree_OnlyWhereTheAgentWritesItUnnarrowed()
+    {
+        var (harness, repository) = await RepositoryAsync(Writing(Config(localCopy: false)));
+        var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
+        var legs = new FakeLegs();
+        var step = repository.Combine("step");
+        var at = new FlowLegToolsGround(context, repository.Path, LocalCopy: false, Ground(repository.Path), step, "'implement'", "reason", RedLogs: false);
+        var tools = Tools(harness, legs, new TestIsolation());
+        var given = tools.Of(at)!;
+        string Records(string id) => Path.Combine(step, "runner-runs", id);
+
+        var probe = await given.RunRunner!(new AgentRunnerCall("c1", "probe", [], new Dictionary<string, string> { ["size"] = "3" }, Records("c1")), Token);
+        var asked = Assert.IsType<RunnerLegsRequest>(legs.Asked[^1]);
+
+        Assert.Equal((true, false, null), (probe.Passed, probe.Wrote, probe.Refusal));
+        Assert.Equal(("probe", null, false, false, "3"), (asked.Runner, asked.LegNames, asked.InPlace, asked.LocalCopy, asked.Inputs["size"]));
+        Assert.True(File.Exists(Path.Combine(Records("c1"), OrchestratorLayout.StepLedgerFileName)));
+
+        _ = await tools.Of(at with { LocalCopy = true })!.RunRunner!(new AgentRunnerCall("c2", "probe", ["native"], new Dictionary<string, string>(), Records("c2")), Token);
+
+        Assert.Equal((true, "native"), (Assert.IsType<RunnerLegsRequest>(legs.Asked[^1]).LocalCopy, Assert.Single(legs.Asked[^1].LegNames!)));
+
+        var wrote = await given.RunRunner!(new AgentRunnerCall("c3", "WRITER", [], new Dictionary<string, string>(), Records("c3")), Token);
+        var writing = Assert.IsType<RunnerLegsRequest>(legs.Asked[^1]);
+
+        Assert.Equal((true, true), (wrote.Passed, wrote.Wrote));
+        Assert.Equal(("writer", true, false), (writing.Runner, writing.InPlace, writing.LocalCopy));
+
+        var count = legs.Asked.Count;
+        var writes = "the runner 'writer' writes the tree (writesTree)";
+        (FlowLegToolsGround Ground, string Why)[] refusals =
+        [
+            (at with { Ground = Ground(repository.Path, [AgentCapability.Read, AgentCapability.Run]) }, $"{writes}, and this agent writes no file. Nothing was run."),
+            (at with { Ground = Ground(repository.Path, writes: ["src/**", "docs/**"]) }, $"{writes}, and this step writes src/**, docs/** alone, which a runner's writes cannot be held to. Nothing was run."),
+            (at with { LocalCopy = true }, $"{writes}, and this agent has no tree of its own to write: it reads the main checkout. Nothing was run."),
+            (at, DeclaredName.NotDeclared("absent", "predefinedRunners", context.Config.PredefinedRunners.Keys)),
+        ];
+
+        foreach (var (ground, why) in refusals)
+        {
+            var refused = await tools.Of(ground)!.RunRunner!(new AgentRunnerCall("c4", why.StartsWith(writes, StringComparison.Ordinal) ? "writer" : "absent", [], new Dictionary<string, string>(), Records("c4")), Token);
+
+            Assert.Equal((false, false, why), (refused.Passed, refused.Wrote, refused.Refusal));
+            Assert.Null(refused.Output);
+        }
+
+        Assert.Equal(count, legs.Asked.Count);
+    }
+
+    /// <summary>
+    /// A measure call tests the leg it names with its filter, as a test step does, and answers a red leg measured and failed
+    /// with its entry as a leg step hands it - the phase, the detail, the lines it printed - and its detail alone beside it;
+    /// a leg the repository does not declare and a variant the leg does not build are unmeasured, nothing run. Where
+    /// agentPolicy.isolation is required and this machine has none, every leg tool runs nothing and says why, naming the
+    /// call and its step.
+    /// </summary>
+    [Fact]
+    public async Task AMeasureCall_AnswersARedLegWithItsEntry_AndUnderRequiredWithNoIsolation_EveryLegToolRunsNothing()
+    {
+        var (harness, repository) = await RepositoryAsync(Writing(Config(localCopy: false)));
+        var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
+        var legs = new FakeLegs
+        {
+            Answer = Result(
+                [new LegEntry { Leg = "native", Verdict = LegVerdict.Failed, TailPhase = "test", Detail = "a test failed", LogTail = ["boom"] }],
+                HarnessExit.CommandFailed,
+                "a leg failed"),
+        };
+        var step = repository.Combine("step");
+        var at = new FlowLegToolsGround(context, repository.Path, LocalCopy: true, Ground(repository.Path), step, "'implement'", "reason", RedLogs: false) { Priority = 3 };
+        var given = Tools(harness, legs, new TestIsolation()).Of(at)!;
+        string Records(string id) => Path.Combine(step, "measures", id);
+
+        var measured = await given.Measure!(new AgentMeasureCall("m1", "native", "debug", "Shape", "the cell", Records("m1")), Token);
+        var asked = Assert.IsType<TestLegsRequest>(Assert.Single(legs.Asked));
+
+        Assert.Equal((true, false, "failed", "a test failed", null), (measured.Measured, measured.Passed, measured.Verdict, measured.Detail, measured.Reason));
+        Assert.Equal(("native", "test", "a test failed"), (measured.Red!["leg"]!.GetValue<string>(), measured.Red["phase"]!.GetValue<string>(), measured.Red["detail"]!.GetValue<string>()));
+        Assert.Contains("boom", measured.Red["tail"]!.AsArray().Select(line => line!.GetValue<string>()));
+        Assert.Equal(("Shape", true, 3), (Assert.Single(asked.Filters), asked.LocalCopy, asked.Priority));
+
+        var undeclared = await given.Measure!(new AgentMeasureCall("m2", "absent", "debug", string.Empty, "the cell", Records("m2")), Token);
+        var unbuilt = await given.Measure!(new AgentMeasureCall("m3", "native", "release", string.Empty, "the cell", Records("m3")), Token);
+
+        Assert.Equal((false, "no leg 'absent' is declared: the run's legs are native"), (undeclared.Measured, undeclared.Reason));
+        Assert.Equal((false, "the leg 'native' builds the configuration 'debug'"), (unbuilt.Measured, unbuilt.Reason));
+        Assert.Single(legs.Asked);
+
+        var none = TestIsolation.UnavailableToExecutions("bubblewrap is not here", "install it");
+        var refusing = Tools(harness, legs, none).Of(at with { LocalCopy = false })!;
+        var why = "is refused: agentPolicy.isolation is \"required\" and bubblewrap is not here, so nothing the agents wrote is built, tested or run here; install it. Nothing was run.";
+
+        var unmeasured = await refusing.Measure!(new AgentMeasureCall("m4", "native", "debug", string.Empty, "the cell", Records("m4")), Token);
+        var unbuiltLegs = await refusing.Build!(new AgentBuildCall("b1", ["native"], KeepGoing: false, Path.Combine(step, "builds", "b1")), Token);
+        var unran = await refusing.RunRunner!(new AgentRunnerCall("r1", "writer", [], new Dictionary<string, string>(), Path.Combine(step, "runner-runs", "r1")), Token);
+
+        Assert.Equal((false, $"the measure call 'm4' of 'implement' {why}"), (unmeasured.Measured, unmeasured.Reason));
+        Assert.Equal($"the build_leg call 'b1' of 'implement' {why}", unbuiltLegs.Refusal);
+        Assert.Equal($"the run_runner call 'r1' of 'implement' {why}", unran.Refusal);
+        Assert.Single(legs.Asked);
+    }
+
+    /// <summary><paramref name="config"/> with a runner that writes the tree beside its own, <c>writer</c>.</summary>
+    private static HarnessConfig Writing(HarnessConfig config)
+    {
+        config.PredefinedRunners["writer"] = new RunnerConfig { WritesTree = true, Phases = [new RunnerPhase { Name = "write", Command = ["dotnet", "--version"] }] };
+
+        return config;
+    }
+
+    /// <summary>An agent's ground over <paramref name="tree"/>, with <paramref name="capabilities"/> - every one where none is given - and <paramref name="writes"/> narrowing its writes.</summary>
+    private static AgentPolicyGround Ground(string tree, IReadOnlyList<AgentCapability>? capabilities = null, IReadOnlyList<string>? writes = null)
+        => PolicyGrounds.Of(tree, [tree], [tree], [], [], [], capabilities, writes: writes);
+
+    /// <summary>The leg tools over <paramref name="legs"/>, held inside <paramref name="isolation"/>.</summary>
+    private static FlowLegTools Tools(HarnessFactory harness, FakeLegs legs, TestIsolation isolation)
+        => new(harness.FileSystem, harness.Output, harness.ChildSessions, isolation, legs, legs, legs);
+}
