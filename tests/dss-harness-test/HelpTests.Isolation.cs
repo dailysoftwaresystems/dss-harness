@@ -130,9 +130,12 @@ public sealed partial class HelpTests
         Assert.Contains("No agent starts while this tool itself runs elevated: its step is recorded never started, saying so, before any client is taken.", prose, StringComparison.Ordinal);
         Assert.Contains("a comment and a here-document's lines never read as commands", prose, StringComparison.Ordinal);
         Assert.Contains(
-            "wrappers (env, nohup, time, timeout, nice, xargs, command, builtin, exec, eval, busybox) stripped, what "
+            "wrappers (env, cross-env, nohup, time, timeout, nice, xargs, command, builtin, exec, eval, busybox) stripped, what "
                 + "xargs reads an expansion among the words it runs, env's options read by GNU env's own table, a long one by any prefix that "
-                + "names it alone (--spl, --u, --chd), one that names none or more than one denied; and it goes into sh -c and every other "
+                + "names it alone (--spl, --u, --chd), one that names none or more than one denied, every other wrapper's and runner's by its "
+                + "own whole grammar, one it does not name, or one whose value its versions take differently given none in its own word "
+                + "(nsenter's -W), denied, cross-env's pairs by its own pattern, and a word cross-env rewrites before it "
+                + "runs it (a quote or a backslash it takes away, a variable it puts in place) denied; and it goes into sh -c and every other "
                 + "shell's (fish's -C scripts too, its options read as fish reads them)",
             prose,
             StringComparison.Ordinal);
@@ -170,11 +173,12 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "and the command lines trap, watch, script and flock run, the command sed's e command and flag run, ssh's and wsl's command and a "
+            "and the command lines trap, watch, script, flock and cross-env-shell run, the command sed's e command and flag run, ssh's and wsl's command and a "
                 + "WSL distribution's own launcher's (ubuntu run, ubuntu2204.exe -c) - with none, the script its input gives where a pipe, a "
                 + "redirect, a group's input or an argument list's written input gives one, read as a shell's is, and nothing where none is given "
                 + "(the string's first command), ssh -n and -W among them - the commands ssh's -o settings run (ProxyCommand, LocalCommand, "
-                + "KnownHostsCommand, RemoteCommand), a string a program runs as a shell's script (npx's and npm exec's -c and --call, each of "
+                + "KnownHostsCommand, RemoteCommand), given before its destination or after it, as ssh reads its options in both places, a string "
+                + "a program runs as a shell's script (npx's and npm exec's -c and --call, each of "
                 + "concurrently's, hyperfine's and watchexec's commands, nodemon's --exec, entr's with -s, cargo watch's -s), read as sh -c's and as "
                 + "cmd /c's, and the job at and batch take from a here-document or a here-string, a script the string writes to a file before it runs "
                 + "it read as the here-document that wrote it,",

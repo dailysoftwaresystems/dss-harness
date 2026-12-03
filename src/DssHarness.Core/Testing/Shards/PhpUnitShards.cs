@@ -343,12 +343,13 @@ public sealed class PhpUnitShards : ITestShardStrategy
             return unread;
         }
 
-        // What is not listed is of no shard, and the whole run would skip what depends on it too.
-        var listed = listing.Units
-            .SelectMany(unit => unit.Tests.Select(test => test.Name).Append(Reported(unit.Name, "class")))
+        // Each test in the form the log names it: its class's name, and its method's after the class its report names it by.
+        var classes = listing.Units.Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal);
+        var methods = listing.Units
+            .SelectMany(unit => unit.Tests.Select(test => $"{unit.Name}::{test.Name[Reported(unit.Name, string.Empty).Length..]}"))
             .ToHashSet(StringComparer.Ordinal);
 
-        return DependenceSkips.Problem("PHPUnit", wanted, listed, log);
+        return DependenceSkips.Problem("PHPUnit", wanted, classes, methods, log);
     }
 
     /// <summary>How its report names a test, whatever its set: its class, with a point for each <c>\</c>, and its name.</summary>

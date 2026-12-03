@@ -616,6 +616,43 @@ public sealed class FlowRecordsTests
     }
 
     /// <summary>
+    /// Only a visit that failed says a next visit the schedule draws in its place - a group's retried, and an always step's
+    /// whose failure is left to the always phase alike - and the store writes and reads it back as it is; one of any other
+    /// state is refused, saying so, by the store's write and by its read.
+    /// </summary>
+    [Fact]
+    public void ARetriedVisit_IsOneThatFailed_AGroupsOrAStepsAlike()
+    {
+        using var temp = new TempDirectory();
+        var store = new HarnessFactory().OrchestrationStore;
+        var file = Path.Combine(temp.Path, OrchestratorLayout.StepRecordFileName);
+        var always = new FlowStepRecord("report", "report", false, nameof(FlowInstanceState.Failed), 1, 1, [], [], Retried: true);
+        const string Refused = "it says a next visit the schedule draws in its place, and only a visit that failed does";
+
+        foreach (var failed in new[] { always, always with { Instance = "rounds", Step = "rounds", Group = true } })
+        {
+            Assert.Null(failed.Problem());
+            store.WriteStepRecord(file, failed);
+            var read = store.ReadStepRecord(file)!;
+            Assert.Equal((failed.Instance, failed.Group, failed.State, (bool?)true), (read.Instance, read.Group, read.State, read.Retried));
+        }
+
+        foreach (var state in Enum.GetNames<FlowInstanceState>().Where(state => state != nameof(FlowInstanceState.Failed)))
+        {
+            Assert.Equal(Refused, (always with { State = state }).Problem());
+            Assert.Null((always with { State = state, Retried = null }).Problem());
+            Assert.Contains(Refused, Assert.Throws<InvalidOperationException>(() => store.WriteStepRecord(file, always with { State = state })).Message, StringComparison.Ordinal);
+        }
+
+        // A record on the disk that says it of a visit done is refused as it is read, never taken for one retried.
+        store.WriteStepRecord(file, always);
+        var text = File.ReadAllText(file);
+        Assert.Contains("\"Failed\"", text, StringComparison.Ordinal);
+        File.WriteAllText(file, text.Replace("\"Failed\"", "\"Done\"", StringComparison.Ordinal));
+        Assert.Contains(Refused, Assert.Throws<DssHarness.Core.Results.HarnessException>(() => store.ReadStepRecord(file)).Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Every time a run's records hold is written in the one form, and one that has not come yet is written null, never
     /// left out: a step's record, the run's state and its pause have the same members whatever has happened.
     /// </summary>

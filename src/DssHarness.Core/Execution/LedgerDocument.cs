@@ -110,14 +110,14 @@ public sealed record LedgerDocumentLeg(
     /// The line as the entry it was written from: every member the ledger writes of a leg's work, read back - its phases
     /// with their times, its digest whole (<see cref="ResultDigest.Read"/>) - and each text a program or a host's harness
     /// wrote about the leg read through <paramref name="said"/>, as each line another machine's work printed is read on
-    /// this one. A verdict this build does not know is read as <c>poisoned</c>: the line says nothing it can stand on. The
-    /// tree the leg worked in is never read back, for it is the placing run's own to say (<see cref="LegEntry.Tree"/>).
+    /// this one. A verdict this build does not know is read as <c>poisoned</c>: the line says nothing it can stand on; and
+    /// so is a line whose word for what a work item's changes chose of the leg's tests cannot be
+    /// (<see cref="Testing.Affected.AffectedLeg.Problem"/>), saying what, with no choice of its own - a leg whose choice is
+    /// not known fails, loudly, and is never read as skipped or passed. The tree the leg worked in is never read back, for
+    /// it is the placing run's own to say (<see cref="LegEntry.Tree"/>).
     /// </summary>
     /// <param name="said">What each text read becomes on this machine.</param>
-    /// <exception cref="JsonException">
-    /// The line's digest is no digest's shape (<see cref="ResultDigest.Read"/>), or what it says a work item's changes chose
-    /// of the leg's tests cannot be (<see cref="Testing.Affected.AffectedLeg.Problem"/>): the message says which, of which leg.
-    /// </exception>
+    /// <exception cref="JsonException">The line's digest is no digest's shape (<see cref="ResultDigest.Read"/>): the message says so, of which leg.</exception>
     public LegEntry Entry(Func<string, string> said)
     {
         ArgumentNullException.ThrowIfNull(said);
@@ -133,17 +133,16 @@ public sealed record LedgerDocumentLeg(
             throw new JsonException($"its digest of leg '{Leg}': {ex.Message}", ex);
         }
 
-        // Another machine's word for its leg's choice, held to what a choice can be before anything reads it.
-        if (Affected?.Problem() is { } impossible)
-        {
-            throw new JsonException($"its choice of tests of leg '{Leg}': {impossible}");
-        }
+        // Another machine's word for its leg's choice, held to what a choice can be before anything reads it: one that
+        // cannot be leaves the leg's verdict standing on nothing.
+        var impossible = Affected?.Problem();
 
         return new LegEntry
         {
             Leg = Leg ?? string.Empty,
-            Verdict = Verdicts.Parse(Verdict) ?? LegVerdict.Poisoned,
-            Detail = said(Detail ?? string.Empty),
+            Verdict = impossible is null ? Verdicts.Parse(Verdict) ?? LegVerdict.Poisoned : LegVerdict.Poisoned,
+            Detail = impossible is null ? said(Detail ?? string.Empty)
+                : $"its line says a choice of its tests that cannot be ({said(impossible)}), so its verdict stands on nothing{(Detail is { Length: > 0 } was ? $"; it said: {said(was)}" : string.Empty)}",
             Named = [.. Named ?? []],
             Duration = TimeSpan.FromSeconds(DurationSeconds),
             CommandTime = TimeSpan.FromSeconds(CommandSeconds),
@@ -177,7 +176,7 @@ public sealed record LedgerDocumentLeg(
                     Whole = shards.Whole is { } whole ? whole with { Detail = whole.Detail is { } wrong ? said(wrong) : null } : null,
                 }
                 : null,
-            Affected = Affected?.Through(said),
+            Affected = impossible is null ? Affected?.Through(said) : null,
             FailedUnits = FailedUnits is { } failed
                 ? failed with { Units = [.. failed.Units ?? []], Unread = failed.Unread is { } unread ? said(unread) : null }
                 : null,

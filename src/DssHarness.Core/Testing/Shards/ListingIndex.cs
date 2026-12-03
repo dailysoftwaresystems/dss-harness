@@ -78,7 +78,8 @@ internal static class ListingIndex
     /// <summary>
     /// The units of <paramref name="listing"/> that <paramref name="keysOf"/> gives <paramref name="key"/>: a strategy's own
     /// way to find its units by what it reads of a test, indexed once for the listing under <paramref name="kind"/>. In the
-    /// listing's order.
+    /// listing's order: a step for each unit indexed and each unit found (<see cref="Work.Step"/>). A key at each separator
+    /// of a name is a slice of it, never a copy (<see cref="Sliced"/>).
     /// </summary>
     /// <param name="listing">A strategy's listing.</param>
     /// <param name="kind">What names the index, the same for the same <paramref name="keysOf"/>.</param>
@@ -91,9 +92,45 @@ internal static class ListingIndex
         ArgumentNullException.ThrowIfNull(keysOf);
         ArgumentNullException.ThrowIfNull(key);
 
-        return IndexOf(listing).Keyed.GetOrAdd(
+        return Found(IndexOf(listing).Keyed.GetOrAdd(
             kind,
-            _ => listing.Units.SelectMany(unit => keysOf(unit).Distinct(StringComparer.Ordinal).Select(made => (Key: made, Unit: unit))).ToLookup(pair => pair.Key, pair => pair.Unit, StringComparer.Ordinal))[key];
+            _ => listing.Units
+                .SelectMany(unit =>
+                {
+                    Work.Step();
+
+                    return keysOf(unit).Distinct(StringComparer.Ordinal).Select(made => (Key: made, Unit: unit));
+                })
+                .ToLookup(pair => pair.Key, pair => pair.Unit, StringComparer.Ordinal))[key]);
+    }
+
+    /// <summary>
+    /// The units of <paramref name="listing"/> that <paramref name="keysOf"/> gives <paramref name="key"/>, each key made of
+    /// slices of the unit's name - the place at each separator of it - never of copies (<see cref="TextSlice"/>): indexed once
+    /// for the listing under <paramref name="kind"/>, each unit under each of its keys once, so the index holds and hashes
+    /// characters linear in the names' length however many separators a name holds. In the listing's order: a step for each
+    /// unit indexed, each character of its name, and each unit found (<see cref="Work.Step"/>).
+    /// </summary>
+    /// <typeparam name="TKey">A key: a slice, or several together.</typeparam>
+    /// <param name="listing">A strategy's listing.</param>
+    /// <param name="kind">What names the index, the same for the same <paramref name="keysOf"/>.</param>
+    /// <param name="keysOf">Each key a unit is found by, made of the slices of its name.</param>
+    /// <param name="key">The key asked for.</param>
+    public static IEnumerable<TestUnit> Sliced<TKey>(TestListing listing, string kind, Func<string, TextSlices, IEnumerable<TKey>> keysOf, TKey key)
+        where TKey : notnull
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(kind);
+        ArgumentNullException.ThrowIfNull(keysOf);
+
+        return Found(Own(listing, $"{nameof(Sliced)}:{kind}", made => made.Units
+            .SelectMany(unit =>
+            {
+                Work.Step();
+
+                return keysOf(unit.Name, new TextSlices(unit.Name)).Distinct().Select(made => (Key: made, Unit: unit));
+            })
+            .ToLookup(pair => pair.Key, pair => pair.Unit))[key]);
     }
 
     /// <summary>

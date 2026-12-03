@@ -2470,7 +2470,7 @@ public sealed partial class AgentPolicy
                     }
                 }
 
-                IReadOnlyList<string> words = new WordsOf(command, environment, start);
+                IReadOnlyList<string> words = CommandWords.Joined(command, environment, start);
 
                 if (Decided(analyzed, start, words, whole, comparison).Refusal() is { } denied)
                 {
@@ -3027,7 +3027,7 @@ public sealed partial class AgentPolicy
             var words = reading.Words;
 
             // The programs the command runs: its own, and the one each runner among its words runs past its own options.
-            var programs = CommandAnalysis.ProgramsAt(words);
+            var programs = CommandAnalysis.ProgramsAt(words, reading.Quoted);
 
             for (var at = environment; at < words.Count && CommandAnalysis.RunsAt(words, at); at++)
             {
@@ -3253,32 +3253,6 @@ public sealed partial class AgentPolicy
         => BatchFiles.Reread([word]) is not null || CommandAnalysis.Expansion(word, quoted) is not null;
 
     /// <summary>
-    /// A command's words as one program of it is handed them: the environment's words, then the words from
-    /// <paramref name="start"/> on - a view over the command's own, nothing copied, so a program that runs its words is
-    /// read at each of them without a list as long as the command made for each.
-    /// </summary>
-    private readonly struct WordsOf(IReadOnlyList<string> command, int environment, int start) : IReadOnlyList<string>
-    {
-        /// <inheritdoc/>
-        public int Count => environment + command.Count - start;
-
-        /// <inheritdoc/>
-        public string this[int at] => at < environment ? command[at] : command[start + at - environment];
-
-        /// <inheritdoc/>
-        public IEnumerator<string> GetEnumerator()
-        {
-            for (var at = 0; at < Count; at++)
-            {
-                yield return this[at];
-            }
-        }
-
-        /// <inheritdoc/>
-        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
-    }
-
-    /// <summary>
     /// The rules on one command's words from <paramref name="start"/>, as the program there would run them: the words it
     /// is handed, its redirects the shell's own - with no program where the command is assignments alone.
     /// </summary>
@@ -3291,7 +3265,7 @@ public sealed partial class AgentPolicy
         // A program that runs a command line it composes - Start-Process's arguments, WMI's, the task scheduler's, code
         // Add-Type compiles, a terminal session's, cron's, launchd's and systemd's - runs what no word here spells: the
         // command's own program, or one a program that runs its words starts, past the root actions.
-        if (CommandAnalysis.RunsAt(command, start) && CommandAnalysis.ComposesCommandLine(new WordsOf(command, 0, start)) is { } composed)
+        if (CommandAnalysis.RunsAt(command, start) && CommandAnalysis.ComposesCommandLine(CommandWords.From(command, start)) is { } composed)
         {
             return Undecided(whole, new NotSupportedException($"'{command[start]}' {composed}, which this does not read"));
         }

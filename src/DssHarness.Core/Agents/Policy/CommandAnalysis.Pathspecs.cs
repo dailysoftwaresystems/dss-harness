@@ -57,7 +57,7 @@ public static partial class CommandAnalysis
     {
         // The words from the start on are a view over the command's own, never a copy: a program that runs its words is
         // asked at each of them.
-        if (start < 0 || start >= words.Count || GitWords(new WordsFrom(words, start)) is not { } git)
+        if (start < 0 || start >= words.Count || GitWords(CommandWords.From(words, start)) is not { } git)
         {
             return [];
         }

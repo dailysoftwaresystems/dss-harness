@@ -452,10 +452,10 @@ public sealed class FlowInstance(string id, WorkflowStep step, string path)
 
     /// <summary>
     /// A visit that failed whose next visit the schedule draws in its place (<see cref="FlowStepRecord.Retried"/>): a
-    /// group's, run again as a retry the schedule opens, and an always step's whose failure ended the run, which the session
-    /// that takes the run up settles for its always phase to decide anew. Set as it is taken out of its scope's drawn steps,
-    /// so the write that settles its failure says it, and a resume that finds it still its scope's newest - its new visit
-    /// not drawn - draws that visit.
+    /// group's, run again as a retry the schedule opens, and an always step's whose failure ended the run or was answered
+    /// <c>retry</c>, settled for the always phase to decide anew (the coordinator's <c>LeaveToTheAlwaysPhase</c>). Set as
+    /// it is taken out of its scope's drawn steps, so the write that settles its failure says it, and a resume that finds
+    /// it still its scope's newest - its new visit not drawn - draws that visit.
     /// </summary>
     internal bool Retried;
 
@@ -2332,7 +2332,7 @@ public sealed class FlowCoordinator
             .SelectMany(instance => (FlowInstance.IsUnended(instance.State, instance.EndedFor, instance.Failure) ? [instance.Id] : Enumerable.Empty<string>())
                 .Concat(RaisesOwedBy(instance)))
             .Concat(_scopes.SelectMany(scope => DeclarationsOf(scope)
-                .Where(declaration => declaration.On is null && declaration.Raised is null && !IsPlannerOf(scope, declaration) && !scope.Instantiated.Contains(declaration.Name) && Draws(scope, declaration))
+                .Where(declaration => declaration.On is null && declaration.Raised is null && !IsPlannerOf(scope, declaration) && !scope.Instantiated.Contains(declaration.Name) && ScopeDraws(scope, declaration))
                 .Select(declaration => MemberId(scope, declaration))));
 
     /// <summary>
@@ -2427,7 +2427,7 @@ public sealed class FlowCoordinator
 
         foreach (var step in _created.Where(EndedForAnUpdateAround).ToList())
         {
-            _ = GiveUpTheEnding(step, forAnUpdate: true);
+            _ = GiveUpTheEnding(step, forUpdate: UpdateEndingAround(step));
         }
     }
 
@@ -2510,19 +2510,8 @@ public sealed class FlowCoordinator
             {
                 // An always step's when is read in the always phase and nowhere else - never here, over the run as it stood
                 // before the session's work: one that reads a step whose failure stopped the run would fail again before that
-                // step ran again, and stop every session that takes the run up. Its failure is settled, its visit standing as
-                // it ended, and the always phase draws it anew as a new visit, as it draws every always step once a session
-                // (below); taken out of its scope's drawn steps wherever that scope still draws it - a group's visit that
-                // ended done or failed still draws the steps that run after it (Draws) - with the write that settles it
-                // saying so (Retried), so a session cut off before the always phase leaves the new visit owed, which the
-                // next resume draws.
-                if (failed.DeclaredScope is { } scope && NameHeldBy(failed) is { } name && Draws(scope, failed.Step))
-                {
-                    failed.Retried = true;
-                    OpenAgain(scope, name, failed);
-                }
-
-                SetFailure(failed, null);
+                // step ran again, and stop every session that takes the run up (LeaveToTheAlwaysPhase).
+                LeaveToTheAlwaysPhase(failed);
                 continue;
             }
 
@@ -2538,9 +2527,13 @@ public sealed class FlowCoordinator
             RedrawWhatTheStopLeft();
         }
 
-        // The always steps run once per session, however the run went: those an earlier session ran are drawn
-        // again in this one's always phase, as new visits, the visits they had standing as they ended.
-        foreach (var scope in _scopes.Where(ScopeLive).ToList())
+        // The always steps of a scope that draws its own run once per session, however the run went: those an earlier
+        // session ran are drawn again in this one's always phase, as new visits, the visits they had standing as they
+        // ended. One in a group's visit that has ended was drawn once in that visit, and is not drawn again here - its
+        // failure that ended the run is decided anew above, where its scope still draws it. One whose failure asks is left
+        // to its answer: it stands paused while its question is open (WaitOn), never an ended visit drawn again beside
+        // that question, and the answer decides it once (AnswerFailure).
+        foreach (var scope in _scopes.Where(scope => ScopeDraws(scope)).ToList())
         {
             foreach (var declaration in DeclarationsOf(scope).Where(declaration => IsAlways(declaration, scope)))
             {
@@ -5163,12 +5156,19 @@ public sealed class FlowCoordinator
     /// <summary>
     /// Answers the question a failed step's <c>onFailure: pause</c> raised: <c>retry</c> runs the step again,
     /// <c>skip</c> ends it skipped and lets what depends on it go on. <c>abort</c> is every question's, and ends the run
-    /// as a hard stop ends it (<see cref="ApplyAnswer"/>).
+    /// as a hard stop ends it (<see cref="ApplyAnswer"/>). An always step that failed is never run again where it stands:
+    /// its <c>when</c> is read in the always phase and nowhere else, never at the answer, where it reads the run as it
+    /// stood when the step failed - so <c>retry</c> ends its visit failed, as it ended before it asked, and leaves it to
+    /// that phase, which draws it anew and runs it once (<see cref="LeaveToTheAlwaysPhase"/>).
     /// </summary>
     private void AnswerFailure(FlowInstance instance, string answer)
     {
         switch (answer)
         {
+            case "retry" when instance is { IsAlways: true, Step.On: null, Step.IsGroup: false }:
+                instance.State = FlowInstanceState.Failed;
+                LeaveToTheAlwaysPhase(instance);
+                break;
             case "retry":
                 Retry(instance);
                 break;
@@ -5187,7 +5187,8 @@ public sealed class FlowCoordinator
     /// new visit of it with fresh members, through what opened it - the schedule, by its dependencies and its when; for a
     /// handler, the ending it was raised for, which waits on the new visit in the place of the old (<see cref="RaiseAgain"/>)
     /// - and its failed visit stands, settled by the answer. A visit of the recovery is given the same failure again: the
-    /// recovery's next visit, held to its bound.
+    /// recovery's next visit, held to its bound. An always step's failure answered <c>retry</c> is left to the always
+    /// phase instead (<see cref="AnswerFailure"/>).
     /// </summary>
     private void Retry(FlowInstance instance)
     {
@@ -5236,11 +5237,36 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>
+    /// An always step's failure decided once, by the always phase: never run again where it stands - its <c>when</c> is
+    /// read in the always phase and nowhere else, never over the run as it stood when the failure was decided, where one
+    /// that reads a step whose failure stopped the run would fail again before that step ran again - but settled, its visit
+    /// standing as it ended, and taken out of its scope's drawn steps wherever that scope still draws it
+    /// (<see cref="ScopeDraws"/>: a group's visit that ended done or failed still draws the steps that run after it), so
+    /// the always phase draws it anew as a new visit, reads its <c>when</c> there and runs it once. The write that settles
+    /// it says so (<see cref="FlowInstance.Retried"/>), so a session cut off before the always phase leaves the new visit
+    /// owed, which the next resume draws. The one owner of it, for a failure that ended the run, which the session that
+    /// takes the run up meets (<see cref="GoOnWhereTheRunStood"/>), and for a failure answered <c>retry</c>
+    /// (<see cref="AnswerFailure"/>).
+    /// </summary>
+    /// <param name="failed">The always step that failed.</param>
+    private void LeaveToTheAlwaysPhase(FlowInstance failed)
+    {
+        if (failed.DeclaredScope is { } scope && NameHeldBy(failed) is { } name && ScopeDraws(scope, failed.Step))
+        {
+            failed.Retried = true;
+            OpenAgain(scope, name, failed);
+        }
+
+        SetFailure(failed, null);
+    }
+
+    /// <summary>
     /// Takes <paramref name="visit"/>, held in <paramref name="scope"/> under <paramref name="name"/>, out of the scope's
     /// drawn steps - by that name and by its own declaration's, which a step that carries a work item under the add step's
     /// name marks drawn too (<see cref="Create"/>) - so the schedule draws it again as a new visit in its place
-    /// (<see cref="Scope.OpenedAgain"/>): the one owner of a visit the schedule opens again - a group's retry, and an
-    /// always step's next session, its failure that ended the run settled or its visit ended in an earlier session.
+    /// (<see cref="Scope.OpenedAgain"/>): the one owner of a visit the schedule opens again - a group's retry, an always
+    /// step's next session, its failure settled for the always phase or its visit ended in an earlier session, a visit a
+    /// redirect left (<see cref="ApplyRedirect"/>), and one whose record says so, which a resume reads back.
     /// </summary>
     /// <param name="scope">The scope that holds it.</param>
     /// <param name="name">The name it is held under (<see cref="FlowInstance.HeldAs"/>).</param>
@@ -6620,7 +6646,7 @@ public sealed class FlowCoordinator
 
         foreach (var step in StepsWithin(item).ToList())
         {
-            dropped |= GiveUpTheEnding(step, forAnUpdate: true);
+            dropped |= GiveUpTheEnding(step, forUpdate: item.EndingFor!.Value.Update);
         }
 
         foreach (var handler in _redirects.Where(redirect => Inside(redirect.Handler, item)).Select(redirect => redirect.Handler).Distinct().ToList())
@@ -6724,16 +6750,28 @@ public sealed class FlowCoordinator
     /// bringing to rest or has brought to rest: nothing of such an instance is given a new attempt.
     /// </summary>
     private static bool EndedForAnUpdateAround(FlowInstance instance)
+        => UpdateEndingAround(instance) is not null;
+
+    /// <summary>
+    /// The plan update, by its id, whose piece is bringing to rest or brought to rest the instance of the work-item group
+    /// <paramref name="instance"/> is a step of, at any depth; null where none is (<see cref="EndedForAnUpdateAround"/>).
+    /// </summary>
+    private static string? UpdateEndingAround(FlowInstance instance)
     {
         for (var scope = instance.DeclaredScope; scope is not null; scope = scope.Parent)
         {
-            if (scope.EndingFor is not null || scope.GroupInstance is { StoppedForAnUpdate: true })
+            if (scope.EndingFor is { } ending)
             {
-                return true;
+                return ending.Update;
+            }
+
+            if (scope.GroupInstance is { StoppedForAnUpdate: true } atRest)
+            {
+                return atRest.EndedFor;
             }
         }
 
-        return false;
+        return null;
     }
 
     /// <summary>
@@ -6959,14 +6997,42 @@ public sealed class FlowCoordinator
     /// </summary>
     private void RedrawWhatTheStopLeft()
     {
-        // Each round takes back every step it considers: a step is considered only while its scope holds it under its name,
-        // which is one of the names its drawing is taken back by, so the round leaves fewer steps than it found, and a
-        // round finds any more only where one it took back no longer blocks a step a failed dependency left NotRun.
-        for (var left = StepsTheStopLeft(); left.Count > 0; left = StepsTheStopLeft())
+        // One walk, linear in the run's steps (Core.Work counts it): each step the stop left is looked at once and taken back
+        // where the session draws it again now; one a failed dependency still blocks waits on that dependency, by its scope
+        // and the name it is held under there, and is looked at again once that one is taken back - never by a scan of the
+        // run a round, however long a chain of steps a failed dependency left NotRun runs. Who handles a step's ending is
+        // read once a scope, and what is taken back leaves the run's instances in one pass at the walk's end.
+        var blocked = new Dictionary<(Scope Scope, string Name), List<FlowInstance>>();
+        var ready = new Queue<FlowInstance>();
+        var handlers = new Dictionary<Scope, ILookup<string, WorkflowStep>>();
+        var gone = new HashSet<FlowInstance>();
+
+        foreach (var instance in Core.Work.Each(_created.ToList()))
         {
-            foreach (var notRun in left)
+            Consider(instance);
+        }
+
+        while (ready.TryDequeue(out var next))
+        {
+            foreach (var taken in Redraw(next, HandlersIn))
             {
-                Redraw(notRun);
+                _ = gone.Add(taken);
+
+                if (blocked.Remove((taken.DeclaredScope!, taken.HeldAs), out var freed))
+                {
+                    foreach (var dependant in Core.Work.Each(freed))
+                    {
+                        Consider(dependant);
+                    }
+                }
+            }
+        }
+
+        if (gone.Count > 0)
+        {
+            lock (_shown)
+            {
+                _ = _created.RemoveAll(gone.Contains);
             }
         }
 
@@ -6980,6 +7046,35 @@ public sealed class FlowCoordinator
             raised.EndedIn = 0;
             Record(FlowChangeKind.Step, raised, from: FlowInstanceState.NotRun, to: FlowInstanceState.NotStarted, attempt: raised.Attempt, detail: $"put back for the ending of '{raised.RaisedBy!.Id}', which waits on it: the run ended before it started");
         }
+
+        // A step the stop left is taken back where nothing blocks it, and waits on the one dependency that still does.
+        void Consider(FlowInstance instance)
+        {
+            if (LeftByTheStop(instance, out var blocking) is not { } scope)
+            {
+                return;
+            }
+
+            if (blocking is null)
+            {
+                ready.Enqueue(instance);
+            }
+            else if (blocked.TryGetValue((scope, blocking), out var waiting))
+            {
+                waiting.Add(instance);
+            }
+            else
+            {
+                blocked[(scope, blocking)] = [instance];
+            }
+        }
+
+        // Who handles a step's ending in a scope, by the name its scope holds it under - read as HandlersOf reads it: one
+        // look over the scope's declarations, never one a step.
+        ILookup<string, WorkflowStep> HandlersIn(Scope scope)
+            => handlers.TryGetValue(scope, out var known)
+                ? known
+                : handlers[scope] = DeclarationsOf(scope).Where(declaration => declaration.On is not null).ToLookup(declaration => declaration.On!.Step, StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -6991,22 +7086,20 @@ public sealed class FlowCoordinator
     /// theirs with them, along the whole chain of <c>on</c>: walked once on a stack of the walk's own
     /// (<see cref="Core.Walks.Walk.Visit"/>), each place-holder taken out once, however long the chain of handlers of
     /// handlers runs. One a drawing taken out before it took out already is left as it is; one its scope holds under its
-    /// name is always taken out itself, for that name is one of those its drawing is taken back by.
+    /// name is always taken out itself, for that name is one of those its drawing is taken back by. What it took back,
+    /// which the caller takes out of the run's instances (<see cref="RedrawWhatTheStopLeft"/>).
     /// </summary>
-    private void Redraw(FlowInstance notRun)
+    /// <param name="notRun">The place-holder.</param>
+    /// <param name="handlersIn">Who handles a step's ending in a scope, by the name its scope holds it under.</param>
+    private List<FlowInstance> Redraw(FlowInstance notRun, Func<Scope, ILookup<string, WorkflowStep>> handlersIn)
     {
         if (NameHeldBy(notRun) is null)
         {
-            return;
+            return [];
         }
 
         var scope = notRun.DeclaredScope!;
-
-        // Who handles a step's ending, by the name its scope holds it under - read by the walk as HandlersOf reads it: one
-        // look over the scope's declarations, never one a link.
-        var handlers = DeclarationsOf(scope)
-            .Where(declaration => declaration.On is not null)
-            .ToLookup(declaration => declaration.On!.Step, StringComparer.Ordinal);
+        var handlers = handlersIn(scope);
 
         // Each place-holder's handlers are read before it is taken out of its scope, as the walk reaches it.
         IEnumerable<FlowInstance> FollowersOf(FlowInstance source)
@@ -7036,24 +7129,46 @@ public sealed class FlowCoordinator
             lock (_shown)
             {
                 _ = _instances.Remove(drawn.Id);
-                _ = _created.Remove(drawn);
             }
         }
+
+        return takenBack;
     }
 
     /// <summary>
-    /// The steps a failure's <c>stop</c> left NotRun that the session going on draws again now
-    /// (<see cref="RedrawWhatTheStopLeft"/>): each its scope still holds under its name, in a scope that draws
-    /// (<see cref="ScopeDraws"/>) - a handler's place-holder goes with its source, never alone - that the run ended before,
-    /// or that a failed dependency blocked where that dependency no longer blocks it. A step of a work-item place is held
-    /// under the name the place holds it by, and waits on what the add step waits on (<see cref="WiredBy"/>).
+    /// The scope of <paramref name="instance"/> where it is a step a failure's <c>stop</c> left NotRun that the session
+    /// going on considers afresh (<see cref="RedrawWhatTheStopLeft"/>); null for every other step: its scope still holds it
+    /// under its name, in a scope that draws (<see cref="ScopeDraws"/>) - a handler's place-holder goes with its source,
+    /// never alone - and the run ended before it, or a failed dependency blocked it. Where a failed dependency blocks it
+    /// still, <paramref name="blocking"/> names that dependency by the name its scope holds it under, and it is drawn again
+    /// only once that one no longer blocks it; null where it is drawn again now. A step of a work-item place is held under
+    /// the name the place holds it by, and waits on what the add step waits on (<see cref="WiredBy"/>).
     /// </summary>
-    private List<FlowInstance> StepsTheStopLeft()
-        => [.. _created.Where(instance => instance is { State: FlowInstanceState.NotRun, DeclaredScope: { } scope, Step.On: null }
-            && ScopeDraws(scope)
-            && NameHeldBy(instance) is not null
-            && (instance.NotRunCause is FlowNotRunCause.RunEnded
-                || instance.NotRunCause is FlowNotRunCause.DependencyFailed && !WaitsOf(WiredBy(instance), scope, instance.IsAlways).Unreachable))];
+    /// <param name="instance">A step of the run.</param>
+    /// <param name="blocking">The dependency that blocks it still, by the name its scope holds it under; null where none does.</param>
+    private Scope? LeftByTheStop(FlowInstance instance, out string? blocking)
+    {
+        blocking = null;
+
+        if (instance is not { State: FlowInstanceState.NotRun, DeclaredScope: { } scope, Step.On: null }
+            || !ScopeDraws(scope)
+            || NameHeldBy(instance) is null)
+        {
+            return null;
+        }
+
+        if (instance.NotRunCause is not (FlowNotRunCause.RunEnded or FlowNotRunCause.DependencyFailed))
+        {
+            return null;
+        }
+
+        if (instance.NotRunCause is FlowNotRunCause.DependencyFailed)
+        {
+            _ = WaitsOf(WiredBy(instance), scope, instance.IsAlways, out blocking);
+        }
+
+        return scope;
+    }
 
     /// <summary>
     /// The instances the drawing that drew <paramref name="instance"/> made: for a step of a work-item place, every step
@@ -7104,14 +7219,6 @@ public sealed class FlowCoordinator
             return false;
         }
 
-        if (BeingEndedAround(scope) is not null)
-        {
-            // An instance the run is bringing to rest for a plan update draws nothing more, in its own scope or in a
-            // group nested in it: what is in flight in it is ended in order, and its work is done again or taken back
-            // in the instance visited in its place.
-            return false;
-        }
-
         var endedAtItsDecision = false;
 
         if (scope.LoopOf is { Step.Repeat.DecideAfter: not null } deciding
@@ -7142,12 +7249,14 @@ public sealed class FlowCoordinator
         foreach (var declaration in DeclarationsOf(scope))
         {
             if (scope.Instantiated.Contains(declaration.Name)
-                || !Draws(scope, declaration)
+                || !ScopeDraws(scope, declaration)
                 || endedAtItsDecision && !RunsAfterItsGroup(declaration, scope))
             {
                 // A scope a redirect or a failure left draws nothing more: its group's visit is over - save the always
-                // steps of a visit that ended done or failed, which its ending never waited on. An iteration its loop
-                // ended at its decision draws nothing more but those always steps either.
+                // steps of a visit that ended done or failed, which its ending never waited on. An instance the run is
+                // bringing to rest for a plan update draws nothing more, in its own scope or in a group nested in it: what
+                // is in flight in it is ended in order, and its work is done again or taken back in the instance visited in
+                // its place. An iteration its loop ended at its decision draws nothing more but those always steps either.
                 continue;
             }
 
@@ -7427,11 +7536,16 @@ public sealed class FlowCoordinator
         return drawn.Count > 0;
     }
 
-    /// <summary>Why a step of <paramref name="scope"/>'s work-item place that is not the item's is skipped: the item's kind, and the alternative that carries it.</summary>
+    /// <summary>
+    /// Why a step of <paramref name="scope"/>'s work-item place that is not the item's is skipped: the item's kind, and the
+    /// alternative that carries it - the item's step where the place holds one (<see cref="WorkItemSteps.ItemsStep"/>),
+    /// which is the carrier of its kind save where an older build's drawing for its old kind stands, and that carrier where
+    /// none is drawn yet.
+    /// </summary>
     /// <param name="scope">An item scope of the work-item group.</param>
     /// <param name="three">The three alternatives it holds.</param>
     private static string NotTheItemsBecause(Scope scope, WorkItemSteps three)
-        => $"not this work item's: it is '{KindOf(scope)}', and '{three.Carrier(KindOf(scope)).Name}' carries it";
+        => $"not this work item's: it is '{KindOf(scope)}', and '{(three.ItemsStep(scope)?.Step ?? three.Carrier(KindOf(scope))).Name}' carries it";
 
     /// <summary>
     /// Leaves the work-item place <paramref name="scope"/> holds where it was drawn while its item was of another kind - a
@@ -7582,15 +7696,27 @@ public sealed class FlowCoordinator
         => scope.Parent is null || (scope.OwnGroupInstance ?? scope.GroupInstance) is { State: FlowInstanceState.Running or FlowInstanceState.Paused };
 
     /// <summary>
-    /// Whether <paramref name="scope"/> draws its steps now - the schedule's own, and so whether anything of it is left or
-    /// drawn again: live (<see cref="ScopeLive"/>), and in no instance a plan update is bringing to rest
-    /// (<see cref="BeingEndedAround(Scope)"/>), whose work is done again or taken back in the instance visited in its
-    /// place. The one owner of it for the leaving of a place drawn for another kind
-    /// (<see cref="LeaveAPlaceDrawnForAnotherKind"/>) and the redraw of what a stop left (<see cref="StepsTheStopLeft"/>),
-    /// as the schedule draws nothing in such an instance either (<see cref="Instantiate"/>).
+    /// Whether <paramref name="scope"/> draws now - its steps, or, where <paramref name="declaration"/> is named, that
+    /// step: nothing in an instance a plan update is bringing to rest, its own scope or that of a group nested in it
+    /// (<see cref="BeingEndedAround(Scope)"/>), whose work is done again or taken back in the instance visited in its place;
+    /// every step where it is live (<see cref="ScopeLive"/>); and, where its group's visit ended done or failed, the steps
+    /// that run after that ending (<see cref="RunsAfterItsGroup"/>), in the always phase - the ending never waited on them,
+    /// and they are owed it however it went. The one owner of what a scope draws, and of an instance being brought to rest
+    /// drawing nothing: the schedule's drawing (<see cref="Instantiate"/>) and its always phase
+    /// (<see cref="TryEnterAlwaysPhase"/>), a loop's decision at its step (<see cref="DecideAt"/>), a step never drawn that
+    /// keeps the run from done (<see cref="Unended"/>), the leaving of a place drawn for another kind
+    /// (<see cref="LeaveAPlaceDrawnForAnotherKind"/>), the redraw of what a stop left (<see cref="LeftByTheStop"/>), an
+    /// always step's failure left to the always phase (<see cref="LeaveToTheAlwaysPhase"/>), and the always steps a
+    /// session's start draws again (<see cref="GoOnWhereTheRunStood"/>).
     /// </summary>
-    private static bool ScopeDraws(Scope scope)
-        => ScopeLive(scope) && BeingEndedAround(scope) is null;
+    /// <param name="scope">The scope.</param>
+    /// <param name="declaration">A step it declares; none for its steps as a scope that draws its own.</param>
+    private static bool ScopeDraws(Scope scope, WorkflowStep? declaration = null)
+        => BeingEndedAround(scope) is null
+            && (ScopeLive(scope)
+                || declaration is not null
+                    && RunsAfterItsGroup(declaration, scope)
+                    && (scope.OwnGroupInstance ?? scope.GroupInstance) is { State: FlowInstanceState.Done or FlowInstanceState.Failed });
 
     /// <summary>Whether <paramref name="declaration"/> is the step the <c>amend</c> block names: raised by a plan update alone, and by nothing else in the run's course.</summary>
     /// <param name="scope">The scope the declaration is declared in.</param>
@@ -7600,20 +7726,10 @@ public sealed class FlowCoordinator
             && string.Equals(scope.GroupPath.Length == 0 ? declaration.Name : $"{scope.GroupPath}.{declaration.Name}", amend.Step, StringComparison.Ordinal);
 
     /// <summary>
-    /// Whether <paramref name="scope"/> still draws <paramref name="declaration"/>: a live scope draws every step, and
-    /// one whose group's visit ended done or failed still draws the steps that run after that ending
-    /// (<see cref="RunsAfterItsGroup"/>), in the always phase - the ending never waited on them, and they are owed it
-    /// however it went.
-    /// </summary>
-    private static bool Draws(Scope scope, WorkflowStep declaration)
-        => ScopeLive(scope)
-            || RunsAfterItsGroup(declaration, scope) && (scope.OwnGroupInstance ?? scope.GroupInstance) is { State: FlowInstanceState.Done or FlowInstanceState.Failed };
-
-    /// <summary>
     /// Whether <paramref name="declaration"/>, a step of a group's <paramref name="scope"/>, runs after that group's visit
     /// has ended: it is an always step and the group is not - it runs in the always phase, after the rest of the run, the
     /// group's ending among that rest. The one owner of what a group's ending does not wait on (<see cref="ScopeEnded"/>)
-    /// and what the scope of a visit that ended still draws (<see cref="Draws"/>). The members of an always group - always
+    /// and what the scope of a visit that ended still draws (<see cref="ScopeDraws"/>). The members of an always group - always
     /// by it, or by a group around it - run in the always phase as their group does, within its visit, and it waits on
     /// them as any group waits on its members: it ends once they have run, gathers what they left, and fails with them.
     /// </summary>
@@ -8098,11 +8214,11 @@ public sealed class FlowCoordinator
 
         if (body.GroupInstance is not { State: FlowInstanceState.Running }
             || body.Members.GetValueOrDefault(after) is not { State: FlowInstanceState.Done } decider
-            || BeingEndedAround(body) is not null)
+            || !ScopeDraws(body))
         {
             // The deciding step's newest visit has not ended done - the iteration still works towards the decision, or
-            // reads it at its end - or the iteration is being brought to rest for a plan update, which no decision is
-            // read over.
+            // reads it at its end - or the iteration is being brought to rest for a plan update, which draws nothing and
+            // no decision is read over.
             return false;
         }
 
@@ -12593,19 +12709,24 @@ public sealed class FlowCoordinator
     /// <c>when</c> could not be read among them - is left (<see cref="Abandoned"/>), so no resume rebuilds an ending waiting
     /// on it, which no session held: the ending is settled by none of its handlers, and its failure, where it failed, is
     /// what its policy or the redirect makes of it. Where the source is a step of a work item a plan update is bringing to
-    /// rest, or brought to rest (<paramref name="forAnUpdate"/>), its ending is given up with what the item owed: every
-    /// handler it owes or raised is left, and a failure owed to the session that goes on (<see cref="FlowFailure.Owed"/>) is
-    /// owed no more - in the same write, so no session raises a handler into the item at rest, or settles or decides that
-    /// failure there by its policy, its group or the recovery, and what is left of the run (<see cref="FlowInstance.IsUnended"/>)
-    /// counts it neither in the engine nor in the status of the run's records. The failure stays unsettled, as nothing
-    /// decided it. Whether anything was given up.
+    /// rest, or brought to rest (<paramref name="forUpdate"/>), its ending is given up with what the item owed: every
+    /// handler it owes or raised is left, and its failure - owed to the session that goes on (<see cref="FlowFailure.Owed"/>),
+    /// or one that ended the run (<see cref="FlowFailure.EndedRun"/>), its own <c>stop</c> beside the update's planning step
+    /// in flight - stands where it left the run no more, the write saying why - in the same write, so no session raises a
+    /// handler into the item at rest, settles or decides that failure there by its policy, its group or the recovery, or
+    /// gives it a new attempt in the instance at rest beside the one visited again in its place, and what is left of the
+    /// run (<see cref="FlowInstance.IsUnended"/>) counts it neither in the engine nor in the status of the run's records.
+    /// The failure stays unsettled, as nothing decided it. Whether anything was given up.
     /// </summary>
     /// <param name="source">The step whose ending is given up.</param>
-    /// <param name="forAnUpdate">Whether its work item is being, or was, brought to rest for a plan update.</param>
-    private bool GiveUpTheEnding(FlowInstance source, bool forAnUpdate = false)
+    /// <param name="forUpdate">The plan update its work item is being, or was, brought to rest for, by its id; null for every other giving up.</param>
+    private bool GiveUpTheEnding(FlowInstance source, string? forUpdate = null)
     {
+        var failure = forUpdate is not null && source.Failure is FlowFailure.Owed or FlowFailure.EndedRun ? source.Failure : null;
+
         if (!source._handlers.Any(handler => handler.State is "owed" or "raised")
-            && !(forAnUpdate && (source.Failure is FlowFailure.Owed || _pendingEndings.ContainsKey(source.Id))))
+            && failure is null
+            && !(forUpdate is not null && _pendingEndings.ContainsKey(source.Id)))
         {
             return false;
         }
@@ -12614,18 +12735,27 @@ public sealed class FlowCoordinator
         {
             source._handlers[at] = source._handlers[at] switch
             {
-                { State: "owed" } owed => owed with { State = forAnUpdate ? "left" : "passed" },
+                { State: "owed" } owed => owed with { State = forUpdate is not null ? "left" : "passed" },
                 { State: "raised" } raised => raised with { State = "left" },
                 var other => other,
             };
         }
 
-        if (forAnUpdate)
+        _ = _pendingEndings.Remove(source.Id);
+
+        if (failure is not null)
         {
-            ClearOwed(source);
+            source.Failure = null;
+            Record(
+                FlowChangeKind.Step,
+                source,
+                from: source.State,
+                to: source.State,
+                attempt: source.Attempt,
+                detail: $"its failure is given up for update {forUpdate}: the work item it is a step of is ended for that update, and nothing of it runs again");
+            return true;
         }
 
-        _ = _pendingEndings.Remove(source.Id);
         WriteStepRecordOf(source);
         return true;
     }
@@ -13013,17 +13143,20 @@ public sealed class FlowCoordinator
 
         foreach (var (scope, declaration) in redirect.Set.Where(entry => ScopeLive(entry.Scope)))
         {
-            if (scope.Members.Remove(declaration.Name, out var current))
+            if (scope.Members.GetValueOrDefault(declaration.Name) is { } current)
             {
                 // The visit left says so in its own record, so a resume draws the next one from the records alone
                 // whatever came after: the redirect leaves the run's records only once each visit it resets says it.
+                OpenAgain(scope, declaration.Name, current);
                 current.LeftBy = redirect.Handler.Id;
                 Leave(current, because, making: redirect);
                 WriteStepRecordOf(current);
-                scope.OpenedAgain[declaration.Name] = current.Id;
+            }
+            else
+            {
+                _ = scope.Instantiated.Remove(declaration.Name);
             }
 
-            _ = scope.Instantiated.Remove(declaration.Name);
             reset++;
         }
 
@@ -14735,7 +14868,7 @@ public sealed class FlowCoordinator
         // this session waiting to start.
         var pending = _scopes
             .SelectMany(scope => DeclarationsOf(scope).Where(declaration => !scope.Instantiated.Contains(declaration.Name)).Select(declaration => (scope, declaration)))
-            .Count(entry => IsAlways(entry.declaration, entry.scope) && Draws(entry.scope, entry.declaration))
+            .Count(entry => IsAlways(entry.declaration, entry.scope) && ScopeDraws(entry.scope, entry.declaration))
             + _created.Count(instance => instance.IsAlways && instance.State is FlowInstanceState.NotStarted);
 
         if (pending == 0)
@@ -15419,7 +15552,15 @@ public sealed class FlowCoordinator
     /// is drawn reads it, and so does what admission says a step waits on.
     /// </summary>
     private static (IReadOnlyList<string> Waiting, bool Unreachable) WaitsOf(WorkflowStep declaration, Scope scope, bool always)
+        => WaitsOf(declaration, scope, always, out _);
+
+    /// <summary>
+    /// As <see cref="WaitsOf(WorkflowStep, Scope, bool)"/>, naming the dependency that can never be satisfied in
+    /// <paramref name="blocking"/>, by the name its scope holds it under; null where none is.
+    /// </summary>
+    private static (IReadOnlyList<string> Waiting, bool Unreachable) WaitsOf(WorkflowStep declaration, Scope scope, bool always, out string? blocking)
     {
+        blocking = null;
         var waiting = new List<string>();
 
         foreach (var name in declaration.DependsOn)
@@ -15452,6 +15593,7 @@ public sealed class FlowCoordinator
                     waiting.Add(name);
                     break;
                 case FlowInstanceState.Failed or FlowInstanceState.NotRun:
+                    blocking = name;
                     return ([], true);
                 default:
                     waiting.Add(name);
@@ -15472,7 +15614,7 @@ public sealed class FlowCoordinator
     /// the group's ending (<see cref="RunsAfterItsGroup"/>) and has not started - not drawn yet, or drawn and waiting -
     /// is not waited on: it runs once the rest of the run is quiescent, and the group's ending is part of that rest -
     /// its failure decided and what depends on it run before any always step starts. The visit's scope still draws it
-    /// then (<see cref="Draws"/>). An always group's members are waited on as any group's are. A scope of an instance a
+    /// then (<see cref="ScopeDraws"/>). An always group's members are waited on as any group's are. A scope of an instance a
     /// plan update is bringing to rest, its own or one of a group nested in it, has not ended: the update ends each group
     /// of it once the instance has come to rest (<see cref="SettlePiecesEndingAsync"/>), never done over work it took back.
     /// </summary>
@@ -18596,18 +18738,15 @@ public sealed class FlowCoordinator
 
             foreach (var scope in _scopes)
             {
-                foreach (var name in scope.Members.Where(member => member.Value.LeftBy is not null || member.Value.Retried || EndedForTheUpdateItRaised(member.Value)).Select(member => member.Key).ToList())
+                foreach (var (name, before) in scope.Members.Where(member => member.Value.LeftBy is not null || member.Value.Retried || EndedForTheUpdateItRaised(member.Value)).Select(member => (member.Key, member.Value)).ToList())
                 {
                     // A redirect took the run back past this visit, a retry the schedule opens took it out of its scope's
-                    // drawn steps (Retry) - or a session's start did, settling an always step's failure for the always phase
-                    // to decide anew (GoOnWhereTheRunStood) - or a plan update it raised ended it to run again on the list as
-                    // it now is, and
-                    // its next visit is not drawn yet - a stop or a crash came first: the schedule draws it, as it would
-                    // have had the session gone on - the redirect itself may be gone from the run's records, which it
-                    // leaves once every visit it resets says so.
-                    _ = scope.Members.Remove(name, out var before);
-                    _ = scope.Instantiated.Remove(name);
-                    scope.OpenedAgain[name] = before!.Id;
+                    // drawn steps (Retry) - or an always step's failure was settled for the always phase to decide anew
+                    // (LeaveToTheAlwaysPhase) - or a plan update it raised ended it to run again on the list as it now is,
+                    // and its next visit is not drawn yet - a stop or a crash came first: the schedule draws it, as it would
+                    // have had the session gone on, opened again as the session that settled it opened it - the redirect
+                    // itself may be gone from the run's records, which it leaves once every visit it resets says so.
+                    OpenAgain(scope, name, before);
                 }
             }
 

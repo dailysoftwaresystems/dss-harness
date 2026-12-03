@@ -434,6 +434,10 @@ public static partial class CommandAnalysis
 
         private void ReadCommandInto(Simple command, ListEnd end)
         {
+            // The reserved word time where this command began, and the options of its own bash read after it, until the word
+            // after them is read.
+            (string HowRead, List<string> Options)? timed = null;
+
             while (true)
             {
                 SkipBlanks();
@@ -479,6 +483,7 @@ public static partial class CommandAnalysis
                         throw new NotSupportedException("a parenthesis after a command's word, which bash refuses and zsh reads as a pattern's group, which this does not read");
                     }
 
+                    timed = null;
                     ReadSubshell();
                     continue;
                 }
@@ -492,6 +497,28 @@ public static partial class CommandAnalysis
                 var start = _at;
                 var declares = command.Words.Count > 0 && command.Words[0] is "declare" or "typeset" or "local" or "export" or "readonly";
                 var (word, quoted, howRead) = ReadWord(declares || command.Words.All(IsAssignment));
+
+                // bash's time reads -p and then -- as its own before what it times, which runs a word with a dash after them
+                // as its program; bash in POSIX mode reads a time a word with a dash follows as the program time, and a shell
+                // with no time of its own reads every time so - whose own grammar reads -p and -- as bash's does
+                // (WrapperReadings). So a word that begins with a dash after them, quoted or not, makes time the program, its
+                // options read as that program reads them, never as the program the word would name.
+                if (timed is { } time)
+                {
+                    timed = null;
+
+                    if (word.StartsWith('-'))
+                    {
+                        command.Words.Add("time");
+                        command.Quoted.Add(time.HowRead);
+
+                        foreach (var option in time.Options)
+                        {
+                            command.Words.Add(option);
+                            command.Quoted.Add(new string(WordQuoting.Open, option.Length));
+                        }
+                    }
+                }
 
                 // A reserved word where a command begins - unquoted, before any word but the environment's none - is the
                 // shell's own, never a command's.
@@ -553,14 +580,26 @@ public static partial class CommandAnalysis
                             }
                         }
 
+                        // bash's own options of its time: -p, then a -- (as bash 5.3 reads them), before what it times.
                         if (word == "time")
                         {
+                            var options = new List<string>();
                             SkipBlanks();
 
                             if (AtWord("-p"))
                             {
                                 _at = WordEnd("-p");
+                                options.Add("-p");
+                                SkipBlanks();
                             }
+
+                            if (AtWord("--"))
+                            {
+                                _at = WordEnd("--");
+                                options.Add("--");
+                            }
+
+                            timed = (howRead, options);
                         }
 
                         continue;

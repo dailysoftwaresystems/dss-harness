@@ -295,7 +295,8 @@ test for ctest, GoogleTest, Catch2 3, doctest, Boost.Test, mocha, jasmine, pytes
 class for `dotnet test`, on VSTest or on Microsoft.Testing.Platform, for xUnit v3's own executable and
 for PHPUnit; a source file for jest, vitest, Playwright, Pest, `node --test`, Cypress, `dart test` and
 `flutter test` - is dealt to one shard, by how long each took when
-a shard last reported it (`test-costs.json`, beside the tree's runs). `--shard 2` runs that one alone,
+a shard last reported it (`test-costs.json`, beside the tree's runs), and Boost.Test's by how many there
+are, for no report of its says what a test took. `--shard 2` runs that one alone,
 and deals by how many tests each unit names, so every job of a CI matrix deals the same tests alike;
 each says a fingerprint of what it dealt, and they ran every test between them only where those are the
 same. A runner started by `npx`, `npm`, `pnpm`, `yarn` or Composer, or by a script of the project's, or
@@ -306,7 +307,9 @@ any file, pytest where it is started itself or by `python -m pytest`, and unitte
 shards run one at a time, and their leg's line says why. Any other is refused before the build, unless its
 invocation says itself how it is split (its `shard` form, below), and the refusal says how a way is built; what
 only the listing can tell fails that leg alone. A shard whose reports lack a test it was dealt, or hold
-one it was not, is red, its units and tests named, whatever it exited. The leg has
+one it was not, is red, its units and tests named, whatever it exited. A shard of doctest, Boost.Test,
+mocha or jasmine, whose report takes the place of the summary its runner prints, is held to that report
+and its exit in place of `successPattern`, and a red one names its failed tests in the digest from it. The leg has
 one verdict - a red shard's before that of one its machine did not take - one count and one digest, and
 its ledger, `--json` and a step's measure say each shard. Each shard takes one of its machine's process
 slots - `processes` of them, or as many as its logical processors where nothing says, whether or not it
@@ -321,11 +324,13 @@ so one slot of each is enough for every command to end. A heavy program a leg ru
 slots too, for exactly its run - each phase of its build, its tests where they are not split, a runner's step
 and a set-up's line whose program builds or runs tests, and a mutation sweep's builds and runs; a leg in a WSL
 distribution asks this machine for each - and so does a command an agent runs whose program builds or runs
-tests, read through `sh -c`, `pwsh -c`, `cmd /c`, `cmake -E env`, `time` and `chdir` and the wrappers the
-policy strips. What that reading cannot tell - a script it cannot parse, a word the shell fills in among a
-build tool's or a test runner's - is heavy by the program's name, a wait at most; a program only asked its
-version or its help is not heavy. `dotnet run` and
-`dotnet watch` build first, and are heavy but with `--no-build`. This tool takes its own slots, however it is
+tests, read through `sh -c`, `pwsh -c`, `cmd /c` and its `start`, `cmake -E env`, `time` and `chdir` and the
+wrappers the policy strips, each wrapper's and runner's options read by its own grammar (`nice -n10`, `time -f`,
+`exec -a`), and through the scripts of a project's `package.json` that npm, pnpm or yarn runs, read by their text.
+What that reading cannot tell - a script it cannot parse, a wrapper's or a runner's option it does not know, a word
+the shell fills in where a build tool's or a test runner's words decide, scripts that run each other round - is
+heavy by the program's name, a wait at most; a program only asked its version or its help is not heavy. `dotnet run`
+and `dotnet watch` build first, and are heavy but with `--no-build`. This tool takes its own slots, however it is
 spelt (`dotnet tool run`, `dotnet tool exec`, `dnx`, `dotnet dssharness`), and a command, step or line
 running both is refused. `up` holds one too for a set-up's up line whose program is heavy, as a
 leg's line does: given none in `maxWaitMinutes`, it is `not-admitted`, exit 7, and nothing ran. A down line -
@@ -1557,18 +1562,22 @@ declared by `export` and its kind, cmd's `set`, fish's `set`, csh's `setenv`, `s
 (`GIT_SSH_COMMAND`, `GIT_PAGER`, `EDITOR`, `PROMPT_COMMAND` and their kind) read as that program's
 command line, a prompt (`PS0`, `PS1`, `PS2`, `PS4`) as the text an interactive shell expands, as
 is the value of git's own setting (`-c`, `--config-env`, `GIT_CONFIG_*`) of a key git runs as one,
-wrappers (`env`, `nohup`, `time`, `timeout`, `nice`, `xargs`, `command`, `builtin`, `exec`,
+wrappers (`env`, `cross-env`, `nohup`, `time`, `timeout`, `nice`, `xargs`, `command`, `builtin`, `exec`,
 `eval`, `busybox`) stripped - env's options read by GNU env's own table, a long one by any prefix
-that names it alone (`--spl`, `--u`, `--chd`), one that names none or more than one denied - and it
+that names it alone (`--spl`, `--u`, `--chd`), one that names none or more than one denied, every other
+wrapper's and runner's by its own whole grammar, one it does not name, or one whose value its versions take
+differently given none in its own word (nsenter's `-W`), denied, cross-env's pairs by its own pattern, and a word cross-env rewrites before it runs it (a quote or a backslash it takes away, a variable it
+puts in place) denied - and it
 goes into `sh -c` and every other
 shell's (fish's `-C` scripts too, its options read as fish reads them), the here-string, here-document or file a shell reads as the last input its descriptor 0
 is given (`/dev/stdin` and PowerShell's `-` among its names), `cmd /c`, `powershell -Command` and a
-decoded `-EncodedCommand`, and what `trap`, `watch`, `script` and `flock` run, the command sed's
+decoded `-EncodedCommand`, and what `trap`, `watch`, `script`, `flock` and `cross-env-shell` run, the command sed's
 `e` command and flag run, `ssh`'s and `wsl`'s command and a WSL distribution's own launcher's
 (`ubuntu run`, `ubuntu2204.exe -c`) - with none, the script its input gives where a pipe, a redirect,
 a group's input or an argument list's written input gives one, read as a shell's is, and nothing where
 none is given (the string's first command), `ssh -n` and `-W` among them - the commands ssh's `-o`
-settings run (`ProxyCommand`, `LocalCommand`, `KnownHostsCommand`, `RemoteCommand`), a string a
+settings run (`ProxyCommand`, `LocalCommand`, `KnownHostsCommand`, `RemoteCommand`), given before its
+destination or after it, as ssh reads its options in both places, a string a
 program runs as a shell's script (npx's and `npm exec`'s `-c` and `--call`, each of concurrently's,
 hyperfine's and watchexec's commands, nodemon's `--exec`, entr's with `-s`, cargo watch's `-s`), read
 as `sh -c`'s and as `cmd /c`'s, and the job `at` and `batch` take from a here-document or a here-string, a script the

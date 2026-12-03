@@ -76,6 +76,27 @@ public sealed class RunnerReportsTests
         Assert.All(tests.Where(test => test.Ran), test => Assert.False(test.Loaded));
     }
 
+    /// <summary>
+    /// What a doctest test case took is its results' <c>duration</c>, in seconds, which doctest writes given
+    /// <c>--duration=true</c> as each shard is (its source, <c>XmlReporter::test_case_end</c>): read as the number it is, and
+    /// none for a case that did not run.
+    /// </summary>
+    [Fact]
+    public void A_doctest_report_given_its_durations_says_what_each_test_case_took()
+        => Assert.Equal(
+            [new ReportedTest("adds", null, 0.000123), new ReportedTest("later", null, null, Ran: false) { Loaded = true }],
+            Read("""
+                <?xml version="1.0" encoding="UTF-8"?>
+                <doctest binary="units" version="2.5.3">
+                  <TestSuite>
+                    <TestCase name="adds" filename="units.cpp" line="27">
+                      <OverallResultsAsserts successes="1" failures="0" test_case_success="true" duration="0.000123"/>
+                    </TestCase>
+                    <TestCase name="later" filename="units.cpp" line="32" skipped="true"/>
+                  </TestSuite>
+                </doctest>
+                """));
+
     /// <summary>doctest's listing has the report's root and its test cases directly under it: read as a report it is refused, and names none that ran.</summary>
     [Fact]
     public void A_doctest_listing_read_as_a_report_names_none_that_ran()
@@ -176,6 +197,28 @@ public sealed class RunnerReportsTests
             ],
             tests);
     }
+
+    /// <summary>
+    /// A test of Mocha's did not run where its pending list names one of its file and full title, as many as it names: of two
+    /// alike in two files, the one of the file the list names; of two alike in one file, one.
+    /// </summary>
+    [Fact]
+    public void A_mocha_test_did_not_run_as_often_as_its_pending_list_names_its_file_and_full_title()
+        => Assert.Equal(
+            [
+                new ReportedTest("cart adds", null, 0.001) { Source = "a.spec.js" },
+                new ReportedTest("cart adds", null, 0, Ran: false) { Source = "b.spec.js" },
+                new ReportedTest("cart waits", null, 0, Ran: false) { Source = "a.spec.js" },
+                new ReportedTest("cart waits", null, null) { Source = "a.spec.js" },
+            ],
+            Read("""
+                {"stats":{"tests":4},"tests":[
+                {"title":"adds","fullTitle":"cart adds","file":"a.spec.js","duration":1},
+                {"title":"adds","fullTitle":"cart adds","file":"b.spec.js"},
+                {"title":"waits","fullTitle":"cart waits","file":"a.spec.js"},
+                {"title":"waits","fullTitle":"cart waits","file":"a.spec.js"}],
+                "pending":[{"title":"adds","fullTitle":"cart adds","file":"b.spec.js"},{"title":"waits","fullTitle":"cart waits","file":"a.spec.js"}]}
+                """));
 
     /// <summary>
     /// A Mocha report a crash cut short gives the tests its list held before the break - as far as its pending ones were read -

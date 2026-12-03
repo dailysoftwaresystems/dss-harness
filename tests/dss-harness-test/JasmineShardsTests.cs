@@ -62,6 +62,19 @@ public sealed class JasmineShardsTests : IDisposable, IListsItsFixture<JasmineSh
     }
 
     /// <summary>
+    /// Specs of one full name - one in each of two files - are one unit, holding both: a filter of the name runs both, so
+    /// two units of it would run each twice, and a choice of its tests would name it twice.
+    /// </summary>
+    [Fact]
+    public async Task Specs_of_one_full_name_are_one_unit_holding_each()
+    {
+        const string Twice = """[{"description":"cart","type":"suite","children":[{"description":"adds","type":"spec"}]},{"description":"cart","type":"suite","children":[{"description":"adds","type":"spec"},{"description":"sums","type":"spec"}]}]""";
+        var listing = await _strategy.ListAsync(Tests("jasmine", new Answers((_, _) => new ShardAnswer(0, Twice, string.Empty))), TestContext.Current.CancellationToken);
+
+        Assert.Equal([("cart adds", 2), ("cart sums", 1)], listing.Units.Select(unit => (unit.Name, unit.Tests.Count)));
+    }
+
+    /// <summary>
     /// A shard is given its units by an anchored regular expression of their escaped names, with a reporter of the harness's
     /// beside its results directory that writes its JUnit report below them.
     /// </summary>
@@ -86,10 +99,60 @@ public sealed class JasmineShardsTests : IDisposable, IListsItsFixture<JasmineSh
     [InlineData("jasmine|--reporter=./r.js", "its args give '--reporter', with which it names a reporter of its own, and each shard is given the one that writes its report")]
     [InlineData("jasmine|--fail-fast", "its args give '--fail-fast', with which it stops at its first failure, and a shard would report fewer than it was dealt")]
     [InlineData("jasmine|enumerate", "its args have jasmine run its 'enumerate' command, and not its specs alone")]
+    [InlineData("jasmine|--helper=spec/helpers/*.js", "its args give '--helper', with which it loads a file beside its configuration's, which jasmine's listing cannot be told: name it in the configuration")]
+    [InlineData("jasmine|--require=./setup.js", "its args give '--require', with which it loads a file beside its configuration's, which jasmine's listing cannot be told: name it in the configuration")]
     [InlineData("jasmine|--no-color|PORT=8080", null)]
-    [InlineData("jasmine|--config=spec/support/jasmine.json|--helper=spec/helpers/*.js", null)]
+    [InlineData("jasmine|--config=spec/support/jasmine.json", null)]
     public void What_jasmine_would_do_otherwise_is_refused(string command, string? problem)
         => Assert.Equal(problem, _strategy.Problem(Tests(command)));
+
+    /// <summary>
+    /// Two specs of one full name are one unit of both, as one filter of that name runs both: never two units of one name,
+    /// which a shard given one would run the other of.
+    /// </summary>
+    [Fact]
+    public async Task Specs_of_one_full_name_are_one_unit()
+    {
+        var listing = await _strategy.ListAsync(
+            Tests("jasmine", new Answers((_, _) => new ShardAnswer(
+                0,
+                """[{"description":"cart","type":"suite","children":[{"description":"adds","type":"spec"},{"description":"adds","type":"spec"},{"description":"removes","type":"spec"}]}]""",
+                string.Empty))),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal([("cart adds", 2), ("cart removes", 1)], listing.Units.Select(unit => (unit.Name, unit.Tests.Count)));
+    }
+
+    /// <summary>
+    /// A shard whose run defined a spec its listing does not name - one a file its configuration does not name defined - is
+    /// red, naming it: no shard runs it. The reporter names it apart from what ran, as jasmine told it was filtered out; a spec
+    /// the listing names that a shard was not given is none of that, and neither is a report that cannot be read, whose
+    /// reading says it.
+    /// </summary>
+    [Fact]
+    public void A_shard_that_defined_a_spec_its_listing_does_not_name_is_red()
+    {
+        var tests = Tests("jasmine");
+        var listing = new TestListing([Unit("cart adds"), Unit("cart removes")]);
+        var run = Assert.Single(_strategy.Give(tests, listing, [Unit("cart adds")], Shards.Next(tests)));
+
+        Directory.CreateDirectory(run.Results);
+        File.WriteAllText(
+            run.Report!,
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <testsuites><testsuite name="jasmine"><properties><property name="excluded" value="cart removes"/><property name="excluded" value="helper adds"/></properties>
+            <testcase name="cart adds" classname="jasmine" file="spec/aSpec.js" time="0.001"/></testsuite></testsuites>
+            """);
+
+        Assert.Equal(
+            "jasmine defined 1 spec(s) its listing does not name, which no shard runs: helper adds. Its listing loads what its configuration names, and nothing else",
+            _strategy.Otherwise(tests, listing, run));
+
+        File.WriteAllText(run.Report!, "<testsuites><testsuite name=\"jasmine\"><testcase name=\"cart adds\"/>");
+
+        Assert.Null(_strategy.Otherwise(tests, listing, run));
+    }
 
     /// <summary>A listing that is no JSON of suites and specs is refused, and no test is read as none.</summary>
     [Fact]

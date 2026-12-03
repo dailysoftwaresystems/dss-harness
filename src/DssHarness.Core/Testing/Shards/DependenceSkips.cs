@@ -17,6 +17,9 @@ internal static class DependenceSkips
     private static readonly Regex Wants = LinearRegex.Compile(
         @"^##teamcity\[testIgnored .* message='This test depends on ""(?<class>[^"":]+)::(?<test>[^""]+)"" to pass'");
 
+    /// <summary>How a test that depends on a whole class names what it wants: the class, then this.</summary>
+    private const string WholeClass = "::class";
+
     /// <summary>
     /// The tests a run's log says were skipped for want of another that is not of a unit it was given, <c>Class::test</c> as
     /// PHPUnit names them, and why the log could not be read where it could not.
@@ -57,19 +60,25 @@ internal static class DependenceSkips
 
     /// <summary>
     /// Why a run that skipped tests for want of others ended otherwise than the whole run would, where those others belong to
-    /// units it was not given; <see langword="null"/> where every test it wanted is of no unit the listing holds.
+    /// units it was not given; <see langword="null"/> where every test it wanted is of no unit the listing holds. Each test
+    /// and class is in the one form PHPUnit's log names them in - <c>Class::method</c>, its namespace's backslashes kept - and a
+    /// test that depends on a whole class (<c>#[DependsOnClass]</c>) wants <c>Class::class</c>, which is listed where the class is.
     /// </summary>
     /// <param name="runner">The runner, as its listing is spoken of.</param>
-    /// <param name="wanted">The tests it wanted, <c>Class::test</c>.</param>
-    /// <param name="listed">Every test the listing names, as its units' reports name them: a class's with <c>.</c> for each <c>\</c>.</param>
+    /// <param name="wanted">The tests it wanted, <c>Class::method</c> or <c>Class::class</c>.</param>
+    /// <param name="classes">Every class the listing names.</param>
+    /// <param name="methods">Every test the listing names, <c>Class::method</c>, without its data set.</param>
     /// <param name="log">The log's name, read against the results directory.</param>
-    public static string? Problem(string runner, IReadOnlyList<string> wanted, IReadOnlySet<string> listed, string log)
+    public static string? Problem(string runner, IReadOnlyList<string> wanted, IReadOnlySet<string> classes, IReadOnlySet<string> methods, string log)
     {
         ArgumentNullException.ThrowIfNull(wanted);
-        ArgumentNullException.ThrowIfNull(listed);
+        ArgumentNullException.ThrowIfNull(classes);
+        ArgumentNullException.ThrowIfNull(methods);
 
         // What is not listed is of no shard, and the whole run would skip what depends on it too.
-        IReadOnlyList<string> elsewhere = [.. wanted.Where(test => listed.Contains(test.Replace("::", ".", StringComparison.Ordinal).Replace('\\', '.')))];
+        IReadOnlyList<string> elsewhere = [.. wanted.Where(test => test.EndsWith(WholeClass, StringComparison.Ordinal)
+            ? classes.Contains(test[..^WholeClass.Length])
+            : methods.Contains(test))];
 
         return elsewhere.Count == 0
             ? null
