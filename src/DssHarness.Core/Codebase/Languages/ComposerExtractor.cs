@@ -31,7 +31,7 @@ public sealed class ComposerExtractor : ICodeGraphExtractor
     /// </summary>
     private static readonly PackageTools Tools = new(
         ["composer.lock", ".php-version", ".env", ".env.test", ".env.testing"],
-        ["phpunit.xml", "phpunit.dist.xml", "phpunit.xml.dist", "tests/Pest.php", "tests/Datasets.php", "tests/Expectations.php"],
+        [.. XmlExtractor.PhpUnitConfigurations, "tests/Pest.php", "tests/Datasets.php", "tests/Expectations.php"],
         new HashSet<string>(StringComparer.Ordinal) { "php", "phpunit", "simple-phpunit", "pest", "paratest" },
         new HashSet<string>(StringComparer.Ordinal));
 

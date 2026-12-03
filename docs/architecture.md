@@ -6787,7 +6787,7 @@ and keeps what it read before the place it stops reading, marked. One stop is th
 but stops at an anchored scalar written as a flow mapping's value before another entry, `{ x: &x w, y: z }`, which is valid
 YAML; the `broken-yaml` limit names it where it is seen, and its root fix is upstream. An empty JSON or YAML
 file, or one of comments alone, is no stop. `xml` (`.xml`, `.config`, `.props`, `.targets`, `.resx`, `.xaml`, `.axaml`, `.manifest`, `.nuspec`, `.xsd`, `.xsl`,
-`.xslt`, `.rng`, `.wsdl`, `.wxs`, `.wxi`, but the MSBuild projects and solutions `msbuild` keeps) reads every element however deep, makes its root a section, an element with an id-like
+`.xslt`, `.rng`, `.wsdl`, `.wxs`, `.wxi`, and PHPUnit's `phpunit.xml.dist`, but the MSBuild projects and solutions `msbuild` keeps) reads every element however deep, makes its root a section, an element with an id-like
 attribute (`name`, `key`, `id`, `x:Name`) an element named by its path and that attribute - the path told only where a
 node is named by it, so elements that name nothing cost no more than their reading - and keys of a `.resx`'s
 `data name=`, of a `.props` or `.targets`'s `PropertyGroup` children and of a `.config`'s `appSettings` `<add key>` and
@@ -7061,7 +7061,12 @@ the value its anchor names), the strings its
 `environment`, `transform`, `moduleNameMapper`, `resolver`, `runner`, `testRunner`, `testSequencer` and `snapshotResolver`
 give, however deep in their lists and objects, read by the one
 rule package.json's sections are (`NpmTools.Loaded`), so a change of a set-up file is one of the project; a value of
-them the reader does not read is marked `ProjectWide`, a doubt of every change below the project's folder. The second
+them the reader does not read is marked `ProjectWide`, a doubt of every change below the project's folder - and so, in
+JSON and YAML (`NpmTools.LoadsOf`, `DataNodes.Wide`), is a value that is an alias whose anchor the file does not hold, a
+merge of one anywhere in the file (`IDataValue.Unmerged`), and the rest of such a file past where it stops reading; and
+so is what a package's manifest or PHPUnit's configuration holds past where it stops reading, and what a
+pyproject.toml or a pytest.toml holds past a value that never closes, for what they have their tools load first may be
+among it. The second
 are its items. MSBuild's are worked out as the build does (`MsbuildItems`), once every
 property is read: `Include`, `Exclude`, `Update` and `Remove` in their order, where each file is copied (`Link`,
 `LinkBase`, `TargetPath` - an SDK's `LinkBase` and `RecursiveDir`, of the seven types it links, so a project that takes
@@ -7129,9 +7134,10 @@ package by its name and refers to each package its `require` and `require-dev` n
 platform's: `php`, `ext-*`, `lib-*`, `composer-plugin-api` - none; it declares no address root, since a class is found by
 its namespace.
 
-`pyproject` reads a Python project's `pyproject.toml` and `setup.cfg` - TOML and the INI form a setup.cfg is written in, a line
-at a time, a value over several lines read whole and its arrays and tables nested on a stack of the reading's own - into a
-project node named by the project's name, and declares the roots of the layout its words name (`FileExtract.LayoutRoots`),
+`pyproject` reads a Python project's `pyproject.toml` and `setup.cfg`, and pytest's own configuration - `pytest.ini`,
+`.pytest.ini`, `tox.ini`, `pytest.toml`, `.pytest.toml`, which is no project and makes no node - TOML and the INI form a
+setup.cfg, a pytest.ini and a tox.ini are written in, a line at a time, a value over several lines read whole and its arrays and tables nested on a stack of the reading's own - into a
+project node named by the project's name - a project's file's - and declares the roots of the layout its words name (`FileExtract.LayoutRoots`),
 each a directory beside the file under which a bare Python import is looked for: setuptools' `package-dir` root and
 `packages.find`'s `where`, Poetry's `packages`' `from`, the directory of each of Hatch's wheel `packages`, PDM's `package-dir`
 and pytest's `pythonpath` - each read as its tool reads it, a string of pytest's paths split into its words as pytest splits it
@@ -7139,9 +7145,12 @@ and pytest's `pythonpath` - each read as its tool reads it, a string of pytest's
 before any test is imported, so a change of it is one of the project: each plugin `addopts` names with `-p` - but one
 `-p no:` turns off - and pytest-django's settings module (`DJANGO_SETTINGS_MODULE`, `--ds`), each a dotted name found as
 Python finds a module, its file or its package's `__init__.py`, from the file's directory and then under each root of the
-layout; pytest.ini's and tox.ini's options are not read. A string's value is TOML's: a basic one's escapes decoded, a multi-line one's line break right
+layout. pytest's options are read by one owner (`PyprojectExtractor.PytestTables`) wherever pytest reads them - a
+pyproject.toml's `[tool.pytest.ini_options]` and native `[tool.pytest]`, a pytest.toml's `[pytest]`, a setup.cfg's
+`[tool:pytest]`, a pytest.ini's and a tox.ini's `[pytest]` or `[tool:pytest]` - with no interpolation, as pytest reads them;
+a change of what one of pytest's own files loads reaches the project that looks for that file. A string's value is TOML's: a basic one's escapes decoded, a multi-line one's line break right
 after its opener none of it, one or two quotes before its closer its own and a backslash that ends a line's text taking the
-blanks and line breaks after it. A setup.cfg's options are configparser's: a line indented deeper than the last line that
+blanks and line breaks after it. An INI file's options are configparser's: a line indented deeper than the last line that
 continued none continues its option, a comment or a blank line ends none, and a section's name is the text from its `[` to
 its last `]`. A value no string writes, or one a setup.cfg's interpolation computes, names none; a value whose bracket or
 string never closes is read to the file's end - a one-line string to its line's - the line it begins on marked dynamic. The

@@ -54,6 +54,7 @@ public sealed class YamlExtractor : ICodeGraphExtractor
             ("external-refs", "a reference that is a pointer into this file, and one of an address no file of the tree gives as its $id"),
             ("other-references", "a reference of a format not said here (a site's nav:, a Taskfile's includes:), one an include tag's mapping writes, one a variable's ${ }, $( ) or $[ ] or a template's {{ }} is part of, a build's context that is the file's own folder or one above it, and the files a command in run:, script: or command: names"),
             ("plain-strings", "a path any other key holds - a file is one only to the code that reads it, whose own join of it is read there: no edge from this file"),
+            new CodeGraphLimit("runner-loads", "what a runner's configuration has the runner load past where the file stops reading, or given an alias whose anchor the file does not hold - as a value of what it loads, or merged anywhere in the file: marked dynamic, and it may be any file of the projects the file is built with, so a change of any of them is in doubt for their tests") { Signs = [NpmTools.RunnerLoad] },
         ]);
 
     /// <inheritdoc/>
@@ -68,6 +69,7 @@ public sealed class YamlExtractor : ICodeGraphExtractor
         var keys = new YamlMembers();
         var references = new YamlReferences(input, links, keys, node => lines.Of(node.Start));
         var known = Know(read.Documents, lines);
+        var runner = NpmTools.IsRunnerConfiguration(CodeGraphIds.FileName(input.Path));
 
         // A file of several documents is each document by its place; one of one, that document.
         IDataValue? root = read.Documents.Count switch
@@ -87,9 +89,9 @@ public sealed class YamlExtractor : ICodeGraphExtractor
             }
 
             // A runner's configuration written as YAML - Mocha's .mocharc.yml - imports what it has the runner load.
-            if (read.Documents.Count == 1 && NpmTools.IsRunnerConfiguration(CodeGraphIds.FileName(input.Path)))
+            if (read.Documents.Count == 1 && runner)
             {
-                NpmTools.LoadsOf(root, links);
+                NpmTools.LoadsOf(root, links, nodes);
             }
         }
 
@@ -98,6 +100,13 @@ public sealed class YamlExtractor : ICodeGraphExtractor
         foreach (var stop in read.Stops)
         {
             nodes.Stopped(lines.Of(stop.At), stop.Why);
+        }
+
+        // What follows the place a runner's configuration stops reading at is not read: what it has the runner load there may
+        // be any file of its projects.
+        if (runner && read.Stops is [var first, ..])
+        {
+            nodes.Wide(lines.Of(first.At), "what the runner loads, past where the file stops reading as YAML", NpmTools.RunnerLoad);
         }
 
         return new FileExtract([.. nodes.Nodes])
@@ -266,6 +275,16 @@ public sealed class YamlExtractor : ICodeGraphExtractor
         public IEnumerable<(object Target, string Name, int Line)> Merges
             => written.Kind == YamlWrittenKind.Sequence && !known.Lists.Contains(written) ? []
                 : YamlNodes.MergesOf(written).Select(merge => ((object)merge.Merged, merge.Name, known.Lines.Of(merge.At.Start)));
+
+        // A merge key's alias, or an alias of the list a merge key holds, that names nothing.
+        public IEnumerable<(string Name, int Line)> Unmerged
+            => written.Kind != YamlWrittenKind.Mapping ? []
+                : Enumerable.Range(0, written.Children.Count / 2)
+                    .Select(pair => (Key: written.Children[2 * pair], Value: written.Children[(2 * pair) + 1]))
+                    .Where(pair => YamlNodes.IsMerge(pair.Key))
+                    .SelectMany(pair => pair.Value.Kind == YamlWrittenKind.Sequence ? pair.Value.Children : [pair.Value])
+                    .Where(merged => merged is { Kind: YamlWrittenKind.Alias, Target: null })
+                    .Select(merged => (merged.Value!, known.Lines.Of(merged.Start)));
 
         public IEnumerable<(DataPlace Place, int Line, IDataValue Value)> Members
         {

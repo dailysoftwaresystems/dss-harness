@@ -199,6 +199,10 @@ public sealed class XmlExtractorTests : CodeGraphExtractorContractTests<XmlExtra
                 new("xml:Form1.resx#[\"Line\\nBreak\"]", CodeNodeKinds.Member, (5, 7)),
             ],
         },
+        new("phpunit.xml.dist", "<phpunit bootstrap=\"tests/bootstrap.php\">\n  <testsuites>\n    <testsuite name=\"unit\">\n      <directory>tests</directory>\n    </testsuite>\n  </testsuites>\n</phpunit>\n")
+        {
+            Nodes = [new("xml:phpunit.xml.dist#phpunit", CodeNodeKinds.Section)],
+        },
     ];
 
     /// <summary>A configuration file whose appSettings hold a key with a dot of its own beside one with a colon of its own.</summary>

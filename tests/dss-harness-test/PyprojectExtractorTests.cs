@@ -86,7 +86,48 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
         new("pyproject.toml", Setuptools) { Nodes = [new("pyproject:pyproject.toml", CodeNodeKinds.Project, (1, 17))] },
         new("pkg/pyproject.toml", Tools) { Nodes = [new("pyproject:pkg/pyproject.toml", CodeNodeKinds.Project, (1, 12))] },
         new("setup.cfg", Cfg) { Nodes = [new("pyproject:setup.cfg", CodeNodeKinds.Project, (1, 13))] },
+        new("ci/pytest.ini", "[pytest]\naddopts = -p ci_hooks\npythonpath = helpers\n"),
+        new("ci/.pytest.ini", "[pytest]\nDJANGO_SETTINGS_MODULE = site.settings\n"),
+        new("ci/tox.ini", "[tox]\nenvlist = py3\n\n[pytest]\naddopts =\n    -p plugins.db\n"),
+        new("ci/pytest.toml", "[pytest]\naddopts = [\"-p\", \"ci_hooks\"]\npythonpath = [\"helpers\"]\n"),
+        new("ci/.pytest.toml", "[pytest]\nDJANGO_SETTINGS_MODULE = \"site.settings\"\n"),
     ];
+
+    /// <summary>
+    /// pytest's own configuration - pytest.ini, .pytest.ini, tox.ini, pytest.toml, .pytest.toml - is no project and makes no node,
+    /// and its options are read as a project file's are: its <c>pythonpath</c> its roots, and each module its options load - a
+    /// plugin <c>-p</c> names, pytest-django's settings module - imported as Python finds one, from its directory and under those
+    /// roots; a pytest.ini's and a tox.ini's <c>[pytest]</c> or <c>[tool:pytest]</c>, a pytest.toml's <c>[pytest]</c>, and a
+    /// pyproject.toml's native <c>[tool.pytest]</c> as its <c>[tool.pytest.ini_options]</c>. Another section says nothing.
+    /// </summary>
+    [Fact]
+    public void PytestsOwnConfiguration_IsNoProject_AndWhatItsOptionsLoadIsImported()
+    {
+        const string Hooks = "ci_hooks.py ci_hooks/__init__.py helpers/ci_hooks.py helpers/ci_hooks/__init__.py";
+        const string Settings = "site/settings.py site/settings/__init__.py";
+        (string Path, string Text, string Roots, string Imports)[] read =
+        [
+            ("pytest.ini", "[pytest]\naddopts = -p ci_hooks\npythonpath = helpers\n", "helpers", Hooks),
+            (".pytest.ini", "[tool:pytest]\nDJANGO_SETTINGS_MODULE = site.settings\n", "", Settings),
+            ("tox.ini", "[tox]\nenvlist = py3\n\n[testenv]\naddopts = -p nothing\n\n[pytest]\naddopts =\n    -pplugins.db\n", "", "plugins/db.py plugins/db/__init__.py"),
+            ("pytest.toml", "[pytest]\naddopts = [\"-p\", \"ci_hooks\"]\npythonpath = [\"helpers\"]\n", "helpers", Hooks),
+            (".pytest.toml", "[pytest]\nDJANGO_SETTINGS_MODULE = \"site.settings\"\n", "", Settings),
+        ];
+
+        foreach (var (path, text, roots, imports) in read)
+        {
+            var extract = Read(path, text);
+
+            Assert.Empty(extract.Nodes);
+            Assert.Equal(roots, string.Join(' ', extract.LayoutRoots ?? []));
+            Assert.Equal(imports, string.Join(' ', extract.Imports.Select(import => import.Target)));
+        }
+
+        var native = Read("pyproject.toml", "[project]\nname = \"lab\"\n\n[tool.pytest]\naddopts = [\"-p\", \"lab_plugin\"]\n");
+
+        Assert.Equal("lab", Assert.Single(native.Nodes).Name);
+        Assert.Contains(native.Imports, import => import.Target == "lab_plugin.py");
+    }
 
     /// <summary>
     /// A project is named by its name - <c>[project]</c>'s, <c>[tool.poetry]</c>'s, <c>[metadata]</c>'s - its header the line that names
@@ -425,13 +466,20 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
         Assert.Null(Read("setup.cfg", Computed).Items);
     }
 
-    /// <summary>Each mark of a value that never closes says that what follows it is not read: a string's of one line, one's of several, and a bracket's.</summary>
+    /// <summary>
+    /// Each mark of a value that never closes says that what follows it is not read: a string's of one line, one's of several, and a
+    /// bracket's; one that hides the rest of the file - pytest's options among it, which may load any file of the project - is a
+    /// doubt of every change below the file's projects, in a pytest.toml as in a pyproject.toml.
+    /// </summary>
     [Fact]
     public void AValueThatNeverCloses_IsMarkedAsNotRead()
     {
-        foreach (var text in new[] { "a = \"b\n", "a = \"\"\"b\n", "a = [\n" })
+        foreach (var path in new[] { "pyproject.toml", "pytest.toml" })
         {
-            Assert.Equal([(1, PyprojectExtractor.Unclosed, true)], Read("pyproject.toml", text).Dynamic.Select(mark => (mark.Line, mark.Kind, mark.Unread)));
+            foreach (var (text, wide) in new[] { ("a = \"b\n", false), ("a = \"\"\"b\n", true), ("a = [\n", true) })
+            {
+                Assert.Equal([(1, PyprojectExtractor.Unclosed, true, wide)], Read(path, text).Dynamic.Select(mark => (mark.Line, mark.Kind, mark.Unread, mark.ProjectWide)));
+            }
         }
     }
 

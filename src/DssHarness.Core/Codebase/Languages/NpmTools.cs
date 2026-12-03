@@ -20,6 +20,14 @@ internal static class NpmTools
     /// <summary>The sections of <c>package.json</c> that hold a tool's configuration.</summary>
     public static IReadOnlyList<string> Sections { get; } = ["babel", "jest", "mocha"];
 
+    /// <summary>
+    /// The kind of the mark of what a runner's configuration has the runner load that its reading does not read - a value it
+    /// does not read, the rest of a file it stops reading - in code, JSON or YAML alike: each such mark a doubt of every change
+    /// below the file's projects (<see cref="ExtractDynamic.ProjectWide"/>), the sign of each of those languages' limit that
+    /// says it (<see cref="CodeGraphLimit.Signs"/>).
+    /// </summary>
+    internal const string RunnerLoad = "runner-load";
+
     /// <summary>The directory Jest's own configuration names its files from, as it writes it.</summary>
     public const string RootDirectory = "<rootDir>/";
 
@@ -143,19 +151,23 @@ internal static class NpmTools
     /// (<see cref="Loads"/>), however deep, holds - alone, or however deep in its lists and objects - read as package.json's
     /// sections' are (<see cref="Loaded"/>) - from the file's directory, or the <c>rootDir</c> its top gives - each the first
     /// of the paths it is tried as that the tree holds; a value that is a YAML alias is read as the value its anchor names,
-    /// wherever that is. Read on stacks of its own, each value once, and what each such member holds once the file is gone
-    /// through.
+    /// wherever that is. What the reading cannot tell is marked (<see cref="RunnerLoad"/>), a doubt of every change below the
+    /// file's projects, never nothing: such a value that is an alias whose anchor the file does not hold, and a merge of one
+    /// anywhere in the file, which may bring such a member. Read on stacks of its own, each value once, and what each such
+    /// member holds once the file is gone through.
     /// </summary>
     /// <param name="root">The file's value, as its reader walks it.</param>
     /// <param name="links">What the file says of other files.</param>
-    internal static void LoadsOf(IDataValue root, FileLinks links)
+    /// <param name="marks">The file's marks, where what is not read is marked.</param>
+    internal static void LoadsOf(IDataValue root, FileLinks links, DataNodes marks)
     {
         ArgumentNullException.ThrowIfNull(root);
         ArgumentNullException.ThrowIfNull(links);
+        ArgumentNullException.ThrowIfNull(marks);
 
         var from = root.Members.Where(member => member.Place.Name == "rootDir").Select(member => member.Value.Text).LastOrDefault(text => !string.IsNullOrWhiteSpace(text)) ?? ".";
         var anchored = new Dictionary<object, IDataValue>(ReferenceEqualityComparer.Instance);
-        var loads = new List<(IDataValue Value, int Line)>();
+        var loads = new List<(string Key, IDataValue Value, int Line)>();
         var pending = new Stack<IDataValue>([root]);
 
         while (pending.TryPop(out var value))
@@ -165,11 +177,16 @@ internal static class NpmTools
                 anchored.TryAdd(identity, value);
             }
 
+            foreach (var (alias, line) in value.Unmerged)
+            {
+                marks.Wide(line, $"a merge of the alias *{alias}, whose anchor the file does not hold, which may bring what the runner loads", RunnerLoad);
+            }
+
             foreach (var (place, line, member) in value.Members)
             {
                 if (place.Name is { } name && Loads.Contains(name))
                 {
-                    loads.Add((member, line));
+                    loads.Add((name, member, line));
                 }
 
                 pending.Push(member);
@@ -178,7 +195,7 @@ internal static class NpmTools
 
         // Each string such a member holds, however deep - a list's items, an object's values: a transformer's options, a
         // module mapping's files - in the order the file writes them, each value an anchor names read once a member.
-        foreach (var (value, line) in loads)
+        foreach (var (key, value, line) in loads)
         {
             var seen = new HashSet<IDataValue>(ReferenceEqualityComparer.Instance);
             var held = new Stack<(IDataValue Value, int Line)>([(Anchored(value), line)]);
@@ -196,6 +213,10 @@ internal static class NpmTools
                     {
                         held.Push((Anchored(item.Value), item.Line));
                     }
+                }
+                else if (one.Value.Alias is { } alias)
+                {
+                    marks.Wide(one.Line, $"what {key} loads, given the alias *{alias.Name}, whose anchor the file does not hold", RunnerLoad);
                 }
                 else if (one.Value.Text is { } text && Loaded(text, from) is { Count: > 0 } tried)
                 {

@@ -37,6 +37,7 @@ public sealed class JsonExtractor : ICodeGraphExtractor
             ("external-refs", "a reference that is a pointer into this file, one of an address no file of the tree gives as its $id, and one an $id below the top of a file moves"),
             ("plain-strings", "a path any other member holds, but those a runner's configuration has it load - a file is one only to the code that reads it, whose own join of it is read there: no edge from this file"),
             ("manifests", "the named manifests - package.json, tsconfig.json, jsconfig.json, composer.json - which their own extractors read"),
+            new CodeGraphLimit("runner-loads", "what a runner's configuration has the runner load in a file the reader stops in: marked dynamic, and it may be any file of the projects the file is built with, so a change of any of them is in doubt for their tests") { Signs = [NpmTools.RunnerLoad] },
         ]);
 
     /// <inheritdoc/>
@@ -50,20 +51,28 @@ public sealed class JsonExtractor : ICodeGraphExtractor
         var links = new FileLinks(input.Path, lines.Count);
         var references = new DataReferences(input.Path, links, root?[DataReferences.Id]?.NonEmpty);
 
+        var runner = NpmTools.IsRunnerConfiguration(CodeGraphIds.FileName(input.Path));
+
         if (root is not null)
         {
             nodes.Walk(new Value(root));
             Refer(root, references);
 
-            if (NpmTools.IsRunnerConfiguration(CodeGraphIds.FileName(input.Path)))
+            if (runner)
             {
-                NpmTools.LoadsOf(new Value(root), links);
+                NpmTools.LoadsOf(new Value(root), links, nodes);
             }
         }
 
         if (stop is not null)
         {
             nodes.Stopped(stop.Line, stop.Detail is { } detail ? $"the file stops reading as JSON here ({detail}), and nothing of it is read" : stop.Why);
+
+            // Nothing of a runner's configuration is read: what it has the runner load may be any file of its projects.
+            if (runner)
+            {
+                nodes.Wide(stop.Line, "what the runner loads, in a file that stops reading as JSON", NpmTools.RunnerLoad);
+            }
         }
 
         return new FileExtract([.. nodes.Nodes])

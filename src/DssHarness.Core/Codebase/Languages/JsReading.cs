@@ -49,16 +49,15 @@ internal sealed class JsReading
     /// <summary>
     /// The kinds of the marks the reading makes, each the sign of a limit of JavaScript's help and TypeScript's
     /// (<see cref="CodeGraphLimit.Signs"/>): a call through a function value, a member a name the code computes finds among
-    /// declarations, an import of a module the code computes, code a string holds, a call on a value typed any, and a file a
-    /// runner's configuration has it load by a value the reader does not read.
+    /// declarations, an import of a module the code computes, code a string holds, and a call on a value typed any; what a
+    /// runner's configuration has it load by a value the reader does not read is <see cref="NpmTools.RunnerLoad"/>.
     /// </summary>
     internal const string
         FunctionValue = "function-value",
         ComputedMember = "computed-member",
         ComputedImport = "computed-import",
         ComputedCode = "computed-code",
-        AnyValue = "any-value",
-        RunnerLoad = "runner-load";
+        AnyValue = "any-value";
 
     /// <summary>The words that begin a declaration of locals, none of which an expression holds where code is strict, as a module's is.</summary>
     private static readonly HashSet<string> DeclaringWords = new(StringComparer.Ordinal) { "const", "let", "var" };
@@ -1128,7 +1127,7 @@ internal sealed class JsReading
 
             if (LoadedBy(value, end) is not { } texts)
             {
-                _extract.Dynamic(line, $"what {key} loads, given a value the reader does not read", RunnerLoad, projectWide: true);
+                _extract.Dynamic(line, $"what {key} loads, given a value the reader does not read", NpmTools.RunnerLoad, projectWide: true);
                 continue;
             }
 
@@ -1147,7 +1146,7 @@ internal sealed class JsReading
 
         if (unreadRoot is { } rootLine && loads.Count > 0)
         {
-            _extract.Dynamic(rootLine, "the rootDir the files it loads are named from, given a value the reader does not read", RunnerLoad, projectWide: true);
+            _extract.Dynamic(rootLine, "the rootDir the files it loads are named from, given a value the reader does not read", NpmTools.RunnerLoad, projectWide: true);
         }
     }
 

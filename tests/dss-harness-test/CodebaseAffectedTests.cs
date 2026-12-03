@@ -1312,12 +1312,32 @@ public sealed class CodebaseAffectedTests
         Assert.Equal((GraphAffectedDoubts.Unlinked, "web/jest.config.js", "npm:web/package.json"), (doubt.Kind, doubt.Path, Assert.Single(doubt.Projects)));
         Assert.Equal(["web/test/cart.test.js"], doubted.DoubtTests.Select(one => one.Path));
         Assert.Empty(computed.Affected("api/test/setup.js").Doubts);
+
+        // So may what an alias whose anchor the file does not hold stands for - as what it loads, or merged anywhere in the
+        // file - and what follows the place a file stops reading at, in YAML as in JSON.
+        (string Path, string Text, string Changed, string Test)[] unread =
+        [
+            ("jobs/.mocharc.yml", "require:\n  - *hooks\n  - ./test/more.js\n", "jobs/test/hooks.js", "jobs/test/run.spec.js"),
+            ("jobs/.mocharc.yml", "<<: *defaults\nrequire: ./test/more.js\n", "jobs/test/hooks.js", "jobs/test/run.spec.js"),
+            ("jobs/.mocharc.yml", "require: ./test/more.js\nfile: @{{ hooks }}\n", "jobs/test/hooks.js", "jobs/test/run.spec.js"),
+            ("api/.mocharc.json", "{ \"require\": [\"./test/setup.js\" }\n", "api/test/first.js", "api/test/order.spec.js"),
+        ];
+
+        foreach (var (path, text, changed, test) in unread)
+        {
+            var reached = tree.With((path, text)).Affected(changed);
+            var wide = Assert.Single(reached.Doubts);
+
+            Assert.Equal((GraphAffectedDoubts.Unlinked, path), (wide.Kind, wide.Path));
+            Assert.Equal([test], reached.DoubtTests.Select(one => one.Path));
+        }
     }
 
     /// <summary>
     /// What pytest's options have it load before any test - a plugin <c>-p</c> names, pytest-django's settings module - is a
     /// change of the project whose configuration names it, found as Python finds a module, from the configuration's directory
-    /// or under a root of its layout, whether a pyproject.toml or a setup.cfg says it; one <c>-p no:</c> turns off names none.
+    /// or under a root of its layout, whether a pyproject.toml - its native <c>[tool.pytest]</c> too - a setup.cfg, or pytest's
+    /// own pytest.ini, tox.ini or pytest.toml says it; one <c>-p no:</c> turns off names none.
     /// </summary>
     [Fact]
     public void WhatPytestsOptionsLoad_IsAChangeOfItsProject()
@@ -1330,17 +1350,59 @@ public sealed class CodebaseAffectedTests
             ("shop/tests/test_cart.py", "def test_adds():\n    assert True\n"),
             ("jobs/setup.cfg", "[metadata]\nname = jobs\n\n[tool:pytest]\naddopts =\n    -pfixtures.hooks\n"),
             ("jobs/fixtures/hooks/__init__.py", "READY = True\n"),
-            ("jobs/tests/test_run.py", "def test_runs():\n    assert True\n"));
+            ("jobs/tests/test_run.py", "def test_runs():\n    assert True\n"),
+            ("jobs/tox.ini", "[tox]\nenvlist = py3\n\n[pytest]\naddopts = -p fixtures.extra\n"),
+            ("jobs/fixtures/extra.py", "EXTRA = True\n"),
+            ("api/pyproject.toml", "[project]\nname = \"api\"\n"),
+            ("api/pytest.ini", "[pytest]\naddopts = -p api_hooks\npythonpath = support\n"),
+            ("api/support/api_hooks.py", "READY = True\n"),
+            ("api/support/util.py", "def helper():\n    return 1\n"),
+            ("api/tests/test_api.py", "import util\n\ndef test_api():\n    assert util.helper()\n"),
+            ("lab/pyproject.toml", "[project]\nname = \"lab\"\n\n[tool.pytest]\naddopts = [\"-p\", \"lab_plugin\"]\n"),
+            ("lab/lab_plugin.py", "READY = True\n"),
+            ("lab/tests/test_lab.py", "def test_lab():\n    assert True\n"),
+            ("tools/pyproject.toml", "[project]\nname = \"tools\"\n"),
+            ("tools/pytest.toml", "[pytest]\nDJANGO_SETTINGS_MODULE = \"conf.settings\"\n"),
+            ("tools/conf/settings.py", "DEBUG = True\n"),
+            ("tools/tests/test_tools.py", "def test_tools():\n    assert True\n"));
 
+        // pytest's own configuration - pytest.ini, tox.ini, pytest.toml - is read as a project file is, and reaches the
+        // project that looks for it; a pytest.ini's pythonpath is a root a test's bare import is looked for under.
         (string Loaded, string Test)[] loaded =
         [
             ("shop/tests/plugin.py", "shop/tests/test_cart.py"), ("shop/src/shop/settings.py", "shop/tests/test_cart.py"), ("jobs/fixtures/hooks/__init__.py", "jobs/tests/test_run.py"),
+            ("jobs/fixtures/extra.py", "jobs/tests/test_run.py"), ("api/support/api_hooks.py", "api/tests/test_api.py"), ("api/support/util.py", "api/tests/test_api.py"),
+            ("lab/lab_plugin.py", "lab/tests/test_lab.py"), ("tools/conf/settings.py", "tools/tests/test_tools.py"),
         ];
 
         foreach (var (file, test) in loaded)
         {
             Assert.Equal([test], tree.Affected(file).Tests.Select(one => one.Path));
         }
+    }
+
+    /// <summary>
+    /// What PHPUnit's configuration has it load before any test - its bootstrap - is a change of the package that looks for
+    /// it, under each name PHPUnit looks for it by, phpunit.xml.dist among them; where the file stops reading as XML, what it
+    /// loads may be any file below the package's folder, so a change of any of them is in doubt for its tests.
+    /// </summary>
+    [Fact]
+    public void WhatPhpUnitsConfigurationLoads_IsAChangeOfItsPackage()
+    {
+        var tree = AffectedTree.Of(
+            ("shop/composer.json", "{ \"name\": \"acme/shop\" }\n"),
+            ("shop/phpunit.xml.dist", "<phpunit bootstrap=\"tests/bootstrap.php\">\n</phpunit>\n"),
+            ("shop/tests/bootstrap.php", "<?php\n\ndefine('READY', true);\n"),
+            ("shop/src/money.php", "<?php\n\nfunction money() { return 1; }\n"),
+            ("shop/tests/CartTest.php", "<?php\n\nuse PHPUnit\\Framework\\TestCase;\n\nclass CartTest extends TestCase { public function testAdds(): void { } }\n"));
+
+        Assert.Equal(["shop/tests/CartTest.php"], tree.Affected("shop/tests/bootstrap.php").Tests.Select(test => test.Path));
+
+        var broken = tree.With(("shop/phpunit.xml.dist", "<phpunit bootstrap=\"tests/bootstrap.php\">\n  <testsuites>\n</phpunit>\n")).Affected("shop/src/money.php");
+        var doubt = Assert.Single(broken.Doubts);
+
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "shop/phpunit.xml.dist"), (doubt.Kind, doubt.Path));
+        Assert.Equal(["shop/tests/CartTest.php"], broken.DoubtTests.Select(test => test.Path));
     }
 
     /// <summary>
