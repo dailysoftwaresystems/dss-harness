@@ -571,6 +571,25 @@ public sealed class DotnetShardsTests : IDisposable
     }
 
     /// <summary>
+    /// A response file that stands as it is named - the applications' start not known, so nothing of theirs is read - is
+    /// never taken for the value of a report's option before it: a listing leaves the option out and keeps the file, which
+    /// each application reads as its words, in dotnet test's listing and in each application's.
+    /// </summary>
+    [Fact]
+    public async Task A_listing_never_takes_a_response_file_for_a_reports_value()
+    {
+        File.WriteAllText(Path.Combine(_temp.Path, "plain.rsp"), "--filter-not-namespace Z\n");
+
+        var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"), only: "T");
+        var tests = PlatformTests(answers, ["--no-build", "--", "--report-trx", "@plain.rsp"]) with { ApplicationsStart = null };
+
+        _ = await new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["test", "--no-build", "--list-tests", "--", "@plain.rsp"], answers.Asked[0].Arguments.SkipWhile(argument => argument != "test"));
+        Assert.Equal(["@plain.rsp", "--list-tests", "json"], answers.Asked[1].Arguments.Skip(1));
+    }
+
+    /// <summary>
     /// Each application a listing asks by itself is started where dotnet test starts it (SplitTests.ApplicationsStart) - its
     /// project's RunWorkingDirectory - and a response file it is handed is read from there, never from where dotnet test
     /// starts, which holds another of that name.
