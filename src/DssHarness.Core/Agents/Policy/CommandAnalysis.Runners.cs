@@ -318,16 +318,32 @@ public static partial class CommandAnalysis
         };
 
     /// <summary>
-    /// How each runner (<see cref="CommandRunners"/>) reads its own words before the command it runs (<see cref="CommandAt"/>),
-    /// by its name in any case: but ssh's, which runs on its host, and wsl's, watch's and start's, each read on its own.
+    /// The one table of the own words of each program that runs a command after them (<see cref="CommandAt"/>), by its name
+    /// in any case: each wrapper the reading strips whose words it reads by their grammar (<see cref="Stripped"/>) - nohup,
+    /// nice, time, timeout, exec, command, builtin, busybox, xargs - and each runner (<see cref="CommandRunners"/>) but ssh's,
+    /// wsl's, watch's and start's, each read on its own; env, by GNU env's own table (<see cref="EnvWords"/>), and cmake's
+    /// <c>-E</c>, by its commands (<see cref="CMakeRuns"/>), have readings of their own. Read from each tool's own
+    /// documentation: GNU coreutils' nohup, nice, timeout and stdbuf, GNU time's, GNU findutils' xargs, bash's exec, command
+    /// and builtin, BusyBox's, util-linux's setsid, ionice, chrt and taskset. Every wrapper's grammar and those runners' is whole, so an
+    /// option none of them names is refused rather than read as the program; any other runner's is its options that take a
+    /// value, and the rules try each of its words as a program anyway (<see cref="RunsAt"/>).
     /// </summary>
-    private static readonly Dictionary<string, RunnerReading> RunnerReadings = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly Dictionary<string, WrapperReading> WrapperReadings = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["setsid"] = new(string.Empty, []),
-        ["stdbuf"] = new("ioe", ["--input", "--output", "--error"]),
-        ["ionice"] = new("cnpPu", ["--class", "--classdata", "--pid", "--pgid", "--uid"], Without: "pPu", LongWithout: ["--pid", "--pgid", "--uid"]),
-        ["chrt"] = new("TPD", ["--sched-runtime", "--sched-period", "--sched-deadline"], Before: 1, Without: "pm", LongWithout: ["--pid", "--max"]),
-        ["taskset"] = new(string.Empty, [], Before: 1, Without: "p", LongWithout: ["--pid"]),
+        ["nohup"] = new(string.Empty, [], LongWithout: ["--help", "--version"], Flags: string.Empty, LongFlags: []),
+        ["nice"] = new("n", ["--adjustment"], LongWithout: ["--help", "--version"], Flags: string.Empty, LongFlags: [], Numbers: true),
+        ["time"] = new("fo", ["--format", "--output"], Without: "V", LongWithout: ["--help", "--version"], Flags: "apqv", LongFlags: ["--append", "--portability", "--quiet", "--verbose"]),
+        ["timeout"] = new("ks", ["--kill-after", "--signal"], Before: 1, LongWithout: ["--help", "--version"], Flags: "fpv", LongFlags: ["--foreground", "--preserve-status", "--verbose"]),
+        ["exec"] = new("a", [], Flags: "cl", LongFlags: []),
+        ["command"] = new(string.Empty, [], Without: "vV", Flags: "p", LongFlags: []),
+        ["builtin"] = new(string.Empty, [], Flags: string.Empty, LongFlags: []),
+        ["busybox"] = new(string.Empty, [], LongWithout: ["--list", "--list-full", "--install", "--help"], Flags: string.Empty, LongFlags: []),
+        ["xargs"] = new("adEILnPs", ["--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"], LongWithout: ["--help", "--version"], Flags: "0oprtx", LongFlags: ["--null", "--open-tty", "--interactive", "--no-run-if-empty", "--verbose", "--exit", "--show-limits"], Optional: "eil", LongOptional: ["--eof", "--replace", "--max-lines"]),
+        ["setsid"] = new(string.Empty, [], Without: "hV", LongWithout: ["--help", "--version"], Flags: "cfw", LongFlags: ["--ctty", "--fork", "--wait"]),
+        ["stdbuf"] = new("ioe", ["--input", "--output", "--error"], LongWithout: ["--help", "--version"], Flags: string.Empty, LongFlags: []),
+        ["ionice"] = new("cnpPu", ["--class", "--classdata", "--pid", "--pgid", "--uid"], Without: "pPuhV", LongWithout: ["--pid", "--pgid", "--uid", "--help", "--version"], Flags: "t", LongFlags: ["--ignore"]),
+        ["chrt"] = new("TPD", ["--sched-runtime", "--sched-period", "--sched-deadline"], Before: 1, Without: "pmhV", LongWithout: ["--pid", "--max", "--help", "--version"], Flags: "abdefioRrv", LongFlags: ["--all-tasks", "--batch", "--deadline", "--ext", "--fifo", "--idle", "--other", "--reset-on-fork", "--rr", "--verbose"]),
+        ["taskset"] = new(string.Empty, [], Before: 1, Without: "phV", LongWithout: ["--pid", "--help", "--version"], Flags: "ac", LongFlags: ["--all-tasks", "--cpu-list"]),
         ["unshare"] = new("SGRw", ["--setuid", "--setgid", "--root", "--wd", "--propagation", "--setgroups", "--map-user", "--map-group", "--map-users", "--map-groups"]),
         ["nsenter"] = new("tSG", ["--target", "--setuid", "--setgid"]),
         ["prlimit"] = new("po", ["--pid", "--output"], Without: "p", LongWithout: ["--pid"]),
@@ -352,18 +368,59 @@ public static partial class CommandAnalysis
     };
 
     /// <summary>
-    /// How a runner reads its own words before the command it runs: its short options that take a value - the rest of
-    /// their word, or the next - its long options that take the next word where no <c>=</c> gives them one, the words it
-    /// reads past its options before the command, the options with which it runs none of them - a process's settings by
-    /// its id, a shell's command line - and the option it runs a command of them only with.
+    /// How a wrapper or a runner reads its own words before the command it runs, as getopt_long reads them up to the first
+    /// word that is no option of its own, or past a <c>--</c>: its short options that take a value - the rest of their word,
+    /// or the next - its long options that take the next word where no <c>=</c> gives them one, each named by its whole
+    /// name or by any start of it that names it alone; the words it reads past its options before the command; the options
+    /// with which it runs none of them - a process's settings by its id, a shell's command line, its help - and the option it
+    /// runs a command of them only with; its options that take no value, where its grammar is whole; those that take one
+    /// glued alone - the rest of their word, or after an <c>=</c> - which never take the next word (xargs' <c>-i</c>,
+    /// <c>--replace</c>); and nice's own number, a dash and digits with a sign or none (<c>-10</c>, <c>--5</c>, <c>-+5</c>).
     /// </summary>
-    private sealed record RunnerReading(string Valued, string[] LongValued, int Before = 0, string Without = "", string[]? LongWithout = null, char? Needs = null, string? LongNeeds = null)
+    /// <param name="Valued">Its short options that take a value.</param>
+    /// <param name="LongValued">Its long options that take one.</param>
+    /// <param name="Before">How many words it reads past its options before the command.</param>
+    /// <param name="Without">Its short options with which it runs none of its words.</param>
+    /// <param name="LongWithout">Its long options with which it runs none of them.</param>
+    /// <param name="Needs">The short option it runs a command of them only with, where one is needed.</param>
+    /// <param name="LongNeeds">That option's long name.</param>
+    /// <param name="Flags">
+    /// Its short options that take no value, where its grammar is whole: any other refused. Null where this reads its options
+    /// in part, any other read as one that takes none.
+    /// </param>
+    /// <param name="LongFlags">Its long options that take no value, alike.</param>
+    /// <param name="Numbers">Whether a dash and digits, with a sign or none, is an option of its own: nice's niceness.</param>
+    /// <param name="Optional">Its short options that take a value glued to them alone.</param>
+    /// <param name="LongOptional">Its long options that take one after an <c>=</c> alone.</param>
+    private sealed record WrapperReading(
+        string Valued,
+        string[] LongValued,
+        int Before = 0,
+        string Without = "",
+        string[]? LongWithout = null,
+        char? Needs = null,
+        string? LongNeeds = null,
+        string? Flags = null,
+        string[]? LongFlags = null,
+        bool Numbers = false,
+        string Optional = "",
+        string[]? LongOptional = null)
     {
-        /// <summary>Where the command begins among <paramref name="words"/>, the runner's name first; null where it runs none of them.</summary>
-        public int? CommandAt(IReadOnlyList<string> words)
+        /// <summary>
+        /// Where the command begins among <paramref name="words"/>, the program's name first - their count where they end
+        /// before one - and the options it was given, each its letter or its long name with the value it was given, or none:
+        /// the command null where it runs none of them, by an option or without the option it needs.
+        /// </summary>
+        /// <param name="words">The program and its words.</param>
+        /// <exception cref="NotSupportedException">
+        /// Its grammar is whole and a word names no option of it alone - none of them, or the start of more than one - which
+        /// the program refuses, or another of its name may take as one of its own.
+        /// </exception>
+        public (int? At, IReadOnlyList<(string Option, string? Value)> Given) Read(IReadOnlyList<string> words)
         {
-            var at = 1;
+            var given = new List<(string Option, string? Value)>();
             var needed = Needs is null;
+            var at = 1;
 
             for (; at < words.Count; at++)
             {
@@ -380,41 +437,90 @@ public static partial class CommandAnalysis
                     break;
                 }
 
-                if (RunsNone(word))
+                if (Numbers && (char.IsAsciiDigit(word[1]) || (word.Length > 2 && word[1] is '-' or '+' && char.IsAsciiDigit(word[2]))))
                 {
-                    return null;
+                    given.Add((word, null));
+                    continue;
                 }
 
                 if (word.StartsWith("--", StringComparison.Ordinal))
                 {
-                    var option = word.Split('=', 2)[0];
+                    var equals = word.IndexOf('=', StringComparison.Ordinal);
+                    var option = Long(words[0], word, equals < 0 ? word : word[..equals]);
+
+                    if (LongWithout?.Contains(option, StringComparer.Ordinal) == true)
+                    {
+                        return (null, given);
+                    }
 
                     needed |= option == LongNeeds;
-                    at += !word.Contains('=', StringComparison.Ordinal) && LongValued.Contains(option, StringComparer.Ordinal) ? 1 : 0;
+
+                    var takes = equals < 0 && LongValued.Contains(option, StringComparer.Ordinal);
+
+                    given.Add((option, equals >= 0 ? word[(equals + 1)..] : takes && at + 1 < words.Count ? words[at + 1] : null));
+                    at += takes ? 1 : 0;
                     continue;
                 }
 
                 for (var letter = 1; letter < word.Length; letter++)
                 {
+                    if (Without.Contains(word[letter], StringComparison.Ordinal))
+                    {
+                        return (null, given);
+                    }
+
                     needed |= word[letter] == Needs;
 
-                    if (Valued.Contains(word[letter], StringComparison.Ordinal))
+                    if (Valued.Contains(word[letter], StringComparison.Ordinal) || Optional.Contains(word[letter], StringComparison.Ordinal))
                     {
-                        at += letter + 1 < word.Length ? 0 : 1;
+                        var glued = letter + 1 < word.Length;
+                        var next = !glued && Valued.Contains(word[letter], StringComparison.Ordinal);
+
+                        given.Add((word[letter].ToString(), glued ? word[(letter + 1)..] : next && at + 1 < words.Count ? words[at + 1] : null));
+                        at += next ? 1 : 0;
                         break;
+                    }
+
+                    given.Add((word[letter].ToString(), null));
+
+                    if (Flags?.Contains(word[letter], StringComparison.Ordinal) == false)
+                    {
+                        throw new NotSupportedException($"'{word}' gives {Name(words[0])} '-{word[letter]}', no option of its own this reads, which {Name(words[0])} refuses or another of its name may take as one of its own, which this does not read");
                     }
                 }
             }
 
-            at += Before;
+            at = Math.Min(at + Before, words.Count);
 
-            // An option after the words it reads first may still take its command line (flock's lock, then -c).
-            return needed && at < words.Count && !RunsNone(words[at]) ? at : null;
+            // An option after the words it reads first may still take its command line (flock's lock, then -c); where its
+            // words end, it runs nothing more than an empty command.
+            return (needed && (at == words.Count || !RunsNone(words[at])) ? at : null, given);
         }
 
         /// <summary>
-        /// Whether <paramref name="word"/> is an option with which the runner runs none of its words: a long one by its name,
-        /// a short one among its cluster's letters before one that takes a value.
+        /// The long option <paramref name="spelled"/> - a word's name, before any <c>=</c> - names: its whole name, or the one
+        /// name it begins alone, as getopt_long reads it; itself where it names none and the grammar is read in part.
+        /// </summary>
+        /// <exception cref="NotSupportedException">The grammar is whole and the word names no option of it alone.</exception>
+        private string Long(string program, string word, string spelled)
+        {
+            string[] all = [.. LongValued, .. LongFlags ?? [], .. LongWithout ?? [], .. LongOptional ?? []];
+
+            if (all.Contains(spelled, StringComparer.Ordinal))
+            {
+                return spelled;
+            }
+
+            var named = all.Where(option => option.StartsWith(spelled, StringComparison.Ordinal)).Distinct(StringComparer.Ordinal).ToList();
+
+            return named.Count == 1 ? named[0]
+                : LongFlags is null ? spelled
+                : throw new NotSupportedException($"'{word}' names no option of {Name(program)}'s alone - none of them, or the start of more than one - which {Name(program)} refuses or another of its name may take as one of its own, which this does not read");
+        }
+
+        /// <summary>
+        /// Whether <paramref name="word"/> is an option with which the program runs none of its words: a long one by its
+        /// whole name, a short one among its cluster's letters before one that takes a value.
         /// </summary>
         private bool RunsNone(string word)
         {
@@ -439,6 +545,16 @@ public static partial class CommandAnalysis
             return false;
         }
     }
+
+    /// <summary>
+    /// The options the wrapper or runner <paramref name="words"/> begin with was given before the command it runs, as its
+    /// own grammar reads them (<see cref="WrapperReadings"/>): each its letter, its long name, or nice's number, with the value
+    /// it was given or none; none where it has no grammar there.
+    /// </summary>
+    /// <param name="words">The program and its words.</param>
+    /// <exception cref="NotSupportedException">Its grammar is whole and a word names no option of it alone.</exception>
+    internal static IReadOnlyList<(string Option, string? Value)> WrapperOptions(IReadOnlyList<string> words)
+        => words.Count > 0 && WrapperReadings.TryGetValue(Name(words[0]), out var reading) ? reading.Read(words).Given : [];
 
     /// <summary>
     /// What cmake runs of its words, as CMake reads them, where <paramref name="words"/> (its name first) give it one of its

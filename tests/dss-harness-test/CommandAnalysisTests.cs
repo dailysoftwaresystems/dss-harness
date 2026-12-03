@@ -225,6 +225,68 @@ public sealed class CommandAnalysisTests
         Assert.Empty(Commands("nice"));
     }
 
+    /// <summary>
+    /// Each wrapper the reading strips reads its own options by its own grammar, from the one table of them, never one of its
+    /// options as the program it runs: nice's glued, long, prefixed, signed and ended niceness, nohup's end, exec's name and
+    /// flags, GNU time's format, output and flags, timeout's duration in any form, command's and builtin's end, busybox's
+    /// applet; cross-env's pairs are the command's environment as env's are. An option a whole grammar does not name - none
+    /// of its own, or the start of more than one - is refused, named, as env's is: another of the program's name may take it
+    /// as one of its own, with a value, and what it runs would be another word.
+    /// </summary>
+    [Fact]
+    public void AWrappersOwnOptions_AreReadByItsGrammar_NeverAsTheProgram()
+    {
+        foreach (var command in new[]
+        {
+            "nice -n10 git push", "nice -n 10 git push", "nice --adjustment=5 git push", "nice --adjustment 5 git push", "nice --adj=5 git push",
+            "nice -5 git push", "nice --5 git push", "nice -+5 git push", "nice -- git push", "nice -n 1 -- git push",
+            "nohup -- git push", "exec -a name git push", "exec -aname git push", "exec -c git push", "exec -cl -- git push",
+            "time -v git push", "time -f %e git push", "time --format=%e git push", "time -o t.txt -a git push", "time -p -- git push",
+            "/usr/bin/time -qp git push", "timeout .5 git push", "timeout -k 5 -s KILL 1e3 git push", "timeout --sig=KILL 5 git push",
+            "command -p -- git push", "builtin -- git push", "busybox nice -n10 git push",
+        })
+        {
+            Assert.Equal([["git", "push"]], Commands(command));
+        }
+
+        Assert.Equal([["A=1", "B=2", "git", "push"]], Commands("cross-env A=1 B=2 git push"));
+        Assert.Equal([["command", "-pv", "git"]], Commands("command -pv git"));
+        Assert.Equal([["nohup", "--help"]], Commands("nohup --help"));
+
+        foreach (var (command, said) in new[]
+        {
+            ("nice -x git push", "'-x' gives nice '-x', no option of its own this reads, which nice refuses or another of its name may take as one of its own, which this does not read"),
+            ("nohup -n git push", "'-n' gives nohup '-n', no option of its own this reads, which nohup refuses or another of its name may take as one of its own, which this does not read"),
+            ("time --frob git push", "'--frob' names no option of time's alone - none of them, or the start of more than one - which time refuses or another of its name may take as one of its own, which this does not read"),
+            ("timeout --s 5 git push", "'--s' names no option of timeout's alone - none of them, or the start of more than one - which timeout refuses or another of its name may take as one of its own, which this does not read"),
+            ("exec -x git push", "'-x' gives exec '-x', no option of its own this reads, which exec refuses or another of its name may take as one of its own, which this does not read"),
+        })
+        {
+            Assert.Equal(said, Assert.Throws<NotSupportedException>(() => CommandAnalysis.Commands(command)).Message);
+        }
+    }
+
+    /// <summary>
+    /// cmd's start is read by cmd's own syntax: its first word, where it stood in double quotes, is its window's title, then
+    /// its options, then the program, walked on through it - a wrapper and a runner among what it runs; a word whose quoting
+    /// the words no longer say may be either, and both are read.
+    /// </summary>
+    [Fact]
+    public void CmdsStart_IsReadByCmdsOwnSyntax()
+    {
+        static IReadOnlyList<int> Run(string shell) => CommandAnalysis.Commands(shell) is [var command] ? CommandAnalysis.ProgramsRun(command.Words, command.Quoted).Run : [];
+
+        Assert.Equal([6], Run("cmd /c 'start \"build\" /wait cmake -E time ninja'"));
+        Assert.Equal([3], Run("cmd /c 'start setsid nohup ninja'"));
+        Assert.Equal([3], Run("cmd /c 'start \"t\" /b git status'"));
+        Assert.Equal([3], Run("cmd /c 'start /b \"\" git status'"));
+
+        var (run, unread) = CommandAnalysis.ProgramsRun(["start", "title", "prog.exe"]);
+
+        Assert.Equal([1, 2], run);
+        Assert.Null(unread);
+    }
+
     [Fact]
     public void EnvSplitStringIsReadAsTheCommandLineItIs()
     {

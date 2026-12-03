@@ -259,6 +259,8 @@ public sealed class CommandWordsPolicyTests
                 ($"env -u{marker} dssharness build", $"env -u{marker} dssharness build", $"-u{marker}"),
                 ($"setsid env -u {marker} dssharness build", $"setsid env -u {marker} dssharness build", marker),
                 ($"cmake -E env --unset={marker} dssharness build", $"cmake -E env --unset={marker} dssharness build", $"--unset={marker}"),
+                ($"env {marker}=0 dssharness build", $"env {marker}=0 dssharness build", $"{marker}=0"),
+                ($"cmake -E env {marker}=0 dssharness build", $"cmake -E env {marker}=0 dssharness build", $"{marker}=0"),
                 ($"unset {marker}", $"unset {marker}", marker),
                 ("v=DSSHARNESS_UNDER_; unset ${v}AGENT", "unset ${v}AGENT", marker),
                 ($"unsetenv {marker}", $"unsetenv {marker}", marker),

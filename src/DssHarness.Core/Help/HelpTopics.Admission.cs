@@ -167,9 +167,12 @@ public static partial class HelpTopics
         builder.AppendLine("at once, or runs without one, saying so. What is heavy is said in one place: a build");
         builder.AppendLine("one of the build adapters knows - dotnet run and watch among them, which build first,");
         builder.AppendLine("but with --no-build - or a test runner one of the shard strategies knows; a program");
-        builder.AppendLine("only asked its version or its help is neither. What the reading cannot tell - a script");
-        builder.AppendLine("it cannot parse, a word the shell fills in among a build tool's or a test runner's -");
-        builder.AppendLine("is heavy by the program's name, a wait at most. This tool, however it is spelt, is");
+        builder.AppendLine("only asked its version or its help is neither. A wrapper's options are read by its own");
+        builder.AppendLine("grammar (nice -n10, time -f, exec -a), and a project's script npm, pnpm or yarn runs");
+        builder.AppendLine("by its text, a script it runs followed. What the reading cannot tell - a script it");
+        builder.AppendLine("cannot parse, a wrapper's option it does not know, a word the shell fills in where a");
+        builder.AppendLine("build tool's or a test runner's words decide, scripts that run each other round - is");
+        builder.AppendLine("heavy by the program's name, a wait at most. This tool, however it is spelt, is");
         builder.AppendLine("never held so, and a command, step or line running it beside a heavy program is");
         builder.AppendLine("refused. Each says nothing of a slot it took without a wait, and is told the slot's");
         builder.AppendLine($"record in {LegAdmission.ProcessSlotVariable}: a command of this tool it starts runs under");

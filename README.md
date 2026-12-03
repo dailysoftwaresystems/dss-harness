@@ -321,10 +321,12 @@ so one slot of each is enough for every command to end. A heavy program a leg ru
 slots too, for exactly its run - each phase of its build, its tests where they are not split, a runner's step
 and a set-up's line whose program builds or runs tests, and a mutation sweep's builds and runs; a leg in a WSL
 distribution asks this machine for each - and so does a command an agent runs whose program builds or runs
-tests, read through `sh -c`, `pwsh -c`, `cmd /c`, `cmake -E env`, `time` and `chdir` and the wrappers the
-policy strips. What that reading cannot tell - a script it cannot parse, a word the shell fills in among a
-build tool's or a test runner's - is heavy by the program's name, a wait at most; a program only asked its
-version or its help is not heavy. `dotnet run` and
+tests, read through `sh -c`, `pwsh -c`, `cmd /c` and its `start`, `cmake -E env`, `time` and `chdir` and the
+wrappers the policy strips, each wrapper's options read by its own grammar (`nice -n10`, `time -f`, `exec -a`),
+and through the scripts of a project's `package.json` that npm, pnpm or yarn runs, read by their text. What that
+reading cannot tell - a script it cannot parse, a wrapper's option it does not know, a word the shell fills in
+where a build tool's or a test runner's words decide, scripts that run each other round - is heavy by the
+program's name, a wait at most; a program only asked its version or its help is not heavy. `dotnet run` and
 `dotnet watch` build first, and are heavy but with `--no-build`. This tool takes its own slots, however it is
 spelt (`dotnet tool run`, `dotnet tool exec`, `dnx`, `dotnet dssharness`), and a command, step or line
 running both is refused. `up` holds one too for a set-up's up line whose program is heavy, as a

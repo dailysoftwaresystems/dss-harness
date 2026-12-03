@@ -2,6 +2,7 @@ using System.Text.Json;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Build;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Testing;
@@ -74,50 +75,60 @@ public static class HeavyCommands
     /// What heavy program <paramref name="command"/> - a program and its arguments - is: none where it only asks the program
     /// what it is (<see cref="OnlyAsks"/>); else the runner of the first shard strategy that would split its tests, else the
     /// type of the build adapter whose build it is; <see langword="null"/> where it is neither. Where a strategy cannot read
-    /// what tells how the program starts its runner - a project's <c>package.json</c>, the <c>global.json</c> above it - the
-    /// program is heavy by its own name: a wait at most, the safe side.
+    /// what tells how the program starts its runner - the <c>global.json</c> above it - the program is heavy by its own name:
+    /// a wait at most, the safe side. A project's <c>package.json</c> that does not read names no script, as npm reads it.
     /// </summary>
     /// <param name="command">The program, then its arguments.</param>
     /// <param name="place">Where it starts.</param>
-    public static string? Of(IReadOnlyList<string> command, CommandPlace place)
+    public static string? Of(IReadOnlyList<string> command, CommandPlace place) => Recognized(command, place).Heavy;
+
+    /// <summary>
+    /// What heavy program <paramref name="command"/> is (<see cref="Of"/>), and how many of its words, its program first, the
+    /// recognitions that read its program's words (<see cref="Reads"/>) looked at in deciding it - each word past those is
+    /// data to every one of them, so what the shell fills in there decides nothing (<see cref="CommandWords.Watched"/>).
+    /// </summary>
+    private static (string? Heavy, int Decided) Recognized(IReadOnlyList<string> command, CommandPlace place)
     {
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(place);
 
         if (command.Count == 0 || string.IsNullOrWhiteSpace(command[0]))
         {
-            return null;
+            return (null, 0);
         }
 
         var program = command[0];
+        var name = CommandAnalysis.Name(program);
+        var reach = new CommandWords.Reach();
         IReadOnlyList<string> arguments = CommandWords.From(command, 1);
+        IReadOnlyList<string> watched = Reads(name) ? CommandWords.Watched(command, 1, reach) : arguments;
 
         if (OnlyAsks(arguments))
         {
-            return null;
+            // Only asked what it is: every word decides, for any the shell fills in may be an option that asks nothing.
+            return (null, command.Count);
         }
-
-        var name = CommandAnalysis.Name(program);
 
         try
         {
             var tests = TestsOf(program, arguments, place);
+            var read = ReferenceEquals(watched, arguments) ? tests : TestsOf(program, watched, place);
 
             foreach (var strategy in TestShardStrategies.All)
             {
-                if (strategy.Matches(tests))
+                if (strategy.Matches(strategy.Reads(name) ? read : tests))
                 {
-                    return strategy.Runner;
+                    return (strategy.Runner, 1 + reach.Words);
                 }
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or HarnessException
             or NotSupportedException or InvalidDataException or ArgumentException)
         {
-            return name;
+            return (name, 1 + reach.Words);
         }
 
-        return BuildAdapters.All.FirstOrDefault(adapter => adapter.Builds(name, arguments))?.Type;
+        return (BuildAdapters.All.FirstOrDefault(adapter => adapter.Builds(name, adapter.Reads(name) ? watched : arguments))?.Type, 1 + reach.Words);
     }
 
     /// <summary>
@@ -152,17 +163,22 @@ public static class HeavyCommands
     /// <summary>
     /// What <paramref name="argv"/> - a command an agent runs, a program and its arguments - runs, read as the agent policy
     /// reads it (<see cref="CommandAnalysis.Commands(IReadOnlyList{string}, bool, bool)"/>): through the shells, the
-    /// wrappers and the scripts it goes into, at each program each command runs in the end on this machine
-    /// (<see cref="CommandAnalysis.ProgramsRun"/>) - every program before it only runs it - so <c>sh -c</c>, <c>pwsh -c</c>,
-    /// <c>cmd /c</c>, <c>env</c>, <c>cmake -E env</c> or a runner hides no heavy program. This tool
-    /// (<see cref="CommandAnalysis.NamesThisTool"/>) - its command or its package's name, in any case, by any path, run by a
-    /// .NET tool runner (<c>dotnet tool run</c>, <c>dotnet tool exec</c>, <c>dnx</c>) or as dotnet runs a local tool
-    /// (<c>dotnet dssharness</c>) - is never heavy. What the reading cannot tell is heavy by its program's name, a wait at
-    /// most: a command it cannot read at all - a script it cannot parse, a program named by what the shell fills in - and a
-    /// program the recognitions read the words of, given a word the shell fills in (<c>sh -c 'dotnet $VERB'</c>). Each
-    /// command's words are walked once, through a view of them (<see cref="CommandWords"/>), and each program it runs in the
-    /// end is asked of the recognitions once: linear in the words. A runner's step and a set-up's line are read alike: a
-    /// program and its arguments.
+    /// wrappers - each with its own options, read by its own grammar - and the scripts it goes into, at each program each
+    /// command runs in the end on this machine (<see cref="CommandAnalysis.ProgramsRun"/>) - every program before it only
+    /// runs it - so <c>sh -c</c>, <c>pwsh -c</c>, <c>cmd /c</c>, cmd's <c>start</c>, <c>env</c>, <c>nice -n10</c>,
+    /// <c>cmake -E env</c> or a runner hides no heavy program; and through the scripts of a project's <c>package.json</c>
+    /// its package manager runs (<see cref="RunnerStart.ScriptsRun"/>), each read as its shell reads it, a script another
+    /// runs followed, each read once. This tool (<see cref="CommandAnalysis.NamesThisTool"/>) - its command or its package's
+    /// name, in any case, by any path, run by a .NET tool runner (<c>dotnet tool run</c>, <c>dotnet tool exec</c>,
+    /// <c>dnx</c>) or as dotnet runs a local tool (<c>dotnet dssharness</c>) - is never heavy. What the reading cannot tell is
+    /// heavy by its program's name, a wait at most: a command it cannot read at all - a script it cannot parse, a program
+    /// named by what the shell fills in, a wrapper's option its grammar does not name - a word the shell fills in where the
+    /// recognitions read a program's words to decide it (<c>sh -c 'dotnet $VERB'</c>; never past them:
+    /// <c>xargs npx prettier --check</c> is light); a project script its package manager may run elsewhere - after a move,
+    /// or given an option it may read as its own - and scripts that run each other round. Each command's words are walked
+    /// once, through a view of them (<see cref="CommandWords"/>), wrappers stripped through views too, each program it runs
+    /// in the end asked of the recognitions once, and each script read once: linear in the words and the scripts read. A
+    /// runner's step and a set-up's line are read alike: a program and its arguments.
     /// </summary>
     /// <param name="argv">The command: a program and its arguments, never a shell string.</param>
     /// <param name="place">Where it starts.</param>
@@ -189,27 +205,135 @@ public static class HeavyCommands
             return CommandAnalysis.NamesThisTool(argv[0]) ? new CommandsRun(null, argv[0]) : new CommandsRun(CommandAnalysis.Name(argv[0]), null);
         }
 
-        string? heavy = null;
-        string? tool = null;
+        return new Reading(place).Of(commands);
+    }
 
-        foreach (var command in commands)
+    /// <summary>
+    /// One reading of what a command runs (<see cref="Read"/>): its commands, and the scripts of the project's
+    /// <c>package.json</c> they run, each read once - those read whole, and those being read, a script met again while it is
+    /// read running itself round.
+    /// </summary>
+    private sealed class Reading(CommandPlace place)
+    {
+        private readonly HashSet<string> _read = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _reading = new(StringComparer.Ordinal);
+
+        /// <summary>The first heavy program <paramref name="commands"/> run, in order, and this tool where one runs it.</summary>
+        public CommandsRun Of(IReadOnlyList<AnalyzedCommand> commands)
         {
-            var words = CommandWords.From(command.Words, 0);
+            string? heavy = null;
+            string? tool = null;
 
-            foreach (var at in CommandAnalysis.ProgramsRun(words))
+            // Where a command moves, what runs after it starts elsewhere, where this reads no project's scripts.
+            var moved = false;
+
+            foreach (var command in commands)
             {
-                if (CommandAnalysis.NamesThisTool(words[at]))
+                var words = CommandWords.From(command.Words, 0);
+                var environment = CommandAnalysis.EnvironmentOf(words);
+
+                if (environment < words.Count && AgentPolicy.Movers.Contains(CommandAnalysis.Name(words[environment]), StringComparer.OrdinalIgnoreCase))
                 {
-                    tool ??= words[at];
+                    moved = true;
+                    continue;
                 }
-                else
+
+                var (run, unread) = CommandAnalysis.ProgramsRun(words, command.Quoted);
+
+                if (unread is { } at)
                 {
-                    heavy ??= Of(CommandWords.From(words, at), place) ?? Unread(command, words, at);
+                    // A wrapper's or a runner's own words this cannot read: any word after it may be what it runs.
+                    heavy ??= CommandAnalysis.Name(words[at]);
+                }
+
+                foreach (var program in run)
+                {
+                    if (CommandAnalysis.NamesThisTool(words[program]))
+                    {
+                        tool ??= words[program];
+                    }
+                    else if (heavy is null)
+                    {
+                        var (recognized, decided) = Recognized(CommandWords.From(words, program), place);
+                        var known = recognized ?? Unread(command, words, program, decided);
+                        var scripted = known is null ? Scripts(CommandWords.From(words, program), moved) : null;
+
+                        heavy = known ?? scripted?.Heavy;
+                        tool ??= scripted?.Tool;
+                    }
                 }
             }
+
+            return new CommandsRun(heavy, tool);
         }
 
-        return new CommandsRun(heavy, tool);
+        /// <summary>
+        /// What the project scripts <paramref name="command"/> - a program and its arguments - has its package manager run
+        /// (<see cref="RunnerStart.ScriptsRun"/>) run: each read once, as the shell the manager hands it to reads it - cmd's
+        /// and a POSIX shell's on Windows, a POSIX shell's elsewhere - a script it runs followed through the same reading;
+        /// heavy by the manager's name where the reading cannot tell: the manager may read the project elsewhere - after a
+        /// move (<paramref name="moved"/>), or given an option it may take as its own - a script's text does not read, or
+        /// scripts run each other round. Null where it runs none.
+        /// </summary>
+        private CommandsRun? Scripts(IReadOnlyList<string> command, bool moved)
+        {
+            var name = CommandAnalysis.Name(command[0]);
+
+            if (RunnerStart.ScriptsRun(new RunnerTree(place.Files, place.Start), command[0], CommandWords.From(command, 1)) is not { } scripts)
+            {
+                return null;
+            }
+
+            if (moved || scripts.Unread)
+            {
+                return new CommandsRun(name, null);
+            }
+
+            string? tool = null;
+
+            foreach (var (script, text) in scripts.Run)
+            {
+                if (_reading.Contains(script))
+                {
+                    // A script that runs itself, through others or not, runs on as no reading can tell.
+                    return new CommandsRun(name, tool);
+                }
+
+                if (!_read.Add(script))
+                {
+                    continue;
+                }
+
+                _reading.Add(script);
+
+                try
+                {
+                    IReadOnlyList<string>[] shells = place.Platform == PlatformNames.Windows ? [["cmd", "/c", text], ["sh", "-c", text]] : [["sh", "-c", text]];
+
+                    foreach (var shell in shells)
+                    {
+                        var run = Of(CommandAnalysis.Commands(shell, splitByItsProgram: false, inputGiven: false));
+
+                        tool ??= run.Tool;
+
+                        if (run.Heavy is { } heavy)
+                        {
+                            return new CommandsRun(heavy, tool);
+                        }
+                    }
+                }
+                catch (NotSupportedException)
+                {
+                    return new CommandsRun(name, tool);
+                }
+                finally
+                {
+                    _reading.Remove(script);
+                }
+            }
+
+            return new CommandsRun(null, tool);
+        }
     }
 
     /// <summary>
@@ -312,15 +436,17 @@ public static class HeavyCommands
 
     /// <summary>
     /// The name the program <paramref name="command"/> runs in the end at <paramref name="at"/> is heavy by where the reading
-    /// cannot tell what it is given: a word of it is one the shell fills in as it runs - a variable, a substitution, a
-    /// pattern (<see cref="CommandAnalysis.Expansion"/>) - which may be any words at all, so any of its commands, and it is a
-    /// program the recognitions read the words of (<see cref="Reads"/>); or its own word is one, naming any program at all.
-    /// Null where every word is as written, or it is a program none of them reads. One look at each word.
+    /// cannot tell what it is given: its own word is one the shell fills in as it runs - a variable, a substitution, a
+    /// pattern (<see cref="CommandAnalysis.Expansion"/>) - naming any program at all; or it is a program the recognitions
+    /// read the words of (<see cref="Reads"/>) and such a word is among the <paramref name="decided"/> of its words, its
+    /// program first, they looked at to decide it - its command, its script, the package it runs, the option they read - which
+    /// may be any words at all, so any of its commands. A word past those is data to every recognition, which nothing it
+    /// holds changes. Null where every such word is as written. One look at each word.
     /// </summary>
-    private static string? Unread(AnalyzedCommand command, IReadOnlyList<string> words, int at)
+    private static string? Unread(AnalyzedCommand command, IReadOnlyList<string> words, int at, int decided)
     {
         var name = CommandAnalysis.Name(words[at]);
-        var end = Reads(name) ? words.Count : at + 1;
+        var end = Reads(name) ? Math.Min(words.Count, at + Math.Max(decided, 1)) : at + 1;
 
         for (var word = at; word < end; word++)
         {

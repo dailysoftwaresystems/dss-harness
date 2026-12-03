@@ -51,11 +51,14 @@ public sealed partial class HelpTests
             (setUps, "brought down unless its line never started - as one stopped while it waits for a process slot never did."),
             (admission, "What is heavy is said in one place: a build one of the build adapters knows - dotnet run and watch among them, "
                 + "which build first, but with --no-build - or a test runner one of the shard strategies knows; a program only asked "
-                + "its version or its help is neither. What the reading cannot tell - a script it cannot parse, a word the shell fills "
-                + "in among a build tool's or a test runner's - is heavy by the program's name, a wait at most. This tool, however it "
+                + "its version or its help is neither. A wrapper's options are read by its own grammar (nice -n10, time -f, exec -a), "
+                + "and a project's script npm, pnpm or yarn runs by its text, a script it runs followed. What the reading cannot tell - "
+                + "a script it cannot parse, a wrapper's option it does not know, a word the shell fills in where a build tool's or a "
+                + "test runner's words decide, scripts that run each other round - is heavy by the program's name, a wait at most. "
+                + "This tool, however it "
                 + "is spelt, is never held so, and a command, step or line running it beside a heavy program is refused."),
-            (agents, "A command whose words the policy's reading cannot tell - a word the shell fills in among a build tool's or a test "
-                + "runner's - holds one by its program's name, a wait at most."),
+            (agents, "A command whose words the policy's reading cannot tell - a wrapper's option it does not know, a word the shell "
+                + "fills in where a build tool's or a test runner's words decide - holds one by its program's name, a wait at most."),
             (admission, $"Each says nothing of a slot it took without a wait, and is told the slot's record in {LegAdmission.ProcessSlotVariable}: "
                 + "a command of this tool it starts runs under that slot, as one a shard starts does. One not given its slot in the time its "
                 + "rule allows is not-admitted, and never started."),
@@ -65,9 +68,12 @@ public sealed partial class HelpTests
             (readme, "A heavy program a leg runs whole takes one of those slots too, for exactly its run - each phase of its build, its tests "
                 + "where they are not split, a runner's step and a set-up's line whose program builds or runs tests, and a mutation sweep's "
                 + "builds and runs; a leg in a WSL distribution asks this machine for each - and so does a command an agent runs whose "
-                + "program builds or runs tests, read through `sh -c`, `pwsh -c`, `cmd /c`, `cmake -E env`, `time` and `chdir` and the "
-                + "wrappers the policy strips. What that reading cannot tell - a script it cannot parse, a word the shell fills in among a "
-                + "build tool's or a test runner's - is heavy by the program's name, a wait at most; a program only asked its version or "
+                + "program builds or runs tests, read through `sh -c`, `pwsh -c`, `cmd /c` and its `start`, `cmake -E env`, `time` and "
+                + "`chdir` and the wrappers the policy strips, each wrapper's options read by its own grammar (`nice -n10`, `time -f`, "
+                + "`exec -a`), and through the scripts of a project's `package.json` that npm, pnpm or yarn runs, read by their text. "
+                + "What that reading cannot tell - a script it cannot parse, a wrapper's option it does not know, a word the shell fills "
+                + "in where a build tool's or a test runner's words decide, scripts that run each other round - is heavy by the "
+                + "program's name, a wait at most; a program only asked its version or "
                 + "its help is not heavy. `dotnet run` and `dotnet watch` build first, and are heavy but with `--no-build`. This tool takes "
                 + "its own slots, however it is spelt (`dotnet tool run`, `dotnet tool exec`, `dnx`, `dotnet dssharness`), and a command, "
                 + "step or line running both is refused."),
@@ -95,9 +101,11 @@ public sealed partial class HelpTests
                 + "lowers the load: it takes one free at once and holds it while it runs, or runs without one, saying so."),
             (architecture, "A run that only asks a program its version or its help - every option it is given such a question, at least "
                 + "one - is not heavy, whichever program it is (`HeavyCommands.OnlyAsks`)."),
-            (architecture, "Each command's words are walked once, through a view of them (`CommandWords`): each wrapper's and runner's own "
-                + "words read where it stands, and the program they run in the end asked of the recognitions once - linear in the words, "
-                + "however many wrappers stand in it, which the steps it takes pin."),
+            (architecture, "Each command's words are walked once, through a view of them (`CommandWords`), wrappers stripped through views "
+                + "too, never a copy of the rest: each wrapper's and runner's own words read where it stands, by its own grammar in one "
+                + "table (`CommandAnalysis.WrapperReadings`), and the program they run in the end asked of the recognitions once; each "
+                + "project script read once - linear in the words and the scripts read, however many wrappers stand in them, which the "
+                + "steps it takes pin."),
             (architecture, "A mutation sweep's builds and runs take one each (`MutationLegRunner`), asked as its arms are, so one refused "
                 + "stops the sweep asking: an arm's run takes its slot before its bound starts (`ArmRunRequest.ProcessSlot`), so no wait "
                 + "counts against it, and a build not let start ends its arm `not-admitted` rather than judged on a build that never ran "

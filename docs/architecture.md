@@ -1458,15 +1458,32 @@ reads a word of it (`IBuildAdapter.Reads`). A run that only asks a program its v
 given such a question, at least one - is not heavy, whichever program it is (`HeavyCommands.OnlyAsks`).
 A command, a step or a line is read as the policy reads it (`CommandAnalysis.Commands`, each program each command runs
 in the end at `CommandAnalysis.ProgramsRun` - every other program of it only runs that one), so `sh -c`, `pwsh -c`,
-`cmd /c`, `env`, `timeout`, cmake's `-E env`, `-E time` and `-E chdir` (`CommandAnalysis.CMakeRuns`, which the policy's
-rules read through too) and the runners it reads hide no heavy program. What the reading cannot tell is heavy by its
-program's name - a wait at most, the safe side: a command it cannot read at all (a script it cannot parse, a program
-named by what the shell fills in), a program the recognitions read the words of (each strategy's and adapter's
-`Reads`) given a word the shell fills in (`sh -c 'dotnet $VERB'`), and a program a strategy cannot read a file it reads
-for (the `global.json` above where dotnet starts); a `package.json` that does not read is no script, as the package
-manager reads none from it either. Each command's words are walked once, through a view of them (`CommandWords`): each
-wrapper's and runner's own words read where it stands, and the program they run in the end asked of the recognitions
-once - linear in the words, however many wrappers stand in it, which the steps it takes pin.
+`cmd /c`, cmd's `start` (read by cmd's own syntax: its first word, where it stood in double quotes, its window's title,
+then its options, then the program, walked on through it; a word whose quoting is lost read both ways), `env`,
+`cross-env`, `nice`, `timeout`, cmake's `-E env`, `-E time` and `-E chdir` (`CommandAnalysis.CMakeRuns`, which the
+policy's rules read through too) and the runners it reads hide no heavy program. Each wrapper's and runner's own options
+are read by its own grammar, from the one table of them (`CommandAnalysis.WrapperReadings`, read from each tool's own
+documentation: GNU coreutils' nohup, nice, timeout and stdbuf, GNU time's, bash's exec, command and builtin, BusyBox's,
+util-linux's setsid, ionice, chrt and taskset), so `nice -n10`, `nice --adjustment=5`, `exec -a NAME`, `time -f FORMAT`
+or `timeout 1e3` is never read as the program it runs - by the policy's rules no more than by this; an option a whole
+grammar does not name is refused, as env's is, for another program of that name may take a value with it. A project's
+script that npm, pnpm or yarn runs (`RunnerStart.ScriptsRun`: `npm run`, `npm test`, `npm start`, pnpm's and yarn's
+scripts by name, with their `pre` and `post` scripts and what the command hands on after a `--`) is read by its text, as
+the shell the manager hands it to reads it (cmd's and a POSIX shell's on Windows, a POSIX shell's elsewhere), through the
+same reading - `env` and `cross-env` stripped, a script it runs followed, each script read once - and is heavy where what
+it runs is (`HeavyCommands.Reading`). What the reading cannot tell is heavy by its program's name - a wait at most, the
+safe side: a command it cannot read at all (a script it cannot parse, a program named by what the shell fills in, a
+wrapper's option its grammar does not name), a program the recognitions read the words of (each strategy's and adapter's
+`Reads`) given a word the shell fills in where they look to decide (`sh -c 'dotnet $VERB'`) - never one past the words
+they look at, which is the program's data (`xargs npx prettier --check`, `node server.js --port "$PORT"`), as a watched
+view of its words tells (`CommandWords.Watched`) - a program a strategy cannot read a file it reads for (the
+`global.json` above where dotnet starts), and a project script its manager may run elsewhere (after a move, or given an
+option it may read as its own) or that runs scripts that run it again, round. A `package.json` that does not read is no
+script, as the package manager reads none from it either. Each command's words are walked once, through a view of them
+(`CommandWords`), wrappers stripped through views too, never a copy of the rest: each wrapper's and runner's own words
+read where it stands, by its own grammar in one table (`CommandAnalysis.WrapperReadings`), and the program they run in
+the end asked of the recognitions once; each project script read once - linear in the words and the scripts read,
+however many wrappers stand in them, which the steps it takes pin.
 This tool (`CommandAnalysis.NamesThisTool`: its command or its package's name, in any case, by any path, with a version
 after `@`, run by `dotnet tool run`, `dotnet tool exec` or `dnx`, or as dotnet runs a local tool, `dotnet dssharness`)
 is never held so - it takes its own slots, and under one its legs would be admitted only behind their own command's -
@@ -3283,8 +3300,8 @@ place its command stands, `StringState.Written`, a device it writes to none (`Ag
 a target the shell expands - a tilde whose variable the string set to a value it computes among them,
 `StringState.Unread` - kept by its literal end, a run word - a program the command runs, its own or the
 one each runner or wrapper runs past its own options (`CommandAnalysis.ProgramsAt` over
-`CommandAnalysis.CommandAt`, the one reading of those options, which strips a wrapper too, each runner's
-in `CommandAnalysis.RunnerReadings`), a shell's, `source`'s or sed's script file, named or the file its
+`CommandAnalysis.CommandAt`, the one reading of those options, which strips a wrapper too, each wrapper's
+and runner's grammar in `CommandAnalysis.WrapperReadings`), a shell's, `source`'s or sed's script file, named or the file its
 input is (`CommandAnalysis.ScriptFilesOf` over the command's redirects) - that file only where it reaches
 that path or that end, and any such file where the shell expands the program or the script file itself,
 never another word a runner is given), each by its own

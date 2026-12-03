@@ -814,7 +814,11 @@ public sealed class DotnetAdapter : IBuildAdapter
     private static readonly string[] BuildingFirst = ["run", "watch"];
 
     /// <inheritdoc/>
-    /// <remarks>Read from dotnet's own words, before a <c>--</c>: those after it are the program's.</remarks>
+    /// <remarks>
+    /// Read from dotnet's own words, before a <c>--</c>: those after it are the program's. Read no further than decides: its
+    /// command, the first that is no option, and for a command that builds first the rest of its own words, for a
+    /// <c>--no-build</c> - so a word past what decides is never looked at.
+    /// </remarks>
     public bool Builds(string program, IReadOnlyList<string> arguments)
     {
         ArgumentNullException.ThrowIfNull(arguments);
@@ -824,11 +828,37 @@ public sealed class DotnetAdapter : IBuildAdapter
             return false;
         }
 
-        List<string> own = [.. arguments.TakeWhile(argument => argument != "--")];
+        var noBuild = false;
+        string? command = null;
+        var at = 0;
 
-        return own.FirstOrDefault(argument => !argument.StartsWith('-')) is { } command
-            && (Building.Contains(command, StringComparer.Ordinal)
-                || (BuildingFirst.Contains(command, StringComparer.Ordinal) && !own.Contains("--no-build", StringComparer.Ordinal)));
+        for (; at < arguments.Count && arguments[at] != "--"; at++)
+        {
+            if (!arguments[at].StartsWith('-'))
+            {
+                command = arguments[at];
+                break;
+            }
+
+            noBuild |= arguments[at] == "--no-build";
+        }
+
+        if (command is null || Building.Contains(command, StringComparer.Ordinal))
+        {
+            return command is not null;
+        }
+
+        if (!BuildingFirst.Contains(command, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        for (at++; at < arguments.Count && arguments[at] != "--"; at++)
+        {
+            noBuild |= arguments[at] == "--no-build";
+        }
+
+        return !noBuild;
     }
 
     /// <inheritdoc/>

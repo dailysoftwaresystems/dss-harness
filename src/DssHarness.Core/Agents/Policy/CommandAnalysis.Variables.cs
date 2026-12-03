@@ -91,10 +91,16 @@ public static partial class CommandAnalysis
                 break;
             }
 
-            IReadOnlyList<string> rest = [.. words.Skip(at)];
+            IReadOnlyList<string> rest = CommandWords.From(words, at);
 
             if (Is(Name(words[at]), "env", "cmake"))
             {
+                // Its pairs are assignments of the command's environment, read as one before it is.
+                if (EnvironmentGiven(rest).FirstOrDefault(each => Names(AssignedName(each))) is { } pair)
+                {
+                    return (pair, VariableTouch.Named);
+                }
+
                 var (unsets, cleared) = EnvironmentTakenAway(rest);
 
                 if (unsets.FirstOrDefault(unset => Names(unset.Name)) is { Name: not null } unset)
@@ -113,9 +119,9 @@ public static partial class CommandAnalysis
                 }
             }
 
-            if (Is(Name(words[at]), "exec") && rest.Skip(1).TakeWhile(word => word.StartsWith('-')).Any(word => word.Length > 1 && word[1] != '-' && word.Contains('c', StringComparison.Ordinal)))
+            if (Is(Name(words[at]), "exec") && ExecTouch(rest) is { } touch)
             {
-                return (words[at], VariableTouch.Cleared);
+                return (words[at], touch);
             }
         }
 
