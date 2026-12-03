@@ -846,6 +846,15 @@ public sealed class GitMirrorTests
         await harness.RunGitAsync(tree, ["update-index", "--split-index"], token);
         var shared = Assert.Single(Directory.GetFiles(git, "sharedindex.*"));
 
+        // Every file written long before the index: no entry is racily clean, so the refresh updates each entry and writes
+        // the copy whatever second the test runs in - a write git makes a split one of, with a new shared index beside
+        // GIT_DIR, where --no-split-index is not given (measured, git 2.43: with the files written in the second the index
+        // was, the refresh wrote no new shared index either way).
+        foreach (var file in Directory.GetFiles(tree))
+        {
+            File.SetLastWriteTimeUtc(file, new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        }
+
         if (leftOut)
         {
             File.Delete(Path.Combine(tree, "f0.txt"));
