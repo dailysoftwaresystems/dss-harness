@@ -3975,13 +3975,14 @@ public sealed class FlowPlanPiecesTests
     }
 
     /// <summary>
-    /// A place a stop drew NotRun in a work item that has begun - its make at work beside the step whose failure stops the
-    /// run - which the plan update in flight beside that stop then brings to rest for a changed piece, stays as the stop
-    /// left it when the process ends before the item comes to rest: the session that takes the run up brings the item to
-    /// rest and visits it again in its place, and never draws that place again, for an instance being brought to rest draws
-    /// nothing - taking its steps back would only take their records out of the run's. Each order is forced: the first
-    /// build, the second make and the planning step are held by gates the test opens, the stop's drawing settled before
-    /// the planning step ends.
+    /// The steps a stop drew NotRun in a work item that has begun - its carrier at work beside the step whose failure
+    /// stops the run, the steps after that carrier never drawn - which the plan update in flight beside that stop then
+    /// brings to rest for a changed piece, stay as the stop left them when the process ends after the visit made again in
+    /// the item's place is recorded and before the item is at rest: the session that takes the run up finds the item still
+    /// being brought to rest, brings it to rest, and never takes those steps back, for an instance being brought to rest
+    /// draws nothing again - taking its steps back would only take their records out of the run's. Each order is forced:
+    /// both builds and the planning step are held by gates, the first build failed by the test once the planning step has
+    /// started, the stop's drawing settled before the planning step ends.
     /// </summary>
     [Fact]
     public async Task APlaceAStopDrewInAnItemBeingBroughtToRest_StaysAsTheStopLeftIt_AtTheResumeACrashLeftBeforeItWasAtRest()
@@ -3992,25 +3993,27 @@ public sealed class FlowPlanPiecesTests
         var parsed = Parse(Flow.Replace(Built, Built + "            onFailure: stop\n", StringComparison.Ordinal));
 
         // No then: the plan stands as the planning step ends, and its piece is placed in the session the stop is ending.
-        var definition = parsed with { Amend = parsed.Amend! with { Then = null } };
+        // Room for three reasoning agents: both builds and the planning step at work together.
+        var definition = parsed with { Amend = parsed.Amend! with { Then = null }, MaxReasoningAgents = 3 };
         var (harness, layout, records) = Records("r1", temp.Path, definition);
         var built = new TaskCompletionSource<FlowStepResult>();
-        var made = new TaskCompletionSource<FlowStepResult>();
+        var held = new TaskCompletionSource<FlowStepResult>();
         var planned = new TaskCompletionSource<FlowStepResult>();
         var builds = 0;
         var runner = Planning(null)
-            .OnAsync("make", (run, token) => run.Instance == "rounds.items[1].make" ? made.Task.WaitAsync(token) : Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)))
-            .OnAsync("build", (run, token) => run.Instance == "rounds.items[0].build" && Interlocked.Increment(ref builds) == 1 ? built.Task.WaitAsync(token) : Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)))
+            .OnAsync("build", (run, token) => run.Instance switch
+            {
+                "rounds.items[0].build" when Interlocked.Increment(ref builds) == 1 => built.Task.WaitAsync(token),
+                "rounds.items[1].build" => held.Task.WaitAsync(token),
+                _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)),
+            })
             .OnAsync("planupdate", (_, token) => planned.Task.WaitAsync(token));
         using var counting = new SessionSteps(runner, Token);
-        var crashing = new CrashingRecords(records, _ => false, lands: false, picksStep: (instance, to) => instance == "rounds.items[1].make" && to == nameof(FlowInstanceState.Stopped));
-        const string NotRun = nameof(FlowInstanceState.NotRun);
-        const string Ended = nameof(FlowNotRunCause.RunEnded);
-        (string, string, string, int, string?)[] drawnByTheStop =
+        var crashing = new CrashingRecords(records, _ => false, lands: false, picksStep: (instance, to) => instance == "rounds.items[1]" && to == nameof(FlowInstanceState.Stopped));
+        (string, string, string?)[] leftByTheStop =
         [
-            ("rounds.items[1].build", "rounds.items.build", NotRun, 1, Ended),
-            ("rounds.items[1].rebuild", "rounds.items.rebuild", NotRun, 1, Ended),
-            ("rounds.items[1].withdraw", "rounds.items.withdraw", NotRun, 1, Ended),
+            ("rounds.items[1].drop", nameof(FlowInstanceState.NotRun), nameof(FlowNotRunCause.DependencyFailed)),
+            ("rounds.items[1].probe", nameof(FlowInstanceState.NotRun), nameof(FlowNotRunCause.RunEnded)),
         ];
 
         using (records)
@@ -4020,51 +4023,64 @@ public sealed class FlowPlanPiecesTests
             // The pause asks the runner for nothing: nothing runs before it is answered.
             _ = await counting.EndedAsync(coordinator, 0);
 
-            // The plan, its check, the round's check, both items' makes - the second held at work - the first item's build,
-            // held, and the update's planning step, held beside them.
+            // The plan, its check, the round's check, both items' makes and builds - both builds held at work - and the
+            // update's planning step, held beside them.
             Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out var refused), refused);
-            counting.WorkIs(7);
+            counting.WorkIs(8);
             var session = coordinator.RunAsync(counting.Token);
             await runner.StartedAsync("rounds.items[0].build").WaitAsync(counting.Token);
-            await runner.StartedAsync("rounds.items[1].make").WaitAsync(counting.Token);
+            await runner.StartedAsync("rounds.items[1].build").WaitAsync(counting.Token);
             Assert.Equal(FlowHandedOver.Taken, (await coordinator.OfferAmendmentAsync("the two item is different").WaitAsync(counting.Token)).How);
             await runner.StartedAsync("planning.planupdate").WaitAsync(counting.Token);
 
-            // The first build fails and stops the run: the second item's place, its make still at work, is drawn NotRun.
+            // The first build fails and stops the run: the second item's steps after its build, never drawn, are drawn
+            // NotRun - its probe because the run ended before it, its drop behind that probe.
             built.SetResult(FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the one item did not build"));
             await coordinator.SettledAsync(counting);
-            Assert.Equal(drawnByTheStop, PlaceOf(harness.OrchestrationStore.ReadFlow(layout)!, "rounds.items[1]"));
+            Assert.Equal(leftByTheStop, LeftOf(harness.OrchestrationStore.ReadFlow(layout)!));
 
-            // The planning step ends with a changed piece for the item that has begun, which is brought to rest: its make is
-            // stopped for the update, and the process ends at that write.
+            // The planning step ends with a changed piece for the item that has begun, which is brought to rest: its build is
+            // ended in order, the visit made again in its place is recorded, and the process ends at the write that would
+            // have ended the item stopped for the update.
             planned.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success, output: TwoDoneDifferently()));
             var end = await counting.Ended(session);
             Assert.True(FlowRunStatus.Failed == end.Status, end.Summary);
-            Assert.True(crashing.Ended, "the process never ended at the make's stop for the update");
+            Assert.True(crashing.Ended, "the process never ended at the item's rest");
         }
 
+        var crashed = harness.OrchestrationStore.ReadFlow(layout)!;
+        Assert.Equal(
+            (nameof(FlowInstanceState.Running), nameof(FlowInstanceState.Running)),
+            (crashed.Steps.Single(step => step.Instance == "rounds.items[1]").State, crashed.Steps.Single(step => step.Instance == "rounds.items[2]").State));
         var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
 
         using (resumedRecords)
         {
-            // The first build runs again and its probe asks; the second item comes to rest and is visited again in its place
-            // as the changed item, its agent made and the step the changed kind names run - and nothing of its place is
-            // drawn again in the instance at rest.
+            // The first build runs again and its probe asks; the second item comes to rest, and the visit made again in its
+            // place runs as the changed item - the agent the item's make made taken, never made again, and the step the
+            // changed kind names run - and nothing the stop left in the instance at rest is taken back.
             var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
-            _ = await counting.EndedAsync(resumed, "rounds.items[0].build", "rounds.items[2].make", "rounds.items[2].build");
+            _ = await counting.EndedAsync(resumed, "rounds.items[0].build", "rounds.items[2].build");
         }
 
         var after = harness.OrchestrationStore.ReadFlow(layout)!;
-        Assert.Equal(drawnByTheStop, PlaceOf(after, "rounds.items[1]"));
+        Assert.Equal(leftByTheStop, LeftOf(after));
         Assert.Equal(
             (nameof(FlowInstanceState.Stopped), "u1", nameof(FlowInstanceState.Stopped), "u1"),
-            (after.Steps.Single(step => step.Instance == "rounds.items[1].make").State, after.Steps.Single(step => step.Instance == "rounds.items[1].make").EndedFor,
+            (after.Steps.Single(step => step.Instance == "rounds.items[1].build").State, after.Steps.Single(step => step.Instance == "rounds.items[1].build").EndedFor,
                 after.Steps.Single(step => step.Instance == "rounds.items[1]").State, after.Steps.Single(step => step.Instance == "rounds.items[1]").EndedFor));
         Assert.Contains(
             "save in an instance a plan update is bringing to rest, which draws nothing again, so what the stop left there stays as it is "
                 + "(`FlowCoordinator.ScopeDraws`)",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
+
+        // The second item's steps after its carrier, as the run's records hold them.
+        static IEnumerable<(string, string, string?)> LeftOf(FlowFile flow)
+            => flow.Steps
+                .Where(step => step.Instance is "rounds.items[1].probe" or "rounds.items[1].drop")
+                .OrderBy(step => step.Instance, StringComparer.Ordinal)
+                .Select(step => (step.Instance, step.State, step.NotRunCause));
     }
 
     /// <summary>
@@ -4570,8 +4586,13 @@ public sealed class FlowPlanPiecesTests
     {
         using var temp = new TempDirectory();
         const string Scoped = "        scope: 'planning.plan.latest.scope'\n";
+        const string Built = "          - name: build\n            type: reason\n";
         Assert.Contains(Scoped, Flow, StringComparison.Ordinal);
-        var definition = Parse(Flow.Replace(Scoped, string.Empty, StringComparison.Ordinal)) with { MaxOpenAgents = 1 };
+        Assert.Contains(Built, Flow, StringComparison.Ordinal);
+
+        // The carrier's own failure stops the run - never handed to its groups, whose failure the round would run again
+        // whole as a new visit.
+        var definition = Parse(Flow.Replace(Scoped, string.Empty, StringComparison.Ordinal).Replace(Built, Built + "            onFailure: stop\n", StringComparison.Ordinal)) with { MaxOpenAgents = 1 };
         var (harness, layout, records) = Records("r1", temp.Path, definition);
         var another = Item("two");
         another["title"] = "Another two item";
