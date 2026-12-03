@@ -226,6 +226,15 @@ internal sealed class JsReading
     /// <summary>Each test and group the file makes, each after the one it is in.</summary>
     private readonly List<JsTest> _tests = [];
 
+    /// <summary>
+    /// Where each function opens that a call runs where it is written - a test's or a group's, a repeat's over a list - by
+    /// its text and the token its scope opens at (<see cref="RunHere"/>): any other its caller calls.
+    /// </summary>
+    private readonly HashSet<(ScannedText Scan, int At)> _here = [];
+
+    /// <summary>How many functions their callers call were open around each test and group as it was made (<see cref="Locals.Called"/>), by its key.</summary>
+    private readonly Dictionary<QualifiedName, int> _calledAround = [];
+
     /// <summary>Whether a test made by a name of the project's own takes its fixtures as an object's names.</summary>
     private bool _fixtures;
 
@@ -4348,11 +4357,24 @@ internal sealed class JsReading
         /// <summary>Each name's bindings, by the scope each is of, the outermost first.</summary>
         private readonly Dictionary<string, List<(int Scope, LocalName Name)>> _names = new(StringComparer.Ordinal);
 
+        /// <summary>Code outside every function its caller calls: a file's top, a value's initializer.</summary>
         public Locals()
         {
         }
 
-        public Locals(Parameters parameters) => Bind(parameters);
+        /// <summary>A function's body, which its callers call, with what its <paramref name="parameters"/> bind.</summary>
+        public Locals(Parameters parameters)
+        {
+            Called = 1;
+            Bind(parameters);
+        }
+
+        /// <summary>
+        /// How many functions their callers call are open - the body's own among them, where it is one's - and not run
+        /// where they are written, as a test's function and a repeat's are: a test made in any of them is run in groups
+        /// the caller's code makes.
+        /// </summary>
+        public int Called { get; private set; }
 
         /// <summary>
         /// The types the body writes - a declarator's annotation, a parameter's, a return type, a call's type arguments -
@@ -4378,16 +4400,18 @@ internal sealed class JsReading
 
         /// <summary>
         /// Opens a scope of <paramref name="scan"/> that ends at the token <paramref name="end"/>: a block's, or a
-        /// function's - which binds its <c>var</c>s and its parameters too - where <paramref name="function"/>.
+        /// function's - which binds its <c>var</c>s and its parameters too - where <paramref name="function"/>, one its
+        /// caller calls where <paramref name="called"/> (<see cref="Called"/>).
         /// </summary>
-        public void Open(ScannedText scan, int end, bool function)
+        public void Open(ScannedText scan, int end, bool function, bool called = false)
         {
             if (function)
             {
                 _functions.Add(_scopes.Count);
             }
 
-            _scopes.Add(new LocalScope(scan, end, function));
+            _scopes.Add(new LocalScope(scan, end, function) { Called = function && called });
+            Called += function && called ? 1 : 0;
         }
 
         /// <summary>Closes each scope of <paramref name="scan"/> the reading has come to the end of at <paramref name="at"/>, the innermost first.</summary>
@@ -4511,6 +4535,7 @@ internal sealed class JsReading
                 _functions.RemoveAt(_functions.Count - 1);
             }
 
+            Called -= _scopes[index].Called ? 1 : 0;
             _scopes.RemoveAt(index);
         }
     }
@@ -4523,6 +4548,9 @@ internal sealed class JsReading
     {
         /// <summary>The names it binds, each once, in the order bound.</summary>
         public List<string> Bound { get; } = [];
+
+        /// <summary>Whether it is a function's its caller calls (<see cref="Locals.Called"/>).</summary>
+        public bool Called { get; init; }
     }
 
     /// <summary>What one scope binds a name: a value - of a type where the code says one - a value of a function type, a function the body declares; any of them together.</summary>
@@ -4829,7 +4857,7 @@ internal sealed class JsReading
                 // An arrow's one parameter is its own: its scope ends where the arrow's body does.
                 if (scan.Is(next, "=>"))
                 {
-                    locals.Open(scan, BodyEnd(scan, scan.Next(next)), function: true);
+                    locals.Open(scan, BodyEnd(scan, scan.Next(next)), function: true, called: !_here.Contains((scan, at)));
                     locals.Value(word, null, ofFunction: true);
                     continue;
                 }
@@ -4892,10 +4920,11 @@ internal sealed class JsReading
 
             if (member)
             {
-                // for (const name of names) and names.forEach(name => ...) alike.
+                // for (const name of names) and names.forEach(name => ...) alike, its function run where it is written.
                 if (Repeats.Contains(word))
                 {
                     run.LoopEnd = Math.Max(run.LoopEnd, call.Close);
+                    RunHere(scan, ScanCalls.Split(scan, call.Open + 1, call.Close, _types));
                 }
 
                 MemberCall(scan, previous, call, From(), locals, word, line, owner);
@@ -5063,7 +5092,7 @@ internal sealed class JsReading
     private void Signature(ScannedText scan, int open, int close, Locals locals)
     {
         var parameters = ParametersOf(scan, open, close);
-        locals.Open(scan, FunctionEnd(scan, close), function: true);
+        locals.Open(scan, FunctionEnd(scan, close), function: true, called: !_here.Contains((scan, open)));
         locals.Bind(parameters);
 
         foreach (var (start, end) in parameters.TypeSpans)
@@ -6369,6 +6398,12 @@ internal sealed class JsReading
             return null;
         }
 
+        // Made in a function its caller calls - more of them are open than around the test or group it is in, or any where
+        // it is in none - it is run in the groups the caller is in, which no text here says.
+        int? calledThere = parent is { } held && _calledAround.TryGetValue(held, out var heldCalled) ? heldCalled : null;
+        var inCaller = locals.Called > (calledThere ?? 0);
+        var inFunction = parent is not null && calledThere is null;
+
         // A test is its file's, a script's as well as a module's: nothing names a test, and two files' tests of one
         // description are two, each run as its file is.
         var qualified = parent is null ? ExtractText.Qualify(_scope ?? QualifiedName.Of(_path), name) : _extract.Node(parent).Qualified.Under(name);
@@ -6380,7 +6415,14 @@ internal sealed class JsReading
             Summary = scan == _scan ? ScanComments.Summary(scan, at) : null,
             Test = true,
             SeenIn = _module ? QualifiedName.Of(_path) : null,
+
+            // Declared by a function, it runs where that function is called: each test whose code calls shared() runs the
+            // tests shared declares.
+            WithHolder = inCaller && inFunction,
         });
+
+        _calledAround[key] = locals.Called;
+        RunHere(scan, pieces);
 
         _tests.Add(new JsTest(key, parent, test.Made, title)
         {
@@ -6388,7 +6430,14 @@ internal sealed class JsReading
             Own = word.Own,
             Cases = test.Cases || looped,
             Tags = TagsOf(scan, pieces),
+            InCaller = inCaller,
         });
+
+        if (inCaller && inFunction)
+        {
+            // What declares it runs before it does, and gives it what it uses.
+            _extract.Reference(key, CodeEdgeKinds.References, _extract.Node(parent!).Name, scan[at].Line, qualifier: new ExtractQualifier(CodeQualifierKinds.Own, parent));
+        }
 
         if (word is { Own: true, Framework: null })
         {
@@ -6426,7 +6475,10 @@ internal sealed class JsReading
             IReadOnlyList<string> frameworks = test.Framework is { } known ? [known] : JsTests.Frameworks(test.Made, test.Own, _signs, _fixtures);
             var titled = frameworks.Contains(CodeTestFrameworks.Playwright, StringComparer.Ordinal) && test.Title is { } title ? JsTests.TagsIn(title) : [];
             IReadOnlyList<string> tags = [.. titled, .. test.Tags];
-            var around = test.Around is { } key ? groups.GetValueOrDefault(key) : null;
+            var written = test.Around is { } key ? groups.GetValueOrDefault(key) : null;
+
+            // Made in a function its caller calls, it is in the groups written around it there, then in those its caller makes.
+            var around = test.InCaller ? TitledGroup.InCaller(written) : written;
 
             if (!JsTests.IsGroup(test.Made))
             {
@@ -6500,6 +6552,35 @@ internal sealed class JsReading
 
         return scan.Is(at, "function") || (scan.IsName(at) && scan.Is(scan.Next(at), "=>"))
             || (scan.Is(at, "(") && scan.Match(at) is var close and > 0 && IsArrowParameters(scan, close));
+    }
+
+    /// <summary>
+    /// Notes each function among <paramref name="pieces"/>, the arguments of a call that runs it where it is written - a
+    /// test's or a group's, a repeat's over a list - as one no caller calls (<see cref="_here"/>): by the token its scope
+    /// opens at, an arrow's or a function's parenthesis, or an arrow's one parameter.
+    /// </summary>
+    private void RunHere(ScannedText scan, List<(int Start, int End)> pieces)
+    {
+        foreach (var (start, _) in pieces)
+        {
+            var at = scan.Is(start, "async") && !scan.Is(scan.Next(start), "=>") ? scan.Next(start) : start;
+
+            if (scan.Is(at, "function"))
+            {
+                at = FunctionName(scan, at).Name;
+                at = scan.IsName(at) ? scan.Next(at) : at;
+            }
+
+            if (_typescript && scan.Is(at, "<"))
+            {
+                at = Angle(scan, at, scan.Count);
+            }
+
+            if (at > 0 && (scan.Is(at, "(") || (scan.IsName(at) && scan.Is(scan.Next(at), "=>"))))
+            {
+                _here.Add((scan, at));
+            }
+        }
     }
 
     /// <summary>Whether the function at <paramref name="at"/> takes an object's names first, as a test takes its fixtures: <c>({ page }) =&gt; ...</c>.</summary>

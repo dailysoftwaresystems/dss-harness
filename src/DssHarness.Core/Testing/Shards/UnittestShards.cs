@@ -167,11 +167,17 @@ public sealed class UnittestShards : ITestShardStrategy
     /// <remarks>
     /// By the files that declare the type that runs it (<see cref="AffectedTest.Files"/>): a test a base class declares is
     /// run by each class built on it, its dotted id naming the module of that class, which may be another; by its own file
-    /// where no type runs it.
+    /// where no type runs it. One of a class a function makes answers none: its id holds the function's locals, and its
+    /// caller may make it many times (<see cref="AffectedTest.Groups"/>, a group code makes).
     /// </remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
     {
         ArgumentNullException.ThrowIfNull(test);
+
+        if (test.Groups?.Contains(null) == true)
+        {
+            return [];
+        }
 
         IReadOnlyList<string> files = test.Files.Count > 0 ? test.Files : [test.Path];
 

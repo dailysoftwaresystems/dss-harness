@@ -123,6 +123,12 @@ internal sealed class CFamilyReading
     /// <summary>The functions a program begins at: <c>main</c>, and Windows' own.</summary>
     private static readonly HashSet<string> Entries = new(StringComparer.Ordinal) { "main", "wmain", "_tmain", "WinMain", "wWinMain", "_tWinMain" };
 
+    /// <summary>What a program's own beginning calls to run a test framework's tests: GoogleTest's and GoogleMock's, and Boost.Test's.</summary>
+    private static readonly HashSet<string> TestsRunBy = new(StringComparer.Ordinal) { "RUN_ALL_TESTS", "InitGoogleTest", "InitGoogleMock", "unit_test_main" };
+
+    /// <summary>The runners a program's own beginning makes to run a test framework's tests, by their scope and name: doctest's context, Catch2's session.</summary>
+    private static readonly HashSet<(string Scope, string Name)> TestRunners = [("doctest", "Context"), ("Catch", "Session")];
+
     /// <summary>The methods of a fixture GoogleTest runs around each of its tests, and around them all.</summary>
     private static readonly HashSet<string> Around = new(StringComparer.Ordinal)
     {
@@ -541,6 +547,32 @@ internal sealed class CFamilyReading
         });
 
         Calls(body, past, body.Count, key, new Dictionary<string, QualifiedName?>(), [], owner: null, taken);
+
+        // A macro whose text makes a framework's test is a test wherever it is used, in a suite and by a name what it is
+        // given makes, which no text here says: a test of names code makes.
+        if (_cpp && MadeTest(body, past) is { } made)
+        {
+            _extract.Change(key, node => node with { Test = true, Listed = TitledGroup.Test(made.Frameworks, TitledGroup.InCaller(null), null, made.Cases, []) });
+        }
+    }
+
+    /// <summary>
+    /// The framework's macro that makes a test - one with its body after it, or that registers one - which the text of a
+    /// macro's body from <paramref name="from"/> writes, where it writes one the file does not define itself; none where
+    /// it writes none.
+    /// </summary>
+    private CFamilyTestMacro? MadeTest(ScannedText body, int from)
+    {
+        foreach (var at in body.Code(from, body.Count))
+        {
+            if (body.IsName(at) && body.Is(body.Next(at), "(") && !_macros.Contains(body.Text(at))
+                && CFamilyTests.Find(body.Text(at)) is { Form: CFamilyTestForm.Test or CFamilyTestForm.Registers } macro)
+            {
+                return macro;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>For each token, whether it lies under a conditional: under any but the file's include guard (<see cref="Guard"/>).</summary>
@@ -1984,6 +2016,10 @@ internal sealed class CFamilyReading
             || (head.Name is "begin" or "end" && ((owner is not null && parameters.Most == 0) || (parameters.Least == 1 && parameters.Most == 1))));
         var ofEnvironment = runsAround && head.Name is "SetUp" or "TearDown" && _environments.Contains(owner!);
         var entry = body >= 0 && atScope && frame.Prefix is null && Entries.Contains(head.Name);
+
+        // A program that begins at a main of its own and runs a framework's tests there runs every test of its project, as
+        // the framework's own main would.
+        var runsTests = entry && _cpp && RunsTests(body, last);
         var loaded = atScope && (RunsAtLoad(start, head.First) || RunsAtLoad(head.Close + 1, body >= 0 ? body : last + 1) || _loaded.Contains(head.Name));
 
         if (loaded)
@@ -2027,7 +2063,7 @@ internal sealed class CFamilyReading
             MaxArity = parameters.Most,
             Prototype = !defined,
             WithHolder = subKind is "constructor" or "destructor" || (runsAround && !ofEnvironment) || unnamed,
-            WithProject = ofEnvironment || loaded,
+            WithProject = ofEnvironment || loaded || runsTests,
             Entry = entry,
         });
 
@@ -2141,6 +2177,16 @@ internal sealed class CFamilyReading
 
         return false;
     }
+
+    /// <summary>
+    /// Whether the body from <paramref name="body"/> to <paramref name="last"/>, of a program's beginning, runs a test
+    /// framework's tests: it calls what runs them (<see cref="TestsRunBy"/>), or makes the runner that does by its scope
+    /// (<see cref="TestRunners"/>): <c>RUN_ALL_TESTS()</c>, <c>doctest::Context context;</c>, <c>Catch::Session().run()</c>.
+    /// </summary>
+    private bool RunsTests(int body, int last)
+        => _scan.Code(body, last).Any(at => _scan.IsName(at)
+            && ((TestsRunBy.Contains(_scan.Text(at)) && _scan.Is(_scan.Next(at), "("))
+                || (_scan.Is(_scan.Previous(at), "::") && TestRunners.Contains((_scan.Text(_scan.Previous(_scan.Previous(at))), _scan.Text(at))))));
 
     /// <summary>A function's parameters: their types as its id names them, the spans of those types, its arity, and the names each binds with its type.</summary>
     private sealed record Parameters(IReadOnlyList<string> Types, IReadOnlyList<(int Start, int End)> TypeSpans, int? Least, int? Most, IReadOnlyDictionary<string, QualifiedName?> Locals, IReadOnlySet<string> Pointers)

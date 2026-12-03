@@ -2131,7 +2131,8 @@ internal sealed class PhpReading
 
         // A test call is a node of its own, what it is given, and what is chained on it, its own: the code that says its description,
         // where that is no text alone, and then the rest, each a run read next.
-        if (_testFile && !run.Describes && (TestCalls.Contains(word) || word == "dataset") && (key is null || _extract.Node(key).Test) && Test(scan, at, to, call, key) is { } test)
+        if (_testFile && !run.Describes && (TestCalls.Contains(word) || word == "dataset") && (key is null || _extract.Node(key) is { Test: true } or { SubKind: "function" or "method" })
+            && Test(scan, at, to, call, key) is { } test)
         {
             runs.Push(new CodeRun(text, test.From, test.To, test.Key, locals) { Owner = run.Owner });
             runs.Push(new CodeRun(text, test.Described, test.From, test.Key, locals) { Owner = run.Owner, Describes = true });
@@ -2647,14 +2648,18 @@ internal sealed class PhpReading
     /// <param name="at">The index of the call's name.</param>
     /// <param name="to">Where the code it stands in ends.</param>
     /// <param name="call">The call.</param>
-    /// <param name="parent">The key of the group it stands in; none at the file's top.</param>
+    /// <param name="parent">The key of the group it stands in, or of the function that makes it; none at the file's top.</param>
     private (int Described, int From, int To, QualifiedName Key)? Test(ScannedText scan, int at, int to, ScannedCall call, QualifiedName? parent)
     {
+        // Made in a function, it is run in the groups its caller is in, which no text here says.
+        var inFunction = parent is not null && !_extract.Node(parent).Test;
+
         var word = scan.Text(at);
         var line = scan[at].Line;
         var pieces = ScanCalls.Split(scan, call.Open + 1, call.Close, null);
 
-        if (call.Close >= scan.Count || (pieces.Count == 0 && word != "arch"))
+        // A dataset is Pest's where a file or a group declares it, never as a function runs.
+        if (call.Close >= scan.Count || (pieces.Count == 0 && word != "arch") || (inFunction && word == "dataset"))
         {
             return null;
         }
@@ -2686,6 +2691,9 @@ internal sealed class PhpReading
             Parent = parent,
             Summary = scan == _scan ? ScanComments.Summary(scan, at) : null,
             Test = word != "dataset",
+
+            // Declared by a function, it runs where that function is called.
+            WithHolder = inFunction && word != "dataset",
         };
 
         if (word == "dataset")
@@ -2724,7 +2732,7 @@ internal sealed class PhpReading
             }
         }
 
-        var around = parent is null ? null : _groups.GetValueOrDefault(parent);
+        var around = inFunction ? TitledGroup.InCaller(null) : parent is null ? null : _groups.GetValueOrDefault(parent);
         var printed = word == "it" && said is not null ? $"it {said}" : said;
         var key = _extract.Add(word == "describe" ? node : node with { Listed = TitledGroup.Test([CodeTestFrameworks.Pest], around, printed, cases, tags) });
 
@@ -2732,6 +2740,12 @@ internal sealed class PhpReading
         foreach (var (dataset, named) in datasets)
         {
             _extract.Reference(key, CodeEdgeKinds.References, dataset, named, qualifier: new ExtractQualifier(CodeQualifierKinds.Fixture, _prefix[..^1]));
+        }
+
+        if (inFunction)
+        {
+            // What declares it runs before it does, and gives it what it uses.
+            _extract.Reference(key, CodeEdgeKinds.References, _extract.Node(parent!).Name, line, qualifier: new ExtractQualifier(CodeQualifierKinds.Own, parent));
         }
 
         if (word == "describe")

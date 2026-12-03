@@ -346,6 +346,9 @@ internal sealed class PythonReading
     /// <summary>The test classes the file declares, by key: a method of one named <c>test*</c> is a test.</summary>
     private readonly HashSet<QualifiedName> _testTypes = [];
 
+    /// <summary>Whether each class asked of is made by a function - declared in one, or in a class that is (<see cref="MadeInFunction"/>) - by key.</summary>
+    private readonly Dictionary<QualifiedName, bool> _madeInFunction = [];
+
     /// <summary>Those of <see cref="_testTypes"/> pytest alone runs: no <c>TestCase</c> subclass, nor one that may be.</summary>
     private readonly HashSet<QualifiedName> _pytestTypes = [];
 
@@ -2085,11 +2088,17 @@ internal sealed class PythonReading
                     IReadOnlyList<string> frameworks = method && !_pytestTypes.Contains(holder) ? [CodeTestFrameworks.Pytest, CodeTestFrameworks.Unittest] : [CodeTestFrameworks.Pytest];
                     var cases = parametrized.Cases || decorators.Any(decorator => Packaged(decorator, holder) is { } dotted && CaseDecorators.Contains(dotted));
 
+                    // A class a function makes is run by whatever name its caller binds it to - a group code makes - however
+                    // many times it is made.
+                    var listedBy = method && MadeInFunction(holder)
+                        ? TitledGroup.Test(frameworks, TitledGroup.InCaller(null), defined, cases, []) with { ByType = true }
+                        : new ExtractTest(frameworks) { Name = defined, Cases = cases, ByType = method };
+
                     _extract.Change(key, node => node with
                     {
                         Test = test,
                         TestByType = byType,
-                        Listed = new ExtractTest(frameworks) { Name = defined, Cases = cases, ByType = method },
+                        Listed = listedBy,
                     });
                 }
                 else if (fixture is null && decorators.Any(decorator => HandsOn(decorator, defined, holder)))
@@ -2451,6 +2460,38 @@ internal sealed class PythonReading
             Constant(_scan, Argument(arguments, "name", arguments.Count)) is { } named && IsIdentifier(named) ? named : string.Empty,
             Says("autouse", "False"),
             Says("params", "None"));
+    }
+
+    /// <summary>
+    /// Whether the class of <paramref name="type"/> is made by a function: declared in one, or in a class that is - each
+    /// class walked once, whatever nests in it, its answer kept for those declared in it.
+    /// </summary>
+    private bool MadeInFunction(QualifiedName type)
+    {
+        var walked = new List<QualifiedName>();
+        var at = type;
+        bool made;
+
+        while (!_madeInFunction.TryGetValue(at, out made))
+        {
+            walked.Add(at);
+            var kind = _extract.Node(at).Parent is { } parent ? _extract.Node(parent).Kind : null;
+
+            if (kind != CodeNodeKinds.Type)
+            {
+                made = kind == CodeNodeKinds.Member;
+                break;
+            }
+
+            at = _extract.Node(at).Parent!;
+        }
+
+        foreach (var each in walked)
+        {
+            _madeInFunction[each] = made;
+        }
+
+        return made;
     }
 
     /// <summary>

@@ -935,6 +935,27 @@ public sealed class CFamilyAffectedTests
                 .Select(edge => $"{edge.From} {edge.Kind} {edge.To} {edge.Line} {edge.Confidence}").Order(StringComparer.Ordinal));
     }
 
+    /// <summary>
+    /// A macro of the file's own whose text writes a framework's test is a test itself, wherever it is used, in a suite and
+    /// by a name what it is given makes - none a text says - so a change of it is a doubt of which tests; one whose text
+    /// writes none is no test, nor is a use of either.
+    /// </summary>
+    [Fact]
+    public void AMacroThatWritesATest_IsATestOfNamesCodeMakes()
+    {
+        var extract = Read("tests/stack_test.cpp", """
+            #include <gtest/gtest.h>
+            #define STACK_TESTS(Fixture) \
+                TEST_F(Fixture, Pushes) { push(); } \
+                TEST_F(Fixture, Pops) { pop(); }
+            #define PLAIN(x) (x + 1)
+            STACK_TESTS(VectorTest)
+            """);
+
+        Assert.Equal([new RunnerTestRow("cpp:tests/stack_test.cpp:STACK_TESTS", CodeTestFrameworks.GoogleTest, null, "?")], RunnerTestRow.Of(extract));
+        Assert.Equal(["cpp:tests/stack_test.cpp:STACK_TESTS"], Ids(extract, node => node.Test));
+    }
+
     /// <summary>An enumerator ends where its value does, and so holds a test its value registers.</summary>
     [Fact]
     public void AnEnumerator_EndsWhereItsValueDoes()
@@ -1349,6 +1370,32 @@ public sealed class CFamilyAffectedTests
 
         Assert.Equal(["cpp:src/main.cpp:main(int,char**)", "cpp:src/main.cpp:wmain(int,wchar_t**)", "cpp:src/main.cpp:WinMain(HINSTANCE)"], Ids(extract, node => node.Entry));
         Assert.Equal(["c:src/main.c:main"], Ids(Read("src/main.c", "int main(void) { return 0; }\n"), node => node.Entry));
+    }
+
+    /// <summary>
+    /// A program's own beginning that runs a test framework's tests is run with its project, as an environment is: one
+    /// that calls what runs them - GoogleTest's, GoogleMock's, Boost.Test's - or makes the runner that does by its scope -
+    /// doctest's context, Catch2's session; not one that runs none, nor a C program's, nor a function of another name.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    /// <param name="code">Its code.</param>
+    /// <param name="runs">Whether its beginning runs a framework's tests.</param>
+    [Theory]
+    [InlineData("tests/main.cpp", "int main(int argc, char** argv) {\n    testing::InitGoogleTest(&argc, argv);\n    testing::UnitTest::GetInstance()->listeners().Append(new Printer);\n    return RUN_ALL_TESTS();\n}\n", true)]
+    [InlineData("tests/main.cpp", "int main(int argc, char** argv) { ::testing::InitGoogleMock(&argc, argv); return run(); }\n", true)]
+    [InlineData("tests/main.cpp", "int main(int argc, char** argv) {\n    doctest::Context context;\n    context.applyCommandLine(argc, argv);\n    return context.run();\n}\n", true)]
+    [InlineData("tests/main.cpp", "int main(int argc, char** argv) { return Catch::Session().run(argc, argv); }\n", true)]
+    [InlineData("tests/main.cpp", "int main(int argc, char** argv) { return boost::unit_test::unit_test_main(&init, argc, argv); }\n", true)]
+    [InlineData("tests/main.cpp", "int main(int argc, char** argv) { Context context; return context.run(); }\n", false)]
+    [InlineData("tests/main.cpp", "int main(int argc, char** argv) { return run(argc); }\n", false)]
+    [InlineData("tests/main.cpp", "int start(int argc, char** argv) { return RUN_ALL_TESTS(); }\n", false)]
+    [InlineData("tests/main.c", "int main(int argc, char** argv) { return RUN_ALL_TESTS(); }\n", false)]
+    public void AMainThatRunsATestFramework_IsRunWithItsProject(string path, string code, bool runs)
+    {
+        var extract = Read(path, code);
+        var main = Assert.Single(extract.Nodes, node => node.Name is "main" or "start");
+
+        Assert.Equal((main.Name == "main", runs), (main.Entry, main.WithProject));
     }
 
     // ---- What is not read, and what is a variable ----

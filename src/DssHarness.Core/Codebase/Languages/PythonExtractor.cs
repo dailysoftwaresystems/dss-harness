@@ -15,7 +15,7 @@ public sealed class PythonExtractor : ICodeGraphExtractor
     public string Language => "python";
 
     /// <inheritdoc/>
-    public int Version => 3;
+    public int Version => 4;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".py", ".pyi", ".pyw");

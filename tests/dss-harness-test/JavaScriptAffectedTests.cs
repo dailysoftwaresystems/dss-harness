@@ -509,6 +509,62 @@ public sealed class JavaScriptAffectedTests
             => new($"javascript:test/cart.test.mjs.'Cart'.{id}", CodeTestFrameworks.Jest, name, groups, Cases: cases);
     }
 
+    /// <summary>
+    /// A test made in a function its caller calls - one a function declares, a local function's, an arrow's kept in a value
+    /// - is run in the groups the caller is in, which no text says: it is listed by the titles written around it there and
+    /// one code makes, so a runner that names a test by its titles takes it for any, and a group made so lists what it holds
+    /// so. One made in the function a test or a group is given, or a list's repeat is, stands where it is written. One a
+    /// function declares refers to the function, and is run with it, so what reaches the test leads on to the function and
+    /// to whatever calls it.
+    /// </summary>
+    [Fact]
+    public void ATestMadeInAFunctionItsCallerCalls_IsListedInTheGroupsTheCallerMakes()
+    {
+        const string Frameworks = "jest,vitest,mocha,jasmine,cypress";
+        const string Text = """
+            function behavesLikeAStack() {
+              it('pushes', () => {});
+              describe('when empty', () => {
+                it('is empty', () => {});
+              });
+            }
+
+            describe('Array', () => {
+              function shared() {
+                it('pops', () => {});
+              }
+              const peeks = () => it('peeks', () => {});
+              shared();
+              peeks();
+              behavesLikeAStack();
+              ['a', 'b'].forEach((name) => {
+                it('each', () => {});
+              });
+              it('sizes', function () {});
+              describe('List', async () => {
+                shared();
+              });
+            });
+            """;
+        var extract = Read("test/stack.test.js", Text);
+        var stack = "javascript:test/stack.test.js.behavesLikeAStack";
+
+        Assert.Equal(
+            [
+                Row("'Array'.'each'", "each", "Array", cases: true), Row("'Array'.'peeks'", "peeks", "Array > ?"), Row("'Array'.'pops'", "pops", "Array > ?"),
+                Row("'Array'.'sizes'", "sizes", "Array"), Row("behavesLikeAStack.'pushes'", "pushes", "?"), Row("behavesLikeAStack.'when empty'.'is empty'", "is empty", "? > when empty"),
+            ],
+            RunnerTestRow.Of(extract).OrderBy(row => row.Id, StringComparer.Ordinal));
+        Assert.Equal([$"{stack}.'pushes'", $"{stack}.'when empty'"], extract.Nodes.Where(node => node.WithHolder).Select(node => node.Id.Whole()).Order(StringComparer.Ordinal));
+        Assert.Equal(
+            [($"{stack}.'pushes'", 2), ($"{stack}.'when empty'", 3)],
+            Link(("test/stack.test.js", Text)).Edges.Where(edge => edge is { Kind: CodeEdgeKinds.References } && edge.To == stack).Select(edge => (edge.From, edge.Line)).Order());
+        Assert.Null(extract.Problem("javascript", CodeFileText.Lines(Text).Count));
+
+        static RunnerTestRow Row(string id, string name, string groups, bool cases = false)
+            => new($"javascript:test/stack.test.js.{id}", Frameworks, name, groups, Cases: cases);
+    }
+
     /// <summary>A test made by a framework's global, in a file that shows no sign of one, is of each framework that gives that name.</summary>
     [Fact]
     public void ATestAGlobalMakes_IsOfEachFrameworkThatGivesIt()

@@ -6681,7 +6681,11 @@ A test says what a runner lists it by (`ExtractNode.Listed`, `ExtractTest`), in 
 written for - each it may be where the file and its imports do not say, none where nothing says any
 (`CodeTestFrameworks`) - the names of the groups around it, outermost first, its own name, the title printed in its
 place, whether a runner makes several cases of it, whether only a test type runs it (`ByType`: a mixin's `test_*`
-method, a base's `[TestMethod]`) and its tags, a name code makes left out, or null among the groups; its groups, and its
+method, a base's `[TestMethod]`) and its tags, a name code makes left out, or null among the groups - as one is after
+those written around a test made in a function its caller calls (`TitledGroup.InCaller`): a JavaScript or a Pest test a
+helper makes, a Dart test outside `main`'s own code, a test of a Python class a function makes, a C++ macro of the
+project's own that writes a framework's test, each run in groups its caller's code makes, which every strategy that
+names a test by its groups takes for any; its groups, and its
 tags, are each held as the last of them after those before it, so once however many tests share them (`CodeTestNames`),
 in memory and in the record. With the types it is declared in, its scope and its lines that is all that says which unit
 of a runner's own listing holds it. A test a base type declares is each type's that runs it, whatever file declares
@@ -6711,7 +6715,9 @@ methods C# calls by a contract (a `foreach`'s `GetEnumerator`, `Deconstruct`, `G
 hashing, ordering and printing do (`Equals`, `GetHashCode`, `CompareTo`, `ToString`), and the `begin` and `end` a C++
 range-for calls. `Unmade`: no
 value is made of a type itself, an abstract or a static one, whether or not it is one of tests. `WithProject`: its
-project's tests are run with it - an assembly's fixture or attribute, a module initializer, a GoogleTest environment.
+project's tests are run with it - an assembly's fixture or attribute, a module initializer, a GoogleTest environment, a
+C++ program's own `main` that runs a framework's tests (`RUN_ALL_TESTS`, `InitGoogleTest`, Boost's `unit_test_main`, a
+`doctest::Context` or a `Catch::Session` it makes).
 `Top`: it stands for what its file's top does, run where the file is loaded - JavaScript's and Python's `(module)`,
 PHP's `(script)`, a sheet's `(sheet)`, C#'s `<Main>$`, which is a member of the `Program` the compiler makes of those
 statements unless the file declares that itself, so `WebApplicationFactory<Program>` reaches them. `Textual`: text that

@@ -14,7 +14,7 @@ public sealed class DartExtractor : ICodeGraphExtractor
     public string Language => "dart";
 
     /// <inheritdoc/>
-    public int Version => 4;
+    public int Version => 5;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".dart");
@@ -39,7 +39,7 @@ public sealed class DartExtractor : ICodeGraphExtractor
             ("computed-paths", "a path the code computes from what the reader does not see - a variable, a field, Platform.script, Directory.current, what a function gives, the address a resolve begins at - but for the names written around it; one a list puts together (joinAll, a list's join); and one joined by a context of package:path's that the code makes"),
             ("other-patterns", "a pattern given to any call but package:glob's Glob - a regular expression, a name the code asks of each file a Directory lists - the root a Glob is listed from, and what one made recursive matches below; and the folders and files of another package's file system (package:file's directory, childFile and the rest): each name is looked for by itself"),
             ("package-files", "a file a string names by its package - package:shop/data/a.json, which Isolate.resolvePackageUri finds, and packages/shop/assets/a.png, as Flutter names an asset of another package"),
-            ("test-names", "in which groups a function that declares tests is called, where it is not main: such a test is listed by no name, so it may be any test of a file whose code calls that function, which it is run with - while one that a closure kept in a variable declares is listed as though that ran where it is written; and a title the code makes, as a type given for one is"),
+            ("test-names", "in which groups a function that declares tests is called, where it is not main: such a test is listed by the groups written around it there and one code makes, its caller's, so it may be any test of those names of a file whose code calls that function, which it is run with - while one that a closure kept in a variable declares is listed as though that ran where it is written; and a title the code makes, as a type given for one is"),
             ("test-helpers", "a test a helper makes with no test, testWidgets, group, blocTest or testGoldens call where it is used: a statement of main's own code or a group's that calls a function with a text and a closure is taken for one, by no name; any other call of a helper is the code of what it is written in, which changes every test of the file where that is main, and where it is a group only the tests written in it; and a test, testWidgets or group call given a closure first, as none of a framework's is, or written in another's description, which declares none"),
             ("framework-calls", "what is called with no name of it written: an operator, call, toJson, toString, hashCode, noSuchMethod and a member marked @override - a widget's build, a state's initState and dispose - are taken to be run by whatever makes their type, and an extension's by nothing; a member only code outside the tree calls, overriding one of it with no @override, is linked to nothing"),
             ("builder-code", "code a builder writes into a file the repository does not hold, and what it alone uses, but for what an annotation says it finds - one named as an annotation of dart:core's, package:meta's or package:test's that only describes being taken for it, but where its import's prefix, or an import that shows it, is another library's"),

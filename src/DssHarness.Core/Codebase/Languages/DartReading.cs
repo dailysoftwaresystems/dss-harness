@@ -3370,9 +3370,15 @@ internal sealed class DartReading
     }
 
     /// <summary>Where a test or a group of them stands.</summary>
-    /// <param name="Group">The innermost group around it; where it is in none, the whole file's, where its tags make it one.</param>
+    /// <param name="Group">
+    /// The innermost group around it - with the groups a caller makes, where a function its caller calls made it
+    /// (<see cref="TitledGroup.InCaller"/>); where it is in none, the whole file's, where its tags make it one.
+    /// </param>
     /// <param name="Function">The key of what declares it: <c>main</c>, another function, whatever else its code is.</param>
-    /// <param name="Named">Whether the groups the text writes around it are all a runner names it by: <c>main</c> declares it, in no function inside it.</param>
+    /// <param name="Named">
+    /// Whether <paramref name="Group"/> holds every group a runner names it by: <c>main</c> declares it, or a group does,
+    /// in no function inside either.
+    /// </param>
     private sealed record TestPlace(TitledGroup? Group, QualifiedName Function, bool Named);
 
     /// <summary>
@@ -3419,7 +3425,10 @@ internal sealed class DartReading
         var title = known ? WrittenStrings.Of(scan, begins, ends) : null;
         var cases = !known || at < run.LoopEnd || pieces.Exists(piece => IsNamed(scan, piece.Start) && scan.Is(piece.Start, "variant"));
         List<string> tags = [.. pieces.Where(piece => IsNamed(scan, piece.Start) && scan.Is(piece.Start, "tags")).SelectMany(piece => Texts(scan, Value(scan, piece.Start), piece.End))];
-        var listed = group ? null : TitledGroup.Test([CodeTestFrameworks.Dart], place.Group, title, cases, tags);
+
+        // Declared outside main's own code, it is run in the groups its caller is in, which no text here says.
+        var around = named ? place.Group : TitledGroup.InCaller(place.Group);
+        var listed = group ? null : TitledGroup.Test([CodeTestFrameworks.Dart], around, title, cases, tags);
 
         var qualified = _extract.Node(parent).Qualified.Under(name);
         var key = _extract.Add(new ExtractNode(Id(qualified), CodeNodeKinds.Member, name, qualified, line, scan[call.Close].EndLine, ExtractText.Signature($"{word}({name})"))
@@ -3429,7 +3438,7 @@ internal sealed class DartReading
             Parent = parent,
             Summary = scan == _scan ? ScanComments.Summary(scan, at) : null,
             Test = true,
-            Listed = named || listed is null ? listed : listed with { Groups = null, Name = null },
+            Listed = listed,
 
             // Declared by another function than main, it runs where that function is called: each test of a file whose
             // main calls checksStore(make) runs the tests checksStore declares.
@@ -3441,7 +3450,8 @@ internal sealed class DartReading
 
         if (group)
         {
-            _groups[key] = new TestPlace(new TitledGroup(place.Group, title, cases, tags), place.Function, named);
+            // Its group holds the groups its caller makes already: a test written in it is named by them and its own.
+            _groups[key] = new TestPlace(new TitledGroup(around, title, cases, tags), place.Function, Named: true);
         }
 
         if (!IsMain(place.Function))

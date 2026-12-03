@@ -29,6 +29,14 @@ internal sealed class TitledGroup
         _tags = tags;
     }
 
+    /// <summary>
+    /// What a test or a group made in a function its caller calls stands in: the groups written around it there, then those
+    /// the caller runs it in, which the caller's code makes - a title no text says, so a runner's names it is listed by
+    /// are known only so far (<see cref="ExtractTest.Groups"/>), whatever groups are around the call.
+    /// </summary>
+    /// <param name="written">The group written around it; none where none is.</param>
+    public static TitledGroup InCaller(TitledGroup? written) => new(written, title: null, cases: false, []);
+
     /// <summary>What a whole file's tests are in where the file itself gives each of them <paramref name="tags"/>: a group with no name.</summary>
     /// <param name="tags">The tags.</param>
     public static TitledGroup OfFile(IReadOnlyList<string> tags) => new(null, cases: false, CarriedTags.None.With(tags));

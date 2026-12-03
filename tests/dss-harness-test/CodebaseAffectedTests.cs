@@ -1241,6 +1241,22 @@ public sealed class CodebaseAffectedTests
         Assert.Equal(["size changed", "check calls size", "main calls check"], AffectedTree.Said(affected.PathOf(program)));
     }
 
+    /// <summary>
+    /// A program's own beginning that runs a test framework's tests runs every test it is built with, as the framework's
+    /// own main would: a change that reaches only it reaches them. One that runs none of them reaches none.
+    /// </summary>
+    [Fact]
+    public void AMainThatRunsATestFramework_ReachesTheTestsItRuns()
+    {
+        var tree = AffectedTree.Of(
+            ("tests/cart_test.cpp", "#include <gtest/gtest.h>\nTEST(Cart, Adds) { }\n"),
+            ("tests/main.cpp", "#include <gtest/gtest.h>\nint main(int argc, char** argv)\n{\n    testing::InitGoogleTest(&argc, argv);\n    return RUN_ALL_TESTS();\n}\n"),
+            ("tools/main.cpp", "int main(int argc, char** argv) { return argc; }\n"));
+
+        Assert.Equal(["cpp:tests/cart_test.cpp:Cart.Adds"], AffectedTree.Named(tree.Affected("tests/main.cpp", "cpp:tests/main.cpp:main(int,char**)").Tests));
+        Assert.Empty(tree.Affected("tools/main.cpp", "cpp:tools/main.cpp:main(int,char**)").Tests);
+    }
+
     // ---- Any size ----
 
     /// <summary>

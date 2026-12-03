@@ -399,6 +399,50 @@ public sealed class PythonAffectedTests
     }
 
     /// <summary>
+    /// A test of a class a function or a method makes - declared in it, or in a class that is - is run by whatever name the
+    /// caller binds the class to, as many times as it makes it: listed by its own name in a group code makes, which every
+    /// runner's strategy takes for no unit it can name. One of a class the module declares is listed by its name alone.
+    /// </summary>
+    [Fact]
+    public void ATestOfAClassAFunctionMakes_IsListedInAGroupCodeMakes()
+    {
+        var extract = Read("tests/test_made.py", """
+            import unittest
+
+            def make_case(base):
+                class TestMade(base):
+                    def test_runs(self):
+                        pass
+
+                    class TestInner:
+                        def test_inner(self):
+                            pass
+                return TestMade
+
+            class TestPlain:
+                def test_plain(self):
+                    pass
+
+                def make(self):
+                    class TestMethodMade:
+                        def test_deep(self):
+                            pass
+                    return TestMethodMade
+
+            TestA = make_case(unittest.TestCase)
+            """);
+
+        Assert.Equal(
+            [
+                ("python:tests.test_made.TestPlain.make.TestMethodMade.test_deep", "test_deep", "?"), ("python:tests.test_made.TestPlain.test_plain", "test_plain", null),
+                ("python:tests.test_made.make_case.TestMade.TestInner.test_inner", "test_inner", "?"), ("python:tests.test_made.make_case.TestMade.test_runs", "test_runs", "?"),
+            ],
+            extract.Nodes.Where(node => node.Listed is not null)
+                .Select(node => (node.Id.Whole(), node.Listed!.Name, node.Listed.Groups is { } groups ? string.Join(" > ", groups.Select(group => group ?? "?")) : null))
+                .OrderBy(test => test.Item1, StringComparer.Ordinal));
+    }
+
+    /// <summary>
     /// A runner makes cases of a test by a parameter set of its own, of its class - in a decorator or its <c>pytestmark</c> -
     /// or of its module; by a decorator of parameterized, ddt or absl; by the <c>params=</c> of a fixture it needs, through
     /// any number of others; and of every test of the file where a fixture used for each, or named by a mark, has some, or
