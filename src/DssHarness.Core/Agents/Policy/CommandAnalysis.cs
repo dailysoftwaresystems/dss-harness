@@ -2762,10 +2762,23 @@ public static partial class CommandAnalysis
             return null;
         }
 
-        // -x runs the words as they are, each met by the rules on its own program.
+        // -x runs the words as they are, each met by the rules on its own program. A word its grammar does not name refuses
+        // the command only where the words are a command's own: as another program's argument (cargo watch -s, grep watch
+        // -i) watch runs nothing.
         if (Is(name, "watch"))
         {
-            return WatchCommandAt(words) is { Exec: false, At: var at } && at < words.Count ? [string.Join(' ', words.Skip(at))] : null;
+            (int At, bool Exec)? watched;
+
+            try
+            {
+                watched = WatchCommandAt(words);
+            }
+            catch (NotSupportedException) when (!program)
+            {
+                return null;
+            }
+
+            return watched is { Exec: false, At: var at } && at < words.Count ? [string.Join(' ', words.Skip(at))] : null;
         }
 
         return null;

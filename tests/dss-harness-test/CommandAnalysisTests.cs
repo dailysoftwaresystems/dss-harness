@@ -467,11 +467,16 @@ public sealed class CommandAnalysisTests
             Assert.True(Commands(command).Any(words => words.SequenceEqual(["git", "push"])), $"'{command}' is read as [{string.Join("], [", Commands(command).Select(words => string.Join(", ", words)))}]");
         }
 
-        // A word these run as a program's own, or as no command at all, is no script.
-        foreach (var command in new[] { "npm run 'git push'", "nodemon 'git push'", "entr 'git push' < list", "ssh -o 'SetEnv git push' h true", "ubuntu config 'git push'" })
+        // A word these run as a program's own, or as no command at all, is no script; nor is watch's, another program's
+        // argument, whatever options of none of its own follow it - where it runs, they are refused.
+        foreach (var command in new[] { "npm run 'git push'", "nodemon 'git push'", "entr 'git push' < list", "ssh -o 'SetEnv git push' h true", "ubuntu config 'git push'", "grep -r watch -i 'git push'" })
         {
             Assert.DoesNotContain(Commands(command), words => words.SequenceEqual(["git", "push"]));
         }
+
+        Assert.Equal(
+            "'-i' gives watch '-i', no option of its own this reads, which watch refuses or another of its name may take as one of its own, which this does not read",
+            Assert.Throws<NotSupportedException>(() => Commands("setsid watch -i 'git push'")).Message);
 
         Assert.Equal(["a", "b", "$v", "c", "d", "x"], CommandAnalysis.ArithmeticAssigned("a = 1, b += 2, $v = 3, c++, --d, e == f, g <= h, i < $n, x[1] <<= 2"));
         Assert.Empty(CommandAnalysis.ArithmeticAssigned("i < n && $x != y"));
