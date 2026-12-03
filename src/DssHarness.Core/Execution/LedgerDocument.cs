@@ -134,9 +134,9 @@ public sealed record LedgerDocumentLeg(
         }
 
         // Another machine's word for its leg's choice, held to what a choice can be before anything reads it.
-        if (Affected?.Problem() is { } wrong)
+        if (Affected?.Problem() is { } impossible)
         {
-            throw new JsonException($"its choice of tests of leg '{Leg}': {wrong}");
+            throw new JsonException($"its choice of tests of leg '{Leg}': {impossible}");
         }
 
         return new LegEntry

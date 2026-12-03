@@ -106,9 +106,9 @@ public sealed record AffectedLeg(
                 ? $"leg '{Leg}' says its selection and not every list it is made of"
             : Listed < 0 ? $"leg '{Leg}' says it listed {Number(Listed)} units"
             : Whole != (WholeBecause is not null) ? $"leg '{Leg}' says it runs whole and not why, or why and not that it does"
-            : Units.Select(one => one?.Problem() ?? $"leg '{Leg}' chooses a unit it says nothing of").FirstOrDefault(problem => problem is not null) is { } unit ? unit
+            : Units.Select(one => one is null ? $"leg '{Leg}' chooses a unit it says nothing of" : one.Problem()).FirstOrDefault(problem => problem is not null) is { } unit ? unit
             : Units.GroupBy(one => one.Name, StringComparer.Ordinal).FirstOrDefault(twice => twice.Count() > 1) is { } same ? $"leg '{Leg}' chooses the unit '{same.Key}' twice"
-            : Doubts.Select(one => one?.Problem() ?? $"leg '{Leg}' holds a doubt it says nothing of").FirstOrDefault(problem => problem is not null) is { } doubt ? doubt
+            : Doubts.Select(one => one is null ? $"leg '{Leg}' holds a doubt it says nothing of" : one.Problem()).FirstOrDefault(problem => problem is not null) is { } doubt ? doubt
             : Untold.Any(untold => untold is null || string.IsNullOrWhiteSpace(untold.Why)) ? $"leg '{Leg}' says of a name named for its item that it is not known whether its runner lists it, and not why"
             : Unlisted.Concat(Untold.Select(untold => untold.Unit)).Any(string.IsNullOrWhiteSpace) ? $"leg '{Leg}' says of a name named for its item that is empty"
             : Unlisted.Intersect(Untold.Select(untold => untold.Unit), StringComparer.Ordinal).FirstOrDefault() is { } both ? $"leg '{Leg}' says both that its runner lists nothing for '{both}' and that it is not known"

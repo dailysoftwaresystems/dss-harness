@@ -43,7 +43,7 @@ public sealed class VstestShards : ITestShardStrategy
     private const string List = "--list-tests";
     private const string Filter = "--filter";
     private const string Trx = "trx";
-    private const string Named = "FullyQualifiedName=";
+    private const string ByName = "FullyQualifiedName=";
 
     private static readonly string[] Loggers = [.. DotnetTest.Loggers];
 
@@ -161,7 +161,7 @@ public sealed class VstestShards : ITestShardStrategy
             .SelectMany(unit => unit.Tests)
             .Select(test => test.Given)
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Select(name => Named + Escaped(name));
+            .Select(name => ByName + Escaped(name));
         var chosen = DotnetOptions.Values(DotnetOptions.Parts(tests.Command.Arguments).Own, Filter) is [.., var filter] ? filter : null;
         var (begins, ends) = chosen is null ? (string.Empty, string.Empty) : ($"({chosen})&(", ")");
 

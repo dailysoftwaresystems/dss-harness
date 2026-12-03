@@ -197,7 +197,7 @@ public sealed class AffectedMatchTests
                 {
                     "doctest" => ((ITestShardStrategy)new DoctestShards(), $"t{separated}", new AffectedTest("test:t", "t", "tests/t.cpp", 1, 1, []) { Name = "t", Cases = true }),
                     "boost" => ((ITestShardStrategy)new BoostTestShards(), $"case{separated}", new AffectedTest("test:case", "case", "tests/t.cpp", 1, 1, []) { Name = "case", Cases = true }),
-                    _ => ((ITestShardStrategy)new UnittestShards(), $"m{separated}.Cases.test_x", new AffectedTest("test:x", "test_x", "m.py", 1, 1, []) { Name = "test_x", Types = ["Cases"] }),
+                    _ => ((ITestShardStrategy)new UnittestShards(), $"m{separated}.Cases.test_x", new AffectedTest("test:x", "test_x", "mm.py", 1, 1, []) { Name = "test_x", Types = ["Cases"] }),
                 };
                 var listing = new TestListing([new TestUnit(unit, [])]) { StartsIn = string.Empty };
 

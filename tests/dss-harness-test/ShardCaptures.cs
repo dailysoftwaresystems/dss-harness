@@ -8,7 +8,7 @@ namespace DssHarness.Tests;
 /// (<see cref="ShardProjects"/>), answered as a leg's shards ask it: the one owner of how each capture in
 /// <c>fixtures/shards</c> answers its strategy, read by <see cref="ShardCapturesTests"/> and by the selection's fixtures
 /// (<see cref="AffectedStrategyTests"/>). A capture is only ever what its runner wrote, with where the project stood named
-/// <see cref="Root"/>; a test of one not yet made is skipped, and says so (<see cref="Need"/>).
+/// <see cref="Root"/>; a test of one not made is red, never skipped (<see cref="Captured"/>).
 /// </summary>
 internal sealed class ShardCaptures : IDisposable
 {
