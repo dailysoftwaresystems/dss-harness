@@ -1831,6 +1831,65 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         CancellationToken cancellationToken = default)
         => Call(() => inner.ListFilesAtCommitAsync(directory, commit, Token(cancellationToken)));
 
+    public Task ReadBlobsAtCommitAsync(
+        string directory,
+        string commit,
+        IReadOnlyList<string> paths,
+        Func<string, Stream, CancellationToken, Task> each,
+        CancellationToken cancellationToken = default)
+    {
+        BeforeEveryCall?.Invoke();
+        return inner.ReadBlobsAtCommitAsync(directory, commit, paths, each, Token(cancellationToken));
+    }
+
+    public Task LogAsync(
+        string directory,
+        string? from,
+        string to,
+        IReadOnlyList<string> paths,
+        Func<GitCommitEntry, CancellationToken, Task> each,
+        CancellationToken cancellationToken = default)
+    {
+        BeforeEveryCall?.Invoke();
+        return inner.LogAsync(directory, from, to, paths, each, Token(cancellationToken));
+    }
+
+    public Task<GitCommitEntry> ReadCommitAsync(string directory, string commit, CancellationToken cancellationToken = default)
+        => Call(() => inner.ReadCommitAsync(directory, commit, Token(cancellationToken)));
+
+    public Task<string> EmptyTreeAsync(string directory, CancellationToken cancellationToken = default)
+        => Call(() => inner.EmptyTreeAsync(directory, Token(cancellationToken)));
+
+    public Task<IReadOnlyList<GitChange>> ListChangesAsync(
+        string directory,
+        string from,
+        string? to,
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken = default)
+        => Call(() => inner.ListChangesAsync(directory, from, to, paths, Token(cancellationToken)));
+
+    public Task DiffAsync(
+        string directory,
+        string from,
+        string? to,
+        IReadOnlyList<string> paths,
+        Func<GitName, bool> shows,
+        Func<string, CancellationToken, ValueTask> line,
+        CancellationToken cancellationToken = default)
+    {
+        BeforeEveryCall?.Invoke();
+        return inner.DiffAsync(directory, from, to, paths, shows, line, Token(cancellationToken));
+    }
+
+    public Task<IReadOnlyList<GitBlameLine>> BlameAsync(
+        string directory,
+        string commit,
+        string path,
+        long? start,
+        long? end,
+        CancellationToken cancellationToken = default)
+        => Call(() => inner.BlameAsync(directory, commit, path, start, end, Token(cancellationToken)));
+
     public Task<IReadOnlyList<GitName>> ListDirectoriesAtCommitAsync(
         string directory,
         string commit,

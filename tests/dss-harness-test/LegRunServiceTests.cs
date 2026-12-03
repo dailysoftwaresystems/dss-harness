@@ -1484,6 +1484,53 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
+    /// Where a command runs a run's work items together, a leg they kept nothing on and left whole nowhere ends not
+    /// selected, nothing of its work started, saying so; and one they left whole has that, and why, on its line, however
+    /// its work then ends.
+    /// </summary>
+    [Fact]
+    public async Task ALegTheWorkItemsKeptNothingOn_EndsNotSelected_AndOneTheyLeftWholeSaysSoOnItsLine()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var worked = 0;
+
+        var nothing = await OutcomeAsync(
+            temp,
+            harness,
+            OneLeg(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy, Together = _ => new AffectedTogether([], null) },
+            work: work =>
+            {
+                worked++;
+                return new LegEntry { Leg = work.Leg.Name, Verdict = LegVerdict.Passed };
+            });
+
+        var skipped = Assert.Single(LedgerDocument.Read(Assert.Single(nothing.Data))!.Legs!).Entry(said => said);
+
+        Assert.Equal(("native", LegVerdict.SkippedNotSelected, AffectedTogether.Nothing), (skipped.Leg, skipped.Verdict, skipped.Detail));
+        Assert.Equal(0, worked);
+
+        using var other = new TempDirectory();
+        var again = new HarnessFactory();
+        const string why = "work item 'a' (items[0]) ran it whole: the run graphs no codebase";
+
+        var whole = await OutcomeAsync(
+            other,
+            again,
+            OneLeg(again),
+            SshAndLocal(again),
+            new LegRunRequest(other.Path, null, Json: true) { Workload = LegWorkload.Copy, Together = _ => new AffectedTogether([], why) },
+            work: _ => throw new InvalidOperationException("the leg's tests could not run"));
+
+        var line = Assert.Single(LedgerDocument.Read(Assert.Single(whole.Data))!.Legs!).Entry(said => said);
+
+        Assert.Equal(("native", LegVerdict.Poisoned), (line.Leg, line.Verdict));
+        Assert.Equal((true, why), (line.Affected!.Whole, line.Affected.WholeBecause));
+    }
+
+    /// <summary>
     /// A host running a leg for another machine names its records from its home, as <c>~</c>, in the ledger it
     /// answers with - where it keeps them, and why a run that owns them stopped it - and the same run typed on
     /// the machine itself names them in full. The machine that asked puts the host's words in its own output,

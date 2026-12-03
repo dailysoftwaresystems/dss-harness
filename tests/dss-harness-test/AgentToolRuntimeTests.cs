@@ -74,17 +74,17 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         _temp.Dispose();
     }
 
-    /// <summary>A step is offered the tools of its capabilities, by name; the run's reporter the four that read and no other.</summary>
+    /// <summary>A step is offered the tools of its capabilities, by name; the run's reporter those that read and no other.</summary>
     [Fact]
     public void TheToolsOffered_AreThoseOfTheStepsCapabilities()
     {
         Assert.Equal(
-            [AgentTools.CreateDirectory, AgentTools.CreateFile, AgentTools.DeleteDirectory, AgentTools.DeleteFile, AgentTools.FindFiles, AgentTools.InsertInFile,
+            [AgentTools.CreateDirectory, AgentTools.CreateFile, AgentTools.DeleteDirectory, AgentTools.DeleteFile, AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.InsertInFile,
              AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile, AgentTools.RunCommand, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch],
             Names(Open()));
-        Assert.Equal([AgentTools.FindFiles, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile], Names(Open(capabilities: [AgentCapability.Read])));
-        Assert.Equal([AgentTools.FindFiles, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch], Names(Open(capabilities: [AgentCapability.Read, AgentCapability.Web])));
-        Assert.Equal([AgentTools.FindFiles, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile], Names(Open(reporterRoot: _worktree)));
+        Assert.Equal([AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile], Names(Open(capabilities: [AgentCapability.Read])));
+        Assert.Equal([AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch], Names(Open(capabilities: [AgentCapability.Read, AgentCapability.Web])));
+        Assert.Equal([AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile], Names(Open(reporterRoot: _worktree)));
 
         static IEnumerable<string> Names(AgentToolRuntime runtime) => runtime.Tools.Select(tool => tool.Name);
     }
@@ -184,7 +184,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var result = await Call(runtime, AgentTools.RunCommand, ("program", "git"));
 
         Assert.False(result.Ok);
-        Assert.Equal("'run_command' is no tool this step is given: it is given find_files, read_result, search_files, view_file", result.Text);
+        Assert.Equal("'run_command' is no tool this step is given: it is given find_files, git_history, read_result, search_files, view_file", result.Text);
 
         var denied = Assert.Single(_events.All.OfType<PermissionDenied>());
         Assert.Equal((AgentTools.RunCommand, AgentTools.RunCommand, AgentToolRuntime.ToolsRule), (denied.Tool, denied.Subject, denied.Rule));
@@ -1089,7 +1089,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
             Assert.Contains(AgentTools.ReadResult, refused.Text, StringComparison.Ordinal);
         }
 
-        var schema = JsonNode.Parse(AgentTools.All(AgentCommandSettings.Default).Single(tool => tool.Name == AgentTools.SearchFiles).Schema)!;
+        var schema = JsonNode.Parse(AgentTools.Registry.Single(tool => tool.Name == AgentTools.SearchFiles).Schema)!;
         Assert.Null(schema["properties"]!["max_results"]);
     }
 
@@ -1101,7 +1101,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     [Fact]
     public async Task EveryToolsSchema_AndAMeasuresAnswer_AreWrittenAsAnAgentReadsThem()
     {
-        var tools = AgentTools.All(AgentCommandSettings.Default);
+        var tools = AgentTools.Registry;
 
         Assert.All(tools, tool => Assert.DoesNotContain("\\u", tool.Schema, StringComparison.Ordinal));
         Assert.Contains("The pattern a file's path relative to the directory must match.", tools.Single(tool => tool.Name == AgentTools.FindFiles).Schema, StringComparison.Ordinal);
@@ -2802,12 +2802,14 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         AgentMeasureSupport? measure = null,
         Func<string, CancellationToken, Task<DssHarness.Core.Platform.MachineWideHold?>>? treeLock = null,
         IReadOnlyList<string>? slots = null,
-        AgentStepStart? stepStart = null)
+        AgentStepStart? stepStart = null,
+        string? working = null)
     {
+        working ??= _worktree;
         var ground = PolicyGrounds.Of(
-            _worktree,
+            working,
             [_main],
-            writable ?? [_worktree],
+            writable ?? [working],
             slots ?? [],
             claudeCodeDirectories ?? [],
             restrictions ?? [],
@@ -2828,7 +2830,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         {
             TreeLock = treeLock ?? DssHarness.Core.Orchestration.MainTreeWriteLock.HoldAsync,
         };
-        var runtime = host.Open(AgentRuns.Of(_step, _worktree, mask, ground, limits, commands, withheld, webSearch) with { NativeSearch = native is null ? null : new NoWire(), Isolation = isolation?.Processes, Graph = graph, Measure = measure }, _events, native);
+        var runtime = host.Open(AgentRuns.Of(_step, working, mask, ground, limits, commands, withheld, webSearch) with { NativeSearch = native is null ? null : new NoWire(), Isolation = isolation?.Processes, Graph = graph, Measure = measure }, _events, native);
 
         _opened.Add(fetch);
         _opened.Add(runtime);

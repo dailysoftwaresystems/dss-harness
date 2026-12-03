@@ -1,4 +1,4 @@
-namespace DssHarness.Core.Codebase.Languages.Scanning;
+namespace DssHarness.Core.Codebase.Lexing;
 
 /// <summary>
 /// One run of a scanned language's lexer over a text, what it reads alike for every language: the tokens and the

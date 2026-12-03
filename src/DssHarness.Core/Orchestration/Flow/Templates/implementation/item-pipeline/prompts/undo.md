@@ -19,9 +19,11 @@ What the change means for this item: {piece.changed}
 - The paths you may write, and the only ones: {input.item.ownedPaths}
 - The paths you must not touch: {input.item.forbiddenPaths}
 - What must hold once it is taken back, checked statement by statement before you report: {input.item.done}
-- The tests that show the rest still stands, one unit to an entry: {input.item.tests}; the engine runs only those when
-  you report, with the units your answer's tests add
-- Where the item names no test, why none can show it: {input.item.noTests}; the engine then runs none
+- The tests that show the rest still stands, one unit to an entry: {input.item.tests}, with the units your answer's
+  tests add
+- Where the item names no test, why none can show it: {input.item.noTests}
+- How the engine tests this item when you report, its affectedFrom being `{input.affectedFrom}` - what the undo takes
+  back is still its change: {text.affected}
 - How the engine runs the tests, leg by leg: {input.orient.tests}
 
 The plan this item was part of, as it now is: {input.planSummary}

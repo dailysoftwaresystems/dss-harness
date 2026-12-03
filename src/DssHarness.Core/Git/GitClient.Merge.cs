@@ -1239,11 +1239,12 @@ public sealed partial class GitClient
     /// </summary>
     private async Task<int> HunksAsync(string scratch, string side, CancellationToken cancellationToken)
     {
-        // Written by git to a file, and read back a line at a time: a regenerated file's diff is as large as the file.
+        // Written by git to a file, and read back a line at a time: a regenerated file's diff is as large as the file. No
+        // external diff and no text conversion runs, by the rule of every git of the tool's (GitOwnSettings.NoDiffPrograms).
         var hunks = Path.Combine(scratch, $"{side}.diff");
         var result = await RunForBytesAsync(
                 scratch,
-                ["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "-U0", $"--output={hunks}", "--", AncestorFile, side],
+                ["diff", "--no-index", "--no-color", "-U0", $"--output={hunks}", "--", AncestorFile, side],
                 cancellationToken)
             .ConfigureAwait(false);
 

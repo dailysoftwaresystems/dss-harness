@@ -111,6 +111,22 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
                 DotnetTest.OptionValues(handed, DotnetOptions.ResultsDirectoryName) is { Count: > 0 } directories ? (directories[^1], tests.Start) : null);
         }
 
+        return ListingProblem(tests) ?? DotnetOptions.Values(own, OwnReports).Select(report => ShardReports.Apart(tests, report)).FirstOrDefault(problem => problem is not null);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Where its report is written is none of a listing's (<see cref="TestApplications.ListingProblem"/> on the testing platform).</remarks>
+    public string? ListingProblem(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        var (_, own) = Parts(tests.Command);
+
+        if (OnPlatform(tests))
+        {
+            return TestApplications.ListingProblem([], Handed(tests, own));
+        }
+
         if (own.FirstOrDefault(argument => argument is ById or Serialized) is { } chosen)
         {
             return $"its args give '{chosen}', which is how each shard is given its tests";
@@ -123,7 +139,18 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
 
         return own.Any(argument => argument.Length == 0 || argument.AsSpan().IndexOfAny('\r', '\n') >= 0)
             ? "its args give an empty argument, or one of several lines, which the file each shard is given cannot hold"
-            : DotnetOptions.Values(own, OwnReports).Select(report => ShardReports.Apart(tests, report)).FirstOrDefault(problem => problem is not null);
+            : null;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Its own runner's report, by the name each version gives it, taken off with its file; on the testing platform, the command itself.</remarks>
+    public TestCommand Unreported(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        var (before, own) = Parts(tests.Command);
+
+        return OnPlatform(tests) ? tests.Command : tests.Command with { Arguments = [.. before, .. DotnetOptions.Without(own, OwnReports)] };
     }
 
     /// <inheritdoc/>
@@ -147,9 +174,10 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Its own runner's filters taken off with their values (<see cref="XunitFilter.Unfiltered"/>); none on the testing
-    /// platform's command line, whose filter options each take several values, nor where its tests are given by their ids,
-    /// in its file of arguments or by a VSTest filter, which are not read here.
+    /// Its own runner's filters taken off with their values (<see cref="XunitFilter.Unfiltered"/>), and its report
+    /// (<see cref="Unreported"/>); none on the testing platform's command line, whose filter options each take several
+    /// values, nor where its tests are given by their ids, in its file of arguments or by a VSTest filter, which are not read
+    /// here.
     /// </remarks>
     TestCommand? IReadsItsFilter.Unfiltered(SplitTests tests)
     {
@@ -157,7 +185,9 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
 
         var (before, own) = Parts(tests.Command);
 
-        return !OnPlatform(tests) && XunitFilter.Unfiltered(own) is { } kept ? tests.Command with { Arguments = [.. before, .. kept] } : null;
+        return !OnPlatform(tests) && XunitFilter.Unfiltered(own) is { } kept
+            ? tests.Command with { Arguments = [.. before, .. DotnetOptions.Without(kept, OwnReports)] }
+            : null;
     }
 
     /// <inheritdoc/>
@@ -291,7 +321,7 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
     {
         try
         {
-            using var document = JsonDocument.Parse(about, JsonDepth.Document);
+            using var document = JsonDepth.ParseDocument(about);
 
             return document.RootElement.ValueKind == JsonValueKind.Object
                 && document.RootElement.TryGetProperty("core-framework", out var framework)

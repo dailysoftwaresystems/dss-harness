@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
-using DssHarness.Core.Codebase.Languages.Scanning;
+using DssHarness.Core.Codebase.Lexing;
 using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Tests;

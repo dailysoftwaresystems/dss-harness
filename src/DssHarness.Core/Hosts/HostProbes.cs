@@ -121,7 +121,7 @@ public static class HostProbes
 
         try
         {
-            using var document = JsonDocument.Parse(output.AsMemory(start), JsonDepth.Document);
+            using var document = JsonDepth.ParseDocument(output.AsSpan(start));
 
             if (!document.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
             {

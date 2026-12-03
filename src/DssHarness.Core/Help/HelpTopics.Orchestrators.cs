@@ -140,7 +140,7 @@ public static partial class HelpTopics
                 ($"  {OrchestratorLayout.GraphDirectoryName}/{OrchestratorLayout.GraphSyncFileName}", "one line for each sync of the graph"),
                 ($"  {OrchestratorLayout.GraphDirectoryName}/{OrchestratorLayout.GraphViewsDirectoryName}/<agent>{OrchestratorLayout.GraphExtractExtension}", "an agent's view of the graph: what its worktree holds that the base does not"),
                 ($"  {OrchestratorLayout.PreExistingIssuesFileName}", "each pre-existing issue the run listed, proven"),
-                ($"  {OrchestratorLayout.AffectedTestsFileName}", "the run's record of affected tests: the units each test step that keeps them (affected) ran, under the key it filled, written before the step runs - which run.affectedTests reads"),
+                ($"  {OrchestratorLayout.AffectedTestsFileName}", "the run's record of affected tests: the units each test step that keeps them (affected) ran, under the key it filled, written before the step runs - which run.affectedTests reads - and what each leg of a work item's test step chose (filterFrom changes or both), under the item, never smaller, which filterFrom items reads leg by leg"),
                 ($"  {OrchestratorLayout.EventsFileName}", "the run's history, one event to a line, written after the state it tells of"),
                 ($"  {OrchestratorLayout.ReportFileName}, {OrchestratorLayout.ReportJsonFileName}", "the report of the run's last session"),
                 ($"  {OrchestratorLayout.InboxFileName}, {OrchestratorLayout.StopFileName}", "an answer, and a pause or a stop, handed to the engine running the run"),
@@ -438,7 +438,10 @@ public static partial class HelpTopics
             + "recommended; what its reviews converged to - the classes closed, each item's counts (its rounds of review and "
             + "home audits, and of each class the sites consolidated and deleted, the cells pinned, the neighbours measured and "
             + "not, and how often a review sent it back), the classes reopened, the hotspots, the issues carried to a later "
-            + "round, fixed there or left, and what its loops left - and the signals a reader starts from: the slowest and most "
+            + "round, fixed there or left, and what its loops left; the tests each work item affected, each entry of the run's "
+            + "record of affected tests as it reads, each leg's choice counted by what chose each unit, the units named and run "
+            + "nowhere, what the graph missed - each unit a check named that no leg chose for the changes or a doubt, said where "
+            + "every leg chose - and their totals; and the signals a reader starts from: the slowest and most "
             + "expensive steps, the most retried, every fallback, the longest wait for a person, queue waits over a share of a "
             + "step's own time, a cache share of input under the bound on an attempt whose input reaches past it, a step that "
             + "read past the depth of one graph answer (its query was too wide), a leg's "
@@ -446,7 +449,7 @@ public static partial class HelpTopics
             + "counted. Every row of a list holds an id of its own - a "
             + "failed attempt '<instance>@<attempt>', a signal '<kind>#<n>' - and notes say what the report could not read "
             + $"(events.jsonl not read whole - a torn last line, or the lines from the first that holds a NUL on, what a "
-            + $"power loss left of a pass - a definition that does not read). Its thresholds are the keys of "
+            + $"power loss left of a pass - a definition or a record of affected tests that does not read). Its thresholds are the keys of "
             + $"defaults.report in config.json: {string.Join("; ", FlowReportThresholds.Keys.Select(key => $"{key.Key} ({key.Takes}, {key.Default} where none is given)"))}. "
             + $"The rows can be kept to named instances (--steps; one the run does not hold is refused), the dollars grouped "
             + $"(--by {string.Join(", ", FlowRunReport.Groupings)}) and the signal lists bounded (--top). A run still going is "

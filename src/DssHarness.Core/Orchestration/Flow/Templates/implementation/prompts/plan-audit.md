@@ -52,6 +52,10 @@ out:
 
 {orient.tests}
 
+This run's affectedFrom is `{input.affectedFrom}`:
+
+{text.affected}
+
 Each unit of an item's tests must mean the same tests on every leg, and name only tests that are there or that the item
 writes; an item that names none says in noTests why its change affects no test, and that reason must hold. Each unit in
 newTests must be one nothing in the tree answers to yet - one that is there would be left out of the baseline - and

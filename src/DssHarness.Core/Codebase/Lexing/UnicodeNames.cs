@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace DssHarness.Core.Codebase.Languages.Scanning;
+namespace DssHarness.Core.Codebase.Lexing;
 
 /// <summary>
 /// A prefix whose names CPython computes from a code, as the table holds it (<see cref="UnicodeNames.Computed"/>): the
@@ -13,7 +13,7 @@ internal sealed record UnicodeComputed(string Prefix, (int First, int Last)[] Ra
 /// <summary>
 /// The names of Unicode's characters: the names and the aliases of the Unicode Character Database's <see cref="Version"/> and the
 /// prefixes whose names CPython computes from a code, embedded in the core as one table
-/// (<c>Codebase/Languages/Scanning/unicode-names.bin</c>, made from the database's files by <c>.github/scripts/unicode-names.cs</c>)
+/// (<c>Codebase/Lexing/unicode-names.bin</c>, made from the database's files by <c>.github/scripts/unicode-names.cs</c>)
 /// and read into memory once a process, the first time one is asked for. The one owner of what the name in a Python literal's
 /// <c>\N{...}</c> names (<see cref="Python"/>, asked by <see cref="ScanLiteral"/>): nothing is fetched at run time and no machine's
 /// ICU is read - the tool runs under invariant globalization - so the same name is the same character everywhere, whichever Unicode

@@ -246,7 +246,7 @@ public sealed class DeveloperEnvironmentProbe(
     /// <exception cref="JsonException">It is not JSON.</exception>
     private static List<(string Path, string? Version)> Instances(string json)
     {
-        using var document = JsonDocument.Parse(json, JsonDepth.Document);
+        using var document = JsonDepth.ParseDocument(json);
         var instances = new List<(string Path, string? Version)>();
 
         if (document.RootElement.ValueKind != JsonValueKind.Array)

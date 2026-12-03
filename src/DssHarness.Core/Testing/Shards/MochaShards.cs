@@ -157,17 +157,25 @@ public sealed class MochaShards : ITestShardStrategy
 
         var answer = await tests.Ask(start.Giving(tests.Command, Options.Read(start.Own).With([DryRun, Reporter, Json, ReporterOption, $"{Output}={list}"], null, Reporter, ReporterOption, DryRun)), cancellationToken).ConfigureAwait(false);
 
-        if (answer.ExitCode != 0 || !tests.Files.FileExists(list) || Listed(tests.Files.ReadAllText(list)) is not { } listed)
+        if (answer.ExitCode != 0 || !tests.Files.FileExists(list))
         {
             throw new HarnessException(HarnessExit.CommandFailed, $"mocha did not list the tests it would run as one JSON document: {answer.Said}. No test was run.");
         }
 
+        var listed = Listed(tests.Files.ReadAllText(list));
+
+        if (listed is not { Unread: null })
+        {
+            throw new HarnessException(
+                HarnessExit.CommandFailed,
+                $"mocha's listing '{list}' could not be read: {listed?.Unread ?? "it holds no list of tests, each with its full title"}. No test was run.");
+        }
+
         var sources = new SourceFiles(tests.Files, tests.Start);
-        var pending = listed.Pending.Select(test => (test.Title, test.Full)).ToHashSet();
         var units = listed.Tests
             .GroupBy(test => test.Full, StringComparer.Ordinal)
             .Select(same => (Same: same, Files: same.Select(test => test.File).OfType<string>().Select(sources.Name).Distinct(StringComparer.Ordinal).ToList()))
-            .Select(unit => new TestUnit(unit.Same.Key, [.. unit.Same.Select(test => new ListedTest(test.Full, test.Full) { Off = pending.Remove((test.Title, test.Full)) })])
+            .Select(unit => new TestUnit(unit.Same.Key, [.. unit.Same.Select(test => new ListedTest(test.Full, test.Full) { Off = test.Off })])
             {
                 // A full title tests of several files share is one unit, which a filter runs in each.
                 Source = unit.Files.FirstOrDefault(),
@@ -269,7 +277,12 @@ public sealed class MochaShards : ITestShardStrategy
     private static IEnumerable<string> Outputs(RunnerWords words)
         => words.Values(ReporterOption).Where(value => value.StartsWith($"{Output}=", StringComparison.Ordinal)).Select(value => value[(Output.Length + 1)..]);
 
-    /// <summary>The tests of a dry run's JSON: each once by its full title, with its file; and those it says are pending.</summary>
+    /// <summary>
+    /// The tests of a dry run's JSON: each once by its full title, with its file, and whether it is one the run would not run,
+    /// as Mocha's JSON says that of a report too (<see cref="ResultFiles.MochaNotRun"/>); null where the JSON holds no list of
+    /// tests each with its full title; and why it is no JSON, where it is none - a break of its syntax, or a string of it that
+    /// is no Unicode text, in the words of the one owner of JSON's reading (<see cref="JsonDepth"/>).
+    /// </summary>
     /// <param name="text">The JSON.</param>
     private static DryRunTests? Listed(string text)
     {
@@ -280,23 +293,21 @@ public sealed class MochaShards : ITestShardStrategy
                 return null;
             }
 
-            var found = tests
-                .Select(test => (Title: ResultFiles.TextOf(ResultFiles.Member(test, "title")) ?? string.Empty, Full: ResultFiles.TextOf(ResultFiles.Member(test, "fullTitle")), File: ResultFiles.TextOf(ResultFiles.Member(test, "file"))))
+            var listed = tests.ToList();
+            var off = ResultFiles.MochaNotRun(listed, document["pending"] as JsonArray ?? []);
+            var found = listed
+                .Select((test, at) => (Full: ResultFiles.TextOf(ResultFiles.Member(test, "fullTitle")), File: ResultFiles.TextOf(ResultFiles.Member(test, "file")), Off: off[at]))
                 .ToList();
 
-            return found.TrueForAll(test => test.Full is not null)
-                ? new DryRunTests(
-                    [.. found.Select(test => new Test(test.Title, test.Full!, test.File))],
-                    [.. (document["pending"] as JsonArray ?? []).Select(test => new Test(ResultFiles.TextOf(ResultFiles.Member(test, "title")) ?? string.Empty, ResultFiles.TextOf(ResultFiles.Member(test, "fullTitle")) ?? string.Empty, null))])
-                : null;
+            return found.TrueForAll(test => test.Full is not null) ? new DryRunTests([.. found.Select(test => new Test(test.Full!, test.File, test.Off))], null) : null;
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
-            return null;
+            return new DryRunTests([], $"it is no JSON: {ex.Message}");
         }
     }
 
-    private sealed record Test(string Title, string Full, string? File);
+    private sealed record Test(string Full, string? File, bool Off);
 
-    private sealed record DryRunTests(IReadOnlyList<Test> Tests, IReadOnlyList<Test> Pending);
+    private sealed record DryRunTests(IReadOnlyList<Test> Tests, string? Unread);
 }

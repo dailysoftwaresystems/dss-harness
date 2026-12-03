@@ -1,6 +1,7 @@
 using System.Globalization;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.Codebase.Lexing;
 
 namespace DssHarness.Tests;
 

@@ -1,7 +1,6 @@
 using System.Text;
-using DssHarness.Core.Codebase.Languages.Scanning;
 
-namespace DssHarness.Core.Codebase.Languages;
+namespace DssHarness.Core.Codebase.Lexing;
 
 /// <summary>The syntaxes a style sheet is written in, each lexed by its own rules.</summary>
 internal enum StyleSyntax

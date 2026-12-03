@@ -92,12 +92,12 @@ public sealed class JsonConfigStore(IFileSystem fileSystem) : IConfigStore
 
     /// <summary>
     /// The first key or value in <paramref name="json"/> that spells half a character, said with its
-    /// line (<see cref="Json.JsonHalfCharacter"/>); <see langword="null"/> when every one is text, or the
+    /// line (<see cref="Json.JsonDepth.NoUnicodeIn"/>); <see langword="null"/> when every one is text, or the
     /// file is not JSON at all, which the serializer then reports as it reports any file it cannot read.
     /// </summary>
     private static string? HalfCharacter(string json)
     {
-        return Json.JsonHalfCharacter.Find(json, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) is var (line, spelt)
+        return Json.JsonDepth.NoUnicodeIn(json, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) is var (line, spelt)
             ? $"line {line}: '{spelt}' spells half a character, an escape of a lone surrogate that no text can hold. Write the whole character, or both of its escapes."
             : null;
     }

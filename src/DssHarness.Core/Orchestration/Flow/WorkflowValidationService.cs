@@ -291,7 +291,8 @@ public sealed class WorkflowValidationService(
             resolved.Providers,
             _extractors.Languages,
             Web.Search.WebSearchSources.Of(context.Config, Web.Search.WebSearchKinds.OfThisBuild),
-            new AgentSkills(_fileSystem, _platform, context.Layout.RepositoryRoot)));
+            new AgentSkills(_fileSystem, _platform, context.Layout.RepositoryRoot),
+            new ConfiguredRunnerFacts(context.Config)));
         problems.AddRange(Files(definition, directory, name, context, context.Config, fetched));
         problems.AddRange(FlowShards.Problems(definition, context.Config, context.Layout.RepositoryRoot, _fileSystem));
 

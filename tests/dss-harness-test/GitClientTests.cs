@@ -3793,12 +3793,18 @@ public sealed class GitClientProtocolTests
         Assert.Equal(
             ["--no-optional-locks", "status", "--ignore-submodules=dirty", "--porcelain=v2", "-z"],
             GitOwnSettings.Arguments(["--no-optional-locks", "status", "--porcelain=v2", "-z"]));
-        Assert.Equal(["-c", "a=b", "diff", "--ignore-submodules=dirty", "--name-only", "HEAD", "--"], GitOwnSettings.Arguments(["-c", "a=b", "diff", "--name-only", "HEAD", "--"]));
+        Assert.Equal(
+            ["-c", "a=b", "diff", "--ignore-submodules=dirty", "--no-ext-diff", "--no-textconv", "--name-only", "HEAD", "--"],
+            GitOwnSettings.Arguments(["-c", "a=b", "diff", "--name-only", "HEAD", "--"]));
         Assert.Equal(["diff-files", "--ignore-submodules=dirty"], GitOwnSettings.Arguments(["diff-files"]));
         Assert.Equal(["diff-index", "--ignore-submodules=dirty", "HEAD"], GitOwnSettings.Arguments(["diff-index", "HEAD"]));
         Assert.Equal(["status", "--ignore-submodules=all"], GitOwnSettings.Arguments(["status", "--ignore-submodules=all"]));
-        Assert.Equal(["diff", "--name-only", "--ignore-submodules=dirty"], GitOwnSettings.Arguments(["diff", "--name-only", "--ignore-submodules=dirty"]));
-        Assert.Equal(["diff", "--ignore-submodules=dirty", "--", "--ignore-submodules=none"], GitOwnSettings.Arguments(["diff", "--", "--ignore-submodules=none"]));
+        Assert.Equal(
+            ["diff", "--no-ext-diff", "--no-textconv", "--name-only", "--ignore-submodules=dirty"],
+            GitOwnSettings.Arguments(["diff", "--name-only", "--ignore-submodules=dirty"]));
+        Assert.Equal(
+            ["diff", "--ignore-submodules=dirty", "--no-ext-diff", "--no-textconv", "--", "--ignore-submodules=none"],
+            GitOwnSettings.Arguments(["diff", "--", "--ignore-submodules=none"]));
         Assert.Equal(["add", "--", "status"], GitOwnSettings.Arguments(["add", "--", "status"]));
         Assert.Equal(["rev-parse", "HEAD"], GitOwnSettings.Arguments(["rev-parse", "HEAD"]));
 

@@ -14,7 +14,14 @@ internal static class Prose
 
     /// <summary>The words of one of the repository's own documents, as <see cref="Words"/> reads them.</summary>
     /// <param name="path">The document's path below the repository's root, a segment each: <c>"docs", "architecture.md"</c>.</param>
-    public static string Document(params string[] path) => Words(File.ReadAllText(Path.Combine([RepositoryRoot(), .. path])));
+    public static string Document(params string[] path) => Words(Raw(path));
+
+    /// <summary>
+    /// One of the repository's own documents as it is stored, its lines as they are: for a test that reads its headings
+    /// and the sections under them before it reads their words.
+    /// </summary>
+    /// <param name="path">The document's path below the repository's root, a segment each: <c>"docs", "tools.md"</c>.</param>
+    public static string Raw(params string[] path) => File.ReadAllText(Path.Combine([RepositoryRoot(), .. path]));
 
     /// <summary>The repository this test was built from: the first directory above it holding the solution.</summary>
     public static string RepositoryRoot()

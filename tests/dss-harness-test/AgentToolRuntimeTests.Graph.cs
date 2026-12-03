@@ -413,7 +413,7 @@ public sealed partial class AgentToolRuntimeTests
     {
         using var tree = await CodebaseGraphToolTests.TreeAsync();
         var tool = CodebaseGraphToolTests.Tool(tree, await CodebaseGraphToolTests.QueriesAsync(tree));
-        var table = AgentTools.All(AgentCommandSettings.Default).ToDictionary(definition => definition.Name, definition => definition.Description, StringComparer.Ordinal);
+        var table = AgentTools.Registry.Where(definition => !definition.OfTheRun).ToDictionary(definition => definition.Name, definition => definition.Description, StringComparer.Ordinal);
 
         string Said(AgentToolRuntime runtime, string name) => runtime.Tools.Single(definition => definition.Name == name).Description;
 

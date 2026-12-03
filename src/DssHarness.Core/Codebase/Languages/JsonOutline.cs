@@ -98,8 +98,9 @@ internal static class JsonOutline
 
             return value;
         }
-        catch (Exception exception) when (exception is JsonException or InvalidOperationException or ArgumentException)
+        catch (JsonException exception)
         {
+            // A break of the syntax, or a string that is no Unicode text (JsonDepth.TextOf): both are where it stops reading as JSON.
             stop = new JsonOutlineStop(lines.LineAt(tokens.Stopped + skipped), NoJson) { Detail = Reason(exception.Message) };
             return null;
         }
@@ -358,7 +359,8 @@ internal static class JsonOutline
                     var character = CharacterAt(_from + (int)reader.TokenStartIndex);
                     var text = reader.TokenType switch
                     {
-                        JsonTokenType.PropertyName or JsonTokenType.String => reader.GetString(),
+                        // Its text as the one owner of what is no Unicode text takes it: one that is none breaks the file as any break does.
+                        JsonTokenType.PropertyName or JsonTokenType.String => JsonDepth.TextOf(ref reader),
                         JsonTokenType.StartObject or JsonTokenType.EndObject or JsonTokenType.StartArray or JsonTokenType.EndArray => null,
                         _ => Encoding.UTF8.GetString(reader.ValueSpan),
                     };
@@ -366,7 +368,7 @@ internal static class JsonOutline
                     _read.Enqueue((reader.TokenType, character, text));
                 }
             }
-            catch (Exception exception) when (exception is JsonException or InvalidOperationException or ArgumentException)
+            catch (JsonException exception)
             {
                 // Where the reader stopped: the token it began, or the last one it read where it stopped before beginning
                 // one in this block - the place a single reader of the whole text would say.

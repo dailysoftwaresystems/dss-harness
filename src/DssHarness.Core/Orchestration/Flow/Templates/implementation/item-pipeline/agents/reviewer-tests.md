@@ -19,6 +19,8 @@ whether a test would fail for it.
   real defect.
 - A test whose name says one thing and whose assertions check another.
 - A test that depends on timing, order or the machine and will fail for no reason.
+- A change the engine found reaches no test that you find does reach one, or adds a behaviour no test pins: a finding
+  that names, in its `tests`, the tests the item should run.
 
 You judge whether the tests prove the behaviour, not how many there are. Grade a missing or toothless test one step
 below the defect it would let through.

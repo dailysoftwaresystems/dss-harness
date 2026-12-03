@@ -1402,6 +1402,20 @@ public sealed class DotnetShardsTests : IDisposable
         => Assert.Equal(problem, new TestingPlatformShards().Problem(PlatformTests(Unasked, args.Split('|'))));
 
     /// <summary>
+    /// A listing writes none of a shard's reports: where the platform's applications write theirs refuses the shards and never
+    /// the listing; what gives them their tests by their ids refuses both.
+    /// </summary>
+    [Theory]
+    [InlineData("--no-build|--report-xunit-trx-filename|/elsewhere/r.trx", null)]
+    [InlineData("--no-build|--|--results-directory|/elsewhere", null)]
+    [InlineData("--no-build|--|--filter-uid|1", "its args give '--filter-uid', which is how each shard is given its tests")]
+    public void Where_the_platforms_reports_are_written_refuses_no_listing(string args, string? problem)
+    {
+        Assert.Equal(problem, new TestingPlatformShards().ListingProblem(PlatformTests(Unasked, args.Split('|'))));
+        Assert.NotNull(new TestingPlatformShards().Problem(PlatformTests(Unasked, args.Split('|'))));
+    }
+
+    /// <summary>
     /// What would break the platform's shards is read as each application reads it: in a response file it is handed, by
     /// the words of its lines, in any spelling of the option.
     /// </summary>
@@ -1606,6 +1620,27 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("--filter-class", "-MINIMUM-EXPECTED-TESTS|5", "its args give '--minimum-expected-tests', a count of all the tests, of which each shard runs some")]
     public void What_would_break_xunits_shards_is_refused(string filterArg, string args, string problem)
         => Assert.Equal(problem, new XunitShards().Problem(Shards.Tests(_temp.Path, "./suite", _ => args.Split('|'), Unasked, filterArg)));
+
+    /// <summary>
+    /// A listing writes none of a shard's reports: where xUnit's own runner, or the platform its executable runs on, writes
+    /// one refuses its shards and never its listing; what gives its tests by their ids, or counts them all, refuses both. A
+    /// listing of its program starts its own runner with its report taken off with its file.
+    /// </summary>
+    [Theory]
+    [InlineData("-class", "-trx|/elsewhere/r.trx", null)]
+    [InlineData("--filter-class", "--report-xunit-trx-filename|/elsewhere/r.trx", null)]
+    [InlineData("-class", "-id|1", "its args give '-id', which is how each shard is given its tests")]
+    [InlineData("--filter-class", "--minimum-expected-tests|5", "its args give '--minimum-expected-tests', a count of all the tests, of which each shard runs some")]
+    public void Where_xunits_report_is_written_refuses_no_listing(string filterArg, string args, string? problem)
+    {
+        var tests = Shards.Tests(_temp.Path, "./suite", _ => args.Split('|'), Unasked, filterArg);
+
+        Assert.Equal(problem, new XunitShards().ListingProblem(tests));
+        Assert.NotNull(new XunitShards().Problem(tests));
+        Assert.Equal(
+            ["-class", "A", "-noLogo"],
+            new XunitShards().Unreported(Shards.Tests(_temp.Path, "./suite", _ => ["-trx", "/elsewhere/r.trx", "-class", "A", "-result-trx", "r.trx", "-noLogo"], Unasked, "-class")).Arguments);
+    }
 
     /// <summary>Every result's test is looked for by its class and method, and by the name alone, as VSTest's logger may write it whole.</summary>
     [Fact]

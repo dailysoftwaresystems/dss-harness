@@ -10,8 +10,10 @@ using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Worktrees;
+using ChangeAsked = DssHarness.Core.Testing.Affected.AffectedChange;
 
 namespace DssHarness.Tests;
 
@@ -1366,8 +1368,8 @@ public sealed class ImplementationFlowTests
         };
     }
 
-    /// <summary>One finding of a review: what goes wrong, where, how much it matters, whether the product ships it, and its class - introduced, a defect the change made, or reopened with the class id another instance is of.</summary>
-    private static JsonObject Finding(string aspect = "correctness", string severity = "medium", string text = "The report ships without its frame, so a week of orders reads as one run", bool production = true, string @class = "introduced", string reopens = "")
+    /// <summary>One finding of a review: what goes wrong, where, how much it matters, whether the product ships it, its class - introduced, a defect the change made, or reopened with the class id another instance is of - and the tests it names for the item.</summary>
+    private static JsonObject Finding(string aspect = "correctness", string severity = "medium", string text = "The report ships without its frame, so a week of orders reads as one run", bool production = true, string @class = "introduced", string reopens = "", string[]? tests = null)
         => new()
         {
             ["aspect"] = aspect,
@@ -1377,6 +1379,7 @@ public sealed class ImplementationFlowTests
             ["production"] = production,
             ["class"] = @class,
             ["reopens"] = reopens,
+            ["tests"] = new JsonArray([.. (tests ?? []).Select(unit => (JsonNode?)unit)]),
         };
 
     /// <summary>The run's own audit: clean or not, with the next round's items where it is not.</summary>
@@ -1452,7 +1455,14 @@ public sealed class ImplementationFlowTests
         };
 
     /// <summary>One machine step a scripted run was asked to run, as it was handed it.</summary>
-    private sealed record MachineRun(string Instance, WorkflowStep Step, FlowStepResult Result);
+    private sealed record MachineRun(string Instance, WorkflowStep Step, FlowStepResult Result)
+    {
+        /// <summary>A test step's units named for its work item, as the engine handed them (<see cref="FlowStepRun.Named"/>).</summary>
+        public IReadOnlyList<AffectedNamed> Named { get; init; } = [];
+
+        /// <summary>A test step's that runs the run's work items together: what they kept, as the engine handed it (<see cref="FlowStepRun.Together"/>).</summary>
+        public FlowAffectedTogether? Together { get; init; }
+    }
 
     /// <summary>
     /// The machine steps of the shipped flow, answered by the script: every run of every type kept as it was handed
@@ -1624,7 +1634,7 @@ public sealed class ImplementationFlowTests
                 lock (script._kept)
                 {
                     result = script.Answer?.Invoke(run) ?? (script._queued.TryGetValue(type, out var queued) && queued.Count > 0 ? queued.Dequeue() : Standing(type, run));
-                    script._runs.Add(new MachineRun(run.Instance, run.Step, result));
+                    script._runs.Add(new MachineRun(run.Instance, run.Step, result) { Named = run.Named, Together = run.Together });
                     held = script._held.FirstOrDefault(entry => string.Equals(entry.Type, type, StringComparison.Ordinal) && entry.When(run)).Hold;
                 }
 
@@ -3029,11 +3039,11 @@ public sealed class ImplementationFlowTests
     public sealed class RecoveryAndVerify
     {
         /// <summary>
-        /// Each work item is tested on the tests its change affects alone: the units its plan names with those its
-        /// builder's answer adds, kept under its name in the run's record of affected tests; an item that names none
-        /// runs no test - its verify skipped, saying the reason - and its review is asked to judge the reason. The round's
-        /// gate runs the units of every item built in the run, each once, where the run's input finalTests is affected,
-        /// its default, and every test where it is all.
+        /// Under affectedFrom named, each work item is tested on the units its plan names with those its builder's answer
+        /// adds, alone, kept under its name in the run's record of affected tests; an item that names none runs no test -
+        /// its verify skipped, saying the reason - and its review is asked to judge the reason. The round's gate runs what
+        /// every item built in the run kept, leg by leg, each unit once, where the run's input finalTests is affected, its
+        /// default, and every test where it is all.
         /// </summary>
         [Theory]
         [InlineData(null)]
@@ -3053,8 +3063,8 @@ public sealed class ImplementationFlowTests
                 });
 
             var end = finalTests is null
-                ? await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes")
-                : await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", $"finalTests={finalTests}");
+                ? await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=named")
+                : await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=named", $"finalTests={finalTests}");
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {Shown(kit)}");
 
@@ -3068,7 +3078,7 @@ public sealed class ImplementationFlowTests
             Assert.Equal("its filter names no test: it carries the report's notes, which no test reads", notes.SkippedBecause);
 
             // Its review is asked to judge the reason, and its scope to keep the review of tests.
-            Assert.Contains(kit.Agents.Of("reviewer-correctness"), step => step.Prompt.Contains("this item runs no tests: it carries the report's notes, which no test reads", StringComparison.Ordinal));
+            Assert.Contains(kit.Agents.Of("reviewer-correctness"), step => step.Prompt.Contains("the reason the item gives: it carries the report's notes, which no test reads", StringComparison.Ordinal));
             Assert.Contains(kit.Agents.Of("review-scope"), step => step.Prompt.Contains("the reason it gives, which the review of tests judges: it carries the report's notes, which no test reads", StringComparison.Ordinal));
 
             // The run's record holds each item's units under its name.
@@ -3076,21 +3086,23 @@ public sealed class ImplementationFlowTests
                 ["notes: ", "one: ReportTests, FrameTests"],
                 kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => $"{entry.Key}: {string.Join(", ", entry.Units)}").Order(StringComparer.Ordinal));
 
-            // The gate ran the union of every built item's units - or every test, where the run asked for all.
+            // The gate ran what every built item kept, given no filter of its own - or every test, where the run asked for all.
             var gate = Assert.Single(tests, run => run.Step.Name == "gate");
+
+            Assert.Null(gate.Step.Filter);
 
             if (finalTests is null)
             {
-                Assert.Equal(["ReportTests", "FrameTests"], gate.Step.Filter!.Written);
+                Assert.Equal(["ReportTests", "FrameTests"], gate.Together!.Of("local").Units);
             }
             else
             {
-                Assert.Null(gate.Step.Filter);
+                Assert.Null(gate.Together);
             }
         }
 
         /// <summary>
-        /// A unit the builder's rework adds is tested where the rework is: the reverify after it runs the item's units with
+        /// Under affectedFrom named, a unit the builder's rework adds is tested where the rework is: the reverify after it runs the item's units with
         /// every unit its builder's newest answer names - the rework's, which goes on with the implement step's work from
         /// inside the review loop, read as that step's latest - and the run's record and the gate keep it as well, where a
         /// read of the implement step's own first answer would have left it out of all three.
@@ -3109,7 +3121,7 @@ public sealed class ImplementationFlowTests
                     agents.Queue("reviewer-correctness", Completed(Review(Finding())), Completed(Review()));
                 });
 
-            var end = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+            var end = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=named");
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {Shown(kit)}");
 
@@ -3120,11 +3132,11 @@ public sealed class ImplementationFlowTests
             Assert.Equal(
                 ["one: ReportTests, FrameTests"],
                 kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => $"{entry.Key}: {string.Join(", ", entry.Units)}"));
-            Assert.Equal(["ReportTests", "FrameTests"], Assert.Single(tests, run => run.Step.Name == "gate").Step.Filter!.Written);
+            Assert.Equal(["ReportTests", "FrameTests"], Assert.Single(tests, run => run.Step.Name == "gate").Together!.Of("local").Units);
         }
 
         /// <summary>
-        /// A round whose work items all name no test runs none, before its work is built or at its gate: the baseline and
+        /// Under affectedFrom named, a round whose work items all name no test runs none, before its work is built or at its gate: the baseline and
         /// the gate end skipped, each saying its shipped reason, their runner never asked - and the round goes on as one
         /// whose gate held: the mutation sweep runs, its when
         /// reading a skipped gate's missing passed as no failure (gate.passed ?? true), the self-audit runs, and the run
@@ -3141,7 +3153,7 @@ public sealed class ImplementationFlowTests
                     "planner",
                     Completed(Plan(One(noTests: "it writes the report's prose, which no test reads"), One("notes", "docs/notes/**", noTests: "it carries the report's notes, which no test reads")))));
 
-            var end = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+            var end = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=named");
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {Shown(kit)}");
             Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
@@ -3158,7 +3170,7 @@ public sealed class ImplementationFlowTests
             Assert.Equal(
                 [
                     ("baseline", nameof(FlowInstanceState.Skipped), "its filter names no test: the plan names no test that is there before its work is built"),
-                    ("rounds.gate", nameof(FlowInstanceState.Skipped), "its filter names no test: no work item built in this run names a test its change affects"),
+                    ("rounds.gate", nameof(FlowInstanceState.Skipped), "the run's work items kept no test: no work item built in this run kept a test its change affects"),
                 ],
                 flow.Where(step => step.Step is "baseline" or "rounds.gate").Select(step => (step.Step, step.State, step.SkippedBecause ?? string.Empty)).Order());
 
@@ -3173,9 +3185,11 @@ public sealed class ImplementationFlowTests
         }
 
         /// <summary>
-        /// A remedy keeps its units under a key of its own - its name, the step whose failure it puts right and the
-        /// recovery's visit - so two remedies of one diagnosis keep theirs side by side, and the round's item keeps its own
-        /// under its name beside them: none replaces another, and the gate runs the units of every entry.
+        /// A remedy runs both - what its changes affect, and the units its diagnosis names for it, handed its test step as
+        /// named for it - and keeps what it chooses under itself, as it began: so two remedies of one diagnosis keep theirs
+        /// side by side, and the round's item, the run's affectedFrom named, keeps its own under its name beside them; none
+        /// replaces another. The gate gives every leg every unit named, and runs whole a leg a remedy owes a choice on - its
+        /// test runner here answers none.
         /// </summary>
         [Fact]
         public async Task EachRemedy_KeepsItsUnitsUnderAKeyOfItsOwn_BesideTheRoundsItem()
@@ -3192,15 +3206,114 @@ public sealed class ImplementationFlowTests
                         summary: "The build is red: the tool names a type that is gone"))),
                 machine: steps => steps.Queue("build", MachineSteps.Red(HarnessExit.CommandFailed, "the build is red: Tool.Frame is not defined")));
 
-            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=named");
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+
+            var entries = kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries;
+
+            // Each remedy's verify was handed its units named for it beside its changes; its test runner here answers no
+            // choice, so what each keeps is what its step kept as it began - under the remedy, owed on every leg.
             Assert.Equal(
-                ["one: ReportTests", "remedy frame for build, visit 1: FrameTests", "remedy name for build, visit 1: NameTests"],
-                kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => $"{entry.Key}: {string.Join(", ", entry.Units)}").Order(StringComparer.Ordinal));
+                ["one: ReportTests", "recover.remedies[0]: , owed", "recover.remedies[1]: , owed"],
+                entries.Select(entry => $"{entry.Name ?? entry.Key}: {string.Join(", ", entry.Units.Concat(entry.Named.Select(named => $"{named.Unit} by {named.By}")))}{(entry.Legs is [] ? ", owed" : string.Empty)}").Order(StringComparer.Ordinal));
             Assert.Equal(
-                ["FrameTests", "NameTests", "ReportTests"],
-                Assert.Single(kit.Steps.Of("test"), run => run.Step.Name == "gate").Step.Filter!.Written.Order(StringComparer.Ordinal));
+                [("FrameTests", AffectedNamers.Plan), ("NameTests", AffectedNamers.Plan)],
+                kit.Steps.Of("test").Where(run => run.Instance.StartsWith("recover.remedies[", StringComparison.Ordinal)).SelectMany(run => run.Named).Select(named => (named.Unit, named.By)).Distinct().Order());
+
+            var gate = Assert.Single(kit.Steps.Of("test"), run => run.Step.Name == "gate").Together!.Of("local");
+
+            Assert.Empty(gate.Units);
+            Assert.Equal(
+                string.Join("; ", entries.Where(entry => entry.Legs is []).Select(entry => $"{entry.Said} kept no choice of units on it, so what it needs there is not known")),
+                gate.WholeBecause);
+        }
+
+        /// <summary>
+        /// By default each work item is tested on what its own changes affect: its verify asks, handed no filter and no unit
+        /// named for it, and what each leg chose is kept under the item; an item whose changes reach no test and leave none
+        /// in doubt ends its verify skipped with the engine's sentence and its noTests, and its review is told which change
+        /// reached no test and what it reached; a test a review's finding names is kept for the item, run by its reverify
+        /// beside what its changes affect, and given every leg at the gate, which runs what every item kept, leg by leg.
+        /// </summary>
+        [Fact]
+        public async Task ByDefault_EachItemRunsWhatItsChangesAffect_ATestAReviewNamesRunsInItsReverifyAndAtTheGate()
+        {
+            using var temp = new TempDirectory();
+            var notesChange = new AffectedUntested(new ChangeAsked("docs/notes/a.md"), [new AffectedStep("markdown:docs/notes/a.md", "a.md", "was changed")]);
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(One(tests: ["ReportTests"]), One("notes", "docs/notes/**", noTests: "it carries the report's notes, which no test reads"))));
+                    agents.Answer = step => step.AgentDefinition == "reviewer-correctness" && step.Prompt.Contains("src/one/**", StringComparison.Ordinal)
+                        ? Completed(step.Prompt.Contains("This is round 1 of the review", StringComparison.Ordinal) ? Review(Finding(tests: ["FrameTests"])) : Review())
+                        : null;
+                },
+                machine: steps => steps.Answer = run =>
+                {
+                    if (run.Step is not { Type: "test", FiltersByChanges: true })
+                    {
+                        return null;
+                    }
+
+                    // The ask as a test step's runner answers it: the notes reach no test; the report's changes reach
+                    // ReportTests on the one leg, and each unit named for the item runs beside them.
+                    var item = FlowInstanceId.ItemOrNone(run.Instance)!;
+                    var entry = new FlowAffectedTests(item, [], run.Instance, default) { Item = item, Name = run.Step.Affected, Named = run.Named };
+
+                    return run.Step.Affected == "notes"
+                        ? FlowStepResult.SkippedFor(FlowStepResult.NoTestsReason(AffectedAsk.SelectsNone, run.Step.NoTests), entry with { Untested = [notesChange] })
+                        : MachineSteps.Green() with
+                        {
+                            Affected = entry with
+                            {
+                                Legs = [new AffectedLeg("local", 4, [new AffectedUnit("ReportTests", AffectedSources.Changes, [], [], []), .. run.Named.Select(named => new AffectedUnit(named.Unit, AffectedSources.Named, [], [], []))], [], Whole: false, [])],
+                            },
+                        };
+                });
+
+            var end = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {Shown(kit)}");
+
+            // Each item's verify asked, given no filter and nothing named: under changes a plan's tests run in the baseline.
+            var tests = kit.Steps.Of("test");
+            var verifies = tests.Where(run => run.Step.Name == "verify").ToList();
+
+            Assert.Equal(2, verifies.Count);
+            Assert.All(verifies, verify => Assert.Equal((WorkflowStep.FilterFromChanges, (FlowList?)null, 0), (verify.Step.FilterFrom, verify.Step.Filter, verify.Named.Count)));
+
+            var notes = Assert.Single(kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps, step => step.Step.EndsWith(".verify", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Skipped));
+            Assert.Equal("its work item's changes reach no test and leave none in doubt, and no unit is named for it: it carries the report's notes, which no test reads", notes.SkippedBecause);
+
+            // The notes' review is told the change that reached no test, and what it reached.
+            Assert.Contains(
+                kit.Agents.Of("review-scope"),
+                step => step.Prompt.Contains("work item 'notes' (rounds#1.items[1]): no leg owes it a choice: its changes reach no test and leave none in doubt; docs/notes/a.md reaches no test: it reached a.md", StringComparison.Ordinal));
+
+            // The review's test ran in the reverify beside what the changes affect, named by a check.
+            var reverify = Assert.Single(tests, run => run.Step.Name == "reverify");
+
+            Assert.Equal([new AffectedNamed("FrameTests", AffectedNamers.Check)], reverify.Named);
+
+            var entries = kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries;
+
+            Assert.Equal(
+                [
+                    "notes: legs none, untested docs/notes/a.md",
+                    "one: legs local ReportTests FrameTests, named FrameTests by check",
+                ],
+                entries.Select(entry => $"{entry.Name}: legs {(entry.Legs is { } legs ? string.Join("; ", legs.Select(leg => $"{leg.Leg} {string.Join(" ", leg.Names)}")) : "none")}"
+                    + string.Concat(entry.Named.Select(named => $", named {named.Unit} by {named.By}"))
+                    + string.Concat(entry.Untested.Select(untested => $", untested {untested.Change.Path}"))).Order(StringComparer.Ordinal));
+
+            // The gate ran what the items kept, leg by leg: the check's unit and what the changes chose.
+            var gate = Assert.Single(tests, run => run.Step.Name == "gate");
+
+            Assert.Equal((WorkflowStep.FilterFromItems, (FlowList?)null), (gate.Step.FilterFrom, gate.Step.Filter));
+            Assert.Equal(["FrameTests", "ReportTests"], gate.Together!.Of("local").Units);
         }
 
         /// <summary>
@@ -3845,10 +3958,11 @@ public sealed class ImplementationFlowTests
             Assert.DoesNotContain(steps, step => step.Step.StartsWith("recover", StringComparison.Ordinal));
             Assert.Empty(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
 
-            // Its units are no item's: the run's record of affected tests, which the gate reads, keeps the items' alone.
+            // Its units are no item's: the run's record of affected tests, which the gate reads, keeps the items' alone -
+            // each under the item, as its verify began, for the test runner here answers no choice.
             Assert.Equal(
-                ["one", "two"],
-                kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => entry.Key).Order(StringComparer.Ordinal));
+                [("rounds#1.items[0]", true), ("rounds#1.items[1]", true)],
+                kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => (entry.Name ?? entry.Key, entry.Item is not null)).Order());
 
             // Nothing before it is told of it, and each who judges a red test after it is.
             Assert.All(kit.Agents.Of("planner"), planned => Assert.DoesNotContain(Old, planned.Prompt, StringComparison.Ordinal));

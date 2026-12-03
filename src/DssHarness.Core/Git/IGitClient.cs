@@ -658,6 +658,125 @@ public interface IGitClient
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Hands <paramref name="each"/> the bytes of every one of <paramref name="paths"/> at <paramref name="commit"/>, in their
+    /// order, each as a stream of its own: all of them read by one git process, whose answer is kept in a file of the
+    /// question's own and read from it a file at a time, so no more than one file is ever held at once, however large the
+    /// commit. Every path is one the commit's listing names as a file (<see cref="ListFilesAtCommitAsync"/>).
+    /// </summary>
+    /// <param name="directory">The repository's root, which the paths are relative to.</param>
+    /// <param name="commit">A commit id, as <see cref="ResolveCommitAsync"/> returns.</param>
+    /// <param name="paths">The files, relative to the repository's root and spelled as git spells them.</param>
+    /// <param name="each">Handed each file's path, as given, and its bytes.</param>
+    /// <param name="cancellationToken">Cancels the git process and the reading.</param>
+    /// <exception cref="HarnessException">git could not read the commit, or one of the files.</exception>
+    Task ReadBlobsAtCommitAsync(
+        string directory,
+        string commit,
+        IReadOnlyList<string> paths,
+        Func<string, Stream, CancellationToken, Task> each,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Hands <paramref name="each"/> every commit of the history <paramref name="to"/> reaches - but those
+    /// <paramref name="from"/> reaches, where it is given - newest first, as git's log lists them; of those that change
+    /// <paramref name="paths"/>, where any is given. Written by git to a file of the question's own and read from it a
+    /// commit at a time, so no history is held whole. No program the configuration names to show a change is run
+    /// (<see cref="GitOwnSettings.NoDiffPrograms"/>), no signature is checked, and no rename is followed, whatever the
+    /// configuration says.
+    /// </summary>
+    /// <param name="directory">The repository's root, which the paths are relative to.</param>
+    /// <param name="from">A commit id whose history is left out; <see langword="null"/> for the whole history.</param>
+    /// <param name="to">A commit id, as <see cref="ResolveCommitAsync"/> returns.</param>
+    /// <param name="paths">The paths a commit must change to be listed, relative to the repository's root, each taken literally; none for every commit.</param>
+    /// <param name="each">Handed each commit.</param>
+    /// <param name="cancellationToken">Cancels the git process and the reading.</param>
+    /// <exception cref="HarnessException">git could not read the history.</exception>
+    Task LogAsync(
+        string directory,
+        string? from,
+        string to,
+        IReadOnlyList<string> paths,
+        Func<GitCommitEntry, CancellationToken, Task> each,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>The commit <paramref name="commit"/> as a reader of history is told it: its parents, author, date and message.</summary>
+    /// <param name="directory">A directory inside the repository.</param>
+    /// <param name="commit">A commit id, as <see cref="ResolveCommitAsync"/> returns.</param>
+    /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <exception cref="HarnessException">git could not read the commit.</exception>
+    Task<GitCommitEntry> ReadCommitAsync(string directory, string commit, CancellationToken cancellationToken = default);
+
+    /// <summary>The id of the tree that holds nothing, in the way the repository names its objects: what a root commit's change is told against.</summary>
+    /// <param name="directory">A directory inside the repository.</param>
+    /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <exception cref="HarnessException">git could not say how the repository names its objects, or names them in a way this tool does not know.</exception>
+    Task<string> EmptyTreeAsync(string directory, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Every path that differs between <paramref name="from"/> and <paramref name="to"/> - or the work tree, where
+    /// <paramref name="to"/> is null - with how: added, deleted, modified, its type changed; a rename as the two paths it
+    /// is. Of <paramref name="paths"/> alone, where any is given. Nothing is written.
+    /// </summary>
+    /// <param name="directory">The repository's root, which the paths are relative to.</param>
+    /// <param name="from">A commit id, or a tree's.</param>
+    /// <param name="to">A commit id; <see langword="null"/> for the work tree as it stands.</param>
+    /// <param name="paths">The paths compared, relative to the repository's root, each taken literally; none for every one.</param>
+    /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <exception cref="HarnessException">git could not compare them.</exception>
+    Task<IReadOnlyList<GitChange>> ListChangesAsync(
+        string directory,
+        string from,
+        string? to,
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Hands <paramref name="line"/> each line of the unified diff between <paramref name="from"/> and <paramref name="to"/> -
+    /// or the work tree's tracked files, where <paramref name="to"/> is null - of <paramref name="paths"/>, in order: every
+    /// file's part, headed <c>diff --git a/name b/name</c>, of each file <paramref name="shows"/> takes by its name, and none
+    /// of the others. Written by git to a file of the question's own and read from it a line at a time, so no diff is held
+    /// whole, its lines cut at line feeds alone, each read as UTF-8, a carriage return before its feed dropped. No program the
+    /// configuration names to show a change is run (<see cref="GitOwnSettings.NoDiffPrograms"/>), no colour is given, no
+    /// rename is paired - a rename is its two paths - and a submodule is told by its commits. Nothing else is written.
+    /// </summary>
+    /// <param name="directory">The repository's root, which the paths are relative to.</param>
+    /// <param name="from">A commit id, or a tree's.</param>
+    /// <param name="to">A commit id; <see langword="null"/> for the work tree as it stands.</param>
+    /// <param name="paths">The paths compared, relative to the repository's root, each taken literally; none for every one.</param>
+    /// <param name="shows">Whether a file's part is given, by the file's name as git holds it: asked once a part.</param>
+    /// <param name="line">Handed each line given.</param>
+    /// <param name="cancellationToken">Cancels the git process and the reading.</param>
+    /// <exception cref="HarnessException">git could not compare them, or headed a part in a form this build cannot read.</exception>
+    Task DiffAsync(
+        string directory,
+        string from,
+        string? to,
+        IReadOnlyList<string> paths,
+        Func<GitName, bool> shows,
+        Func<string, CancellationToken, ValueTask> line,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Each line of <paramref name="path"/> as <paramref name="commit"/> holds it - from <paramref name="start"/> to
+    /// <paramref name="end"/>, where they are given - with the commit that last changed it, its author, its date and its
+    /// subject. No text conversion runs (<see cref="GitOwnSettings.NoDiffPrograms"/>).
+    /// </summary>
+    /// <param name="directory">The repository's root, which <paramref name="path"/> is relative to.</param>
+    /// <param name="commit">A commit id, as <see cref="ResolveCommitAsync"/> returns.</param>
+    /// <param name="path">The file, relative to the repository's root.</param>
+    /// <param name="start">The first line, from 1; the file's first where null.</param>
+    /// <param name="end">The last line, inclusive; the file's last where null.</param>
+    /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <exception cref="HarnessException">git could not tell: a file the commit does not hold, or lines it does not have, among it.</exception>
+    Task<IReadOnlyList<GitBlameLine>> BlameAsync(
+        string directory,
+        string commit,
+        string path,
+        long? start,
+        long? end,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// The directories <paramref name="commit"/> holds, from the repository's root: every tree, an empty one among them,
     /// and every submodule's entry, which a work tree holds as a directory; never a file nor a symbolic link.
     /// </summary>

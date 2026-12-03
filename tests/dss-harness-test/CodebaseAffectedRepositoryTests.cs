@@ -25,6 +25,7 @@ public sealed class CodebaseAffectedRepositoryTests
         $"{Tests}/PackagePipelineTests.cs",
         $"{Tests}/Prose.cs",
         $"{Tests}/SamplingLimitsTests.cs",
+        $"{Tests}/ToolsDocumentTests.cs",
         $"{Tests}/WorkflowFiles.cs",
         $"{Tests}/dss-harness-test.csproj",
     ];
@@ -35,6 +36,7 @@ public sealed class CodebaseAffectedRepositoryTests
         // By its name, given to a helper.
         ("docs/architecture.md", nameof(SamplingLimitsTests.TheArchitecture_NamesTheFourLimits_InTheirOwnWords)),
         ("README.md", nameof(HelpTests.TheSkillsTopic_SaysThePlaceholderThePlacesAndTheFolderHandedToTheStep)),
+        ("docs/tools.md", nameof(ToolsDocumentTests.TheToolsChapter_SaysEveryToolOfTheRegistry_InItsOrder_AndNoOther)),
 
         // Embedded in the tests, found by a name code ends.
         (".github/workflows/deploy.yml", nameof(PackagePipelineTests.WhatDeployStarts_PublishesWhatItPromoted_FromTheCommitItPinned_AndNoOther)),

@@ -49,7 +49,9 @@ pushCheckpoints: false
 # saying of what an issue being fixed is to the work items, which the planner's
 # prompts and the self-audit read beside the issues the run has taken: the
 # recovery's, and an item that needs its fix names it (needs) and waits for it; baseline.md
-# is what the baseline can say of a red test and what it cannot, read by each who judges one.
+# is what the baseline can say of a red test and what it cannot, read by each who judges one;
+# affected.md is how the engine chooses the tests a work item runs, read by every prompt that
+# names an item's tests or judges them.
 texts:
   recommendations: recommendations.md
   closure: closure.md
@@ -57,6 +59,7 @@ texts:
   issuesBefore: issues-before.md
   fixes: fixes.md
   baseline: baseline.md
+  affected: affected.md
 advisor:
   agent: advisor
   tier: high
@@ -117,9 +120,13 @@ inputs:
     description: A tracked file of work to choose from, and where what the reviews and the audit left is written; empty, there is none.
     default: ''
   - name: finalTests
-    description: 'What the gate of each round tests once every work item of the round is built. affected: the tests the run''s work affects - the units every item built in this run ran, its plan''s and those its builder added, each once - and none where no item names one. all: every test of every leg. Each item is tested on its own units alone either way.'
+    description: 'What the gate of each round tests once every work item of the round is built. affected: the tests the run''s work affects - what every item built in this run kept, leg by leg, each unit once, a leg an item ran whole run whole - and none where no item kept one. all: every test of every leg. Each item is tested as affectedFrom says either way.'
     options: [affected, all]
     default: affected
+  - name: affectedFrom
+    description: 'Where a work item''s tests come from: its verify steps'' filterFrom. changes: what its own changes affect, found by the engine from the codebase graph, with every test a review names for it - the default; the plan''s tests run in the baseline. named: its plan''s tests and those its builder adds, alone. both: the two together. A later round''s items, which the self-audit gives, a remedy''s and a way to split tests'' run both, for no baseline ran their tests.'
+    options: [changes, named, both]
+    default: changes
 steps:
   - name: orient
     type: orient
@@ -367,6 +374,8 @@ steps:
           baselineRed: 'baseline.red ?? null'
           planSummary: 'planning.plan.latest.summary'
           testsKey: '{item.name}'
+          # The approved plan's items take the run's affectedFrom; a later round's, which the self-audit gives, run both.
+          affectedFrom: 'run.laterFilterFrom ?? input.affectedFrom'
       - name: round-checks
         dependsOn: [items]
         when: 'orient.anchors'
@@ -380,16 +389,17 @@ steps:
           - name: citations
             type: anchor-citations
             failOn: never
-      # The round's gate tests what the run's work affects: the units every work item built in this run kept in the
-      # run's record of affected tests (run.affectedTests) - the input finalTests set to all tests every test instead.
-      # Where no item names a unit, it runs no test and ends skipped, saying so.
+      # The round's gate tests what the run's work affects: what every work item built in this run kept in the run's
+      # record of affected tests, together, leg by leg - a leg an item ran whole, or kept no choice on, runs whole - the
+      # input finalTests set to all tests every test instead. Where no item kept a unit, it runs no test and ends
+      # skipped, saying so.
       - name: gate
         type: test
         dependsOn: [items, round-checks]
         when: 'orient.hasLegs'
-        filter: 'run.affectedTests'
+        filterFrom: items
         filterWhen: "input.finalTests == 'affected'"
-        noTests: 'no work item built in this run names a test its change affects'
+        noTests: 'no work item built in this run kept a test its change affects'
         alone: true
         failOn: never
         onFailure: recover
@@ -649,6 +659,8 @@ recover:
         diagnose: 'diagnose.latest'
         failed: 'source.step'
         testsKey: 'remedy {item.name} for {source.step}, visit {visit}'
+        # A remedy's tests are a diagnosis's, in no baseline: they run beside what its changes affect.
+        affectedFrom: "'both'"
     - name: publish
       type: push
       dependsOn: [remedies]

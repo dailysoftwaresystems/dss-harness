@@ -604,9 +604,10 @@ public sealed partial class HelpTests
         Assert.Contains(
             "A claude-code launch is given no tool of Claude Code's own - --tools names none but a side-task's own web tools - so "
                 + "Claude Code runs no command and opens no file of the agent's in its own process: the engine's tool server serves "
-                + "the tool runtime's in their place (view_file, find_files, search_files, read_result, create_file, replace_in_file, "
+                + "the tool runtime's in their place (view_file, find_files, search_files, read_result, git_history, create_file, replace_in_file, "
                 + "insert_in_file, create_directory, delete_file, delete_directory, move_path, run_command and the rest), each file read "
-                + "through the file the engine opened, decided again by where the system names it, and each written, made, moved or "
+                + "through the file the engine opened, decided again by where the system names it - git_history's by the engine's own git, "
+                + "which reads a link in a work tree as the link it is - and each written, made, moved or "
                 + "deleted relative to its directory held from the writable root it was decided in with no link on the way, so a "
                 + "link a command - one left running in the background among them - puts on a path between the decision and the act "
                 + "reaches nothing. Claude Code's own process runs apart from the agent's commands, reading its login and the key it "

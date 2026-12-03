@@ -52,7 +52,10 @@ internal sealed class ShardStarts(
 
     /// <summary>Waits until <paramref name="shard"/> may start, or until its machine does not take it.</summary>
     /// <param name="shard">The shard, as the machine's queue names it after its leg.</param>
-    /// <param name="cancellationToken">Stops the wait, with nothing held.</param>
+    /// <param name="cancellationToken">
+    /// Stops the wait, with nothing held - unless its turn reached it before the stop did (<see cref="ShardTurns.TakeAsync"/>)
+    /// and the machine took it then: it starts, as any other, holding both until it is disposed.
+    /// </param>
     public async Task<ShardStart> StartAsync(string shard, CancellationToken cancellationToken)
     {
         MemoryReading? risen = null;

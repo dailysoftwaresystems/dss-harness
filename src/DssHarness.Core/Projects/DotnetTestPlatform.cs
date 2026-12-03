@@ -34,7 +34,7 @@ internal static class DotnetTestPlatform
         try
         {
             // Read as the SDK reads it: comments and trailing commas allowed.
-            using var document = JsonDocument.Parse(fileSystem.ReadAllText(path), JsonDepth.Document with { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            using var document = JsonDepth.ParseDocument(fileSystem.ReadAllText(path), JsonDepth.Document with { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
 
             return document.RootElement.ValueKind == JsonValueKind.Object
                 && document.RootElement.TryGetProperty("test", out var test)

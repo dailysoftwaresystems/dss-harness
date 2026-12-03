@@ -140,11 +140,12 @@ public sealed class UnittestShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(next);
         ArgumentOutOfRangeException.ThrowIfZero(units.Count);
 
+        // The program rides each run's line beside its ids, through -c: what it takes of the line is no room for them.
         return GivenText.Runs(
             Runner,
             units,
             unit => unit.Tests[0].Given,
-            GivenText.RoomOf(tests.Command),
+            GivenText.RoomOf(tests.Command) - GivenText.LengthOf(ShardReporters.TextOf(ShardReporters.Unittest)),
             ids =>
             {
                 var run = next();

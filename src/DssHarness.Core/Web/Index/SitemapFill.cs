@@ -162,7 +162,7 @@ public sealed class SitemapFill
         {
             try
             {
-                using var document = JsonDocument.Parse(line, Json.JsonDepth.Document);
+                using var document = Json.JsonDepth.ParseDocument(line);
                 return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("address", out var address) && address.ValueKind == JsonValueKind.String
                     ? address.GetString()
                     : null;

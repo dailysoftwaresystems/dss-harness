@@ -1,0 +1,442 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text;
+using DssHarness.Core.Output;
+using DssHarness.Core.Results;
+
+namespace DssHarness.Core.Git;
+
+/// <summary>
+/// The history a reader is told - a commit's files, the log, a comparison, a file's blame - each asked of git with every
+/// value a resolved id or a literal path, never a word a caller spelled, and each answer that may be as large as the
+/// repository written by git to a file of the question's own and read from it a piece at a time.
+/// </summary>
+public sealed partial class GitClient
+{
+    /// <summary>
+    /// The fields of a commit as <see cref="LogAsync"/> and <see cref="ReadCommitAsync"/> ask git for them, each after a
+    /// unit separator, which no name, address or date holds: its id, its parents, its author's name and address, its date,
+    /// its subject, and its whole message last, so a separator the message holds is the message's.
+    /// </summary>
+    private const string CommitFormat = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s%x1f%B";
+
+    /// <summary>What begins each file's part of a diff, the names it is of after it.</summary>
+    private const string DiffHeader = "diff --git ";
+
+    /// <summary>How many characters an answer git wrote to a file is read at a time.</summary>
+    private const int ReadBlock = 64 * 1024;
+
+    /// <summary>The empty tree's id, by each way a repository names its objects.</summary>
+    private static readonly IReadOnlyDictionary<string, string> EmptyTrees = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["sha1"] = "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        ["sha256"] = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+    };
+
+    public Task ReadBlobsAtCommitAsync(
+        string directory,
+        string commit,
+        IReadOnlyList<string> paths,
+        Func<string, Stream, CancellationToken, Task> each,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(commit);
+        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentNullException.ThrowIfNull(each);
+
+        var what = $"read {ReportText.Counted(paths.Count, "file")} at {commit}";
+
+        return InScratchAsync(what, async scratch =>
+        {
+            // Each named to git one to a line, as ReadFilesAtCommitAsync names them; a path holding a line break, which no
+            // line can carry, by the object the commit's listing gives it.
+            var files = paths.Any(HoldsLineBreak) ? await FilesAtCommitAsync(directory, commit, cancellationToken).ConfigureAwait(false) : null;
+            var names = paths.Select(path => HoldsLineBreak(path)
+                ? files!.GetValueOrDefault(path) ?? throw Unread(path, commit)
+                : $"{commit}:{path}");
+
+            // The commit first, in the same process: git answers "missing" for a commit it cannot read exactly as for a file
+            // that is not there.
+            var answer = Path.Combine(scratch, "answer");
+            var result = await RunCoreAsync(
+                directory,
+                ["cat-file", "--batch"],
+                echoOutput: false,
+                indexFile: null,
+                string.Join('\n', [$"{commit}^{{commit}}", .. names]) + '\n',
+                cancellationToken,
+                Encoding.Latin1,
+                outputLog: answer).ConfigureAwait(false);
+
+            Ensure(result, what);
+
+            // The answer's bytes, one to a character, as the log keeps every character: read back an object at a time, so
+            // no more than one file is held however many the commit holds.
+            using var reader = new StreamReader(_fileSystem.OpenRead(answer), Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
+            var answers = new BatchAnswers(reader);
+
+            CommitRead(await answers.NextAsync(cancellationToken).ConfigureAwait(false), what);
+
+            foreach (var path in paths)
+            {
+                if (await answers.NextAsync(cancellationToken).ConfigureAwait(false) is not { Type: "blob" } blob)
+                {
+                    throw Unread(path, commit);
+                }
+
+                using var content = new MemoryStream(Encoding.Latin1.GetBytes(blob.Content), writable: false);
+                await each(path, content, cancellationToken).ConfigureAwait(false);
+            }
+
+            return true;
+        });
+    }
+
+    /// <summary>The refusal of a file a commit's listing names that git could not read.</summary>
+    private static HarnessException Unread(string path, string commit)
+        => new(HarnessExit.CommandFailed, $"git lists '{path}' at {commit} but could not read it. Check the repository with 'git fsck'.");
+
+    public Task LogAsync(
+        string directory,
+        string? from,
+        string to,
+        IReadOnlyList<string> paths,
+        Func<GitCommitEntry, CancellationToken, Task> each,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(to);
+        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentNullException.ThrowIfNull(each);
+
+        var range = from is null ? to : $"{from}..{to}";
+        var what = $"read the log of {range}";
+
+        return InScratchAsync(what, async scratch =>
+        {
+            // No rename followed, whatever log.follow says: the commits that change the paths named, as asked.
+            var log = Path.Combine(scratch, "log");
+            var result = await RunAsync(
+                directory,
+                [.. CommitQuestion, "--no-follow", $"--output={log}", range, "--", .. Included(paths)],
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            Ensure(result, what);
+
+            using var reader = new StreamReader(_fileSystem.OpenRead(log), Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
+
+            await foreach (var record in RecordsAsync(reader, '\0', cancellationToken).ConfigureAwait(false))
+            {
+                await each(CommitOf(record, what), cancellationToken).ConfigureAwait(false);
+            }
+
+            return true;
+        });
+    }
+
+    public async Task<GitCommitEntry> ReadCommitAsync(string directory, string commit, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(commit);
+
+        var what = $"read commit {commit}";
+        var result = await RunAsync(directory, [.. CommitQuestion, "--no-walk", commit, "--"], cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        Ensure(result, what);
+
+        return CommitOf(result.StandardOutput.TrimEnd('\0'), what);
+    }
+
+    /// <summary>
+    /// How a commit is asked of git's log, whatever the configuration says: its fields (<see cref="CommitFormat"/>) each
+    /// ended by a NUL, in UTF-8, uncoloured, no signature checked, and nothing written.
+    /// </summary>
+    private static IReadOnlyList<string> CommitQuestion { get; } =
+        ["--no-optional-locks", "log", "-z", "--no-color", "--no-show-signature", "--encoding=UTF-8", CommitFormat];
+
+    public async Task<string> EmptyTreeAsync(string directory, CancellationToken cancellationToken = default)
+    {
+        var format = await ObjectFormatAsync(directory, cancellationToken).ConfigureAwait(false);
+
+        return EmptyTrees.TryGetValue(format, out var tree)
+            ? tree
+            : throw new HarnessException(HarnessExit.CommandFailed, $"The repository at '{directory}' names its objects by '{format}', which this tool does not know the empty tree of.");
+    }
+
+    public async Task<IReadOnlyList<GitChange>> ListChangesAsync(
+        string directory,
+        string from,
+        string? to,
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(from);
+        ArgumentNullException.ThrowIfNull(paths);
+
+        var what = $"read what changed between {from} and {to ?? "the work tree"}";
+        var result = await RunForBytesAsync(
+            directory,
+            ["--no-optional-locks", "diff", "--name-status", "-z", "--no-renames", from, .. to is null ? Array.Empty<string>() : [to], "--", .. Included(paths)],
+            cancellationToken).ConfigureAwait(false);
+
+        Ensure(result, what);
+
+        // A status, then its path: two records a change.
+        var records = Records(result.StandardOutput);
+        var changes = new List<GitChange>();
+
+        for (var at = 0; at + 1 < records.Length; at += 2)
+        {
+            changes.Add(new GitChange(records[at][0], GitName.FromBytes(records[at + 1])));
+        }
+
+        return changes;
+    }
+
+    public Task DiffAsync(
+        string directory,
+        string from,
+        string? to,
+        IReadOnlyList<string> paths,
+        Func<GitName, bool> shows,
+        Func<string, CancellationToken, ValueTask> line,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(from);
+        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentNullException.ThrowIfNull(shows);
+        ArgumentNullException.ThrowIfNull(line);
+
+        var what = $"compare {from} with {to ?? "the work tree"}";
+
+        return InScratchAsync(what, async scratch =>
+        {
+            // Each part headed 'diff --git a/<name> b/<name>' whatever the configuration says - a submodule's among them - and
+            // no rename paired.
+            var diff = Path.Combine(scratch, "diff");
+            var result = await RunAsync(
+                directory,
+                [
+                    "--no-optional-locks", "diff", "--no-color", "--no-renames", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/",
+                    $"--output={diff}", from, .. to is null ? Array.Empty<string>() : [to], "--", .. Included(paths),
+                ],
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            Ensure(result, what);
+
+            // Read as bytes, one to a character, so a part's name is the bytes git holds it by; and cut at line feeds alone, as
+            // git ends each line of a diff, so no character a file holds - a carriage return among them - begins a part.
+            using var reader = new StreamReader(_fileSystem.OpenRead(diff), Encoding.Latin1, detectEncodingFromByteOrderMarks: false);
+            var shown = true;
+
+            await foreach (var read in RecordsAsync(reader, '\n', cancellationToken).ConfigureAwait(false))
+            {
+                if (read.StartsWith(DiffHeader, StringComparison.Ordinal))
+                {
+                    shown = shows(DiffedName(read));
+                }
+
+                if (shown)
+                {
+                    var text = Encoding.UTF8.GetString(Encoding.Latin1.GetBytes(read));
+                    await line(text.EndsWith('\r') ? text[..^1] : text, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            return true;
+        });
+    }
+
+    /// <summary>
+    /// The name a part of a diff is of, by its header - <c>diff --git a/name b/name</c>, the two names one, as no rename is
+    /// paired, each in double quotes where git quotes it - its bytes carried one to a character.
+    /// </summary>
+    /// <exception cref="HarnessException">The header names two names, or is in a form this build cannot read.</exception>
+    private static GitName DiffedName(string header)
+    {
+        var names = header[DiffHeader.Length..];
+        var quoted = names.StartsWith('"');
+        var marks = quoted ? "\"a/\" \"b/\"".Length : "a/ b/".Length;
+        var name = names.Length >= marks && (names.Length - marks) % 2 == 0 ? names.Substring(quoted ? 3 : 2, (names.Length - marks) / 2) : null;
+
+        if (name is null || !string.Equals(names, quoted ? $"\"a/{name}\" \"b/{name}\"" : $"a/{name} b/{name}", StringComparison.Ordinal))
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"git began a part of a diff with a header this build cannot read: '{ReportText.Printable(header)}'.");
+        }
+
+        return GitName.FromBytes(quoted ? Unquoted(name, header) : name);
+    }
+
+    /// <summary>
+    /// A name git quoted - each byte it escapes written as a backslash and a letter, or as three octal digits - as its bytes,
+    /// one to a character.
+    /// </summary>
+    /// <exception cref="HarnessException">An escape git does not write.</exception>
+    private static string Unquoted(string quoted, string header)
+    {
+        var bytes = new StringBuilder(quoted.Length);
+
+        for (var at = 0; at < quoted.Length; at++)
+        {
+            if (quoted[at] != '\\')
+            {
+                bytes.Append(quoted[at]);
+                continue;
+            }
+
+            char? escaped = at + 1 < quoted.Length ? quoted[at + 1] switch
+            {
+                'a' => '\a', 'b' => '\b', 't' => '\t', 'n' => '\n', 'v' => '\v', 'f' => '\f', 'r' => '\r', '"' => '"', '\\' => '\\',
+                _ => null,
+            } : null;
+
+            if (escaped is { } character)
+            {
+                bytes.Append(character);
+                at++;
+            }
+            else if (at + 3 < quoted.Length && quoted[at + 1] is >= '0' and <= '3' && quoted[at + 2] is >= '0' and <= '7' && quoted[at + 3] is >= '0' and <= '7')
+            {
+                bytes.Append((char)(((quoted[at + 1] - '0') * 64) + ((quoted[at + 2] - '0') * 8) + (quoted[at + 3] - '0')));
+                at += 3;
+            }
+            else
+            {
+                throw new HarnessException(HarnessExit.CommandFailed, $"git began a part of a diff with a name quoted in a form this build cannot read: '{ReportText.Printable(header)}'.");
+            }
+        }
+
+        return bytes.ToString();
+    }
+
+    public async Task<IReadOnlyList<GitBlameLine>> BlameAsync(
+        string directory,
+        string commit,
+        string path,
+        long? start,
+        long? end,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(commit);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        string[] lines = start is null && end is null
+            ? []
+            : ["-L", $"{start?.ToString(CultureInfo.InvariantCulture)},{end?.ToString(CultureInfo.InvariantCulture)}"];
+        var what = $"blame '{path}' at {commit}";
+
+        // Every commit told as it is, whatever the configuration says: none passed over for a file of revisions to ignore.
+        var result = await RunAsync(
+                directory,
+                ["--no-optional-locks", "blame", "--line-porcelain", "--encoding=UTF-8", "--ignore-revs-file=", .. lines, commit, "--", path],
+                cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        Ensure(result, what);
+
+        // Every line told whole (--line-porcelain): its commit and line, then its commit's fields, then the line after a tab.
+        var blamed = new List<GitBlameLine>();
+        string? hash = null;
+        long number = 0;
+        var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var line in result.StandardOutput.Split('\n'))
+        {
+            if (hash is null)
+            {
+                if (line.Length == 0)
+                {
+                    continue;
+                }
+
+                var head = line.Split(' ');
+                hash = head[0];
+                number = long.Parse(head[2], NumberStyles.None, CultureInfo.InvariantCulture);
+                fields.Clear();
+            }
+            else if (line.StartsWith('\t'))
+            {
+                blamed.Add(new GitBlameLine(
+                    number,
+                    hash,
+                    fields.GetValueOrDefault("author", string.Empty),
+                    DateOf(fields.GetValueOrDefault("author-time"), fields.GetValueOrDefault("author-tz")),
+                    fields.GetValueOrDefault("summary", string.Empty),
+                    line[1..]));
+                hash = null;
+            }
+            else if (line.IndexOf(' ', StringComparison.Ordinal) is > 0 and var space)
+            {
+                fields[line[..space]] = line[(space + 1)..];
+            }
+        }
+
+        return blamed;
+    }
+
+    /// <summary>A blame's author time and zone as ISO 8601 with its offset; empty where git gave neither.</summary>
+    private static string DateOf(string? seconds, string? zone)
+    {
+        if (!long.TryParse(seconds, NumberStyles.None, CultureInfo.InvariantCulture, out var time) || zone is not { Length: 5 } || zone[0] is not ('+' or '-'))
+        {
+            return string.Empty;
+        }
+
+        var offset = new TimeSpan(int.Parse(zone[1..3], CultureInfo.InvariantCulture), int.Parse(zone[3..5], CultureInfo.InvariantCulture), 0);
+
+        return DateTimeOffset.FromUnixTimeSeconds(time).ToOffset(zone[0] == '-' ? -offset : offset).ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Each of <paramref name="paths"/> as a pathspec git reads literally, from the repository's root.</summary>
+    private static IEnumerable<string> Included(IReadOnlyList<string> paths) => paths.Select(path => $":(top,literal){path}");
+
+    /// <summary>
+    /// Each record of what <paramref name="reader"/> reads, ended by <paramref name="separator"/> - the last as it is where
+    /// nothing ends it - read a block at a time, so a record costs its own length and the answer no more.
+    /// </summary>
+    private static async IAsyncEnumerable<string> RecordsAsync(TextReader reader, char separator, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var block = new char[ReadBlock];
+        var record = new StringBuilder();
+        int read;
+
+        while ((read = await reader.ReadAsync(block.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            var rest = block.AsMemory(0, read);
+
+            while (rest.Span.IndexOf(separator) is var at and >= 0)
+            {
+                record.Append(rest.Span[..at]);
+                yield return record.ToString();
+                record.Clear();
+                rest = rest[(at + 1)..];
+            }
+
+            record.Append(rest.Span);
+        }
+
+        if (record.Length > 0)
+        {
+            yield return record.ToString();
+        }
+    }
+
+    /// <summary>A commit as <see cref="CommitFormat"/> asked git for it.</summary>
+    /// <exception cref="HarnessException">The record holds fewer fields than were asked.</exception>
+    private static GitCommitEntry CommitOf(string record, string what)
+    {
+        var fields = record.Split('\u001f', 7);
+
+        if (fields.Length != 7)
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: git answered a commit that does not read: '{ReportText.Printable(record)}'.");
+        }
+
+        return new GitCommitEntry(
+            fields[0],
+            fields[1].Split(' ', StringSplitOptions.RemoveEmptyEntries),
+            fields[2],
+            fields[3],
+            fields[4],
+            fields[5],
+            fields[6].TrimEnd('\n'));
+    }
+}

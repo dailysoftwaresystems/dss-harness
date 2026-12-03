@@ -1,3 +1,4 @@
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -30,14 +31,19 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
     public void Dispose() => _temp.Dispose();
 
     /// <summary>
-    /// Boost.Test is known by the parameters only its programs take, and not by a name another program may take, nor in a
-    /// command another runner is known by from how it starts.
+    /// Boost.Test is known by the parameters only its programs take - its filter, its listings, its own machinery - and not by
+    /// a name another program may take, a program of gflags among them, which may define any of its logging and reporting
+    /// names, nor in a command another runner is known by from how it starts.
     /// </summary>
     [Theory]
     [InlineData("units|--run_test=shop/*", true)]
-    [InlineData("units|--log_level=test_suite", true)]
     [InlineData("units|--list_content", true)]
-    [InlineData("units|--no_color_output", true)]
+    [InlineData("units|--catch_system_errors=no", true)]
+    [InlineData("units|--no_catch_system_errors", true)]
+    [InlineData("units|--log_level=test_suite", false)]
+    [InlineData("units|--no_color_output", false)]
+    [InlineData("units|--report_level=detailed|--show_progress", false)]
+    [InlineData("converter|--output_format=json|in.txt|out.json", false)]
     [InlineData("units|--help|--version", false)]
     [InlineData("units|--random|--logger=HRF", false)]
     [InlineData("units", false)]
@@ -63,6 +69,61 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
         Assert.Equal("units --log_level=test_suite --list_content --report_sink={list}", asked.Single());
         Assert.All(listing.Units, unit => Assert.Equal(unit.Name, unit.Given));
     }
+
+    /// <summary>
+    /// On a Windows leg, whose program reads its command line in the system's code page while Boost.Test matches a name's
+    /// UTF-8, a level of a unit's path beyond ASCII is given by the ASCII it begins with and a <c>*</c>, or a <c>*</c> and the
+    /// ASCII it ends with, where that matches no other unit beside it - a disabled one and a suite among them - and as it is
+    /// where none does; a unit's name is its path as Boost.Test writes it, and what a shard ran is told by it. Elsewhere each
+    /// unit is given by its path.
+    /// </summary>
+    [Fact]
+    public async Task On_a_Windows_leg_a_level_beyond_ASCII_is_given_by_a_pattern_of_its_ASCII()
+    {
+        const string Listed = "pâte*\n    one*\nshop*\n    café*\n    cafe*\n    crème*\n    thé_vert*\n    thé_noir \n";
+        var answers = new Answers((command, _) =>
+        {
+            File.WriteAllText(command.Arguments.Single(argument => argument.StartsWith("--report_sink=", StringComparison.Ordinal))["--report_sink=".Length..], Listed);
+            return new ShardAnswer(0, string.Empty, string.Empty);
+        });
+        var tests = Tests("units", answers) with { Platform = PlatformNames.Windows };
+        var windows = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+        var elsewhere = await _strategy.ListAsync(Tests("units", answers), TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [("pâte/one", "p*/one"), ("shop/café", "shop/café"), ("shop/cafe", "shop/cafe"), ("shop/crème", "shop/cr*"), ("shop/thé_vert", "shop/*_vert")],
+            windows.Units.Select(unit => (unit.Name, unit.Given)));
+        Assert.All(elsewhere.Units, unit => Assert.Equal(unit.Name, unit.Given));
+
+        var run = Assert.Single(_strategy.Give(tests, windows, [windows.Units[3]], Shards.Next(tests)));
+
+        File.WriteAllText(run.Report!, "<TestResult><TestSuite name=\"Master Test Suite\"><TestCase name=\"shop/crème\" result=\"passed\"/></TestSuite></TestResult>");
+
+        Assert.Contains("--run_test=shop/cr*", run.Command.Arguments);
+        Assert.Null(_strategy.Otherwise(tests, windows, run));
+    }
+
+    /// <summary>
+    /// How each level beyond ASCII of a Windows leg's paths is given is found in steps linear in the names: each counted in
+    /// a tree of the names beside it, never against each of them.
+    /// </summary>
+    [Fact]
+    public async Task How_each_level_beyond_ASCII_is_given_is_found_in_linear_work()
+        => await LinearWork.HoldsAsync(
+            size =>
+            {
+                var listed = "shop*\n" + string.Concat(Enumerable.Range(0, size).Select(at => $"    tëst{at:D6}*\n"));
+                var tests = Tests(
+                    "units",
+                    new Answers((command, _) =>
+                    {
+                        File.WriteAllText(command.Arguments.Single(argument => argument.StartsWith("--report_sink=", StringComparison.Ordinal))["--report_sink=".Length..], listed);
+                        return new ShardAnswer(0, string.Empty, string.Empty);
+                    })) with { Platform = PlatformNames.Windows };
+
+                return async () => Assert.All((await _strategy.ListAsync(tests, TestContext.Current.CancellationToken)).Units, unit => Assert.StartsWith("shop/*st", unit.Given, StringComparison.Ordinal));
+            },
+            200);
 
     /// <summary>
     /// A shard is given its units by their paths joined by the filter's separator, with the command's own filter and report
@@ -97,12 +158,45 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
     public void What_boost_would_do_otherwise_is_refused(string command, string? problem)
         => Assert.Equal(problem, _strategy.Problem(Tests(command)));
 
+    /// <summary>
+    /// A listing writes neither a shard's log nor its report: naming the two together, a log where every shard writes it,
+    /// and a variable of its environment of either refuse its shards and never its listing; what has Boost.Test list instead
+    /// of running, or pass whatever its tests came to, and a variable of its environment that chooses its tests refuse both.
+    /// A listing of its program starts it with every parameter of its log and its report taken off.
+    /// </summary>
+    [Theory]
+    [InlineData("units|--logger=HRF,all", "", null)]
+    [InlineData("units|--output_format=XML", "", null)]
+    [InlineData("units|--log_sink=boost.log", "", null)]
+    [InlineData("units", "BOOST_TEST_REPORT_SINK", null)]
+    [InlineData("units|--list_content", "", "its args give 'list_content', with which it lists its tests and runs none")]
+    [InlineData("units|--result_code=no", "", "its args give '--result_code=no', with which it ends as one that passed, whatever its tests came to")]
+    [InlineData("units", "BOOST_TEST_RUN_FILTERS", "its environment sets BOOST_TEST_RUN_FILTERS, which each shard would read over the report and the choice it is given: unset it, or give the option in args")]
+    public void Where_its_log_and_report_are_written_refuses_no_listing(string command, string variable, string? problem)
+    {
+        var tests = Tests(command) with { Variable = name => name == variable ? "1" : null };
+
+        Assert.Equal(problem, _strategy.ListingProblem(tests));
+        Assert.NotNull(_strategy.Problem(tests));
+        Assert.Equal(
+            "units --catch_system_errors=no --show_progress",
+            Line(_strategy.Unreported(Tests("units|--log_level=all|--catch_system_errors=no|--log_sink=b.log|--report_format=XML|--report_level=detailed|--report_sink=r.xml|--logger=HRF,all|--output_format=XML|--log_format=XML|--show_progress"))));
+    }
+
     /// <summary>A variable of the environment Boost.Test reads as a parameter is refused, for each shard would inherit it over what it is given.</summary>
     [Fact]
     public void A_variable_of_its_environment_is_refused()
         => Assert.Equal(
             "its environment sets BOOST_TEST_LOG_LEVEL, which each shard would read over the report and the choice it is given: unset it, or give the option in args",
             _strategy.Problem(Tests("units|--log_level=test_suite") with { Variable = name => name == "BOOST_TEST_LOG_LEVEL" ? "test_suite" : null }));
+
+    /// <summary>
+    /// No code Boost.Test ends with is taken for a run that found nothing to run: the 200 of a run that selects nothing is
+    /// every setup error's too, and a dealt path always runs, so a shard that ends 200 is red, never a pass of none.
+    /// </summary>
+    [Fact]
+    public void No_code_it_ends_with_is_taken_for_one_that_ran_nothing()
+        => Assert.Null(((ITestShardStrategy)_strategy).NoTests);
 
     /// <summary>A listing that is no list of units, or that Boost.Test does not write, is refused and no test is read as none.</summary>
     [Fact]
@@ -213,12 +307,12 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
         + "tu11[shape=Mrecord,fontname=Helvetica,color=green,label=\"top|units.cpp(26)\"];\ntu1 -> tu11;\n}\n}\n";
 
     /// <summary>
-    /// A ctest entry's own <c>--run_test</c> is taken off its program, whose whole tree is listed once - written and drawn -
-    /// and read as Boost.Test reads it, its help's selection and disabler filters (<c>unit_test_parameters.ipp</c>) as its
-    /// source applies them (<c>deduce_run_status</c>): a path of levels, each of names with a <c>*</c> at either end or
-    /// none, a suite named whole, a disabled case named run, a test's dependencies run with it; <c>@</c> a label; <c>!</c>
-    /// a disabler, <c>+</c> an enabler; colons and repeated options together. A filter Boost.Test refuses to set up is not
-    /// read here.
+    /// A ctest entry's own <c>--run_test</c> is taken off its program, its log with it, and the program's whole tree is
+    /// listed once - written and drawn - and the filter read as Boost.Test reads it, its help's selection and disabler
+    /// filters (<c>unit_test_parameters.ipp</c>) as its source applies them (<c>deduce_run_status</c>): a path of levels,
+    /// each of names with a <c>*</c> at either end or none, a suite named whole, a disabled case named run, a test's
+    /// dependencies run with it; <c>@</c> a label; <c>!</c> a disabler, <c>+</c> an enabler; colons and repeated options
+    /// together. A filter Boost.Test refuses to set up is not read here.
     /// </summary>
     [Theory]
     [InlineData("", "other/one|shop/adds|shop/cart/sells|shop/cart/sells_twice|shop/removes|top")]
@@ -253,7 +347,7 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
         var program = Tests("units|--log_level=test_suite", Drawing(asked));
         var listing = await reads.ProgramAsync(program, TestContext.Current.CancellationToken);
 
-        Assert.Equal("units --log_level=test_suite", Line(reads.Unfiltered(tests)!));
+        Assert.Equal("units", Line(reads.Unfiltered(tests)!));
         Assert.Equal(["units --log_level=test_suite --list_content --report_sink={list}", "units --log_level=test_suite --list_content=DOT --report_sink={list}"], asked);
         Assert.Equal(
             ["shop/adds", "shop/removes", "shop/slow_one", "shop/cart/sells", "shop/cart/sells_twice", "other/one", "top"],

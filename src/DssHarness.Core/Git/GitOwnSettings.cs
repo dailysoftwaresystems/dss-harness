@@ -148,9 +148,27 @@ public static class GitOwnSettings
     public static IReadOnlyList<string> Comparisons { get; } = ["status", "diff", "diff-files", "diff-index"];
 
     /// <summary>
+    /// The options that keep a git of the tool's from running a program the configuration names to show a change, by the
+    /// subcommands that would run one: an external diff (<c>diff.external</c>, a driver's <c>command</c>) and a text
+    /// conversion (a driver's <c>textconv</c>), each a program a repository's attributes - a file of the tree, which an
+    /// agent writes - choose for the paths a change holds. <c>blame</c> and <c>annotate</c> run no external diff, and take
+    /// no option to say so.
+    /// </summary>
+    public static IReadOnlyDictionary<string, IReadOnlyList<string>> NoDiffPrograms { get; } = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+    {
+        ["diff"] = ["--no-ext-diff", "--no-textconv"],
+        ["log"] = ["--no-ext-diff", "--no-textconv"],
+        ["show"] = ["--no-ext-diff", "--no-textconv"],
+        ["blame"] = ["--no-textconv"],
+        ["annotate"] = ["--no-textconv"],
+    };
+
+    /// <summary>
     /// The arguments a command of the tool's runs with: <paramref name="arguments"/>, a comparison of a work tree
     /// (<see cref="Comparisons"/>) given <see cref="SubmoduleCommits"/> right after its subcommand where it names none,
-    /// and one that hides submodules altogether left as it is.
+    /// and one that hides submodules altogether left as it is; and a command that would run a program the configuration
+    /// names to show a change given the options that keep it from running one (<see cref="NoDiffPrograms"/>), each right
+    /// after its subcommand where its command line does not hold it already.
     /// </summary>
     /// <param name="arguments">The command's arguments.</param>
     /// <exception cref="ArgumentException">
@@ -161,22 +179,29 @@ public static class GitOwnSettings
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
-        if (GitHooks.SubcommandAt(arguments) is not (>= 0 and var at) || !Comparisons.Contains(arguments[at], StringComparer.Ordinal))
+        if (GitHooks.SubcommandAt(arguments) is not (>= 0 and var at))
         {
             return arguments;
         }
 
-        foreach (var argument in arguments.Skip(at + 1).TakeWhile(argument => argument != "--"))
+        var options = arguments.Skip(at + 1).TakeWhile(argument => argument != "--").ToList();
+        IReadOnlyList<string> added = NoDiffPrograms.TryGetValue(arguments[at], out var programs)
+            ? [.. programs.Where(option => !options.Contains(option, StringComparer.Ordinal))]
+            : [];
+
+        if (Comparisons.Contains(arguments[at], StringComparer.Ordinal))
         {
-            if (argument.StartsWith("--ignore-submodules", StringComparison.Ordinal))
+            if (options.FirstOrDefault(argument => argument.StartsWith("--ignore-submodules", StringComparison.Ordinal)) is not { } ignoring)
             {
-                return argument is "--ignore-submodules" or "--ignore-submodules=all" or SubmoduleCommits
-                    ? arguments
-                    : throw new ArgumentException($"No git of the tool's looks into a submodule's work tree, which '{argument}' asks.", nameof(arguments));
+                added = [SubmoduleCommits, .. added];
+            }
+            else if (ignoring is not ("--ignore-submodules" or "--ignore-submodules=all" or SubmoduleCommits))
+            {
+                throw new ArgumentException($"No git of the tool's looks into a submodule's work tree, which '{ignoring}' asks.", nameof(arguments));
             }
         }
 
-        return [.. arguments.Take(at + 1), SubmoduleCommits, .. arguments.Skip(at + 1)];
+        return added.Count == 0 ? arguments : [.. arguments.Take(at + 1), .. added, .. arguments.Skip(at + 1)];
     }
 
     /// <summary>

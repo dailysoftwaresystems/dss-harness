@@ -1,3 +1,5 @@
+using DssHarness.Core.Codebase.Lexing;
+
 namespace DssHarness.Core.Codebase.Languages;
 
 /// <summary>

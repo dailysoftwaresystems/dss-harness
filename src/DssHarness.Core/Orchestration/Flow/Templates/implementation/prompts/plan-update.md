@@ -60,6 +60,7 @@ where; empty where none is:
    `replaces`, and quote in the summary the words that ask for it. Write each item's tests as for any plan, one unit
    to an entry in what each leg's test runner takes after its filter option, or say in noTests why its change affects
    none; the legs, their runners and that option: {orient.tests}
+   This run's affectedFrom is `{input.affectedFrom}`: {text.affected}
 3. Change the plan where the change requires it, and nowhere else. What was approved and is not touched stays word
    for word, so that what passed still passes and whoever holds the old plan finds the new one familiar.
 4. Say what the change does to the scope, under `scope`, one piece for each work item it touches. Nothing you write

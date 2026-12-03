@@ -21,7 +21,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// (<c>/assembly/namespace/class/method[trait=value]</c>, with <c>!</c>, <c>|</c>, <c>&amp;</c> and parentheses), and
 /// several choose what any does. Queries and the other filters together, a value missing, a trait without one <c>=</c>
 /// between a name and a value, and a pattern with a <c>*</c> elsewhere than at its start or its end are refused by the
-/// runner, so not read here: the entry's own command fails as it would.
+/// runner, so not read here: the entry's own command fails as it would. Nor is a query a segment of which holds a
+/// <c>[</c> after its start: 4.0.2's parser reads it as part of a name, as was measured, and its help as a trait's after
+/// a method's name, <c>/assembly/namespace/class/method[trait=value]</c>, which a later runner may read it as.
 /// </para>
 /// <para>
 /// A pattern matches ignoring case, whole, or at the start of a name where it ends in <c>*</c>, at its end where it begins
@@ -372,6 +374,8 @@ internal sealed class XunitFilter
 
         while (true)
         {
+            Work.Step();
+
             var negated = at < end && query[at] == '!';
 
             if (negated)
@@ -405,6 +409,13 @@ internal sealed class XunitFilter
                 throw Invalid(query, trait ? "negate a trait expression with 'name!=value'" : "'!' negates no segment, or every test");
             }
 
+            // 4.0.2's parser reads a '[' after a segment's start as part of a name, its help as a trait's bracket after a
+            // method's name: which a later runner reads is not known, so the query is not read here.
+            if (!trait && text.Contains('[', StringComparison.Ordinal))
+            {
+                throw new FormatException($"Query filter '{query}' is not read here: its segment '{text}' holds a '[' after its start.");
+            }
+
             var choice = trait ? TraitOf(query, text, made) : SegmentOf(text, negated, field, made);
 
             at = stop < 0 ? end : stop + 1;
@@ -412,6 +423,8 @@ internal sealed class XunitFilter
             // Back in each parenthesis left open, with what was read in it.
             while (true)
             {
+                Work.Step();
+
                 if (open.Count == 0)
                 {
                     return (choice, at);
@@ -627,50 +640,115 @@ internal sealed class XunitFilter
     /// <summary>What a query chooses of a test.</summary>
     private abstract class Choice
     {
-        /// <summary>Whether it chooses <paramref name="test"/>.</summary>
-        public abstract bool Chooses(XunitCase test);
+        /// <summary>
+        /// Whether it chooses <paramref name="test"/>, as the evaluators <c>QueryFilterParser</c> builds decide it - a group
+        /// by its choices in order, up to the first that decides it - without their recursion: each group and negation on the
+        /// way down to the choice weighed is kept on a stack of its own, with the next of its choices, so a choice nested to
+        /// any depth is weighed in steps of its size, as <see cref="QueryOf"/> reads it.
+        /// </summary>
+        /// <param name="test">A test of the program.</param>
+        public bool Chooses(XunitCase test)
+        {
+            var open = new Stack<(Choice Choice, int Next)>();
+            var choice = this;
+
+            while (true)
+            {
+                // Down to the first choice that holds none: each group or negation on the way is left open.
+                while (choice is Not or Group { Choices.Count: > 0 })
+                {
+                    Work.Step();
+                    open.Push((choice, 1));
+                    choice = choice is Not negation ? negation.Negated : ((Group)choice).Choices[0];
+                }
+
+                // A pattern of the test's, or a group of none, which chooses every test.
+                var chosen = choice is not Leaf leaf || leaf.Matches(test);
+                Choice? next = null;
+
+                // Back up, through each negation and each group what is weighed decides, to a group that weighs one more.
+                while (next is null)
+                {
+                    Work.Step();
+
+                    if (!open.TryPop(out var frame))
+                    {
+                        return chosen;
+                    }
+
+                    if (frame.Choice is Not)
+                    {
+                        chosen = !chosen;
+                    }
+                    else if (frame.Choice is Group group && !group.DecidedBy(chosen) && frame.Next < group.Choices.Count)
+                    {
+                        open.Push((group, frame.Next + 1));
+                        next = group.Choices[frame.Next];
+                    }
+                }
+
+                choice = next;
+            }
+        }
+    }
+
+    /// <summary>A choice that holds no other: a pattern of a test's.</summary>
+    private abstract class Leaf : Choice
+    {
+        /// <summary>Whether it matches <paramref name="test"/>.</summary>
+        public abstract bool Matches(XunitCase test);
     }
 
     /// <summary>A test one part of whose name a pattern matches.</summary>
-    private sealed class Of(Field field, Pattern pattern) : Choice
+    private sealed class Of(Field field, Pattern pattern) : Leaf
     {
         /// <inheritdoc/>
-        public override bool Chooses(XunitCase test) => pattern.Matches(test.Of(field));
+        public override bool Matches(XunitCase test) => pattern.Matches(test.Of(field));
     }
 
     /// <summary>A test with a trait whose name one pattern matches and one of whose values another does.</summary>
-    private sealed class HasTrait(Pattern name, Pattern value) : Choice
+    private sealed class HasTrait(Pattern name, Pattern value) : Leaf
     {
         /// <inheritdoc/>
-        public override bool Chooses(XunitCase test) => test.Holds(name, value);
+        public override bool Matches(XunitCase test) => test.Holds(name, value);
     }
 
     /// <summary>A test another choice leaves.</summary>
-    private sealed class Not(Choice choice) : Choice
+    private sealed class Not(Choice negated) : Choice
     {
-        /// <inheritdoc/>
-        public override bool Chooses(XunitCase test) => !choice.Chooses(test);
+        /// <summary>The choice it leaves the tests of.</summary>
+        public Choice Negated => negated;
+    }
+
+    /// <summary>A test some choices choose, together: every test where they are none.</summary>
+    private abstract class Group(List<Choice> choices) : Choice
+    {
+        /// <summary>Its choices, in the order they are weighed.</summary>
+        public List<Choice> Choices => choices;
+
+        /// <summary>Whether a choice of its that chose a test, or did not, as <paramref name="chosen"/> says, decides it whatever the others do.</summary>
+        public abstract bool DecidedBy(bool chosen);
     }
 
     /// <summary>A test each of some choices chooses; every test where they are none.</summary>
-    private sealed class All(List<Choice> choices) : Choice
+    private sealed class All(List<Choice> choices) : Group(choices)
     {
         /// <summary>It with one more choice.</summary>
         public All With(Choice choice)
         {
-            choices.Add(choice);
+            Choices.Add(choice);
             return this;
         }
 
         /// <inheritdoc/>
-        public override bool Chooses(XunitCase test) => choices.TrueForAll(choice => choice.Chooses(test));
+        public override bool DecidedBy(bool chosen) => !chosen;
     }
 
     /// <summary>A test one of some choices chooses; every test where they are none.</summary>
-    private sealed class Some(List<Choice> choices) : Choice
+    private sealed class Some(List<Choice> choices) : Group(choices)
     {
         /// <inheritdoc/>
-        public override bool Chooses(XunitCase test) => choices.Count == 0 || choices.Exists(choice => choice.Chooses(test));
+        public override bool DecidedBy(bool chosen) => chosen;
     }
 }
 

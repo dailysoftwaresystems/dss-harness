@@ -1,6 +1,4 @@
-using DssHarness.Core.Codebase.Languages.Scanning;
-
-namespace DssHarness.Core.Codebase.Languages;
+namespace DssHarness.Core.Codebase.Lexing;
 
 /// <summary>
 /// The lexical rules of Python for the structural scanner: comments (<c>#</c> to their line's end, a first line's shebang
