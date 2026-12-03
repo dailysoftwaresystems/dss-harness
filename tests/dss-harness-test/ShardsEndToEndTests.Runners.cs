@@ -87,7 +87,7 @@ public sealed partial class ShardsEndToEndTests
             ShardProjects.Playwright,
             "playwright-shard.json",
             InstalledAsync,
-            (harness, caches) => Node(harness, new() { [ToolCaches.PlaywrightVariable] = caches.Playwright }, "@playwright/test/cli.js", "test"),
+            (harness, caches) => Node(harness, new Dictionary<string, string> { [ToolCaches.PlaywrightVariable] = caches.Playwright }, "@playwright/test/cli.js", "test"),
             whole: "whole.json",
             again: ShardProjects.NeededByOthers,
             keeps: caches => caches.Playwright);
