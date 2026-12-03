@@ -297,11 +297,16 @@ public sealed class AgentRunnerSpendTests
 
         clock.Advance(TimeSpan.FromMinutes(1));
 
-        var later = lane.EnterAsync(inputTokens: 0, Token);
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var later = lane.EnterAsync(inputTokens: 0, stopping.Token);
 
         // Two minutes from the run's end, one of them passed: the minute left is what the later request waits.
         await Assert.ThrowsAsync<TimeoutException>(() => later.WaitAsync(TimeSpan.FromMilliseconds(200), Token));
         Assert.Equal([TimeSpan.FromMinutes(1)], waits);
+
+        // Its wait is ended, so nothing of it is left waiting to take the lane after the test.
+        await stopping.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => later);
     }
 
     /// <summary>
