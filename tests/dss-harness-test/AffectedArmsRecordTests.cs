@@ -25,7 +25,8 @@ public sealed class AffectedArmsRecordTests
 
     /// <summary>
     /// Every arm of the registry, read and verified as every reader of a registry reads it, is one the proof alone reads,
-    /// is made in this tree as its texts say, and selects the class of every test its C and G rows name.
+    /// is made in this tree as its texts say, and selects the class of every test its C and G rows name - never the suite
+    /// whole, which would prove nothing of the selection.
     /// </summary>
     [Fact]
     public async Task EachArmsChange_SelectsTheClassOfEveryTestItsRowsName()
@@ -81,11 +82,18 @@ public sealed class AffectedArmsRecordTests
                 problems.Add($"arm '{arm.Id}' names no test its change reddens");
             }
 
+            // A change that runs the suite whole selects nothing the proof could find too small: its rows prove nothing.
+            if (selected.Whole)
+            {
+                problems.Add($"arm '{arm.Id}': its change runs the suite whole ({selected.WholeBecause}), so its rows prove nothing of what it selects");
+                continue;
+            }
+
             foreach (var (row, test) in arm.Reds.Select(test => ("C", test)).Concat(arm.Greens.Select(test => ("G", test))))
             {
                 var unit = Comparable(test[..Math.Max(0, test.LastIndexOf('.'))]);
 
-                if (!selected.Whole && !held.Contains(unit))
+                if (!held.Contains(unit))
                 {
                     problems.Add(
                         $"arm '{arm.Id}': its {row} row's test '{test}' is of '{unit}', which its change does not select - it selects "

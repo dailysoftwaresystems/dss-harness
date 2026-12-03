@@ -13985,7 +13985,9 @@ a composed one reaches, a help topic a pin reads, a template and a document a te
 reader, a command a test runs the built tool for, a project file. Nothing runs them but this command; the record test
 (`AffectedArmsRecordTests`) reads the registry as every reader does, makes each arm's change in memory and asks of it
 over a graph of the tree as the proof asks of a leg's copy, and holds the units it selects - the suite's own classes,
-listed from the suite itself - to every unit of the arm's C and G rows, with no build and no test run. The proof's
+listed from the suite itself - to every unit of the arm's C and G rows, and never to the suite run whole, which would
+prove nothing of the selection; an arm's change in memory that does not stand once in its site is said with why, as
+the proof says it (`ArmChange.Made`). There is no build and no test run. The proof's
 strong run is over these arms, on a leg whose tests write a report the proof reads.
 
 ## Results digested
