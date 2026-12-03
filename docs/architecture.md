@@ -13096,7 +13096,8 @@ is named for its item, which always runs (`AffectedAsk.SelectsNothing`, the one 
 skipped by, read before any of its legs runs: `TestStepRunner.NothingToRun`). Such a step is skipped without building
 or listing any leg - if the ask finds none, none run, and the existing check judges that - so a unit no test the graph
 knows is held by is not chosen there: it is caught wherever a leg is listed anyway, by an item step that runs, which
-chooses it under its doubt, by the gate, which runs what such steps kept or the leg whole, and by CI. A whole leg
+chooses it under its doubt, by the gate, which runs what such steps kept or the leg whole, and by CI. Where every
+item's step was skipped, the gate holds nothing (`FlowAffectedTogether.HoldsNothing`) and only CI catches such a unit. A whole leg
 says what made it so and is given no choice. Nothing is capped.
 
 **How a leg runs its choice.** A test run given an item's ask (`TestRequest.Affected`; for a leg on a host, the hidden
@@ -13186,6 +13187,16 @@ lines otherwise, so one registry serves a checkout with either. Every file direc
 directory must be cited by some row; what lies below it is not listed, and a file there that a sync
 withholds - one git ignores, as a desktop's or an editor's leftover is, or one the configuration
 keeps from a sync - is no text: no copy of the tree holds it, so nobody could drive it.
+
+An arm `prove-affected-tests` alone reads leaves out its target, runner, cases and diag, each `-`
+(`MutationRegistryParser.LeftOut`, `MutationArm.OnlyProved`), all four: the proof builds the arm's legs as each builds
+and runs their tests whole (see *The proof of affected tests*), so it reads none of them, and nothing of them is kept to
+go stale - a case count of a test application that grows with every test added among them. It is TEST-RED, and its C
+and G rows name tests, never a count; an arm that leaves out some of the four is its line's problem, and its diag is
+cited by no row, so no text of it is read. A sweep refuses each such arm it selects, exit 12, naming what it leaves out
+and that `check-mutations` does not sweep its leg's language yet - it sweeps legs built by CMake with the Ninja
+generator (`ArmListingReader.OnlyProvedRefusal`) - before it asks anything else of the arms; a listing and
+`check-anchor-arms` read it as any arm.
 
 The registry's text has one reader, `RegistryText`. It keeps every line with the ending that line
 has, a line ending exactly where `string.ReplaceLineEndings` reads one - the one set of endings

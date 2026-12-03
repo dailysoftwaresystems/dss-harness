@@ -107,6 +107,15 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
+            $"An arm prove-affected-tests alone reads leaves out its target, runner, cases and diag, each '{MutationRegistryParser.LeftOut}', "
+            + "all four: the proof builds the arm's legs as each builds and runs their tests whole, so it reads none of them, and "
+            + $"nothing of them is kept to go stale. It is {MutationRegistryParser.TestRed}, and its C and G rows name tests, never "
+            + "a count. An arm that leaves out some of the four is a problem of its line. check-mutations refuses such an arm "
+            + $"({HarnessExit.ConfigInvalid}), naming what it leaves out and that check-mutations does not sweep its leg's "
+            + "language yet: it sweeps legs built by CMake with the Ninja generator ('help prove-affected-tests').");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
             "A mutant that is several places of one file, apart from each other, is one arm: an M row naming a file its arm "
             + "already mutates - its own, or another M row's - adds a text to that file, as many as the mutant has, spelt as "
             + "the arm's first row for the file spells it. Every text of a file is replaced together, as one edit of it: each "
