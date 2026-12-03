@@ -97,6 +97,15 @@ public sealed class BoostTestShards : ITestShardStrategy
     public string Runner => "Boost.Test";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Boost];
+
+    /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("Boost.Test reads a name as a path of suites and cases, which names every case below a suite and may hold wildcards, lists and labels, and this build does not read it so");
+
+    /// <inheritdoc/>
     public int? NoTests => 200;
 
     /// <inheritdoc/>
@@ -106,6 +115,10 @@ public sealed class BoostTestShards : ITestShardStrategy
 
         return OwnProgram.Takes(tests, IsOwn);
     }
+
+    /// <inheritdoc/>
+    /// <remarks>None: Boost.Test's tests are a program of their own, known by an option only its programs take, whatever it is called.</remarks>
+    public bool Reads(string program) => false;
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -236,7 +249,9 @@ public sealed class BoostTestShards : ITestShardStrategy
     /// those under its path too: a data test's cases lie under <c>/_</c>, a template test's carry <c>&lt;</c> after the
     /// name, a parameterized test's (<c>BOOST_PARAM_TEST_CASE</c>) <c>_</c> and the case's number. Where code makes a suite's
     /// name (a <see langword="null"/> group), a unit of that name, or of its cases, under any suite answers. A name code makes
-    /// answers none.
+    /// answers none. Found through the listing's index of every path, the path before each place a case's name goes on, and
+    /// the same of a path's last part, made once (<see cref="ListingIndex.Own"/>): a step for each unit indexed and each unit
+    /// found (<see cref="Work.Step"/>).
     /// </summary>
     /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
     /// <param name="groups">The graph's names of the suites around the test, outermost first; a <see langword="null"/> entry where code makes one.</param>
@@ -252,22 +267,32 @@ public sealed class BoostTestShards : ITestShardStrategy
         }
 
         var own = Normal(name);
+        var index = ListingIndex.Own(listing, nameof(BoostTestShards), PathIndex.Of);
 
         if (groups is null || groups.All(group => group is not null))
         {
             var path = string.Join('/', (groups ?? []).Select(group => Normal(group!)).Append(own));
 
-            return listing.Units.Where(unit => Holds(unit.Name, path, cases));
+            var key = TextSlice.Of(path);
+
+            return Found(index.Paths[key], cases ? index.Cases[key] : []).Where(unit => Holds(unit.Name, path, cases));
         }
 
-        return listing.Units.Where(unit => Anywhere(unit.Name, own, cases));
+        // Under any suite: the path's whole, or its end after any of its slashes - which, as a name Boost.Test normalizes holds
+        // none, is its last part, or the part a case's name goes on from.
+        var last = TextSlice.Of(own);
 
-        // Under any suite: the path's whole, or its end after any of its slashes.
+        return Found(index.Lasts[last], cases ? index.LastCases[last] : []).Where(unit => Anywhere(unit.Name, own, cases));
+
+        // Each unit found once, the same unit whatever its name and tests are like.
+        static IEnumerable<TestUnit> Found(IEnumerable<TestUnit> whole, IEnumerable<TestUnit> ofCases)
+            => whole.Concat(ofCases).Distinct<TestUnit>(ReferenceEqualityComparer.Instance);
+
         static bool Anywhere(string listed, string own, bool cases)
         {
             for (var at = -1; at < listed.Length; at = listed.IndexOf('/', at + 1) is var next and >= 0 ? next : listed.Length)
             {
-                if (Holds(listed[(at + 1)..], own, cases))
+                if (Holds(listed.AsSpan(at + 1), own, cases))
                 {
                     return true;
                 }
@@ -276,15 +301,97 @@ public sealed class BoostTestShards : ITestShardStrategy
             return false;
         }
 
-        static bool Holds(string listed, string path, bool cases)
-            => listed == path || (cases && listed.Length > path.Length && listed.StartsWith(path, StringComparison.Ordinal) && Case(listed.AsSpan(path.Length)));
+        static bool Holds(ReadOnlySpan<char> listed, string path, bool cases)
+        {
+            Work.Step();
 
-        // What follows a test's path in the name of one of its cases: a data test's "/_" and the case's number, a template
-        // test's type in angle brackets, a parameterized test's "_" and the case's number.
-        static bool Case(ReadOnlySpan<char> rest)
-            => rest[0] == '<'
-                || (rest.StartsWith("/_", StringComparison.Ordinal) && rest.Length > 2)
-                || (rest[0] == '_' && rest.Length > 1 && !rest[1..].ContainsAnyExceptInRange('0', '9'));
+            return listed.SequenceEqual(path) || (cases && listed.Length > path.Length && listed.StartsWith(path, StringComparison.Ordinal) && Case(listed[path.Length..]));
+        }
+    }
+
+    /// <summary>
+    /// What follows a test's path in the name of one of its cases: a data test's <c>/_</c> and the case's number, a template
+    /// test's type in angle brackets, a parameterized test's <c>_</c> and the case's number.
+    /// </summary>
+    /// <param name="rest">What follows the path, at least one character.</param>
+    private static bool Case(ReadOnlySpan<char> rest)
+        => rest[0] == '<'
+            || (rest.StartsWith("/_", StringComparison.Ordinal) && rest.Length > 2)
+            || (rest[0] == '_' && rest.Length > 1 && !rest[1..].ContainsAnyExceptInRange('0', '9'));
+
+    /// <summary>
+    /// A listing's units by each path a test of the graph's is held by: its whole path (<see cref="Paths"/>), the path before
+    /// each place the name of one of a test's cases goes on (<see cref="Cases"/>), and the same of its last part alone, for a
+    /// test whose suite's name code makes (<see cref="Lasts"/>, <see cref="LastCases"/>). Each unit is under each key once, in
+    /// the listing's order - each unit by itself, however like another it is: the listings of several programs made one may
+    /// list the same names. Each key is a slice of the unit's name, never a copy (<see cref="TextSlice"/>): characters linear
+    /// in the names' length, however many places a name holds.
+    /// </summary>
+    private sealed class PathIndex
+    {
+        private PathIndex(TestListing listing)
+        {
+            var paths = new List<(TextSlice, TestUnit)>();
+            var cases = new List<(TextSlice, TestUnit)>();
+            var lasts = new List<(TextSlice, TestUnit)>();
+            var lastCases = new List<(TextSlice, TestUnit)>();
+
+            foreach (var unit in listing.Units)
+            {
+                Work.Step();
+
+                var name = unit.Name;
+                var slices = new TextSlices(name);
+                var slash = -1;
+                var lastBases = new HashSet<TextSlice>();
+
+                paths.Add((slices.Whole, unit));
+
+                for (var at = 0; at < name.Length; at++)
+                {
+                    if (Case(name.AsSpan(at)))
+                    {
+                        // Each before a place of its own length, so each once; a last part may be one before another's.
+                        cases.Add((slices.Slice(0, at), unit));
+
+                        if (slices.Slice(slash + 1, at) is var lastBase && lastBases.Add(lastBase))
+                        {
+                            lastCases.Add((lastBase, unit));
+                        }
+                    }
+
+                    if (name[at] == '/')
+                    {
+                        slash = at;
+                    }
+                }
+
+                lasts.Add((slices.Slice(slash + 1, name.Length), unit));
+            }
+
+            Paths = Lookup(paths);
+            Cases = Lookup(cases);
+            Lasts = Lookup(lasts);
+            LastCases = Lookup(lastCases);
+        }
+
+        /// <summary>Each unit by its whole path.</summary>
+        public ILookup<TextSlice, TestUnit> Paths { get; }
+
+        /// <summary>Each unit by the path before each place a case's name goes on.</summary>
+        public ILookup<TextSlice, TestUnit> Cases { get; }
+
+        /// <summary>Each unit by its path's last part.</summary>
+        public ILookup<TextSlice, TestUnit> Lasts { get; }
+
+        /// <summary>Each unit by the part of its path a case's name goes on from, from the slash before it.</summary>
+        public ILookup<TextSlice, TestUnit> LastCases { get; }
+
+        /// <summary>The index of <paramref name="listing"/>.</summary>
+        public static PathIndex Of(TestListing listing) => new(listing);
+
+        private static ILookup<TextSlice, TestUnit> Lookup(List<(TextSlice Key, TestUnit Unit)> pairs)
+            => pairs.ToLookup(pair => pair.Key, pair => pair.Unit);
     }
 
     /// <summary>Whether <paramref name="argument"/> gives a parameter only Boost.Test's programs take.</summary>

@@ -150,7 +150,7 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
     [Fact]
     public async Task A_graph_test_is_held_by_the_units_of_its_name_and_suite()
     {
-        var listing = await ((IListsItsFixture)this).ListedAsync(_temp.Path, TestContext.Current.CancellationToken);
+        var listing = await ((IListsItsFixture)this).ListedAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["twice"], Named(_strategy.Holding(listing, ["same"], "twice", cases: false)));
         Assert.Equal(["twice"], Named(_strategy.Holding(listing, ["other"], "twice", cases: false)));
@@ -162,10 +162,40 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
         Assert.Empty(_strategy.Holding(listing, null, null, cases: false));
     }
 
+    /// <summary>
+    /// A listing of several programs made one - as ctest makes its entries' one - holds each program's unit by its own suite
+    /// where every listing said each unit's; where they did not, which suite each is in is not known, and a test the graph
+    /// names a suite of is held by none: a doubt that runs the leg whole. A test of no suite is held by every unit of its
+    /// name, each by itself, however like another it is.
+    /// </summary>
+    [Fact]
+    public void A_listing_of_several_programs_made_one_holds_each_unit_by_its_own_suite()
+    {
+        TestUnit shop = new("adds", []), other = new("adds", []);
+        var said = new TestListing([shop, other], "suite=shop", "suite=other");
+        var unsaid = new TestListing([shop, other]);
+
+        Assert.Same(shop, Assert.Single(_strategy.Holding(said, ["shop"], "adds", cases: false)));
+        Assert.Same(other, Assert.Single(_strategy.Holding(said, ["other"], "adds", cases: false)));
+        Assert.Empty(_strategy.Holding(unsaid, ["shop"], "adds", cases: false));
+
+        foreach (var listing in new[] { said, unsaid })
+        {
+            var both = _strategy.Holding(listing, null, "adds", cases: false).ToList();
+
+            Assert.Equal(2, both.Count);
+            Assert.Same(shop, both[0]);
+            Assert.Same(other, both[1]);
+        }
+    }
+
     /// <inheritdoc/>
     /// <remarks>The program of the fixture lists itself as its capture shows, wherever its project is.</remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
         => _strategy.ListAsync(Tests("units", Writing([], ShardFixtures.Text("doctest", "list.xml"))), cancellationToken);
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(DoctestShards));
 
     private static IEnumerable<string> Named(IEnumerable<TestUnit> units) => units.Select(unit => unit.Name);
 

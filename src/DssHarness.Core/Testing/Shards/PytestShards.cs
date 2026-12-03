@@ -115,6 +115,15 @@ public sealed class PytestShards : ITestShardStrategy
     public string Runner => "pytest";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Pytest, Codebase.CodeTestFrameworks.Unittest];
+
+    /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("pytest reads a name as a node id, a path or a keyword expression, as its filter option says, which is not read here");
+
+    /// <inheritdoc/>
     public int? NoTests => 5;
 
     /// <inheritdoc/>
@@ -124,6 +133,10 @@ public sealed class PytestShards : ITestShardStrategy
 
         return StartOf(tests.Command) is not null;
     }
+
+    /// <inheritdoc/>
+    /// <remarks>pytest's own program, and Python, which starts it as a module (<see cref="PythonStart.Reads"/>).</remarks>
+    public bool Reads(string program) => string.Equals(program, Program, StringComparison.OrdinalIgnoreCase) || PythonStart.Reads(program);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -240,7 +253,7 @@ public sealed class PytestShards : ITestShardStrategy
 
         IReadOnlyList<string> files = test.Files.Count > 0 ? test.Files : [test.Path];
 
-        return files.SelectMany(file => Holding(listing, file, test.Types, test.Name)).Distinct();
+        return files.SelectMany(file => Holding(listing, file, test.Types, test.Name)).Distinct<TestUnit>(ReferenceEqualityComparer.Instance);
     }
 
     /// <summary>
@@ -248,7 +261,9 @@ public sealed class PytestShards : ITestShardStrategy
     /// <paramref name="types"/> and named <paramref name="name"/>: those whose node id is the file's path, the types and the
     /// name joined by <c>::</c>, or that and its case's id in brackets: a name of Python's never holds one, so an id that goes on
     /// in brackets is a case of the test, whatever made its cases - a mark on it, a fixture's <c>params</c>, a hook of a
-    /// <c>conftest.py</c>, which the test's own declaration may not say. A name code makes answers none.
+    /// <c>conftest.py</c>, which the test's own declaration may not say. A name code makes answers none. Found by the listing's
+    /// index of each file's units by their ids after the file, their cases' brackets left out
+    /// (<see cref="ListingIndex.OfFile(TestListing, string, string, Func{TestUnit, IEnumerable{string}}, string)"/>).
     /// </summary>
     /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
     /// <param name="path">The test's file, from the tree's root, with <c>/</c> between.</param>
@@ -267,9 +282,15 @@ public sealed class PytestShards : ITestShardStrategy
 
         var expected = string.Join(Separator, [.. types, name]);
 
-        return listing.Units.Where(unit => SourceFiles.Holds(unit.Source, path)
-            && unit.Name[(unit.Name.IndexOf(Separator, StringComparison.Ordinal) + Separator.Length)..] is { } rest
-            && (rest == expected || (rest.Length > expected.Length && rest.StartsWith(expected, StringComparison.Ordinal) && rest[expected.Length] == '[')));
+        return ListingIndex.OfFile(listing, path, nameof(PytestShards), unit => [Test(unit.Name)], expected);
+
+        // The id after its file, without the brackets that name one of its cases: a name of Python's never holds one.
+        static string Test(string id)
+        {
+            var rest = id[(id.IndexOf(Separator, StringComparison.Ordinal) + Separator.Length)..];
+
+            return rest.IndexOf('[', StringComparison.Ordinal) is var bracket and >= 0 ? rest[..bracket] : rest;
+        }
     }
 
     /// <summary>Whether <paramref name="command"/> starts pytest: by its own program, or by Python given <c>-m pytest</c>.</summary>

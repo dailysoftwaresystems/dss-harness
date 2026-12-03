@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Json;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 
 namespace DssHarness.Core.Testing.Shards;
 
@@ -77,12 +78,29 @@ public sealed class JestShards : ITestShardStrategy
     public string Runner => "jest";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Jest];
+
+    /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("jest reads a name as a regular expression of JavaScript's, matched anywhere in a test's name, which is not read here");
+
+    /// <inheritdoc/>
+    /// <remarks>Each unit of its file: its units are the files of its tests (<see cref="SourceFiles.Holding"/>).</remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
         return StartOf(tests, tests.Command) is not null;
     }
+
+    /// <inheritdoc/>
+    /// <remarks>Jest's own program, Node.js and the package managers that start it (<see cref="RunnerStart.ReadsNode"/>).</remarks>
+    public bool Reads(string program) => RunnerStart.ReadsNode(program, "jest");
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)

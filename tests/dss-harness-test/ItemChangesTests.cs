@@ -2166,9 +2166,9 @@ public sealed class ItemChangesTests
     /// <summary>
     /// What the rows an item filed changed was before them is told between the registry as the main tree held it when they
     /// were weighed and as they leave it - never as the agent's worktree holds it, which no row is filed in and which holds
-    /// what the agent's base did: here the main tree's registry took another item's row since, and this item's row changes
-    /// a cell of it. The section it changes tells no lines, unfolded or folded, for those are the main tree's file's. Red
-    /// where the view after the changes is the worktree's.
+    /// what the agent's base did: here the main tree's registry took a section of its own and another item's row since, and
+    /// this item's row changes a cell of it. The section it changes tells no lines, unfolded or folded, for those are the
+    /// main tree's file's. Red where the view after the changes is the worktree's, which holds no such section.
     /// </summary>
     [Fact]
     public async Task WhatAnItemsRowsChangedWasBefore_IsToldOfTheRegistryAsTheMainTreeHeldIt_AndAsTheyLeaveIt()
@@ -2179,7 +2179,10 @@ public sealed class ItemChangesTests
         _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
         _ = await items.AgentAsync(ItemSteps.One, "a1");
 
-        // Since the agent's base, the main tree's registry took another item's row.
+        // Since the agent's base, the main tree's registry took a section of its own, which the agent's worktree never holds,
+        // and another item's row.
+        Edit(kit.Main, AnchorSettings.DefaultPendingAnchorsPath, ("## Anchors", "## Since\n\nWhat the main tree took after the agent's base.\n\n## Anchors"));
+        await kit.Harness.CommitAllAsync(kit.Main, "a section since", Token);
         _ = await items.AgentAsync(ItemSteps.Two, "a2");
         FileRow(kit, "a2");
         await items.FoldAsync($"{ItemSteps.Two}.fold", "a2", added);

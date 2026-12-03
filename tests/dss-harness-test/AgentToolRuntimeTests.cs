@@ -2132,7 +2132,10 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.Empty(refusing.Asked);
     }
 
-    /// <summary>The runtime's host and the harness's fetch are registered in AddDssHarness, each built from what it registers.</summary>
+    /// <summary>
+    /// The runtime's host and the harness's fetch are registered in AddDssHarness, each built from what it registers - the
+    /// host's process slots among them, so an agent's heavy command holds one of this machine's.
+    /// </summary>
     [Fact]
     public void TheHostAndTheFetch_AreRegistered_InAddDssHarness()
     {
@@ -2142,6 +2145,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.Same(provider.GetRequiredService<HarnessFetch>(), provider.GetRequiredService<AgentToolHost>().Fetch);
         Assert.Same(provider.GetRequiredService<DssHarness.Core.Web.Search.HarnessWebSearch>(), provider.GetRequiredService<AgentToolHost>().Search);
         Assert.Same(provider.GetRequiredService<PhaseRunner>(), provider.GetRequiredService<AgentToolHost>().Phases);
+        Assert.Same(provider.GetRequiredService<CommandSlots>(), provider.GetRequiredService<AgentToolHost>().CommandSlots);
         Assert.IsType<SystemWebNames>(provider.GetRequiredService<IWebNames>());
 
         // The claude-code client serves its steps' web from the same host.

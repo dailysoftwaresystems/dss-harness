@@ -76,12 +76,25 @@ public sealed class JasmineShards : ITestShardStrategy
     public string Runner => "jasmine";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Jasmine];
+
+    /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("jasmine reads a name as a regular expression of JavaScript's, matched anywhere in a test's name, which is not read here");
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
         return StartOf(tests, tests.Command) is not null;
     }
+
+    /// <inheritdoc/>
+    /// <remarks>Jasmine's own program, Node.js and the package managers that start it (<see cref="RunnerStart.ReadsNode"/>).</remarks>
+    public bool Reads(string program) => RunnerStart.ReadsNode(program, "jasmine");
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -166,7 +179,8 @@ public sealed class JasmineShards : ITestShardStrategy
 
     /// <summary>
     /// The units that hold a test the graph lists by <paramref name="name"/> under the titles <paramref name="groups"/>: those
-    /// whose full name is the titles and it joined by blanks. A title code makes answers none, for the listing names no file.
+    /// whose full name is the titles and it joined by blanks, found by the listing's index of its units' names
+    /// (<see cref="ListingIndex.Named"/>). A title code makes answers none, for the listing names no file.
     /// </summary>
     /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
     /// <param name="groups">The graph's titles of the suites around the test, outermost first; a <see langword="null"/> entry where code makes one.</param>
@@ -176,7 +190,7 @@ public sealed class JasmineShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(listing);
 
         return name is not null && (groups ?? []).All(group => group is not null)
-            ? listing.Units.Where(unit => unit.Name == string.Join(' ', [.. (groups ?? []).Select(group => group!), name]))
+            ? ListingIndex.Named(listing, string.Join(' ', [.. (groups ?? []).Select(group => group!), name]))
             : [];
     }
 

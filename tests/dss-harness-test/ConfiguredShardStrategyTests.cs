@@ -54,10 +54,10 @@ public sealed class ConfiguredShardStrategyTests : IDisposable, IListsItsFixture
             [("Cart", "tests/cart.py tests/cart_more.py"), ("Order", "tests/order.py"), ("Whole", "tests/whole.py"), ("loose", string.Empty)],
             listing.Units.Select(unit => (unit.Name, string.Join(' ', unit.Sources))));
         Assert.All(listing.Units, unit => Assert.Null(unit.Source));
-        Assert.Equal(["Cart"], _strategy.Holding(listing, "tests/cart_more.py").Select(unit => unit.Name));
-        Assert.Equal(["Order"], _strategy.Holding(listing, "app/tests/order.py").Select(unit => unit.Name));
-        Assert.Empty(_strategy.Holding(listing, "tests/other.py"));
-        Assert.Empty(_strategy.Holding(listing, "loose"));
+        Assert.Equal(["Cart"], _strategy.Holding(listing, GraphTests.In("tests/cart_more.py")).Select(unit => unit.Name));
+        Assert.Equal(["Order"], _strategy.Holding(listing, GraphTests.In("app/tests/order.py")).Select(unit => unit.Name));
+        Assert.Empty(_strategy.Holding(listing, GraphTests.In("tests/other.py")));
+        Assert.Empty(_strategy.Holding(listing, GraphTests.In("loose")));
     }
 
     /// <summary>A list of no test is one: that its command chooses none is for whoever deals them to say.</summary>
@@ -137,8 +137,11 @@ public sealed class ConfiguredShardStrategyTests : IDisposable, IListsItsFixture
     /// The form's list prints what its fixture's <c>listed.txt</c> holds beside the project: each test of a unittest project
     /// by its class, its dotted id and its file.
     /// </remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
-        => _strategy.ListAsync(Tests(Printing(File.ReadAllText(Path.Combine(Path.GetDirectoryName(project)!, "listed.txt")))), cancellationToken);
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
+        => _strategy.ListAsync(Tests(Printing(File.ReadAllText(Path.Combine(Path.GetDirectoryName(AffectedProjects.Folder(nameof(ConfiguredShardStrategy)))!, "listed.txt")))), cancellationToken);
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(ConfiguredShardStrategy));
 
     private static Answers Printing(string output) => new((_, _) => new ShardAnswer(0, output, "a warning\n"));
 

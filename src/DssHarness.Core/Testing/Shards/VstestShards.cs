@@ -6,6 +6,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Projects;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -42,7 +43,7 @@ public sealed class VstestShards : ITestShardStrategy
     private const string List = "--list-tests";
     private const string Filter = "--filter";
     private const string Trx = "trx";
-    private const string Named = "FullyQualifiedName=";
+    private const string ByName = "FullyQualifiedName=";
 
     private static readonly string[] Loggers = [.. DotnetTest.Loggers];
 
@@ -56,6 +57,19 @@ public sealed class VstestShards : ITestShardStrategy
     public string Runner => "dotnet test on VSTest";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => DotnetClasses.Frameworks;
+
+    /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("a .NET runner reads a name as a filter expression - a test's name that holds it, its case folded - which is not read here");
+
+    /// <inheritdoc/>
+    /// <remarks>The class that runs it, by the name its listing gives a class (<see cref="DotnetClasses.Holding"/>).</remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => DotnetClasses.Holding(listing, test);
+
+    /// <inheritdoc/>
     public string Reports => "*.trx";
 
     /// <inheritdoc/>
@@ -65,6 +79,10 @@ public sealed class VstestShards : ITestShardStrategy
 
         return tests.Invocation.RunsTestsOf(DotnetAdapter.ProgramName) && !DotnetTestPlatform.IsTestingPlatformFrom(tests.Files, tests.Start);
     }
+
+    /// <inheritdoc/>
+    /// <remarks>dotnet, whose test command runs VSTest.</remarks>
+    public bool Reads(string program) => BuildAdapters.Is(program, DotnetAdapter.ProgramName);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -100,7 +118,7 @@ public sealed class VstestShards : ITestShardStrategy
         var (assemblies, shown) = await AssembliesAsync(tests, cancellationToken).ConfigureAwait(false);
 
         // Wherever its name is asked: by the arguments, or a response file they name, as dotnet reads one.
-        IReadOnlyList<string> asked = [.. DotnetTest.Given(own, tests.Files, tests.Start).Select(word => word.Text)];
+        IReadOnlyList<string> asked = [.. DotnetTest.Given(own, tests.Files, tests.Start, applicationsStart: null).Select(word => word.Text)];
 
         DotnetOptions.RefuseOneReportOf(
             ReportNamed(asked, ReportNames[0]) is { } named ? (named, $"the {DotnetTest.LoggerFileName} of '{Loggers[0]}'") : null,
@@ -143,7 +161,7 @@ public sealed class VstestShards : ITestShardStrategy
             .SelectMany(unit => unit.Tests)
             .Select(test => test.Given)
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Select(name => Named + Escaped(name));
+            .Select(name => ByName + Escaped(name));
         var chosen = DotnetOptions.Values(DotnetOptions.Parts(tests.Command.Arguments).Own, Filter) is [.., var filter] ? filter : null;
         var (begins, ends) = chosen is null ? (string.Empty, string.Empty) : ($"({chosen})&(", ")");
 

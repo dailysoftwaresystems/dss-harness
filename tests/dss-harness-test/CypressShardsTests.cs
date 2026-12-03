@@ -104,18 +104,21 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
         _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
         var listing = await _strategy.ListAsync(Tests("cypress|run", new Answers((_, _) => throw new InvalidOperationException("Nothing is asked."))), TestContext.Current.CancellationToken);
 
-        Assert.Equal(["cypress/e2e/a.cy.js"], Named(_strategy.Holding(listing, "cypress/e2e/a.cy.js")));
-        Assert.Empty(_strategy.Holding(listing, "cypress/e2e/b.cy.js"));
+        Assert.Equal(["cypress/e2e/a.cy.js"], Named(_strategy.Holding(listing, GraphTests.In("cypress/e2e/a.cy.js"))));
+        Assert.Empty(_strategy.Holding(listing, GraphTests.In("cypress/e2e/b.cy.js")));
     }
 
     /// <inheritdoc/>
     /// <remarks>The fixture's spec files are found by its configuration's pattern; Cypress itself is never asked, nor run.</remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
     {
-        AffectedProjects.CopyTo(project, _temp);
+        AffectedProjects.CopyTo(AffectedProjects.Folder(nameof(CypressShards)), _temp);
 
         return _strategy.ListAsync(Tests("cypress|run"), cancellationToken);
     }
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(CypressShards));
 
     private static TestUnit Unit(string path) => new(path, []) { Source = path, Given = path };
 

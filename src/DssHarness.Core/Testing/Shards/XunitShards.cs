@@ -4,6 +4,7 @@ using DssHarness.Core.Build;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -55,6 +56,19 @@ public sealed class XunitShards : ITestShardStrategy
     public string Runner => "xUnit v3's own executable";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.XUnit];
+
+    /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("a .NET runner reads a name as a filter expression - a test's name that holds it, its case folded - which is not read here");
+
+    /// <inheritdoc/>
+    /// <remarks>The class that runs it, by the name its listing gives a class (<see cref="DotnetClasses.Holding"/>).</remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => DotnetClasses.Holding(listing, test);
+
+    /// <inheritdoc/>
     public string Reports => "*.trx";
 
     /// <inheritdoc/>
@@ -64,6 +78,10 @@ public sealed class XunitShards : ITestShardStrategy
 
         return Says(tests, [.. OwnOptions, .. PlatformOptions]);
     }
+
+    /// <inheritdoc/>
+    /// <remarks>None: xUnit's tests are a program of their own, known by an option only its programs take, whatever it is called.</remarks>
+    public bool Reads(string program) => false;
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -166,7 +184,8 @@ public sealed class XunitShards : ITestShardStrategy
 
     /// <summary>
     /// What it reads of <paramref name="own"/>, its own arguments, on the platform's command line: each word as it reads it,
-    /// a response file it names by its words (<see cref="DotnetTest.ApplicationGiven"/>), from where it starts.
+    /// a response file it names by its words (<see cref="DotnetTest.ApplicationGiven"/>), from where it starts - where the
+    /// leg's tests start, as the harness starts it there itself.
     /// </summary>
     private static IReadOnlyList<string> Handed(SplitTests tests, IReadOnlyList<string> own)
         => [.. DotnetTest.ApplicationGiven(own, tests.Files, tests.Start).Select(word => word.Text)];

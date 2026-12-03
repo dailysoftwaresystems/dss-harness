@@ -1,0 +1,6 @@
+{
+  "units": [
+    { "unit": "cypress/e2e/a.cy.js", "file": "cypress/e2e/a.cy.js" },
+    { "unit": "cypress/e2e/sub/b.cy.js", "file": "cypress/e2e/sub/b.cy.js" }
+  ]
+}

@@ -86,12 +86,25 @@ public sealed class NodeTestShards : ITestShardStrategy
     public string Runner => "node --test";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Node];
+
+    /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("node's test runner reads a name as a regular expression of JavaScript's, matched anywhere in a test's name, which is not read here");
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
         return StartOf(tests.Command) is { } words && words.Gives(Test);
     }
+
+    /// <inheritdoc/>
+    /// <remarks>Node.js, whose <c>--test</c> runs its tests.</remarks>
+    public bool Reads(string program) => string.Equals(program, Program, StringComparison.OrdinalIgnoreCase);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -183,23 +196,7 @@ public sealed class NodeTestShards : ITestShardStrategy
     public IEnumerable<string> ListedAs(ReportedTest test) => SourceFiles.ListedAs(test);
 
     /// <inheritdoc/>
-    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
-    {
-        ArgumentNullException.ThrowIfNull(test);
-
-        return Holding(listing, test.Path);
-    }
-
-    /// <summary>The units that hold a test the graph places in the file at <paramref name="path"/>: the unit of that file, whatever its tests.</summary>
-    /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
-    /// <param name="path">The test's file, from the tree's root, with <c>/</c> between.</param>
-    internal IEnumerable<TestUnit> Holding(TestListing listing, string path)
-    {
-        ArgumentNullException.ThrowIfNull(listing);
-        ArgumentNullException.ThrowIfNull(path);
-
-        return listing.Units.Where(unit => SourceFiles.Holds(unit.Source, path));
-    }
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
 
     /// <summary>
     /// The command's own arguments read as Node's, where it is <c>node</c> with options and files; null where its program is

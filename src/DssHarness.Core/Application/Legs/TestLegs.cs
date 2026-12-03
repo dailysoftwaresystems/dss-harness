@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using DssHarness.Core.Build;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Core.Application.Legs;
@@ -48,6 +50,13 @@ public sealed record TestLegsRequest : LegWorkWithSetUpsRequest
     /// says nothing, and as many run as each leg's machine takes.
     /// </summary>
     public int? ShardsAtOnce { get; init; }
+
+    /// <summary>
+    /// What a work item's own changes affect, where each leg runs the units they choose of its tests and those its runner
+    /// lists for each unit named for the item (<see cref="TestRequest.Affected"/>); <see cref="Filters"/> is empty then.
+    /// Given to a host for each leg it runs as the bytes it is kept as. <see langword="null"/> where the filters choose.
+    /// </summary>
+    public AffectedAsk? Affected { get; init; }
 }
 
 /// <summary>
@@ -86,6 +95,9 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
             {
                 Split = request.Split,
                 ShardsAtOnce = request.ShardsAtOnce,
+
+                // A host's leg chooses its units by the same ask, after its own build: carried as the bytes it is kept as.
+                RemoteArgumentsOf = request.Affected?.Carried() is { } carried ? _ => [AffectedAsk.Option, HostArgument.Carrying(carried)] : null,
 
                 // Built first unless told not to, and tested either way.
                 Workload = new LegWorkload(Build: !request.SkipBuild, Test: true, []) { SetUp = request.SetUp },
@@ -153,11 +165,13 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
             Emulated = leg.Emulated,
             Time = work.Time,
             Split = asked.Split,
+            Affected = asked.Affected,
             Turns = work.Turns,
             GrantShards = work.GrantShards,
             AdmitUnit = work.AdmitUnit,
             Memory = work.Memory,
             Progress = work.Progress,
+            Chose = work.Chose,
         };
 
         // Refused before the build rather than after it: everything the command is made from is known now.

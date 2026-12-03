@@ -109,12 +109,25 @@ public sealed class MochaShards : ITestShardStrategy
     public string Runner => "mocha";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Mocha];
+
+    /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("mocha reads a name as a regular expression of JavaScript's, matched anywhere in a test's name, which is not read here");
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
         return StartOf(tests, tests.Command) is not null;
     }
+
+    /// <inheritdoc/>
+    /// <remarks>Mocha's own program, Node.js and the package managers that start it (<see cref="RunnerStart.ReadsNode"/>).</remarks>
+    public bool Reads(string program) => RunnerStart.ReadsNode(program, "mocha");
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -200,7 +213,9 @@ public sealed class MochaShards : ITestShardStrategy
     /// <summary>
     /// The units that hold a test the graph lists by <paramref name="name"/> under the titles <paramref name="groups"/> in the
     /// file <paramref name="path"/>, for the listing names each test's file: those of that file whose full title is the titles
-    /// and it joined by blanks, where neither is made by code; where code makes a title, every unit of that file.
+    /// and it joined by blanks, where neither is made by code, found by the listing's index of each file's units by their
+    /// titles (<see cref="ListingIndex.OfFile(TestListing, string, string, Func{TestUnit, IEnumerable{string}}, string)"/>);
+    /// where code makes a title, every unit of that file.
     /// </summary>
     /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
     /// <param name="path">The test's file, from the tree's root.</param>
@@ -211,11 +226,9 @@ public sealed class MochaShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(path);
 
-        var there = listing.Units.Where(unit => unit.Sources.Any(source => SourceFiles.Holds(source, path)));
-
         return name is not null && (groups ?? []).All(group => group is not null)
-            ? there.Where(unit => unit.Name == string.Join(' ', (groups ?? []).Select(group => group!).Append(name)))
-            : there;
+            ? ListingIndex.OfFile(listing, path, nameof(MochaShards), unit => [unit.Name], string.Join(' ', (groups ?? []).Select(group => group!).Append(name)))
+            : ListingIndex.OfFile(listing, path);
     }
 
     /// <summary>

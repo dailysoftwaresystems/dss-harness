@@ -391,9 +391,15 @@ public sealed partial class TestServiceTests
 
         public string Runner => "dotnet test of the test's own";
 
+        public bool RunsPrograms => false;
+
+        public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("it is asked nothing of names");
+
         public string Reports => "*.xml";
 
         public bool Matches(SplitTests tests) => true;
+
+        public bool Reads(string program) => false;
 
         public string? Problem(SplitTests tests) => null;
 

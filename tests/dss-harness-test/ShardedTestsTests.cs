@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Build;
+using DssHarness.Core.Codebase;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -8,7 +9,9 @@ using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Testing.Shards;
+using ChangeAsked = DssHarness.Core.Testing.Affected.AffectedChange;
 
 namespace DssHarness.Tests;
 
@@ -1555,6 +1558,342 @@ public sealed class ShardedTestsTests
         Assert.Empty(TestService.RemoteArguments([], [], [], skipBuild: false, time: false, split: null));
     }
 
+    /// <summary>
+    /// A leg given a work item's ask runs the units its changes choose, and no other: dealt to one process as a split leg's
+    /// units are to its shards, its line keeping the choice and how many of the units listed were chosen.
+    /// </summary>
+    [Fact]
+    public async Task AWorkItemsChanges_RunTheUnitsTheyChoose_AsOneShardOfThem()
+    {
+        using var kit = new Kit(Units(("A", 2), ("B", 2), ("C", 1))) { Affected = Ask(Reached("B")) };
+
+        var result = await kit.RunAsync(split: null);
+
+        Assert.Equal((LegVerdict.Passed, string.Empty), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal(["s1of1: B.1 B.2"], kit.Ran);
+        Assert.Equal(2, result.Entry.TestCount);
+        Assert.Equal(["B"], result.Entry.Affected!.Names);
+        Assert.Equal("its changes chose 1 of its 3 unit(s)", result.Entry.Affected.Describe());
+        Assert.Equal("1 shard(s) of 1 unit(s) chosen of 3", result.Entry.Shards!.Describe());
+        Assert.Equal(
+            ["list", "s1of1"],
+            Directory.GetDirectories(Path.Combine(kit.Records, Leg, "results", "test")).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// The choice is dealt to the shards a step asks for as every unit is otherwise; what they were dealt from is the
+    /// leg's whole listing, so jobs that run the same leg compare, chosen or not.
+    /// </summary>
+    [Fact]
+    public async Task AChoice_IsDealtToTheShardsAsked_FromTheLegsWholeListing()
+    {
+        using var chosen = new Kit(Units(("A", 1), ("B", 1), ("C", 1), ("D", 1))) { Affected = Ask(Reached("A"), Reached("B"), Reached("C")) };
+        using var every = new Kit(Units(("A", 1), ("B", 1), ("C", 1), ("D", 1)));
+
+        var result = await chosen.RunAsync(new ShardSplit(2));
+        var whole = await every.RunAsync(new ShardSplit(2));
+
+        Assert.Equal(["A.1", "B.1", "C.1"], chosen.Ran.SelectMany(ran => ran[(ran.IndexOf(' ') + 1)..].Split(' ')).Order(StringComparer.Ordinal));
+        Assert.Equal((4, 3, 3), (result.Entry.Shards!.Units, result.Entry.Shards.Chosen, result.Entry.Shards.Ran.Sum(shard => shard.Units)));
+        Assert.Equal("2 shard(s) of 3 unit(s) chosen of 4", result.Entry.Shards.Describe());
+        Assert.Equal(whole.Entry.Shards!.Listing, result.Entry.Shards.Listing);
+    }
+
+    /// <summary>
+    /// A leg its changes choose nothing of - every test they reach is another runner's - runs no test and is
+    /// skipped-not-selected, saying so; so is one whose chosen units its runner says it runs none of.
+    /// </summary>
+    [Fact]
+    public async Task ALegItsChangesChooseNothingOf_RunsNoTest_AndIsNotSelected()
+    {
+        using var other = new Kit(Units(("A", 1))) { Affected = Ask(Reached("Z", CodeTestFrameworks.Jest)) };
+        using var off = new Kit([new TestUnit("A", [new ListedTest("A.1", "1") { Off = true }])]) { Affected = Ask(Reached("A")) };
+
+        var elsewhere = await other.RunAsync(split: null);
+        var none = await off.RunAsync(split: null);
+
+        Assert.Equal((LegVerdict.SkippedNotSelected, "none of its tests is chosen for its work item's changes"), (elsewhere.Entry.Verdict, elsewhere.Entry.Detail));
+        Assert.Equal(["t:Z"], elsewhere.Entry.Affected!.Elsewhere);
+        Assert.Equal(
+            (LegVerdict.SkippedNotSelected, "its runner says it runs none of the tests chosen for its work item's changes: each is skipped or disabled, or runs only where that is asked for"),
+            (none.Entry.Verdict, none.Entry.Detail));
+        Assert.Equal((0, 0), (other.Ran.Count, off.Ran.Count));
+        Assert.Null(elsewhere.Entry.Shards);
+        Assert.Null(none.Entry.Shards);
+        Assert.Empty(elsewhere.Entry.Phases);
+    }
+
+    /// <summary>
+    /// A leg its changes leave whole runs its command as written, saying why, and lists nothing to choose: what leaves it
+    /// whole is the ask's alone. So does one no strategy of the build serves, which is not refused before the build, as a
+    /// split leg's is: more tests, never fewer.
+    /// </summary>
+    [Fact]
+    public async Task ALegLeftWhole_OrThatNoStrategyServes_RunsItsCommandAsWritten_SayingWhy()
+    {
+        using var doubted = new Kit(Units(("A", 1), ("B", 1))) { Affected = AffectedAsk.NoGraph("item-1", "cart", [], "the run graphs no codebase") };
+        using var unserved = new Kit(Units(("A", 1))) { Affected = Ask(Reached("A")), Served = false };
+
+        unserved.Check(null, []);
+
+        var whole = await doubted.RunAsync(split: null);
+        var unread = await unserved.RunAsync(split: null);
+
+        Assert.Equal(["test: A.1 B.1"], doubted.Ran);
+        Assert.Equal("ran whole for its changes: noGraph: the run graphs no codebase", whole.Entry.Affected!.Describe());
+        Assert.Null(whole.Entry.Shards);
+        Assert.Empty(doubted.Listings);
+        Assert.Equal(["test: A.1"], unserved.Ran);
+        Assert.True(unread.Entry.Affected!.Whole);
+        Assert.Equal("runner: no shard strategy of this build lists what 'suite' runs, so nothing says which of its tests the changes reach", unread.Entry.Affected.WholeBecause);
+        Assert.Null(unserved.ListedIn);
+        Assert.Equal((LegVerdict.Passed, LegVerdict.Passed), (whole.Entry.Verdict, unread.Entry.Verdict));
+    }
+
+    /// <summary>
+    /// A leg whose runner cannot be given a choice of its tests, or could not list them, or that two strategies of the build
+    /// might serve, runs whole as written, saying why - never refused, never fewer - and lists nothing more.
+    /// </summary>
+    [Fact]
+    public async Task ALegGivenNoChoice_ByItsRunnerOrItsListingOrTwoStrategies_RunsWhole_SayingWhy()
+    {
+        using var cannot = new Kit(Units(("A", 1), ("B", 1))) { Affected = Ask(Reached("A")) };
+        using var unlisted = new Kit(Units(("A", 1), ("B", 1))) { Affected = Ask(Reached("A")), TimesOut = name => name == "list" };
+        using var two = new Kit(Units(("A", 1), ("B", 1))) { Affected = Ask(Reached("A")) };
+
+        cannot.Strategy.Cannot = "it takes no list of its tests";
+        two.Others = [new Splitting(Units(("A", 1), ("B", 1))) { Runner = "another runner" }];
+
+        var refused = await cannot.RunAsync(split: null);
+        var failed = await unlisted.RunAsync(split: null);
+        var both = await two.RunAsync(split: null);
+
+        Assert.Equal(
+            [
+                "runner: a runner of the test's own cannot be given a choice of its tests: it takes no list of its tests",
+                "runner: a runner of the test's own could not list its tests to choose among them: test.list passed its own wall-clock bound and was stopped, as it listed the leg's tests. No test was run.",
+                "runner: what it is given says that 'suite' is each of a runner of the test's own, another runner, so nothing says which of its tests the changes reach",
+            ],
+            new[] { refused, failed, both }.Select(result => result.Entry.Affected!.WholeBecause));
+        Assert.Equal([LegVerdict.Passed, LegVerdict.Passed, LegVerdict.Passed], new[] { refused, failed, both }.Select(result => result.Entry.Verdict));
+        Assert.Equal(["test: A.1 B.1", "test: A.1 B.1", "test: A.1 B.1"], cannot.Ran.Concat(unlisted.Ran).Concat(two.Ran));
+        Assert.Equal((0, 1, 0), (cannot.Listings.Count, unlisted.Listings.Count, two.Listings.Count));
+    }
+
+    /// <summary>
+    /// The units named for the item are listed once, together, given as the step's filter is: the units its runner lists for
+    /// them join the choice and run once with it. What each of several chose is read in process, as the strategy reads its
+    /// runner's filter, so a name that chose nothing is said to be one its runner lists nothing for - as is a name alone that
+    /// listed nothing - and where the strategy does not read it, the leg says it is not known, and why.
+    /// </summary>
+    [Fact]
+    public async Task TheUnitsNamedForTheItem_AreListedOnceTogether_AndWhatTheyListJoinsTheChoice()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1)))
+        {
+            Affected = Ask(Reached("A")) with { Named = [new AffectedNamed("C", AffectedNamers.Plan), new AffectedNamed("Q", AffectedNamers.Check)] },
+        };
+        using var gone = new Kit(Units(("A", 1), ("B", 1)))
+        {
+            Affected = Ask(Reached("A")) with { Named = [new AffectedNamed("Q", AffectedNamers.Check)] },
+        };
+        using var unread = new Kit(Units(("A", 1), ("B", 1), ("C", 1))) { Affected = kit.Affected };
+
+        unread.Strategy.NamesUnread = "its runner's filter is not read here";
+
+        var result = await kit.RunAsync(split: null);
+        var alone = await gone.RunAsync(split: null);
+        var untold = await unread.RunAsync(split: null);
+
+        Assert.Equal(["s1of1: A.1 C.1"], kit.Ran);
+        Assert.Equal([("A", AffectedSources.Changes), ("C", AffectedSources.Named)], result.Entry.Affected!.Units.Select(unit => (unit.Name, unit.Source)));
+        Assert.Equal(["Q"], result.Entry.Affected.Unlisted);
+        Assert.Empty(result.Entry.Affected.Untold);
+        Assert.Equal("its changes chose 2 of its 3 unit(s), 1 of them named for it; its runner lists nothing for 'Q', named for it", result.Entry.Affected.Describe());
+        Assert.Equal(2, kit.Listings.Count);
+        Assert.Equal(["--only", "C", "--only", "Q"], kit.Listings[1].Skip(1).SkipLast(1));
+        Assert.Equal(
+            ["list", "list-named", "s1of1"],
+            Directory.GetDirectories(Path.Combine(kit.Records, Leg, "results", "test")).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+
+        Assert.Equal(["s1of1: A.1"], gone.Ran);
+        Assert.Equal(["Q"], alone.Entry.Affected!.Unlisted);
+        Assert.Empty(alone.Entry.Affected.Untold);
+        Assert.Equal("its changes chose 1 of its 2 unit(s); its runner lists nothing for 'Q', named for it", alone.Entry.Affected.Describe());
+
+        Assert.Equal(["s1of1: A.1 C.1"], unread.Ran);
+        Assert.Empty(untold.Entry.Affected!.Unlisted);
+        Assert.Equal(
+            "its changes chose 2 of its 3 unit(s), 1 of them named for it; whether its runner lists anything for 'C', 'Q', named for it, is not known: "
+                + "its runner's filter is not read here",
+            untold.Entry.Affected.Describe());
+    }
+
+    /// <summary>
+    /// A leg its ask leaves whole lists only the units named for the item - once, together - to say whether its runner
+    /// lists any; and runs whole.
+    /// </summary>
+    [Fact]
+    public async Task ALegItsAskLeavesWhole_ListsOnlyTheUnitsNamedForTheItem()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)))
+        {
+            Affected = AffectedAsk.NoGraph("item-1", "cart", [new AffectedNamed("Q", AffectedNamers.Plan), new AffectedNamed("R", AffectedNamers.Check)], "the run graphs no codebase"),
+        };
+
+        var result = await kit.RunAsync(split: null);
+
+        Assert.Equal(["test: A.1 B.1"], kit.Ran);
+        Assert.Single(kit.Listings);
+        Assert.Equal(["Q", "R"], result.Entry.Affected!.Unlisted);
+        Assert.Equal("ran whole for its changes: noGraph: the run graphs no codebase; its runner lists nothing for 'Q', 'R', named for it", result.Entry.Affected.Describe());
+    }
+
+    /// <summary>
+    /// What a leg's choice is matched against is its command as it runs: a test the changes reach that its settings leave
+    /// out is held by no unit of it, and the leg runs whole, saying which test, its settings kept - more, never fewer.
+    /// </summary>
+    [Fact]
+    public async Task ATestTheChangesReachThatTheLegsSettingsLeaveOut_LeavesItWhole_ItsSettingsKept()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1))) { Excludes = ["B"], Affected = Ask(Reached("A"), Reached("B")) };
+
+        var result = await kit.RunAsync(split: null);
+
+        Assert.Equal(["test: A.1 C.1"], kit.Ran);
+        Assert.Equal("match at 'tests/B.cs': no unit a runner of the test's own listed holds the test 'B'", result.Entry.Affected!.WholeBecause);
+        Assert.Equal(["--skip", "B"], kit.Commands.Single().Arguments.Skip(1).Take(2));
+        Assert.Equal(["--skip", "B"], kit.Listings.Single().Skip(1).Take(2));
+    }
+
+    /// <summary>
+    /// A unit the leg's settings narrow - some of its tests left out - is listed, given and held as they give it: its shard
+    /// is held to the tests that run, and passes.
+    /// </summary>
+    [Fact]
+    public async Task AUnitTheLegsSettingsNarrow_IsListedGivenAndHeldAsTheyGiveIt()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 2), ("C", 1))) { Excludes = ["B.2"], Affected = Ask(Reached("B")) };
+
+        var result = await kit.RunAsync(split: null);
+
+        Assert.Equal((LegVerdict.Passed, string.Empty), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal(["s1of1: B.1"], kit.Ran);
+        Assert.Equal(1, result.Entry.Shards!.Ran.Single().Tests);
+    }
+
+    /// <summary>
+    /// A leg its changes leave whole, whose shards were asked for, is dealt every unit its command runs - with what a host
+    /// leaves out of its copy, as it is of a leg given no ask - and its shards pass.
+    /// </summary>
+    [Fact]
+    public async Task ALegLeftWholeWithShards_IsDealtWhatItsCommandRuns_WhatItsHostLeavesOutLeftOut()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1), ("D", 1)))
+        {
+            InCopy = true,
+            RemoteExcludes = ["C"],
+            Affected = AffectedAsk.NoGraph("item-1", "cart", [], "the run graphs no codebase"),
+        };
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal((LegVerdict.Passed, string.Empty), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal(["A.1", "B.1", "D.1"], kit.Ran.SelectMany(ran => ran[(ran.IndexOf(' ') + 1)..].Split(' ')).Order(StringComparer.Ordinal));
+        Assert.Equal((3, null), (result.Entry.Shards!.Units, result.Entry.Shards.Chosen));
+        Assert.True(result.Entry.Affected!.Whole);
+    }
+
+    /// <summary>
+    /// The one shard a job asks for alone, that what a work item's changes chose does not reach, runs no test and is
+    /// skipped-not-selected, saying so: how many units are chosen differs from one item to the next.
+    /// </summary>
+    [Fact]
+    public async Task AShardAJobAsksForAlone_ThatTheChoiceDoesNotReach_IsNotSelected()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1))) { Affected = Ask(Reached("A")) };
+
+        var past = await kit.RunAsync(new ShardSplit(2, 2));
+
+        Assert.Equal(
+            (LegVerdict.SkippedNotSelected, "shard 2 of 2 holds none of the 1 unit(s) its work item's changes chose, which are dealt to 1 shard(s) at most"),
+            (past.Entry.Verdict, past.Entry.Detail));
+        Assert.Empty(kit.Ran);
+
+        var first = await kit.RunAsync(new ShardSplit(2, 1));
+
+        Assert.Equal(LegVerdict.Passed, first.Entry.Verdict);
+        Assert.Equal(["s1of2: A.1"], kit.Ran);
+    }
+
+    /// <summary>
+    /// What a work item's changes chose of a leg's tests is kept as it is chosen, before any of them runs - in the leg's
+    /// records and for its line - so a leg whose tests then throw still shows it.
+    /// </summary>
+    [Fact]
+    public async Task AChoice_IsKeptBeforeAnyTestRuns_SoALegThatThenThrowsStillShowsIt()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1))) { Affected = Ask(Reached("A")) };
+
+        kit.Strategy.CannotGive = "A";
+
+        var thrown = await Assert.ThrowsAsync<HarnessException>(() => kit.RunAsync(split: null));
+        var chosen = Assert.Single(kit.Chosen);
+
+        Assert.Equal("A cannot be given", thrown.Message);
+        Assert.Equal(["A"], chosen.Names);
+        Assert.Empty(kit.Ran);
+        Assert.Equivalent(chosen, JsonStateFile.Read<AffectedLeg>(kit.Harness.FileSystem, new LegRecords(kit.Records, Leg).Affected), strict: true);
+    }
+
+    /// <summary>
+    /// A test a shard reports of a unit its runner listed and the changes did not choose is said as one: listed, not chosen
+    /// - never as one never listed.
+    /// </summary>
+    [Fact]
+    public async Task ATestAShardReportsOfAUnitNotChosen_IsSaidToBeListedAndNotChosen()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1))) { Affected = Ask(Reached("A")) };
+
+        kit.Reports = (_, tests) => [.. tests, "B.1"];
+
+        var result = await kit.RunAsync(split: null);
+
+        Assert.Equal(
+            (LegVerdict.Failed, "test.s1of1 exited 0: it reported 1 test(s) it was not dealt: B.1 (listed, not chosen)"),
+            (result.Entry.Verdict, result.Entry.Detail));
+    }
+
+    /// <summary>
+    /// A filter beside a work item's ask is refused before the build, for the units named for the item are the ask's; so is
+    /// a proof of shards, which holds them to the whole command where the ask runs what its changes choose.
+    /// </summary>
+    [Fact]
+    public void AnAsk_IsRefusedBesideAFilterOrAProofOfShards()
+    {
+        using var kit = new Kit(Units(("A", 1))) { Affected = Ask(Reached("A")), Filters = ["A"] };
+
+        var filtered = Assert.Throws<HarnessException>(() => kit.Check(null));
+
+        kit.Filters = [];
+
+        var proved = Assert.Throws<HarnessException>(() => kit.Check(new ShardSplit(2, Proves: true)));
+
+        Assert.Equal(
+            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given a work item's ask and --filter beside it, so nothing was run: the units named for the item are in the ask (--affected), and its changes choose the rest. Give no --filter beside it."),
+            (filtered.ExitCode, filtered.Message));
+        Assert.Equal(
+            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given a work item's ask and --prove-shards, so nothing was run: --prove-shards holds a leg's shards to what its whole command runs, and a leg given an ask runs what its changes choose. Give one or the other."),
+            (proved.ExitCode, proved.Message));
+    }
+
+    /// <summary>An item's ask of the tests named, each of the leg's runner's framework unless another is given.</summary>
+    private static AffectedAsk Ask(params AffectedReach[] reached) => new("item-1", "cart", [], AffectedAnswer.None with { Tests = [.. reached] });
+
+    /// <summary>A test of the name given, which a unit of that name holds, as a change reaches it.</summary>
+    private static AffectedReach Reached(string name, string framework = CodeTestFrameworks.XUnit)
+        => new(new AffectedTest($"t:{name}", name, $"tests/{name}.cs", 1, 1, [framework]) { Name = name }, [new ChangeAsked("src/One.cs")], []);
+
     private static List<TestUnit> Units(params (string Name, int Tests)[] units)
         => [.. units.Select(unit => new TestUnit(unit.Name, [.. Enumerable.Range(1, unit.Tests).Select(test => new ListedTest($"{unit.Name}.{test}", $"{test}"))]))];
 
@@ -1642,6 +1981,33 @@ public sealed class ShardedTestsTests
         /// <summary>Why a pass of the leg's tests would prove nothing of its tree, as its build says; none where it would.</summary>
         public string? Unproved { get; set; }
 
+        /// <summary>What a work item's changes affect, where its leg is given their ask; none where it runs what its filters choose.</summary>
+        public AffectedAsk? Affected { get; set; }
+
+        /// <summary>The filter units its leg is given.</summary>
+        public IReadOnlyList<string> Filters { get; set; } = [];
+
+        /// <summary>The tests its leg leaves out.</summary>
+        public IReadOnlyList<string> Excludes { get; set; } = [];
+
+        /// <summary>Whether its leg runs in a host's copy of its tree, which leaves out what its settings' remoteExcludes say.</summary>
+        public bool InCopy { get; set; }
+
+        /// <summary>What its settings leave out of a host's copy.</summary>
+        public IReadOnlyList<string> RemoteExcludes { get; set; } = [];
+
+        /// <summary>Whether its strategy is one of the build's; none serves its runner where it is not.</summary>
+        public bool Served { get; set; } = true;
+
+        /// <summary>The build's other strategies, beside its own.</summary>
+        public IReadOnlyList<ITestShardStrategy> Others { get; set; } = [];
+
+        /// <summary>What a work item's changes chose of its leg's tests, as each was kept before any of them ran.</summary>
+        public List<AffectedLeg> Chosen { get; } = [];
+
+        /// <summary>The arguments each listing of its tests was started with, in order.</summary>
+        public List<IReadOnlyList<string>> Listings { get; } = [];
+
         public Func<string, Exception?> Throws { get; set; } = _ => null;
 
         public Func<string, bool> WaitsForItsEnd { get; set; } = _ => false;
@@ -1698,8 +2064,8 @@ public sealed class ShardedTestsTests
             _met = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
-        public Task<TestLegResult> RunAsync(ShardSplit split, CancellationToken? cancellationToken = null)
-            => Service([Strategy]).RunAsync(Config, Request(split), cancellationToken ?? TestContext.Current.CancellationToken);
+        public Task<TestLegResult> RunAsync(ShardSplit? split, CancellationToken? cancellationToken = null)
+            => Service(Served ? [Strategy, .. Others] : []).RunAsync(Config, Request(split), cancellationToken ?? TestContext.Current.CancellationToken);
 
         public void Check(ShardSplit? split) => Service([Strategy]).Check(Config, Request(split));
 
@@ -1734,6 +2100,7 @@ public sealed class ShardedTestsTests
 
             if (request.Arguments[^1] == Splitting.ListOption)
             {
+                Listings.Add(request.Arguments);
                 (ListedIn, SlotsAtListing) = (request, Slots);
                 During("list");
 
@@ -1752,7 +2119,15 @@ public sealed class ShardedTestsTests
 
             var results = request.Arguments[0];
             var process = Path.GetFileName(results);
-            var tests = process == "whole" ? Strategy.Everything : await File.ReadAllLinesAsync(request.Arguments[^1], cancellationToken);
+            var skipped = Splitting.Skipped(request.Arguments);
+
+            // The whole command, and the leg's tests as written, run every test; a shard, those of the file it is given: but
+            // those its --skip names, by a test's name or its unit's, inside a unit given as anywhere else.
+            IReadOnlyList<string> tests =
+            [
+                .. (process is "whole" or "test" ? Strategy.Everything : await File.ReadAllLinesAsync(request.Arguments[^1], cancellationToken))
+                    .Where(test => !Splitting.Skips(skipped, test)),
+            ];
 
             lock (_gate)
             {
@@ -1769,24 +2144,25 @@ public sealed class ShardedTestsTests
                 }
             }
 
-            // Those that run beside others wait until as many as should are here; one that runs after they met waits for none.
-            if (_met is { } met)
-            {
-                await met.Task.WaitAsync(cancellationToken);
-            }
-
-            lock (_gate)
-            {
-                SlotsBeside.Add(Slots);
-            }
-
-            if (SlotsBeside.Count == _meeting)
-            {
-                Together();
-            }
-
             try
             {
+                // Those that run beside others wait until as many as should are here; one that runs after they met waits for
+                // none. One stopped as it waits ran beside them too, and is counted as it ends, as every other is.
+                if (_met is { } met)
+                {
+                    await met.Task.WaitAsync(cancellationToken);
+                }
+
+                lock (_gate)
+                {
+                    SlotsBeside.Add(Slots);
+                }
+
+                if (SlotsBeside.Count == _meeting)
+                {
+                    Together();
+                }
+
                 During(process);
 
                 if (Throws(process) is { } thrown)
@@ -1887,11 +2263,14 @@ public sealed class ShardedTestsTests
                     All = new TestInvocation
                     {
                         Runner = Program,
+                        FilterArg = "--only",
+                        ExcludeArg = "--skip",
                         Args = [.. Args],
                         CoresEnv = ["CORES"],
                         Env = new Dictionary<string, string> { ["FROM"] = "the leg" },
                         SuccessPattern = "suite output",
                         CountPattern = CountPattern,
+                        RemoteExcludes = [.. RemoteExcludes],
                     },
                 },
             },
@@ -1899,6 +2278,11 @@ public sealed class ShardedTestsTests
             Inputs = [Fixture],
             HostEnvironment = new Dictionary<string, string> { ["FROM"] = "from the host", ["OF_THE_HOST"] = "the host" },
             Split = split,
+            Affected = Affected,
+            Filters = Filters,
+            Excludes = Excludes,
+            InCopy = InCopy,
+            Chose = Chosen.Add,
             Turns = Turns,
             GrantShards = Grant,
             AdmitUnit = Admit,
@@ -1913,7 +2297,15 @@ public sealed class ShardedTestsTests
         public const string Program = "suite";
         public const string ListOption = "--list";
 
-        public string Runner => "a runner of the test's own";
+        public string Runner { get; init; } = "a runner of the test's own";
+
+        public bool RunsPrograms => false;
+
+        /// <summary>Why it does not read which units a name chose; none where it reads it, a name choosing the unit of that whole name.</summary>
+        public string? NamesUnread { get; set; }
+
+        public NamedChoice Named(SplitTests tests, TestListing listing, string name)
+            => NamesUnread is { } why ? NamedChoice.Unread(why) : NamedChoice.Of(listing.Units.Where(unit => unit.Name == name));
 
         public string Reports { get; set; } = "*.xml";
 
@@ -1963,14 +2355,36 @@ public sealed class ShardedTestsTests
 
         public bool Matches(SplitTests tests) => tests.Invocation.Runner is Program or "ctest" or "dotnet";
 
+        public bool Reads(string program) => false;
+
         public string? Problem(SplitTests tests) => Cannot;
+
+        public IReadOnlyList<string> Frameworks => [CodeTestFrameworks.XUnit];
+
+        /// <summary>A unit of a test's name holds it.</summary>
+        public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => listing.Units.Where(unit => unit.Name == test.Name);
 
         public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
         {
             Asked = tests;
             Answer = await tests.Ask(Lists(tests.Command with { Arguments = [.. tests.Command.Arguments, ListOption] }), cancellationToken);
 
-            return new TestListing([.. units.Select(unit => Together is null ? unit : unit with { Together = Together })]) { MayBeGone = MayBeGone, Needed = Needed };
+            // The units its command chooses: those an --only names, where one does, but those a --skip names - each with its
+            // tests but those a --skip names, one whose every test it names left out.
+            var arguments = tests.Command.Arguments;
+            var only = arguments.Index().Where(at => at.Item == "--only").Select(at => arguments[at.Index + 1]).ToHashSet(StringComparer.Ordinal);
+            var skip = Skipped(arguments);
+            var chosen = units
+                .Where(unit => (only.Count == 0 || only.Contains(unit.Name)) && !skip.Contains(unit.Name))
+                .Select(unit => (Whole: unit, Kept: unit with { Tests = [.. unit.Tests.Where(test => !skip.Contains(test.Name))] }))
+                .Where(unit => unit.Whole.Tests.Count == 0 || unit.Kept.Tests.Count > 0)
+                .Select(unit => unit.Whole.Tests.Count == unit.Kept.Tests.Count ? unit.Whole : unit.Kept);
+
+            return new TestListing([.. chosen.Select(unit => Together is null ? unit : unit with { Together = Together })])
+            {
+                MayBeGone = MayBeGone,
+                Needed = Needed,
+            };
         }
 
         public IReadOnlyList<ShardRun> Give(SplitTests tests, TestListing listing, IReadOnlyList<TestUnit> chosen, Func<ShardRun> next)
@@ -1996,6 +2410,14 @@ public sealed class ShardedTestsTests
         public IEnumerable<string> ListedAs(ReportedTest test) => [UnitOf(test.Full)];
 
         public string? Otherwise(SplitTests tests, TestListing listing, ShardRun run) => Did(run);
+
+        /// <summary>What the arguments given leave out by <c>--skip</c>: a unit by its name, a test by its own.</summary>
+        public static IReadOnlySet<string> Skipped(IReadOnlyList<string> arguments)
+            => arguments.Index().Where(at => at.Item == "--skip" && at.Index + 1 < arguments.Count).Select(at => arguments[at.Index + 1]).ToHashSet(StringComparer.Ordinal);
+
+        /// <summary>Whether <paramref name="skipped"/> leaves <paramref name="test"/> out: by its name, or its unit's, the name before its dot.</summary>
+        public static bool Skips(IReadOnlySet<string> skipped, string test)
+            => skipped.Contains(test) || (test.IndexOf('.', StringComparison.Ordinal) is var dot and > 0 && skipped.Contains(test[..dot]));
 
         private static IEnumerable<string> TestsOf(TestUnit unit) => unit.Tests.Count == 0 ? [unit.Name] : unit.Tests.Select(test => test.Name);
     }

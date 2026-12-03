@@ -1,6 +1,7 @@
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 
 namespace DssHarness.Core.Testing.Shards;
 
@@ -48,19 +49,61 @@ internal sealed class SourceFiles(IFileSystem files, string start)
     }
 
     /// <summary>
-    /// Whether a unit whose file is <paramref name="source"/> - from where the leg's tests start - holds tests of the file
-    /// at <paramref name="path"/> - the tree's root to it, with <c>/</c>: the same file, which is the same name where the
-    /// tests start at the tree's root, or the end of the path below it where a leg's tests start in a project's directory.
-    /// The graph's path is never longer than what the unit names: a unit of a folder names the folder.
+    /// Every name a unit's file may have that holds the file at <paramref name="path"/> - from the tree's root, with
+    /// <c>/</c> between - where the leg's tests start in <paramref name="startsIn"/> (<see cref="TestListing.StartsIn"/>): the
+    /// path below that folder, and none where the file is outside it; where that is not known, the path whole and each end
+    /// of it after a <c>/</c>, every folder they may start in - more, never fewer. The one rule a unit's file is held to a
+    /// test's by.
     /// </summary>
-    /// <param name="source">The unit's file, as its runner's listing names it; <see langword="null"/> where it names none.</param>
-    /// <param name="path">The graph's path of a test's file, from the tree's root.</param>
-    public static bool Holds(string? source, string path)
+    /// <param name="path">A test's file, from the tree's root.</param>
+    /// <param name="startsIn">The folder of the tree the leg's tests start in, empty for its root; <see langword="null"/> where it is not known.</param>
+    public static IEnumerable<string> Holders(string path, string? startsIn)
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        return source is not null && (string.Equals(source, path, StringComparison.Ordinal)
-            || (path.Length > source.Length && path.EndsWith(source, StringComparison.Ordinal) && path[path.Length - source.Length - 1] == '/'));
+        if (startsIn is not null)
+        {
+            return startsIn.Length == 0 ? [path]
+                : path.StartsWith(startsIn + "/", StringComparison.Ordinal) ? [path[(startsIn.Length + 1)..]]
+                : [];
+        }
+
+        return Ends(path);
+
+        static IEnumerable<string> Ends(string path)
+        {
+            for (var from = 0; from < path.Length;)
+            {
+                yield return path[from..];
+
+                var slash = path.IndexOf('/', from);
+
+                if (slash < 0)
+                {
+                    yield break;
+                }
+
+                from = slash + 1;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The units of <paramref name="listing"/> of a runner whose units are files that hold <paramref name="test"/>: those
+    /// whose files hold one of the files that declare the type that runs it, or its own where no type does
+    /// (<see cref="Holders"/>). None where it is declared in a file no unit is - a helper another file runs - which the
+    /// selection takes as a doubt.
+    /// </summary>
+    /// <param name="listing">What the strategy listed.</param>
+    /// <param name="test">A test the codebase graph says a change reaches.</param>
+    public static IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(test);
+
+        IReadOnlyList<string> files = test.Files.Count > 0 ? test.Files : [test.Path];
+
+        return files.SelectMany(file => ListingIndex.OfFile(listing, file)).Distinct<TestUnit>(ReferenceEqualityComparer.Instance);
     }
 
     private static string Reached(IFileSystem files, string start)

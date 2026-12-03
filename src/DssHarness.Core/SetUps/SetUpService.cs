@@ -32,8 +32,9 @@ public interface ISetUpService : DssHarness.Core.Application.IUseCase
     /// The name is not declared, or the values given cannot be had (<see cref="HarnessExit.UsageError"/>); the set-up
     /// names no line for this machine's platform, or a program the configuration does not allow; or, for down, a leg of
     /// a run still uses it, or its line runs this tool beside a program that builds or runs tests
-    /// (<see cref="HarnessExit.Refused"/>); or its line's program builds or runs tests, and was given none of this machine's
-    /// process slots in the time its rule allows (<see cref="LegExit.NotAdmitted"/>): nothing was run.
+    /// (<see cref="HarnessExit.Refused"/>); or, for up, its line's program builds or runs tests, and was given none of this
+    /// machine's process slots in the time its rule allows (<see cref="LegExit.NotAdmitted"/>): nothing was run. A down
+    /// line's program never waits for a slot, nor is refused one: it takes one free at once, or runs without one, saying so.
     /// </exception>
     /// <exception cref="ProgramStartException">The line's program could not be started.</exception>
     Task<SetUpReport> RunAsync(
@@ -172,19 +173,28 @@ public sealed class SetUpService(
             .ResolveAsync([line.FileName, .. floors.Select(floor => floor.Name)], ToolSearchDirectories.For(config.ToolSearchDirectories, _platform.PlatformKey), floors, cancellationToken)
             .ConfigureAwait(false);
 
-        // Waited for once the line is known to start here, and before it does; given back as it ends, however that is.
-        using var slot = runs.Slotted is not null
-            ? await _slots
-                .TakeAsync(
-                    RunId.New().Value,
-                    CommandName(direction),
-                    $"set-up {declared} {CommandName(direction)}",
-                    root,
-                    root,
-                    message => _output.Info(CommandName(direction), message),
+        // Asked once the line is known to start here, and before it does; given back as it ends, however that is. An up line
+        // waits for one; a down line, which ends what an up line brought up, takes one free at once or runs without, saying
+        // why - never waiting, never refused (HeavyCommands.FreeSlotAsync).
+        using var slot = runs.Slotted is null ? null
+            : direction == SetUpDirection.Up ? await SlotAsync(waits: true, cancellationToken).ConfigureAwait(false)
+            : await HeavyCommands
+                .FreeSlotAsync(
+                    token => SlotAsync(waits: false, token),
+                    why => _output.Info(CommandName(direction), $"'{line.Line}' runs without one of this machine's process slots: {why}"),
                     cancellationToken)
-                .ConfigureAwait(false)
-            : null;
+                .ConfigureAwait(false);
+
+        Task<Admission?> SlotAsync(bool waits, CancellationToken token)
+            => _slots.TakeAsync(
+                RunId.New().Value,
+                CommandName(direction),
+                $"set-up {declared} {CommandName(direction)}",
+                root,
+                root,
+                waits,
+                message => _output.Info(CommandName(direction), message),
+                token);
 
         if (slot?.Refusal is { } refusal)
         {

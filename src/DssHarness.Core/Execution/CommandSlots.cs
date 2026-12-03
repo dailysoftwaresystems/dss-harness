@@ -50,14 +50,19 @@ public sealed class CommandSlots(
         => HeavyCommands.Read(argv, new CommandPlace(tree, tree, platform, _files, Environment.GetEnvironmentVariable));
 
     /// <summary>
-    /// Takes the slot, waiting for it as long as the rule allows: the answer holds it until disposed, or says why it was
-    /// not given; <see langword="null"/> where this process is under a process slot already, and nothing is asked.
+    /// Takes the slot, waiting for it as long as the rule allows - or, where it does not wait, only where one is free at
+    /// once: the answer holds it until disposed, or says why it was not given; <see langword="null"/> where this process is
+    /// under a process slot already, and nothing is asked.
     /// </summary>
     /// <param name="run">The run the program is of, which its entry records.</param>
     /// <param name="command">The command that starts it, which its entry records.</param>
     /// <param name="unit">The unit it is queued as.</param>
     /// <param name="tree">Where it starts.</param>
     /// <param name="checkout">The tree whose rule admits it and whose repository it is charged to.</param>
+    /// <param name="waits">
+    /// Whether it waits for a slot: false for a program whose run lowers its machine's load - a set-up's down line - which
+    /// takes one free at once or runs without (<see cref="HeavyCommands.FreeSlotAsync"/>).
+    /// </param>
     /// <param name="progress">Told where the wait stands, as a leg's line is told.</param>
     /// <param name="cancellationToken">Stops the wait, giving its place back.</param>
     /// <exception cref="Results.HarnessException">The machine's records, its settings file or the tree's config.json could not be read.</exception>
@@ -67,6 +72,7 @@ public sealed class CommandSlots(
         string unit,
         string tree,
         string checkout,
+        bool waits,
         Action<string> progress,
         CancellationToken cancellationToken)
     {
@@ -82,6 +88,7 @@ public sealed class CommandSlots(
                 new AdmissionRequest(rule, run, command, unit, HostId.Local.ToString(), tree, Variant: null, progress, Repository: repository)
                 {
                     Class = DispatchClassName.Process,
+                    Waits = waits,
                     SaysAdmittedAtOnce = false,
                 },
                 cancellationToken)

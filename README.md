@@ -321,11 +321,16 @@ so one slot of each is enough for every command to end. A heavy program a leg ru
 slots too, for exactly its run - each phase of its build, its tests where they are not split, a runner's step
 and a set-up's line whose program builds or runs tests, and a mutation sweep's builds and runs; a leg in a WSL
 distribution asks this machine for each - and so does a command an agent runs whose program builds or runs
-tests, read through `sh -c`, `pwsh -c`, `cmd /c` and the wrappers the policy strips. `dotnet run` and
+tests, read through `sh -c`, `pwsh -c`, `cmd /c`, `cmake -E env`, `time` and `chdir` and the wrappers the
+policy strips. What that reading cannot tell - a script it cannot parse, a word the shell fills in among a
+build tool's or a test runner's - is heavy by the program's name, a wait at most; a program only asked its
+version or its help is not heavy. `dotnet run` and
 `dotnet watch` build first, and are heavy but with `--no-build`. This tool takes its own slots, however it is
 spelt (`dotnet tool run`, `dotnet tool exec`, `dnx`, `dotnet dssharness`), and a command, step or line
-running both is refused. `up` and `down` hold one too for a set-up's line whose program is heavy, as a
-leg's line does: given none in `maxWaitMinutes`, they are `not-admitted`, exit 7, and nothing ran.
+running both is refused. `up` holds one too for a set-up's up line whose program is heavy, as a
+leg's line does: given none in `maxWaitMinutes`, it is `not-admitted`, exit 7, and nothing ran. A down line -
+a leg's, or `down`'s - never waits for one, nor is refused one: bringing a set-up down lowers the load, so it
+takes one free at once, or runs without one, saying so.
 .NET's listings do not say which tests may not
 run beside each other, so those can overlap across shards. Run `dssharness help shards` for the rules.
 
@@ -484,11 +489,16 @@ the run's results are read, so no test runs, and the leg fails naming it and the
 file or a variable asks, which MSBuild does not read, leaves the tests unwitnessed, unless MSBuild
 refused that project - and it is said on the leg's line where they are not. What the args give
 before the build - one of those properties after `-p:`, or a variable after `-e` - is read with
-them, and has the applications run one at a time first. All that MSBuild says is heard where the
+them, and has the applications run one at a time first. A response file, a results directory, a
+configuration file or run settings the args hand the applications, each reads from where `dotnet test`
+starts it - its project's `RunWorkingDirectory`, as the build said it - and the harness reads it
+there; where the projects of the leg's build said different ones, it is not read, and the tests prove
+nothing. All that MSBuild says is heard where the
 args name `{buildArgs}` and the leg built its project; elsewhere none of it is judged, before the
 tests or after them - what a project hands its applications, the configuration file beside each
-application, and in a run whole a report the args name one file for, of which nothing then says
-how many applications write it, as a listing does in shards - and only the args are read: their
+application, where `dotnet test` starts each application, and in a run whole a report the args name
+one file for, of which nothing then says how many applications write it, as a listing does in
+shards - and only the args are read, from where `dotnet test` starts: their
 response files, a property after
 `-p:`, the variables the applications start with and the configuration file `--config-file` names.
 

@@ -216,8 +216,8 @@ public sealed class PestShardsTests : IDisposable, IListsItsFixture<PestShards>
     {
         var listing = new TestListing([.. Classes.Select((name, at) => Unit(name, Escaped[at], Files[at]))]);
 
-        Assert.Equal([Classes[3]], Named(_strategy.Holding(listing, "shop/tests/Unit/ExampleTest.php")));
-        Assert.Empty(_strategy.Holding(listing, "shop/tests/Unit/NothingTest.php"));
+        Assert.Equal([Classes[3]], Named(_strategy.Holding(listing, GraphTests.In("shop/tests/Unit/ExampleTest.php"))));
+        Assert.Empty(_strategy.Holding(listing, GraphTests.In("shop/tests/Unit/NothingTest.php")));
     }
 
     /// <summary>Pest's rule for the class it makes of a file: the path with its first letter upper-cased, the basename without <c>.php</c> and cut at its first dot, separators as backslashes, nothing but letters, digits and backslashes, under <c>P\</c>.</summary>
@@ -232,12 +232,15 @@ public sealed class PestShardsTests : IDisposable, IListsItsFixture<PestShards>
 
     /// <inheritdoc/>
     /// <remarks>Pest lists the fixture's project, below its own root as where it was measured, as its capture shows.</remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
     {
-        AffectedProjects.CopyTo(project, _temp);
+        AffectedProjects.CopyTo(AffectedProjects.Folder(nameof(PestShards)), _temp);
 
         return _strategy.ListAsync(Tests("php|vendor/bin/pest|--test-directory=shop/tests|-c|shop/phpunit.xml", Writing([])), cancellationToken);
     }
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(PestShards));
 
     private static TestUnit Unit(string name, string given, string? source = null) => new(name, []) { Given = given, Source = source };
 

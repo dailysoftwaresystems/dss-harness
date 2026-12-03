@@ -1,0 +1,24 @@
+{
+  "units": [
+    {
+      "unit": "a.test.js",
+      "file": "a.test.js"
+    },
+    {
+      "unit": "b.test.js",
+      "file": "b.test.js"
+    },
+    {
+      "unit": "c.test.js",
+      "file": "c.test.js"
+    },
+    {
+      "unit": "d.test.js",
+      "file": "d.test.js"
+    },
+    {
+      "unit": "sub/a.test.js",
+      "file": "sub/a.test.js"
+    }
+  ]
+}

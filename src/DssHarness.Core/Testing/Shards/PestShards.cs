@@ -177,12 +177,25 @@ public sealed class PestShards : ITestShardStrategy
     public string Runner => "Pest";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Pest, Codebase.CodeTestFrameworks.PhpUnit];
+
+    /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("Pest reads a name as a regular expression of PHP's, matched anywhere in a test's name, which is not read here");
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
         return StartOf(tests.Command) is not null;
     }
+
+    /// <inheritdoc/>
+    /// <remarks>Pest's own script, and PHP, which starts it (<see cref="RunnerStart.ReadsPhp"/>).</remarks>
+    public bool Reads(string program) => RunnerStart.ReadsPhp(program, path => IsScript(path) || IsBatch(path));
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -357,23 +370,7 @@ public sealed class PestShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
-    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
-    {
-        ArgumentNullException.ThrowIfNull(test);
-
-        return Holding(listing, test.Path);
-    }
-
-    /// <summary>The units that hold a test the graph places in the file at <paramref name="path"/>: the unit of that file, whatever its tests.</summary>
-    /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
-    /// <param name="path">The test's file, from the tree's root, with <c>/</c> between.</param>
-    internal IEnumerable<TestUnit> Holding(TestListing listing, string path)
-    {
-        ArgumentNullException.ThrowIfNull(listing);
-        ArgumentNullException.ThrowIfNull(path);
-
-        return listing.Units.Where(unit => SourceFiles.Holds(unit.Source, path));
-    }
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
 
     /// <summary>
     /// How <paramref name="command"/> starts Pest: PHP given Pest's file, or Pest's own program; either of them Composer's batch

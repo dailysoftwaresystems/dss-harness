@@ -1,5 +1,6 @@
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 
 namespace DssHarness.Core.Testing.Shards;
 
@@ -67,6 +68,19 @@ public abstract class DartRunnerShards : ITestShardStrategy
     public string Runner => $"{Program} {Test}";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Dart];
+
+    /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("package:test reads a name as a regular expression of Dart's, matched anywhere in a test's name, which is not read here");
+
+    /// <inheritdoc/>
+    /// <remarks>Each unit of its file: its units are the files of its tests (<see cref="SourceFiles.Holding"/>).</remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
+
+    /// <inheritdoc/>
     public int? NoTests => 79;
 
     /// <inheritdoc/>
@@ -88,6 +102,10 @@ public abstract class DartRunnerShards : ITestShardStrategy
 
         return StartOf(tests, tests.Command) is not null;
     }
+
+    /// <inheritdoc/>
+    /// <remarks>The runner's program, and fvm, which starts it (<see cref="RunnerStart.ReadsDart"/>).</remarks>
+    public bool Reads(string program) => RunnerStart.ReadsDart(program, Program);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)

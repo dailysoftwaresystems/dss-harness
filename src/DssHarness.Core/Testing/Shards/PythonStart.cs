@@ -31,10 +31,7 @@ internal static class PythonStart
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(module);
 
-        var name = Path.GetFileName(command.Program.Replace('\\', '/'));
-        var stem = name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
-
-        if (!Program.IsMatch(stem.ToLowerInvariant()))
+        if (!Reads(command.Program))
         {
             return null;
         }
@@ -45,6 +42,20 @@ internal static class PythonStart
             && Options.Read([.. command.Arguments.Take(before)]) is { Unclear: null, Ended: false }
             ? new RunnerStart { Program = command.Program, Before = [.. command.Arguments.Take(before + 2)], Own = [.. command.Arguments.Skip(before + 2)] }
             : null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="program"/> is Python's, by its name in any case, a Windows program's end folded away: the program
+    /// whose words <see cref="Of"/> reads for a module's tests.
+    /// </summary>
+    /// <param name="program">The program, by its name or its path.</param>
+    public static bool Reads(string program)
+    {
+        ArgumentNullException.ThrowIfNull(program);
+
+        var name = Path.GetFileName(program.Replace('\\', '/'));
+
+        return Program.IsMatch((name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name).ToLowerInvariant());
     }
 
     /// <summary>Python's own options of a start <see cref="Of"/> read: what comes before <c>-m</c> and the module.</summary>

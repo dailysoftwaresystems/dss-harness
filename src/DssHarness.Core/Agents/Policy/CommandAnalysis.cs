@@ -2363,17 +2363,21 @@ public static partial class CommandAnalysis
     /// <summary>
     /// What env, as the program <paramref name="words"/> begin with, does to the environment of the command it starts: the
     /// names its <c>-u</c> and <c>--unset</c> take away, each with the word that names it, and whether it clears the
-    /// environment whole (<c>-i</c>, <c>-</c>, <c>--ignore-environment</c>); nothing where the program is no env.
+    /// environment whole (<c>-i</c>, <c>-</c>, <c>--ignore-environment</c>) - or cmake's <c>-E env</c>, the names its
+    /// <c>--unset=</c> take away (<see cref="CMakeRuns"/>); nothing where the program is neither.
     /// </summary>
-    /// <param name="words">The words, env's name first.</param>
+    /// <param name="words">The words, the program's name first.</param>
     internal static (IReadOnlyList<(string Name, int Word)> Unsets, bool Cleared) EnvironmentTakenAway(IReadOnlyList<string> words)
-        => words.Count > 0 && Is(Name(words[0]), "env") && EnvWords(words) is var read ? (read.Unsets, read.Cleared) : ([], false);
+        => words.Count == 0 ? ([], false)
+            : Is(Name(words[0]), "env") && EnvWords(words) is var read ? (read.Unsets, read.Cleared)
+            : CMakeRuns(words) is { } cmake ? (cmake.Unsets, false)
+            : ([], false);
 
     /// <summary>
     /// The directories the program <paramref name="words"/> begin with starts what it runs in, or works in - env's
-    /// <c>-C</c> and <c>--chdir</c>, PowerShell's <c>-WorkingDirectory</c>, tar's, make's, ninja's and git's <c>-C</c>,
-    /// patch's <c>-d</c> (<see cref="OwnDirectories"/>) - each a move the policy follows as it follows a <c>cd</c>
-    /// (<see cref="Moved"/>); none where the program moves nothing.
+    /// <c>-C</c> and <c>--chdir</c>, cmake's <c>-E chdir</c>, PowerShell's <c>-WorkingDirectory</c>, tar's, make's,
+    /// ninja's and git's <c>-C</c>, patch's <c>-d</c> (<see cref="OwnDirectories"/>) - each a move the policy follows as it
+    /// follows a <c>cd</c> (<see cref="Moved"/>); none where the program moves nothing.
     /// </summary>
     private static IReadOnlyList<string> MovesOf(IReadOnlyList<string> words)
         => [.. MoveWordsOf(words).Select(move => move.Directory)];
@@ -2382,6 +2386,7 @@ public static partial class CommandAnalysis
     private static IReadOnlyList<(string Directory, int Word)> MoveWordsOf(IReadOnlyList<string> words)
         => words.Count == 0 ? []
             : Is(Name(words[0]), "env") ? EnvWords(words).Directories
+            : Is(Name(words[0]), "cmake") ? (CMakeRuns(words)?.Moved is { } moved ? [moved] : [])
             : Is(Name(words[0]), "powershell", "pwsh") ? PowerShellDirectories(words)
             : OwnDirectories(words);
 
@@ -2433,7 +2438,7 @@ public static partial class CommandAnalysis
     /// at each of its words.
     /// </summary>
     private static bool MayMove(string word)
-        => Is(Name(word), "env", "powershell", "pwsh", "tar", "gtar", "bsdtar", "make", "gmake", "bmake", "ninja", "git", "patch");
+        => Is(Name(word), "env", "cmake", "powershell", "pwsh", "tar", "gtar", "bsdtar", "make", "gmake", "bmake", "ninja", "git", "patch");
 
     /// <summary>
     /// A move to <paramref name="directory"/>, as the command it is - <c>cd -- directory</c>, before the command it starts
@@ -3039,15 +3044,15 @@ public static partial class CommandAnalysis
     /// <summary>
     /// The command with its wrapper stripped - <paramref name="name"/> and its own options and
     /// values gone, so <c>nohup git push</c> is the <c>git push</c> every rule is matched against,
-    /// and <c>env A=1 git push</c> the <c>A=1 git push</c> it is - or null where
-    /// <paramref name="name"/> wraps nothing. What <c>xargs</c> hands its command from its input
+    /// and <c>env A=1 git push</c> the <c>A=1 git push</c> it is, as <c>cmake -E env A=1 git push</c> is
+    /// (<see cref="CMakeRuns"/>) - or null where <paramref name="name"/> wraps nothing. What <c>xargs</c> hands its command from its input
     /// stands as <see cref="InputWord"/>, an expansion: at its replace string, else after the
     /// command's words, so a rule its words would meet is not decided without it. How each word
     /// stands to the shell is stripped with them, in step.
     /// </summary>
     private static (IReadOnlyList<string> Words, IReadOnlyList<string> Quoted)? Stripped(string name, IReadOnlyList<string> words, IReadOnlyList<string> quoted)
     {
-        if (!Is(name, "env", "nohup", "time", "timeout", "nice", "xargs", "command", "builtin", "exec", "busybox"))
+        if (!Is(name, "env", "nohup", "time", "timeout", "nice", "xargs", "command", "builtin", "exec", "busybox", "cmake"))
         {
             return null;
         }
@@ -3066,6 +3071,20 @@ public static partial class CommandAnalysis
             var envMade = Enumerable.Repeat(string.Empty, read.Pairs.Count);
 
             return ([.. read.Pairs, .. words.Skip(read.At)], [.. envMade, .. quoted.Skip(read.At)]);
+        }
+
+        if (name == "cmake")
+        {
+            // A wrapper only where one of its commands runs another (-E env, time, chdir), env's pairs then the command's
+            // environment as env's are; where it starts in another directory, the move was followed before this.
+            if (CMakeRuns(words) is not { } cmake)
+            {
+                return null;
+            }
+
+            var made = Enumerable.Repeat(string.Empty, cmake.Pairs.Count);
+
+            return ([.. cmake.Pairs, .. words.Skip(cmake.At)], [.. made, .. quoted.Skip(cmake.At)]);
         }
 
         if (name == "xargs")
@@ -3135,17 +3154,22 @@ public static partial class CommandAnalysis
     /// Where the command a wrapper (<see cref="Stripped"/>) or a runner (<see cref="CommandRunners"/>) runs begins among
     /// <paramref name="words"/>, its own name first: past its own options, each with the value it takes, and the words it
     /// reads before the command - timeout's duration, nice's niceness, taskset's mask, chrt's priority, chroot's root,
-    /// flock's lock, faketime's time, abduco's session (<see cref="RunnerReadings"/>) - and the tool a .NET tool runner runs
-    /// (<see cref="ToolAt"/>). Null where it runs no command of those
+    /// flock's lock, faketime's time, abduco's session (<see cref="RunnerReadings"/>) - the tool a .NET tool runner runs
+    /// (<see cref="ToolAt"/>), and the command cmake's <c>-E env</c>, <c>-E time</c> and <c>-E chdir</c> run
+    /// (<see cref="CMakeRuns"/>). Null where it runs no command of those
     /// words on this machine - ssh's runs on its host; wsl's without <c>-e</c> and watch's without <c>-x</c> are command
     /// lines read as scripts of their own (<see cref="ScriptsItRuns"/>, <see cref="Into"/>), and flock's <c>-c</c> and
     /// runuser's without <c>-u</c> run a shell's - where it runs none (<c>command -v</c>, a process's settings by its id),
     /// and where the program is neither. The one reading of a wrapper's and a runner's own options: the wrapper stripped,
-    /// and the program a runner runs (<see cref="ProgramsAt"/>), alike.
+    /// and the program a runner runs (<see cref="ProgramsAt"/>), alike. Read only as far as where the command begins, so a
+    /// walk of the programs a command's wrappers run reads each word once.
     /// </summary>
     /// <param name="name">The program's name, as <see cref="Name"/> reads it.</param>
     /// <param name="words">The program and its words.</param>
-    /// <exception cref="NotSupportedException">env is given an option it does not name alone (<see cref="EnvWords"/>).</exception>
+    /// <exception cref="NotSupportedException">
+    /// env is given an option it does not name alone (<see cref="EnvWords"/>), or cmake's <c>-E env</c> a change of the
+    /// environment this does not read (<see cref="CMakeRuns"/>).
+    /// </exception>
     private static int? CommandAt(string name, IReadOnlyList<string> words)
     {
         var at = 1;
@@ -3223,6 +3247,11 @@ public static partial class CommandAnalysis
             return ToolAt(name, words);
         }
 
+        if (Is(name, "cmake"))
+        {
+            return CMakeRuns(words)?.At;
+        }
+
         return RunnerReadings.TryGetValue(Name(name), out var reading) ? reading.CommandAt(words) : null;
     }
 
@@ -3290,20 +3319,39 @@ public static partial class CommandAnalysis
     /// command line of its own, an argument of the program it runs - is none.
     /// </summary>
     /// <param name="command">A command's words, its environment before them.</param>
-    internal static IReadOnlySet<int> ProgramsAt(IReadOnlyList<string> command)
+    internal static IReadOnlySet<int> ProgramsAt(IReadOnlyList<string> command) => Programs(command).At;
+
+    /// <summary>
+    /// The words of <paramref name="command"/> that may be the program it runs in the end (<see cref="ProgramsAt"/>), in the
+    /// order they stand: the one its last wrapper or runner runs - its own, where it has none - and for cmd's start, the word
+    /// its title may be. Each runs none of the command's other words; every other program of <see cref="ProgramsAt"/> only
+    /// runs one of these.
+    /// </summary>
+    /// <param name="command">A command's words, its environment before them.</param>
+    internal static IReadOnlyList<int> ProgramsRun(IReadOnlyList<string> command) => Programs(command).Run;
+
+    /// <summary>
+    /// The programs of <paramref name="command"/> (<see cref="ProgramsAt"/>), and those it runs in the end
+    /// (<see cref="ProgramsRun"/>): walked once over its words, each wrapper's or runner's own words read where it stands
+    /// (<see cref="CommandAt"/>) through a view of the words from it on (<see cref="CommandWords"/>), nothing copied - so the
+    /// walk is linear in the words, however many wrappers stand in it.
+    /// </summary>
+    private static (IReadOnlySet<int> At, IReadOnlyList<int> Run) Programs(IReadOnlyList<string> command)
     {
         ArgumentNullException.ThrowIfNull(command);
 
         var programs = new HashSet<int>();
+        var run = new List<int>();
 
         for (var at = EnvironmentOf(command); at < command.Count && programs.Add(at);)
         {
             var name = Name(command[at]);
+            var words = CommandWords.From(command, at);
             int? next;
 
             try
             {
-                next = CommandAt(name, [.. command.Skip(at)]);
+                next = CommandAt(name, words);
             }
             catch (NotSupportedException)
             {
@@ -3311,20 +3359,23 @@ public static partial class CommandAnalysis
                 next = null;
             }
 
-            if (next is not { } run)
+            if (next is not { } runs)
             {
+                run.Add(at);
                 break;
             }
 
-            if (Is(name, "start") && at + StartOptionsEnd([.. command.Skip(at)], run + 1) is var titled && titled < command.Count)
+            if (Is(name, "start") && at + StartOptionsEnd(words, runs + 1) is var titled && titled < command.Count)
             {
                 programs.Add(titled);
+                run.Add(titled);
             }
 
-            at += run;
+            at += runs;
         }
 
-        return programs;
+        run.Sort();
+        return (programs, run);
     }
 
     /// <summary>

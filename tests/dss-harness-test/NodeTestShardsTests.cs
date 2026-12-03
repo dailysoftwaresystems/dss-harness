@@ -122,18 +122,21 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
         _temp.WriteFile("test/a.test.mjs", string.Empty);
         var listing = await _strategy.ListAsync(Tests("node|--test"), TestContext.Current.CancellationToken);
 
-        Assert.Equal(["test/a.test.mjs"], Named(_strategy.Holding(listing, "test/a.test.mjs")));
-        Assert.Empty(_strategy.Holding(listing, "test/b.test.mjs"));
+        Assert.Equal(["test/a.test.mjs"], Named(_strategy.Holding(listing, GraphTests.In("test/a.test.mjs"))));
+        Assert.Empty(_strategy.Holding(listing, GraphTests.In("test/b.test.mjs")));
     }
 
     /// <inheritdoc/>
     /// <remarks>Node finds the fixture's files by its default patterns, as where they were measured.</remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
     {
-        AffectedProjects.CopyTo(project, _temp);
+        AffectedProjects.CopyTo(AffectedProjects.Folder(nameof(NodeTestShards)), _temp);
 
         return _strategy.ListAsync(Tests("node|--test"), cancellationToken);
     }
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(NodeTestShards));
 
     private static TestUnit Unit(string path) => new(path, []) { Source = path, Given = path };
 

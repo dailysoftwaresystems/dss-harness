@@ -51,6 +51,42 @@ public sealed partial class RunnerRunServiceTests
     }
 
     /// <summary>
+    /// A runner's step whose words the reading cannot tell - a script whose program the shell names by what it fills in -
+    /// holds one of its machine's process slots all the same, by its program's name: a wait at most, the safe side.
+    /// </summary>
+    [Fact]
+    public async Task ARunnersStepTheReadingCannotTell_HoldsAProcessSlot()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var asked = new List<UnitAdmission>();
+        var held = 0;
+        var steps = new StepsSeen(() => held);
+        var runner = new RunnerConfig
+        {
+            Phases = [new RunnerPhase { Name = "configured", Command = ["sh", "-c", "${CMAKE:-cmake} --build build"] }],
+        };
+
+        var result = await Service(factory, steps).RunAsync(
+            Config(),
+            Request(temp, runner) with
+            {
+                AdmitUnit = (unit, _) =>
+                {
+                    asked.Add(unit);
+                    held++;
+                    return Task.FromResult<Admission?>(Admission.Lent(new AdmissionFact(true, 0), () => held--));
+                },
+            },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(LegVerdict.Passed, result.Verdict.Verdict);
+        Assert.Equal([UnitAdmission.HeavyProgram("configured")], asked);
+        Assert.Equal([("-c", 1)], steps.Seen);
+        Assert.Equal(0, held);
+    }
+
+    /// <summary>
     /// A runner's heavy step its machine gives no process slot in the time its rule allows never starts: the refusal is
     /// raised, naming the step and why, for the leg to end not admitted - and no later step starts either.
     /// </summary>
