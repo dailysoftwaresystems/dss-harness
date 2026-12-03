@@ -41,6 +41,11 @@ internal static class MSBuildWords
     /// Where dotnet test starts its application, whole, as its RunWorkingDirectory says it: empty where it names none;
     /// <see langword="null"/> for a record an older harness wrote, which has no such line.
     /// </param>
+    /// <param name="calibration">
+    /// MSBuild's version and its digest of the calibration text, a space between the two, as the line after
+    /// <paramref name="start"/> says them; <see langword="null"/> for a record that has no such line, as one an older harness
+    /// wrote, whose digests are then not believed.
+    /// </param>
     public static void Say(
         string directory,
         string project,
@@ -65,7 +70,8 @@ internal static class MSBuildWords
         string named = "",
         string cli = "",
         string reports = "",
-        string? start = "")
+        string? start = "",
+        string? calibration = null)
     {
         Directory.CreateDirectory(directory);
         File.WriteAllText(
@@ -74,7 +80,8 @@ internal static class MSBuildWords
             + $"objects {objects}\r\ncommand {command}\r\nnames {names}\r\ndesigner {designer}\r\nsets {sets}\r\ngives {gives}\r\n"
             + $"platform {platform}\r\nsettings {settings}\r\nhash {hash}\r\nconfig {config}\r\nvariables {variables}\r\n"
             + $"options {options}\r\nstarts {starts}\r\nruns {runs}\r\nbase {@base}\r\nnamed {named}\r\ncli {cli}\r\nreports {reports}\r\n"
-            + (start is null ? string.Empty : $"start {start}\r\n"));
+            + (start is null ? string.Empty : $"start {start}\r\n")
+            + (calibration is null ? string.Empty : $"calibration {calibration}\r\n"));
     }
 
     /// <summary>Says <c>dotnet test</c> entered the target that runs a project's tests, as the targets file has it say so.</summary>

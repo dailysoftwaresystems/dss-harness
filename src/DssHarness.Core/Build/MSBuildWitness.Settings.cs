@@ -221,7 +221,8 @@ internal sealed partial class MSBuildWitness
     /// <summary>
     /// What <paramref name="tested"/> are given that can leave tests out, or pass tests that failed, and that
     /// <paramref name="arguments"/> do not give - each property, element or variable as a message names it - and what of
-    /// that could not be read as it was when they began: what <c>sets</c> and <c>gives</c> say, read through each file they
+    /// that could not be read as it was when they began, with why a file of it is not known where MSBuild said no digest of
+    /// it that is believed (<see cref="Said.Undigested"/>): what <c>sets</c> and <c>gives</c> say, read through each file they
     /// name, and on Microsoft.Testing.Platform each application's configuration file, the variables a project gives it,
     /// which are never the args', and those of <paramref name="environment"/>. A property MSBuild's command line gave is
     /// named with the response file that gave it where one did (<see cref="Responses(IReadOnlyList{string}, IDictionary{string, string?})"/>), and what a response file gives the
@@ -231,7 +232,7 @@ internal sealed partial class MSBuildWitness
     /// <param name="arguments">What <c>dotnet test</c> was started with.</param>
     /// <param name="environment">The whole environment <c>dotnet test</c> was started with.</param>
     /// <param name="comparison">How paths compare where the build directory is.</param>
-    private (IReadOnlyList<string> Leaving, IReadOnlyList<string> Unread) Choosing(
+    private (IReadOnlyList<string> Leaving, IReadOnlyList<string> Unread, IReadOnlyList<string> Undigested) Choosing(
         IReadOnlyList<Said> tested,
         IReadOnlyList<string> arguments,
         IDictionary<string, string?> environment,
@@ -249,7 +250,7 @@ internal sealed partial class MSBuildWitness
     /// <param name="readings">Its response files as they were before it started; <see langword="null"/> where it was not read for, and none is judged.</param>
     /// <param name="environment">The whole environment the leg's tests are started with.</param>
     /// <param name="comparison">How paths compare where the build directory is.</param>
-    private (IReadOnlyList<string> Leaving, IReadOnlyList<string> Unread) Choosing(
+    private (IReadOnlyList<string> Leaving, IReadOnlyList<string> Unread, IReadOnlyList<string> Undigested) Choosing(
         IReadOnlyList<Said> tested,
         IReadOnlyList<string> arguments,
         string? startedIn,
@@ -259,6 +260,7 @@ internal sealed partial class MSBuildWitness
     {
         var leaving = new SortedSet<string>(StringComparer.Ordinal);
         var unread = new SortedSet<string>(StringComparer.Ordinal);
+        var undigested = new SortedSet<string>(StringComparer.Ordinal);
         var start = startedIn ?? Path.GetDirectoryName(_project)!;
         var responses = Responses(arguments, startedIn, readings, environment);
 
@@ -282,6 +284,12 @@ internal sealed partial class MSBuildWitness
                     if (!read)
                     {
                         unread.Add(property);
+
+                        // A file it names that MSBuild said no digest of that is believed: why it is not known.
+                        if (said.Undigested is { } why && UnsaidFile.IsMatch(ArgumentsOf(said, property)))
+                        {
+                            undigested.Add(why);
+                        }
                     }
                 }
             }
@@ -306,6 +314,11 @@ internal sealed partial class MSBuildWitness
                 else
                 {
                     unread.Add(property);
+
+                    if (said.Undigested is { } why && said.Settings == Unsaid)
+                    {
+                        undigested.Add(why);
+                    }
                 }
             }
 
@@ -352,7 +365,7 @@ internal sealed partial class MSBuildWitness
 
         unread.UnionWith(responses.Unread);
 
-        return ([.. leaving], [.. unread]);
+        return ([.. leaving], [.. unread], [.. undigested]);
 
         // Whether what dotnet test handed the record's application names a configuration file, as it reads it - in any
         // spelling, a response file from where it started (the record's own start: its RunWorkingDirectory).
@@ -788,7 +801,7 @@ internal sealed partial class MSBuildWitness
         // as it is spelt, by its extension, from the project's directory. Nothing else is said: not known.
         var digest = ReportDigest.Of(said.Settings);
 
-        if (said.Settings.Length == 0 || said.Settings == "_")
+        if (said.Settings.Length == 0 || said.Settings == Unsaid)
         {
             return null;
         }

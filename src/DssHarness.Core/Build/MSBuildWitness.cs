@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 using DssHarness.Core.Execution;
@@ -9,6 +10,7 @@ using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Build;
 
@@ -105,15 +107,24 @@ internal sealed partial class MSBuildWitness
     internal const string DigestKey = "DssHarnessDigestKey";
 
     /// <summary>
-    /// The oldest MSBuild known to take the algorithm the digests are made by in its <c>StableStringHash</c>; an older one
-    /// says such a value as <c>_</c>, as every other, which is then not known, and a leg that needs it proves nothing.
+    /// The oldest MSBuild whose <c>StableStringHash</c> takes the algorithm the digests are made by, as its documentation
+    /// says: an older one is never asked to, as that would fail its build, and says such a value as <c>_</c>, as every
+    /// other, which is then not known, and a leg that needs it proves nothing. What one as new or newer makes is never
+    /// taken on its word: each record says its digest of the calibration text (<see cref="ReportDigest.Calibration"/>), and
+    /// one whose digest is not the harness's own of it says no path by any of its digests (<see cref="Calibrated"/>).
     /// </summary>
     /// <remarks>
-    /// Read of every MSBuild on the machine the rule was made on: 18.0.37 (the .NET SDK 10.0.115), 18.12.2 (11.0.100) and
-    /// 18.12.3 (Visual Studio 18) hold the algorithms' type, and 17.0.0 and 15.9.20 do not; no MSBuild between 17.0 and 18.0
-    /// was there to read, so one of them that has it still says <c>_</c>.
+    /// Measured on 18.0.37 (the .NET SDK 10.0.115) and 18.12.2 (11.0.100), whose digests are the harness's; no MSBuild from
+    /// 17.10 to 18.0 was on the machine the rule was made on, so what each of those makes is what its calibration says.
     /// </remarks>
-    internal const string DigestsSince = "18.0";
+    internal const string DigestsSince = "17.10";
+
+    /// <summary>
+    /// The calibration text (<see cref="ReportDigest.Calibration"/>) as the targets file spells it: each character beyond
+    /// ASCII as an XML character reference, so MSBuild reads the text as it is whatever the file is taken to be written in.
+    /// </summary>
+    private static string CalibrationSpelt
+        => string.Concat(ReportDigest.Calibration.EnumerateRunes().Select(rune => rune.IsAscii ? rune.ToString() : $"&#x{rune.Value:X};"));
 
     /// <summary>
     /// What the targets file matches in the value of each property that hands a test application its arguments, for an option
@@ -453,6 +464,7 @@ internal sealed partial class MSBuildWitness
               <_DssHarnessResultsOption>(?i)^--?{Testing.Shards.DotnetOptions.ResultsDirectoryName}[=:]$</_DssHarnessResultsOption>
               <_DssHarnessDigests>false</_DssHarnessDigests>
               <_DssHarnessDigests Condition="'$({DigestKey})' != '' and $([MSBuild]::VersionGreaterThanOrEquals('$(MSBuildVersion)', '{DigestsSince}'))">true</_DssHarnessDigests>
+              <_DssHarnessCalibration Condition="'$(_DssHarnessDigests)' == 'true'">{ReportDigest.Mark}{ReportDigest.WholeKind}$([MSBuild]::StableStringHash('$({DigestKey}){CalibrationSpelt}', 'Sha256')){ReportDigest.Apart}$([MSBuild]::StableStringHash('$({DigestKey})$([System.String]::Copy('{CalibrationSpelt}').ToUpperInvariant())', 'Sha256'))</_DssHarnessCalibration>
             </PropertyGroup>
             <ItemGroup>
               <_DssHarnessWord Remove="@(_DssHarnessWord)" />
@@ -604,6 +616,7 @@ internal sealed partial class MSBuildWitness
               <_DssHarnessSaid Include="cli $([MSBuild]::Escape($(_DssHarnessCliSettings)$(_DssHarnessCliOptions)))" />
               <_DssHarnessSaid Include="reports $(_DssHarnessReports)" />
               <_DssHarnessSaid Include="start $([MSBuild]::Escape($(RunWorkingDirectory)))" />
+              <_DssHarnessSaid Include="calibration $(MSBuildVersion) $(_DssHarnessCalibration)" />
             </ItemGroup>
             <WriteLinesToFile File="$(_DssHarnessIn)$(_DssHarnessId).xml" Lines="$([MSBuild]::Escape($(CurrentSolutionConfigurationContents)))"
                               Condition="'$(_DssHarnessLists)' == 'true'" />
@@ -1283,7 +1296,80 @@ internal sealed partial class MSBuildWitness
         return reader.ReadToEnd();
     }
 
-    private IReadOnlyList<Said> Read(string directory) => [.. FilesIn(directory, ".txt").Select(file => Said.Parse(TextOf(file), _buildDirectory))];
+    /// <summary>What each record in <paramref name="directory"/> says, its digests as far as they are believed (<see cref="Calibrated"/>).</summary>
+    private IReadOnlyList<Said> Read(string directory) => [.. FilesIn(directory, ".txt").Select(file => Calibrated(Said.Parse(TextOf(file), _buildDirectory)))];
+
+    /// <summary>What the targets file says in place of a value it does not say (<see cref="KeptValues"/>, <see cref="Calibrated"/>).</summary>
+    internal const string Unsaid = "_";
+
+    /// <summary>
+    /// A word of what a test application is started with that is a value of where a report goes, or of a file it reads, as
+    /// the targets file says one it does not say (<see cref="KeptValues"/>): the option, and <see cref="Unsaid"/>.
+    /// </summary>
+    private static readonly Regex UnsaidValue = LinearRegex.Compile($@"(?i)(?:^|\s)(?:--?(?:config-file|settings|{KeptValues})[=:]|@){Unsaid}(?:\s|$)");
+
+    /// <summary>Such a word of a file the application reads: one that names a configuration, run settings or response file.</summary>
+    private static readonly Regex UnsaidFile = LinearRegex.Compile($@"(?i)(?:^|\s)(?:--?(?:config-file|settings)[=:]|@){Unsaid}(?:\s|$)");
+
+    /// <summary>
+    /// <paramref name="said"/>, its digests believed only where MSBuild makes them as the harness does: where its digest of
+    /// the calibration text under this witness's key (<see cref="ReportDigest.Calibration"/>) is the harness's own of it, as
+    /// it is and in upper case. Where it is another - made otherwise, under another key, or by an MSBuild that hashes the
+    /// text and its upper case unlike .NET - or MSBuild made none, or the record says no calibration, each digest it holds
+    /// is read as a value MSBuild did not say (<c>_</c>), as the targets file says one where MSBuild makes none, and a file it
+    /// hashed under one as a file it did not hash: whatever needs one then takes the safe side, and the record says why
+    /// wherever it holds such a value (<see cref="Said.Undigested"/>). The one owner of whether a record's digests are
+    /// believed: every record is read through it.
+    /// </summary>
+    private Said Calibrated(Said said)
+    {
+        var words = (said.Calibration ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var made = words.Length > 1 ? ReportDigest.Of(words[1]) : null;
+
+        if (made is not null && made.Names(_key, ReportDigest.Calibration, anyCase: false) && made.Names(_key, ReportDigest.Calibration, anyCase: true))
+        {
+            return said;
+        }
+
+        var unsaid = said with
+        {
+            Settings = ReportDigest.Of(said.Settings) is null ? said.Settings : Unsaid,
+            Options = SaidDigest.Replace(said.Options, Unsaid),
+            Starting = SaidDigest.Replace(said.Starting, Unsaid),
+            Runs = SaidDigest.Replace(said.Runs, Unsaid),
+            CommandLineSettings = SaidDigest.Replace(said.CommandLineSettings, Unsaid),
+            Hashed = [.. said.Hashed.Where(one => ReportDigest.Of(one.File) is null)],
+        };
+
+        var holds = unsaid.Settings == Unsaid
+            || new[] { unsaid.Options, unsaid.Starting, unsaid.Runs, unsaid.CommandLineSettings }.Any(text => UnsaidValue.IsMatch(text));
+
+        return holds ? unsaid with { Undigested = Why() } : unsaid;
+
+        string Why()
+        {
+            if (words.Length == 0)
+            {
+                return "the record says no digest of the harness's calibration text, as one an older harness wrote does not, and none of its digests is believed";
+            }
+
+            var version = words[0];
+
+            return words.Length > 1
+                ? $"MSBuild {version} made its digest of the harness's calibration text otherwise than the harness does, and none of its digests is believed"
+                : Older(version)
+                    ? $"MSBuild {version} is older than {DigestsSince}, whose StableStringHash is the first to take an algorithm, and made no digest"
+                    : $"MSBuild {version} made no digest of the harness's calibration text, and none of its digests is believed";
+        }
+    }
+
+    /// <summary>Whether <paramref name="version"/>, MSBuild's as it says it, is older than <see cref="DigestsSince"/>; not where it cannot be read.</summary>
+    private static bool Older(string version)
+    {
+        var numbers = version[..version.TakeWhile(character => char.IsAsciiDigit(character) || character == '.').Count()].TrimEnd('.');
+
+        return Version.TryParse(numbers, out var read) && read < Version.Parse(DigestsSince);
+    }
 
     /// <summary>Each project and framework whose test target <c>dotnet test</c> entered, as <paramref name="directory"/> says.</summary>
     private IReadOnlyList<(string Project, string Framework)> Entered(string directory)
@@ -1347,6 +1433,11 @@ internal sealed partial class MSBuildWitness
     /// the application starts where <c>dotnet test</c> does; <see langword="null"/> where the record does not say, as one an
     /// older harness wrote does not.
     /// </param>
+    /// <param name="Calibration">
+    /// MSBuild's version, and its digest of the calibration text under the witness's key where it made digests
+    /// (<see cref="ReportDigest.Calibration"/>), a space between the two: what tells whether its digests are believed
+    /// (<see cref="Calibrated"/>); <see langword="null"/> where the record does not say, as one an older harness wrote does not.
+    /// </param>
     private sealed record Said(
         bool Tests,
         string Framework,
@@ -1370,8 +1461,16 @@ internal sealed partial class MSBuildWitness
         IReadOnlyList<(string Hash, string File)> Hashed,
         string CommandLineSettings,
         IReadOnlyList<string> Reports,
-        string? Start)
+        string? Start,
+        string? Calibration)
     {
+        /// <summary>
+        /// Why a value of where a report goes or of a file the application reads, which it holds as <c>_</c>, is not known:
+        /// MSBuild made no digest of it, or made its digests otherwise than the harness does (<see cref="Calibrated"/>);
+        /// <see langword="null"/> where it holds none, or one MSBuild said so of a value it was given none of.
+        /// </summary>
+        public string? Undigested { get; init; }
+
         /// <summary>What it makes, whole: what its build comes to, and its compiler's own files.</summary>
         public IEnumerable<string> Made => new[] { Path, Objects }.Where(place => place.Length > 0);
 
@@ -1403,7 +1502,7 @@ internal sealed partial class MSBuildWitness
                     "tests", "framework", "project", "path", "objects", "command", "names", "designer", "sets", "gives", "platform",
                     "settings", "hash", "config", "variables", "options", "starts", "runs", "base", "named", "cli", "reports",
                 ],
-                [StartLine]);
+                [StartLine, CalibrationLine]);
 
             return new Said(
                 said["tests"] == "true",
@@ -1438,11 +1537,15 @@ internal sealed partial class MSBuildWitness
                 said["reports"].Split(' ', StringSplitOptions.RemoveEmptyEntries),
 
                 // Said whole by the SDK, or empty; not said by an older harness's targets file.
-                said.TryGetValue(StartLine, out var start) ? start.Length > 0 ? whole(StartLine) : string.Empty : null);
+                said.TryGetValue(StartLine, out var start) ? start.Length > 0 ? whole(StartLine) : string.Empty : null,
+                said.TryGetValue(CalibrationLine, out var calibration) ? calibration : null);
         }
 
-        /// <summary>The line a record says where <c>dotnet test</c> starts the test application on (<see cref="Start"/>): its last, which an older harness's record lacks.</summary>
+        /// <summary>The line a record says where <c>dotnet test</c> starts the test application on (<see cref="Start"/>), which an older harness's record lacks.</summary>
         private const string StartLine = "start";
+
+        /// <summary>The line a record says MSBuild's digest of the calibration text on (<see cref="Calibration"/>): its last, after <see cref="StartLine"/>, which an older harness's record lacks.</summary>
+        private const string CalibrationLine = "calibration";
 
         /// <summary>
         /// The project and the framework <paramref name="text"/> says <c>dotnet test</c> entered the target of, which runs its
@@ -1468,7 +1571,7 @@ internal sealed partial class MSBuildWitness
 
             return new Said(
                 false, string.Empty, whole("project"), whole("path"), whole("objects"), string.Empty, false, string.Empty, [], [], false, string.Empty,
-                string.Empty, string.Empty, [], string.Empty, string.Empty, string.Empty, string.Empty, [], string.Empty, [], null);
+                string.Empty, string.Empty, [], string.Empty, string.Empty, string.Empty, string.Empty, [], string.Empty, [], null, null);
         }
 
         /// <summary>

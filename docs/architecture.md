@@ -13713,10 +13713,17 @@ each report a shard's strategy reads below the leg's results directory, naming e
 property and the file; and it is said on the leg's line where they are not, naming the file where
 a file the results read is it and else the options alone. Every property is held to it after the
 run, whoever gave it, and a file a note before the run named is not said again. An MSBuild older
-than 18.0 makes no digest and says such a value as `_` (the algorithm's type read in MSBuild 18.0 and
-18.12 and not in 17.0; none between them was there to read, so those say `_` too): where several applications' projects give
-one, nothing says whether they wrote one file, and the tests prove nothing where the leg's results
-are read.
+than 17.10 (`MSBuildWitness.DigestsSince`), whose `StableStringHash` takes no algorithm, as its
+documentation says, makes no digest and says such a value as `_`. What one as new or newer makes is
+never taken on its word: each record says MSBuild's version and its digest, under the witness's key,
+of a fixed calibration text (`ReportDigest.Calibration`, a character of each length UTF-8 gives one and
+letters of both cases), which the harness makes too (`MSBuildWitness.Calibrated`, through which every
+record is read); where the two differ, as it is or in upper case, or MSBuild made none, every digest
+of the record is read as `_` and each file it hashed under one as a file not hashed, so whatever needs
+one takes the safe side, and the message says why (`Said.Undigested`). Where several applications'
+projects give such a value, nothing says whether they wrote one file, and the tests prove nothing
+where the leg's results are read; a file the arguments name is then not read, and the tests prove
+nothing where it counts.
 
 Where a digest goes (`LegStepRunner.Output`, `Execution\LedgerReport.cs`, `Orchestration\Flow\FlowChecks.cs`): every
 red entry of a leg step's output carries one, in `digest`, said for a model - the first error whole with its stack

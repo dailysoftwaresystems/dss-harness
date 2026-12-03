@@ -195,7 +195,8 @@ internal sealed partial class MSBuildWitness
     /// said it was about to run, with what each property that hands it its arguments gave it - read as
     /// <see cref="ArgumentsLeavingOut"/> reads them: its words, each value of where a report goes as the digest the targets
     /// file made of it (<see cref="ReportDigest"/>), a response file one names, the options a configuration file one names
-    /// turns on, of what they held then - and this witness's key and directory, which those digests are asked by. Every
+    /// turns on, of what they held then - and this witness's key and directory, which those digests are asked by, and why
+    /// a value MSBuild said no digest of that is believed is not known (<see cref="Said.Undigested"/>). Every
     /// property, whoever gave it: what a process's own arguments give was judged before it started only of what they say,
     /// and what is said twice is said once (<see cref="DotnetTest.OneReportFileHanded"/>). None where what MSBuild said
     /// cannot be read, which what the leg's tests are judged by says (<see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?}, IReadOnlyList{string}, bool)"/>).
@@ -238,7 +239,8 @@ internal sealed partial class MSBuildWitness
                                     .Select(property => ($"the {property} of '{said.Project}'", ArgumentsLeavingOut(said, property, ArgumentsOf(said, property), comparison).Asked))
                                     .Where(handed => handed.Asked.Count > 0),
                             ],
-                            new ReportDigests(_key, _directory))),
+                            new ReportDigests(_key, _directory),
+                            said.Undigested)),
                     ]);
                 }
             }
@@ -351,7 +353,8 @@ internal sealed partial class MSBuildWitness
     /// variable that can leave tests out or pass tests that failed, which the leg's args do not give - unless <paramref name="shard"/>
     /// says the record is a shard's, whose command line gives the harness's own selection of its tests: its <c>Gives</c> is
     /// never counted, and what the project <c>Sets</c> is its own, as of any run. What could not be read as it was when the
-    /// process began is said so too. <see langword="null"/> where none of these.
+    /// process began is said so too, with why a file of it is not known where MSBuild said no digest of it that is believed
+    /// (<see cref="Said.Undigested"/>). <see langword="null"/> where none of these.
     /// </summary>
     /// <param name="begun">Every process started into the record, with what <see cref="Reading"/> read for it.</param>
     /// <param name="tested">What the record says each project ran as <c>dotnet test</c> was about to run it.</param>
@@ -421,13 +424,15 @@ internal sealed partial class MSBuildWitness
         var whole = ProcessRunner.Sees(environment);
         IReadOnlyList<string>? choosing = null;
         var unread = new SortedSet<string>(StringComparer.Ordinal);
+        var undigested = new SortedSet<string>(StringComparer.Ordinal);
 
         foreach (var one in begun)
         {
-            var (leaving, couldNotRead) = Choosing(said, one.Arguments, one.StartedIn, one.Read, whole, PathCase.ComparisonOf(paths));
+            var (leaving, couldNotRead, unknown) = Choosing(said, one.Arguments, one.StartedIn, one.Read, whole, PathCase.ComparisonOf(paths));
 
             choosing = choosing is null ? leaving : [.. choosing.Intersect(leaving, StringComparer.Ordinal)];
             unread.UnionWith(couldNotRead);
+            undigested.UnionWith(unknown);
         }
 
         if (choosing is { Count: > 0 })
@@ -439,7 +444,8 @@ internal sealed partial class MSBuildWitness
 
         return unread.Count > 0
             ? $"what {Names.All([.. unread])} gives its tests could not be read through no link as it was when dotnet test "
-                + "began, so nothing says it leaves no test out; remove it there, or give it with the leg's args"
+                + $"began{(undigested.Count == 0 ? string.Empty : $" ({string.Join("; ", undigested)})")}, so nothing says it leaves "
+                + "no test out; remove it there, or give it with the leg's args"
             : null;
     }
 

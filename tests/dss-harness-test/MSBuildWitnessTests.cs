@@ -316,6 +316,7 @@ public sealed class MSBuildWitnessTests
                 "cli $([MSBuild]::Escape($(_DssHarnessCliSettings)$(_DssHarnessCliOptions)))",
                 "reports $(_DssHarnessReports)",
                 "start $([MSBuild]::Escape($(RunWorkingDirectory)))",
+                "calibration $(MSBuildVersion) $(_DssHarnessCalibration)",
             ],
             says.Descendants("_DssHarnessSaid").Select(line => (string?)line.Attribute("Include")));
         Assert.Equal(
@@ -1594,6 +1595,9 @@ public sealed class MSBuildWitnessTests
         string Digest(string file)
             => $"{ReportDigest.Mark}{ReportDigest.WholeKind}{ReportDigest.Hash(key, file)}{ReportDigest.Apart}{ReportDigest.Hash(key, file.ToUpperInvariant())}";
 
+        // MSBuild's digest of the calibration text, which is the harness's: each digest of the record is believed.
+        var calibration = $"18.0.37 {Digest(ReportDigest.Calibration)}";
+
         leg.Lists(("T", true), ("U", true));
         leg.Built(("T", "T.dll", true), ("U", "U.dll", true));
         witness.BeginTests(arguments, ReportsAtOnce.Said, null);
@@ -1604,8 +1608,9 @@ public sealed class MSBuildWitnessTests
             platform: "true",
             options: $"@{Digest(outer)} --config-file={Digest(config)}",
             @base: run,
-            named: string.Join('|', Hashed(outer) + Digest(outer), Hashed(inner) + Digest(inner), Hashed(config) + Digest(config)));
-        leg.Says("U", "U.dll", leg.TestedIn, platform: "true", options: $"@{Digest(cycle)}", @base: run, named: Hashed(cycle) + Digest(cycle));
+            named: string.Join('|', Hashed(outer) + Digest(outer), Hashed(inner) + Digest(inner), Hashed(config) + Digest(config)),
+            calibration: calibration);
+        leg.Says("U", "U.dll", leg.TestedIn, platform: "true", options: $"@{Digest(cycle)}", @base: run, named: Hashed(cycle) + Digest(cycle), calibration: calibration);
 
         Assert.Equal(
             [
@@ -1614,6 +1619,124 @@ public sealed class MSBuildWitnessTests
                 ($"commandLineOptions/report-xunit-trx in '{config}', which the TestingPlatformCommandLineArguments of '{t}' names", false),
             ],
             witness.AskedAtOnce().SelectMany(record => record.Asked).OrderBy(one => one.Asked, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A record's digests are believed only where MSBuild's digest of the calibration text under the witness's key, said
+    /// beside its version, is the harness's own of it, as it is and in upper case (<see cref="ReportDigest.Calibration"/>).
+    /// Where it is another - made under another key, of another text, or with either half unlike the harness's - or MSBuild
+    /// made none, being older than the first that can or not, or the record says no calibration, every digest it holds is
+    /// read as a value MSBuild did not say: a file it named by one is not read - one the arguments name, and the run
+    /// settings file VSTest is given - and the tests prove nothing, saying why.
+    /// </summary>
+    [Theory]
+    [InlineData("same", null)]
+    [InlineData("key", "otherwise")]
+    [InlineData("text", "otherwise")]
+    [InlineData("exact", "otherwise")]
+    [InlineData("upper", "otherwise")]
+    [InlineData("cut", "otherwise")]
+    [InlineData("older", "older")]
+    [InlineData("none", "none")]
+    [InlineData("unsaid", "unsaid")]
+    public void ARecordWhoseCalibrationIsNotTheHarnesss_NamesNoFileByItsDigests_SayingWhy(string calibration, string? why)
+    {
+        using var leg = new Leg();
+        var run = leg.Whole("run");
+        var config = leg.Write("run/cfg/x.json", "{ }");
+        var settings = leg.Write("run/a.runsettings", "<RunSettings />");
+        var key = leg.Witness.Saying(new Dictionary<string, string?>(), [])[MSBuildWitness.DigestKey]!;
+        var text = ReportDigest.Calibration;
+
+        static string Digest(string key, string exact, string upper)
+            => $"{ReportDigest.Mark}{ReportDigest.WholeKind}{ReportDigest.Hash(key, exact)}{ReportDigest.Apart}{ReportDigest.Hash(key, upper)}";
+
+        var said = calibration switch
+        {
+            "same" => $"18.0.37 {Digest(key, text, text.ToUpperInvariant())}",
+            "key" => $"18.0.37 {Digest(key + "0", text, text.ToUpperInvariant())}",
+            "text" => $"18.0.37 {Digest(key, text + " ", text.ToUpperInvariant() + " ")}",
+            "exact" => $"18.0.37 {Digest(key, text.ToUpperInvariant(), text.ToUpperInvariant())}",
+            "upper" => $"18.0.37 {Digest(key, text, text)}",
+            "cut" => $"18.0.37 {Digest(key, text, text.ToUpperInvariant())[..^1]}",
+            "older" => "17.9.8",
+            "none" => "17.10.4",
+            _ => null,
+        };
+
+        leg.Lists(("T", true));
+        leg.Built(("T", "T.dll", true));
+        leg.Witness.BeginTests("test");
+        leg.Says(
+            "T",
+            "T.dll",
+            leg.TestedIn,
+            sets: "TestingPlatformCommandLineArguments",
+            platform: "true",
+            options: $"--config-file={Digest(key, config, config.ToUpperInvariant())}",
+            @base: run,
+            named: Hashed(config) + Digest(key, config, config.ToUpperInvariant()),
+            calibration: said);
+
+        var reason = why switch
+        {
+            "otherwise" => "MSBuild 18.0.37 made its digest of the harness's calibration text otherwise than the harness does, and none of its digests is believed",
+            "older" => $"MSBuild 17.9.8 is older than {MSBuildWitness.DigestsSince}, whose StableStringHash is the first to take an algorithm, and made no digest",
+            "none" => "MSBuild 17.10.4 made no digest of the harness's calibration text, and none of its digests is believed",
+            "unsaid" => "the record says no digest of the harness's calibration text, as one an older harness wrote does not, and none of its digests is believed",
+            _ => null,
+        };
+
+        Assert.Equal(reason is null ? null : NotRead("TestingPlatformCommandLineArguments", reason), leg.Unproved("test"));
+
+        // The run settings file VSTest is given, said by its digest.
+        leg.Witness.BeginTests("test");
+        leg.Says(
+            "T",
+            "T.dll",
+            leg.TestedIn,
+            sets: "RunSettingsFilePath",
+            settings: Digest(key, settings, settings.ToUpperInvariant()),
+            hash: Hashed(settings),
+            calibration: said);
+
+        Assert.Equal(reason is null ? null : NotRead("RunSettingsFilePath", reason), leg.Unproved("test"));
+    }
+
+    /// <summary>
+    /// The calibration a record says (<see cref="ReportDigest.Calibration"/>) is made as every digest of it is: where MSBuild
+    /// is given the key and is new enough to take the algorithm (<see cref="MSBuildWitness.DigestsSince"/>), and never
+    /// otherwise, as an older one fails the build it is asked in; of the calibration text, which the targets file spells
+    /// with a reference for each character beyond ASCII, as it is and in upper case, beside MSBuild's version.
+    /// </summary>
+    [Fact]
+    public void TheCalibrationARecordSays_IsMadeAsEveryDigestOfIt_OfTheCalibrationText()
+    {
+        var chooses = TargetNamed("_DssHarnessChooses").Elements("PropertyGroup").SelectMany(group => group.Elements()).ToList();
+        var digests = chooses.Where(element => element.Name.LocalName == "_DssHarnessDigests").Select(element => ((string?)element.Attribute("Condition"), element.Value));
+        var calibration = Assert.Single(chooses, element => element.Name.LocalName == "_DssHarnessCalibration");
+        var key = $"$({MSBuildWitness.DigestKey})";
+
+        Assert.Equal(
+            [
+                ((string?)null, "false"),
+                ($"'{key}' != '' and $([MSBuild]::VersionGreaterThanOrEquals('$(MSBuildVersion)', '{MSBuildWitness.DigestsSince}'))", "true"),
+            ],
+            digests);
+        Assert.Equal("17.10", MSBuildWitness.DigestsSince);
+        Assert.Equal("'$(_DssHarnessDigests)' == 'true'", (string?)calibration.Attribute("Condition"));
+        Assert.Equal(
+            $"{ReportDigest.Mark}{ReportDigest.WholeKind}$([MSBuild]::StableStringHash('{key}{ReportDigest.Calibration}', 'Sha256')){ReportDigest.Apart}"
+                + $"$([MSBuild]::StableStringHash('{key}$([System.String]::Copy('{ReportDigest.Calibration}').ToUpperInvariant())', 'Sha256'))",
+            calibration.Value);
+        Assert.DoesNotContain(ReportDigest.Calibration, MSBuildWitness.Targets, StringComparison.Ordinal);
+
+        // A character of each length UTF-8 gives one, and letters of both cases.
+        Assert.Equal(
+            [1, 2, 3, 4],
+            ReportDigest.Calibration.EnumerateRunes().Select(rune => rune.Utf8SequenceLength).Distinct().Order());
+        Assert.NotEqual(ReportDigest.Calibration, ReportDigest.Calibration.ToUpperInvariant());
+        Assert.NotEqual(ReportDigest.Calibration, ReportDigest.Calibration.ToLowerInvariant());
     }
 
     /// <summary>
@@ -2579,7 +2702,8 @@ public sealed class MSBuildWitnessTests
             string named = "",
             string cli = "",
             string reports = "",
-            string? start = "")
+            string? start = "",
+            string? calibration = null)
             => MSBuildWords.Say(
                 directory ?? MadeIn,
                 Project(project),
@@ -2604,7 +2728,8 @@ public sealed class MSBuildWitnessTests
                 named,
                 cli,
                 reports,
-                start);
+                start,
+                calibration);
 
         /// <summary>Has dotnet test say it entered the target that runs a project's tests, for <paramref name="framework"/>.</summary>
         public void Enters(string project, string framework) => MSBuildWords.Enter(TestedIn, Project(project), framework);
@@ -2648,8 +2773,12 @@ public sealed class MSBuildWitnessTests
             + "leg's args do not say it: a project, a file it imports or that stands beside the tests, a variable or a response "
             + "file does; remove it there, and say it with the leg's args";
 
-    /// <summary>Why tests given what <paramref name="named"/> gives, which could not be read as it was, prove nothing.</summary>
-    private static string NotRead(string named)
-        => $"what {named} gives its tests could not be read through no link as it was when dotnet test began, so nothing says "
-            + "it leaves no test out; remove it there, or give it with the leg's args";
+    /// <summary>
+    /// Why tests given what <paramref name="named"/> gives, which could not be read as it was, prove nothing: with why a file
+    /// of it is not known, where MSBuild said no digest of it that is believed.
+    /// </summary>
+    private static string NotRead(string named, string? why = null)
+        => $"what {named} gives its tests could not be read through no link as it was when dotnet test began"
+            + $"{(why is null ? string.Empty : $" ({why})")}, so nothing says it leaves no test out; remove it there, or give it "
+            + "with the leg's args";
 }

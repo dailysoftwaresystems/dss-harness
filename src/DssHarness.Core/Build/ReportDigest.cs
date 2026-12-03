@@ -48,6 +48,17 @@ internal sealed record ReportDigest(string Kind, string Exact, string Upper)
     /// <summary>What stands between the two digests.</summary>
     public const string Apart = ".";
 
+    /// <summary>
+    /// The text MSBuild makes a digest of, under the witness's key and as it makes every other, beside its version in each
+    /// record, for the harness to make one of too and compare (<see cref="MSBuildWitness.DigestsSince"/>): where the two are
+    /// one, as it is and in upper case, MSBuild makes its digests as <see cref="Hash"/> does - SHA-256 of the key and the form
+    /// as UTF-8, in lower-case hexadecimal - and upper-cases as .NET's invariant culture does, so each of its digests is
+    /// believed; where they are not, none is. It holds a character of each length UTF-8 gives one and letters of both cases,
+    /// and nothing MSBuild reads as its own in a property function or an XML file, nor anything one system holds in a form
+    /// another does not, such as a separator of paths but the one every system takes.
+    /// </summary>
+    public const string Calibration = "Calibration/dssharness é ω 中 \U0001F600";
+
     /// <summary>How long each digest is: SHA-256 in hexadecimal.</summary>
     private const int Length = 64;
 

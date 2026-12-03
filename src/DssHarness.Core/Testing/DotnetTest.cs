@@ -1151,8 +1151,10 @@ internal static class DotnetTest
     /// application of its own. Where the leg's results are read from it (<paramref name="read"/>), they say one
     /// application's tests alone: why the tests prove nothing, naming each project, the property and the file. Where nothing
     /// of the harness reads it, a note on the leg's line, naming the file where it is known. A value MSBuild did not say
-    /// (<c>_</c>, an MSBuild too old to make a digest) given by several applications' projects tells nothing of where they
-    /// wrote: the tests prove nothing where the leg's results are read, as nothing says those hold every report.
+    /// (<c>_</c>, where it made no digest of it that is believed: one older than <see cref="MSBuildWitness.DigestsSince"/>,
+    /// or one whose digest of the calibration text is not the harness's - <see cref="HandedApplication.Undigested"/>, which
+    /// is said) given by several applications' projects tells nothing of where they wrote: the tests prove nothing where the
+    /// leg's results are read, as nothing says those hold every report.
     /// </summary>
     /// <param name="runs">The test applications each process of the leg's tests started, with what their projects handed them.</param>
     /// <param name="read">Whether the leg's results are read from a file, whole.</param>
@@ -1183,7 +1185,7 @@ internal static class DotnetTest
         foreach (var run in runs)
         {
             var written = new Dictionary<string, (HashSet<string> Applications, SortedSet<string> Said)>(paths);
-            var unplaced = new List<(ReportPlace Place, string Application, string Said)>();
+            var unplaced = new List<(ReportPlace Place, string Application, string Said, string? Why)>();
 
             foreach (var application in run)
             {
@@ -1193,7 +1195,7 @@ internal static class DotnetTest
 
                     if (file is null)
                     {
-                        unplaced.Add((place, application.Application, saying));
+                        unplaced.Add((place, application.Application, saying, place.Unknown ? application.Undigested : null));
                         continue;
                     }
 
@@ -1231,8 +1233,9 @@ internal static class DotnetTest
 
                 if (group.Unknown)
                 {
+                    var why = group.Why.Count == 0 ? string.Empty : $" ({string.Join("; ", group.Why)})";
                     var each = $"{group.Applications.Count} test applications were each given one file for a report by {by}, whose value "
-                        + $"the targets file did not say, as an MSBuild older than {MSBuildWitness.DigestsSince} makes no digest of one, so nothing says whether they wrote one file";
+                        + $"the targets file did not say{why}, so nothing says whether they wrote one file";
 
                     if (found.Count > 0)
                     {
@@ -1267,7 +1270,7 @@ internal static class DotnetTest
         var under = application.Directory;
         ReportDigest? underDigest = null;
 
-        if (under is null && own is not null && own != Unsaid)
+        if (under is null && own is not null && own != MSBuildWitness.Unsaid)
         {
             if (ReportDigest.Of(own) is { } digest)
             {
@@ -1285,7 +1288,7 @@ internal static class DotnetTest
             {
                 var saying = option.In is null ? $"{said} in {of}" : $"{said}, which {of} names";
 
-                if (name == Unsaid)
+                if (name == MSBuildWitness.Unsaid)
                 {
                     yield return (new ReportPlace(null, under, underDigest, null, null, Unknown: true), saying);
                 }
@@ -1308,36 +1311,39 @@ internal static class DotnetTest
         }
     }
 
-    /// <summary>What the targets file says in place of a value it does not say (<see cref="MSBuildWitness.KeptValues"/>).</summary>
-    private const string Unsaid = "_";
-
     /// <summary>
     /// The places <paramref name="unplaced"/> name that no file the results read is, each with the applications that name
-    /// it: two digests made of one form, or a name and the directory it is under alike, are one place; a value not said
-    /// is one place with every other of its option under the same directory, as nothing tells them apart.
+    /// it and why a value of it not said is not known: two digests made of one form, or a name and the directory it is
+    /// under alike, are one place; a value not said is one place with every other of its option under the same directory,
+    /// as nothing tells them apart.
     /// </summary>
-    private static IEnumerable<(HashSet<string> Applications, SortedSet<string> Said, bool Unknown)> Together(
-        IReadOnlyList<(ReportPlace Place, string Application, string Said)> unplaced,
+    private static IEnumerable<(HashSet<string> Applications, SortedSet<string> Said, bool Unknown, SortedSet<string> Why)> Together(
+        IReadOnlyList<(ReportPlace Place, string Application, string Said, string? Why)> unplaced,
         StringComparer paths,
         bool anyCase)
     {
-        var groups = new List<(ReportPlace Place, HashSet<string> Applications, SortedSet<string> Said)>();
+        var groups = new List<(ReportPlace Place, HashSet<string> Applications, SortedSet<string> Said, SortedSet<string> Why)>();
 
-        foreach (var (place, application, said) in unplaced)
+        foreach (var (place, application, said, why) in unplaced)
         {
             var at = groups.FindIndex(group => group.Place.IsWith(place, paths, anyCase));
 
             if (at < 0)
             {
-                groups.Add((place, new HashSet<string>(paths), new SortedSet<string>(StringComparer.Ordinal)));
+                groups.Add((place, new HashSet<string>(paths), new SortedSet<string>(StringComparer.Ordinal), new SortedSet<string>(StringComparer.Ordinal)));
                 at = groups.Count - 1;
             }
 
             groups[at].Applications.Add(application);
             groups[at].Said.Add(said);
+
+            if (why is not null)
+            {
+                groups[at].Why.Add(why);
+            }
         }
 
-        return groups.Select(group => (group.Applications, group.Said, group.Place.Unknown));
+        return groups.Select(group => (group.Applications, group.Said, group.Place.Unknown, group.Why));
     }
 
     /// <summary><paramref name="clause"/> as a sentence of its own: its first letter a capital, and a full stop after it.</summary>
@@ -1501,12 +1507,17 @@ internal sealed record TestReports(string? Directory);
 /// where a report goes that the property itself held as the digest the targets file said of it (<see cref="ReportDigest"/>).
 /// </param>
 /// <param name="Digests">What those digests are asked by.</param>
+/// <param name="Undigested">
+/// Why a value of where a report goes that it was handed, said as <c>_</c>, is not known: MSBuild made no digest of it, or
+/// made its digests otherwise than the harness does; <see langword="null"/> where none is so.
+/// </param>
 internal sealed record HandedApplication(
     string Application,
     string? Directory,
     string Start,
     IReadOnlyList<(string Of, IReadOnlyList<AskedArgument> Asked)> Handed,
-    ReportDigests Digests);
+    ReportDigests Digests,
+    string? Undigested = null);
 
 /// <summary>
 /// How a process of <c>dotnet test</c> whose test applications run side by side meets a project that asks for xUnit v3's own

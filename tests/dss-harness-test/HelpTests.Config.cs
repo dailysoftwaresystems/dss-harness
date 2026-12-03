@@ -371,6 +371,14 @@ public sealed partial class HelpTests
                 + "application's are given a response file that holds one as the words it holds but those, one that holds none as it is "
                 + "named, and a response file after a report's option is never taken for its value.",
             "Every property is held to it after the run, whoever gave it, and a file a note before the run named is not said again.",
+            $"An MSBuild older than {MSBuildWitness.DigestsSince} (`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.DigestsSince)}`), whose "
+                + "`StableStringHash` takes no algorithm, as its documentation says, makes no digest and says such a value as `_`.",
+            "each record says MSBuild's version and its digest, under the witness's key, of a fixed calibration text "
+                + $"(`{nameof(ReportDigest)}.{nameof(ReportDigest.Calibration)}`, a character of each length UTF-8 gives one and letters "
+                + "of both cases), which the harness makes too (`MSBuildWitness.Calibrated`, through which every record is read); where "
+                + "the two differ, as it is or in upper case, or MSBuild made none, every digest of the record is read as `_` and each "
+                + "file it hashed under one as a file not hashed, so whatever needs one takes the safe side, and the message says why "
+                + "(`Said.Undigested`).",
         })
         {
             Assert.Contains(sentence, Prose.Document("docs", "architecture.md"), StringComparison.Ordinal);
