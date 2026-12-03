@@ -42,11 +42,12 @@ public sealed record AffectedLeg(
     public IReadOnlyList<string> Unlisted { get; init; } = [];
 
     /// <summary>
-    /// The units named for the item of which it is not known whether its runner lists a unit, in the order they were named:
-    /// given to it together, in the one listing of them a leg makes, it listed some unit for them and not for which; or it was
-    /// never given them - no one strategy serves its runner, or the runner could not list.
+    /// The units named for the item of which it is not known whether its runner lists a unit, in the order they were named,
+    /// each with why: given to it together, in the one listing of them a leg makes, it listed some unit for them, and its
+    /// strategy does not read its runner's filter to say which name chose which (<see cref="Shards.ITestShardStrategy.Named"/>);
+    /// or it was never given them - no one strategy serves its runner, or the runner could not list.
     /// </summary>
-    public IReadOnlyList<string> Untold { get; init; } = [];
+    public IReadOnlyList<AffectedUntold> Untold { get; init; } = [];
 
     /// <summary>The units the leg is given, each once: none where it runs whole, which is given no choice.</summary>
     [JsonIgnore]
@@ -72,12 +73,15 @@ public sealed record AffectedLeg(
             said += $"; its runner lists nothing for {Quoted(Unlisted)}, named for it";
         }
 
-        return Untold.Count == 0 ? said : $"{said}; whether its runner lists anything for {Quoted(Untold)}, named for it, is not known";
+        // Each reason once, with every name it is said of.
+        return said + string.Concat(Untold
+            .GroupBy(untold => untold.Why, StringComparer.Ordinal)
+            .Select(why => $"; whether its runner lists anything for {Quoted(why.Select(untold => untold.Unit))}, named for it, is not known: {why.Key}"));
     }
 
     /// <summary>
     /// It with each text a runner or a harness wrote of it read through <paramref name="said"/> - why it ran whole, why each
-    /// doubt is one - as every other text of a leg's line is where the line is shown or read back.
+    /// doubt is one, why a name is not known - as every other text of a leg's line is where the line is shown or read back.
     /// </summary>
     /// <param name="said">What each such text becomes.</param>
     public AffectedLeg Through(Func<string, string> said)
@@ -88,6 +92,7 @@ public sealed record AffectedLeg(
         {
             WholeBecause = WholeBecause is { } why ? said(why) : null,
             Doubts = [.. Doubts.Select(doubt => doubt with { Why = said(doubt.Why) })],
+            Untold = [.. Untold.Select(untold => untold with { Why = said(untold.Why) })],
         };
     }
 
@@ -104,8 +109,9 @@ public sealed record AffectedLeg(
             : Units.Select(one => one?.Problem() ?? $"leg '{Leg}' chooses a unit it says nothing of").FirstOrDefault(problem => problem is not null) is { } unit ? unit
             : Units.GroupBy(one => one.Name, StringComparer.Ordinal).FirstOrDefault(twice => twice.Count() > 1) is { } same ? $"leg '{Leg}' chooses the unit '{same.Key}' twice"
             : Doubts.Select(one => one?.Problem() ?? $"leg '{Leg}' holds a doubt it says nothing of").FirstOrDefault(problem => problem is not null) is { } doubt ? doubt
-            : Unlisted.Concat(Untold).Any(string.IsNullOrWhiteSpace) ? $"leg '{Leg}' says of a name named for its item that is empty"
-            : Unlisted.Intersect(Untold, StringComparer.Ordinal).FirstOrDefault() is { } both ? $"leg '{Leg}' says both that its runner lists nothing for '{both}' and that it is not known"
+            : Untold.Any(untold => untold is null || string.IsNullOrWhiteSpace(untold.Why)) ? $"leg '{Leg}' says of a name named for its item that it is not known whether its runner lists it, and not why"
+            : Unlisted.Concat(Untold.Select(untold => untold.Unit)).Any(string.IsNullOrWhiteSpace) ? $"leg '{Leg}' says of a name named for its item that is empty"
+            : Unlisted.Intersect(Untold.Select(untold => untold.Unit), StringComparer.Ordinal).FirstOrDefault() is { } both ? $"leg '{Leg}' says both that its runner lists nothing for '{both}' and that it is not known"
             : null;
 
     private static string Quoted(IEnumerable<string> names) => string.Join(", ", names.Select(name => $"'{name}'"));
@@ -134,3 +140,8 @@ public sealed record AffectedUnit(string Name, string Source, IReadOnlyList<stri
             : Tests is null || Changes is null || Path is null ? $"the unit '{Name}' says it was chosen and not every list of what chose it"
             : null;
 }
+
+/// <summary>A unit named for a work item of which it is not known whether a leg's runner lists anything, and why.</summary>
+/// <param name="Unit">The unit, as it was named.</param>
+/// <param name="Why">Why it is not known, as a clause.</param>
+public sealed record AffectedUntold(string Unit, string Why);

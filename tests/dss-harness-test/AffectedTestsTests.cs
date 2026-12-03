@@ -474,10 +474,13 @@ public sealed class AffectedTestsTests
             "the doubt untold says not where it is, the projects it names or the tests it adds",
             new AffectedLeg("unit", 1, [], [new AffectedDoubt(GraphAffectedDoubts.Untold, Cart, "why") { Projects = null! }], false, []).Problem());
         Assert.Equal("the unit 'A' comes from 'plan', which is none of changes, doubt, named", (a with { Source = "plan" }).Problem());
-        Assert.Equal("leg 'unit' says of a name named for its item that is empty", new AffectedLeg("unit", 1, [], [], false, []) { Untold = [" "] }.Problem());
+        Assert.Equal("leg 'unit' says of a name named for its item that is empty", new AffectedLeg("unit", 1, [], [], false, []) { Untold = [new(" ", "why")] }.Problem());
+        Assert.Equal(
+            "leg 'unit' says of a name named for its item that it is not known whether its runner lists it, and not why",
+            new AffectedLeg("unit", 1, [], [], false, []) { Untold = [new("A", " ")] }.Problem());
         Assert.Equal(
             "leg 'unit' says both that its runner lists nothing for 'A' and that it is not known",
-            new AffectedLeg("unit", 1, [], [], false, []) { Unlisted = ["A"], Untold = ["A"] }.Problem());
+            new AffectedLeg("unit", 1, [], [], false, []) { Unlisted = ["A"], Untold = [new("A", "why")] }.Problem());
         Assert.Equal("it names the unit 'A' twice", (Ask() with { Named = [new("A", AffectedNamers.Plan), new("A", AffectedNamers.Check)] }).Problem());
         Assert.Equal("its schema is 2, and this build reads 1", (Ask() with { Schema = 2 }).Problem());
         Assert.Equal(
@@ -523,27 +526,47 @@ public sealed class AffectedTestsTests
         var strategy = Holds((Test("A"), [a]));
         AffectedAsk Naming(params string[] names) => Ask(tests: [Reached(Test("A"), "src/A.cs")]) with { Named = [.. names.Select(name => new AffectedNamed(name, AffectedNamers.Plan))] };
 
-        var several = AffectedTests.Units("unit", Naming("B", "Gone"), strategy, listing, new TestListing([b]));
+        var named = new TestListing([b]);
+        var asked = new List<string>();
+        NamedChoice Reads(string name)
+        {
+            asked.Add(name);
+            return NamedChoice.Of(named.Units.Where(unit => unit.Name == name));
+        }
+
+        var several = AffectedTests.Units("unit", Naming("B", "Gone"), strategy, listing, named, Reads);
 
         Assert.Equal([("A", AffectedSources.Changes), ("B", AffectedSources.Named), ("C", AffectedSources.Named)], several.Units.Select(unit => (unit.Name, unit.Source)));
-        Assert.Empty(several.Unlisted);
-        Assert.Equal(["B", "Gone"], several.Untold);
+        Assert.Equal(["Gone"], several.Unlisted);
+        Assert.Empty(several.Untold);
+        Assert.Equal(["B", "Gone"], asked);
         Assert.Equal((false, null), (several.Whole, several.WholeBecause));
 
-        var none = AffectedTests.Units("unit", Naming("Gone", "Lost"), strategy, listing, new TestListing([]));
-        var lone = AffectedTests.Units("unit", Naming("Gone"), strategy, listing, new TestListing([]));
-        var found = AffectedTests.Units("unit", Naming("B"), strategy, listing, new TestListing([b]));
+        var unread = AffectedTests.Units("unit", Naming("B", "Gone"), strategy, listing, named, _ => NamedChoice.Unread("its runner's filter is not read here"));
+
+        Assert.Empty(unread.Unlisted);
+        Assert.Equal([new AffectedUntold("B", "its runner's filter is not read here"), new AffectedUntold("Gone", "its runner's filter is not read here")], unread.Untold);
+
+        // What one name chose, and what names that listed nothing chose, needs no reading.
+        asked.Clear();
+        var none = AffectedTests.Units("unit", Naming("Gone", "Lost"), strategy, listing, new TestListing([]), Reads);
+        var lone = AffectedTests.Units("unit", Naming("Gone"), strategy, listing, new TestListing([]), Reads);
+        var found = AffectedTests.Units("unit", Naming("B"), strategy, listing, named, Reads);
         var unasked = AffectedTests.Units("unit", Naming("B"), strategy, listing);
 
+        Assert.Empty(asked);
         Assert.Equal(["Gone", "Lost"], none.Unlisted);
         Assert.Empty(none.Untold);
         Assert.Equal(["Gone"], lone.Unlisted);
         Assert.Empty(lone.Untold);
         Assert.Equal((0, 0), (found.Unlisted.Count, found.Untold.Count));
         Assert.Empty(unasked.Unlisted);
-        Assert.Equal(["B"], unasked.Untold);
+        Assert.Equal([new AffectedUntold("B", "its runner was not given it to list")], unasked.Untold);
+        Assert.Equal(
+            "Leg 'unit' is given what its runner listed of the units named for the item, and not what each chose of it. (Parameter 'namedBy')",
+            Assert.Throws<ArgumentException>(() => AffectedTests.Units("unit", Naming("B"), strategy, listing, named)).Message);
 
-        var stray = AffectedTests.Units("unit", Naming("Stray"), strategy, listing, new TestListing([new TestUnit("Z", []) { Source = "tests/Z.cs" }]));
+        var stray = AffectedTests.Units("unit", Naming("Stray"), strategy, listing, new TestListing([new TestUnit("Z", []) { Source = "tests/Z.cs" }]), Reads);
 
         Assert.Equal(
             (true, "match at 'tests/Z.cs': a runner of the test's own lists the unit 'Z' for the units named for the item, and not among every unit of the leg"),
@@ -618,6 +641,8 @@ public sealed class AffectedTestsTests
 
         public bool RunsPrograms { get; init; }
 
+        public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("it is told nothing of names");
+
         public bool Matches(SplitTests tests) => false;
 
         public bool Reads(string program) => false;
@@ -643,6 +668,8 @@ public sealed class AffectedTestsTests
         public string Runner => AffectedTestsTests.Runner;
 
         public bool RunsPrograms => false;
+
+        public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("it says nothing of names");
 
         public bool Matches(SplitTests tests) => false;
 

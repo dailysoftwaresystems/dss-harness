@@ -12522,7 +12522,10 @@ says - neither answer is safe to leave unsaid - and the registry test holds to i
 of its instances is not read here, so the leg runs whole. A listing's units are found by name, by file, by a strategy's
 own key and by an index of a strategy's own shape, each made once a listing (`ListingIndex`, `ListingIndex.Own`), each
 unit by itself however like another it is - the listings of several programs made one may name the same - so the match
-is linear in the tests and the units: a step for each unit indexed and each found (`Work.Step`).
+is linear in the tests and the units: a step for each unit indexed and each found (`Work.Step`). An index keyed by the
+place at each separator of a name - doctest's before each `<`, Boost.Test's before each case, unittest's after each dot -
+keys a slice of the name, never a copy, hashed from its prefixes' hashes in constant steps and compared character by
+character where two hashes meet (`TextSlice`, `TextSlices`): characters linear in the names' length too.
 
 **More, never fewer.** Each unit a test is held by is chosen once, in the listing's order, with every unit it must run in
 one process with, each such group walked once, its other units holding none of the test's changes; only a unit of the
@@ -12541,7 +12544,11 @@ matched against, judged by and given is what runs (`TestService.Command`, its on
 only the leg's settings leave out is held by no unit, and the leg runs whole (`match`). The units named for the item are
 listed once more, together, given as the step's filter is: what its runner lists for them joins the choice. Where it
 lists nothing, each name is one it lists nothing for (`AffectedLeg.Unlisted`), and so is the one name given where that
-lists nothing; of several, which listed nothing one listing cannot tell, and the leg says so (`AffectedLeg.Untold`). A
+lists nothing; of several, what each chose of that one listing is read in process, as the strategy reads its runner's
+filter (`ITestShardStrategy.Named`, `NamedChoice`) - a name that chose nothing is one it lists nothing for - and where
+the strategy does not read it, the leg says it is not known, with why (`AffectedLeg.Untold`, `AffectedUntold`). Only
+GoogleTest reads a name - one with no wildcard, `:` or `-`, given after its own filter option - and every other strategy
+says why not, a regular expression or a filter expression of its runner's own among them. A
 leg its ask alone leaves whole lists only the units named, and, where shards were asked, every unit its command runs, to
 deal them. The units chosen and those named are dealt as every listed unit is otherwise (`ShardedLeg.Chosen`): to one
 process, or as many as its runner needs, or to the step's shards, whose listing's fingerprint is of every unit listed; a

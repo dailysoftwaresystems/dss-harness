@@ -82,6 +82,9 @@ public sealed class UnittestShards : ITestShardStrategy
     public bool RunsPrograms => false;
 
     /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("unittest reads a name as a pattern matched anywhere in a test's dotted name, which is not read here");
+
+    /// <inheritdoc/>
     public int? NoTests => 5;
 
     /// <inheritdoc/>
@@ -207,7 +210,7 @@ public sealed class UnittestShards : ITestShardStrategy
         var dotted = (whole.EndsWith(".py", StringComparison.Ordinal) ? whole[..^3] : whole).Replace('/', '.');
         var expected = string.Join('.', [.. types, name]);
 
-        return ListingIndex.Own(listing, nameof(UnittestShards), Ends.Of)[expected]
+        return ListingIndex.Own(listing, nameof(UnittestShards), Ends.Of)[TextSlice.Of(expected)]
             .Where(unit => unit.Name.Length > expected.Length && unit.Name.EndsWith($".{expected}", StringComparison.Ordinal) && Meets(ModuleOf(unit.Name)));
 
         // The module is the id before its classes, which are written with a capital: its end meets the file's dotted path.
@@ -223,21 +226,24 @@ public sealed class UnittestShards : ITestShardStrategy
 
     /// <summary>
     /// A listing's units by every end of their ids after a dot, each unit under each once - each end of an id is of its own
-    /// length - in the listing's order; each unit by itself, however like another it is.
+    /// length - in the listing's order; each unit by itself, however like another it is. Each end is a slice of the id, never a
+    /// copy (<see cref="TextSlice"/>): characters linear in the ids' length, however many dots an id holds.
     /// </summary>
     private static class Ends
     {
         /// <summary>The index of <paramref name="listing"/>.</summary>
         /// <param name="listing">What unittest listed.</param>
-        public static ILookup<string, TestUnit> Of(TestListing listing)
+        public static ILookup<TextSlice, TestUnit> Of(TestListing listing)
             => listing.Units
                 .SelectMany(unit =>
                 {
                     Work.Step();
 
-                    return unit.Name.Index().Where(at => at.Item == '.').Select(at => (End: unit.Name[(at.Index + 1)..], Unit: unit));
+                    var slices = new TextSlices(unit.Name);
+
+                    return unit.Name.Index().Where(at => at.Item == '.').Select(at => (End: slices.Slice(at.Index + 1, unit.Name.Length), Unit: unit));
                 })
-                .ToLookup(pair => pair.End, pair => pair.Unit, StringComparer.Ordinal);
+                .ToLookup(pair => pair.End, pair => pair.Unit);
     }
 
     /// <summary>How <paramref name="command"/> starts unittest: Python given <c>-m unittest</c>; null where it does not.</summary>

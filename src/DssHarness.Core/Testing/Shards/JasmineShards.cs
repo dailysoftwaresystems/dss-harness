@@ -82,6 +82,9 @@ public sealed class JasmineShards : ITestShardStrategy
     public bool RunsPrograms => false;
 
     /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("jasmine reads a name as a regular expression of JavaScript's, matched anywhere in a test's name, which is not read here");
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

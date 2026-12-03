@@ -51,6 +51,9 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
     public bool RunsPrograms => true;
 
     /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("nothing says how the invocation's own runner reads a name given after its filter option");
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

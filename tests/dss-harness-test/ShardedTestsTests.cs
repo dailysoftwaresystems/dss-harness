@@ -1682,8 +1682,9 @@ public sealed class ShardedTestsTests
 
     /// <summary>
     /// The units named for the item are listed once, together, given as the step's filter is: the units its runner lists for
-    /// them join the choice and run once with it. Which of several names it listed nothing for one listing cannot tell, and
-    /// the leg says so; a name it lists nothing for, alone or with every other, is said to be one.
+    /// them join the choice and run once with it. What each of several chose is read in process, as the strategy reads its
+    /// runner's filter, so a name that chose nothing is said to be one its runner lists nothing for - as is a name alone that
+    /// listed nothing - and where the strategy does not read it, the leg says it is not known, and why.
     /// </summary>
     [Fact]
     public async Task TheUnitsNamedForTheItem_AreListedOnceTogether_AndWhatTheyListJoinsTheChoice()
@@ -1696,16 +1697,19 @@ public sealed class ShardedTestsTests
         {
             Affected = Ask(Reached("A")) with { Named = [new AffectedNamed("Q", AffectedNamers.Check)] },
         };
+        using var unread = new Kit(Units(("A", 1), ("B", 1), ("C", 1))) { Affected = kit.Affected };
+
+        unread.Strategy.NamesUnread = "its runner's filter is not read here";
 
         var result = await kit.RunAsync(split: null);
         var alone = await gone.RunAsync(split: null);
+        var untold = await unread.RunAsync(split: null);
 
         Assert.Equal(["s1of1: A.1 C.1"], kit.Ran);
         Assert.Equal([("A", AffectedSources.Changes), ("C", AffectedSources.Named)], result.Entry.Affected!.Units.Select(unit => (unit.Name, unit.Source)));
-        Assert.Equal((0, 2), (result.Entry.Affected.Unlisted.Count, result.Entry.Affected.Untold.Count));
-        Assert.Equal(
-            "its changes chose 2 of its 3 unit(s), 1 of them named for it; whether its runner lists anything for 'C', 'Q', named for it, is not known",
-            result.Entry.Affected.Describe());
+        Assert.Equal(["Q"], result.Entry.Affected.Unlisted);
+        Assert.Empty(result.Entry.Affected.Untold);
+        Assert.Equal("its changes chose 2 of its 3 unit(s), 1 of them named for it; its runner lists nothing for 'Q', named for it", result.Entry.Affected.Describe());
         Assert.Equal(2, kit.Listings.Count);
         Assert.Equal(["--only", "C", "--only", "Q"], kit.Listings[1].Skip(1).SkipLast(1));
         Assert.Equal(
@@ -1716,6 +1720,13 @@ public sealed class ShardedTestsTests
         Assert.Equal(["Q"], alone.Entry.Affected!.Unlisted);
         Assert.Empty(alone.Entry.Affected.Untold);
         Assert.Equal("its changes chose 1 of its 2 unit(s); its runner lists nothing for 'Q', named for it", alone.Entry.Affected.Describe());
+
+        Assert.Equal(["s1of1: A.1 C.1"], unread.Ran);
+        Assert.Empty(untold.Entry.Affected!.Unlisted);
+        Assert.Equal(
+            "its changes chose 2 of its 3 unit(s), 1 of them named for it; whether its runner lists anything for 'C', 'Q', named for it, is not known: "
+                + "its runner's filter is not read here",
+            untold.Entry.Affected.Describe());
     }
 
     /// <summary>
@@ -2289,6 +2300,12 @@ public sealed class ShardedTestsTests
         public string Runner { get; init; } = "a runner of the test's own";
 
         public bool RunsPrograms => false;
+
+        /// <summary>Why it does not read which units a name chose; none where it reads it, a name choosing the unit of that whole name.</summary>
+        public string? NamesUnread { get; set; }
+
+        public NamedChoice Named(SplitTests tests, TestListing listing, string name)
+            => NamesUnread is { } why ? NamedChoice.Unread(why) : NamedChoice.Of(listing.Units.Where(unit => unit.Name == name));
 
         public string Reports { get; set; } = "*.xml";
 

@@ -160,6 +160,9 @@ public sealed class DoctestShards : ITestShardStrategy
     public bool RunsPrograms => false;
 
     /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("doctest reads a name as wildcard patterns matched by its own rules, its case folded unless asked otherwise, which this build does not read for a name");
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -331,7 +334,7 @@ public sealed class DoctestShards : ITestShardStrategy
 
         var suite = groups is { Count: > 0 } ? groups[^1] : null;
 
-        return ListingIndex.Own(listing, nameof(DoctestShards), NameIndex.Of)[name]
+        return ListingIndex.Own(listing, nameof(DoctestShards), NameIndex.Of)[TextSlice.Of(name)]
             .Where(one => Holds(one.Unit.Name) && (suite is null || one.Suites?.Contains(suite) == true))
             .Select(one => one.Unit);
 
@@ -351,7 +354,7 @@ public sealed class DoctestShards : ITestShardStrategy
     {
         /// <summary>The index of <paramref name="listing"/>, each unit once under each name, in the listing's order.</summary>
         /// <param name="listing">What doctest listed: its own, or the listings of several of its programs made one.</param>
-        public static ILookup<string, (TestUnit Unit, IReadOnlySet<string>? Suites)> Of(TestListing listing)
+        public static ILookup<TextSlice, (TestUnit Unit, IReadOnlySet<string>? Suites)> Of(TestListing listing)
             => listing.Units
                 .Select((unit, at) =>
                 {
@@ -365,11 +368,23 @@ public sealed class DoctestShards : ITestShardStrategy
                     return (Unit: unit, Suites: (IReadOnlySet<string>?)suites);
                 })
                 .SelectMany(one => Names(one.Unit.Name).Select(name => (Name: name, One: one)))
-                .ToLookup(pair => pair.Name, pair => pair.One, StringComparer.Ordinal);
+                .ToLookup(pair => pair.Name, pair => pair.One);
 
-        /// <summary>The names a unit is found by: its own, and what comes before each of its angle brackets, each once.</summary>
-        private static IEnumerable<string> Names(string name)
-            => name.Index().Where(at => at.Item == '<').Select(at => name[..at.Index]).Prepend(name).Distinct(StringComparer.Ordinal);
+        /// <summary>
+        /// The names a unit is found by: its own, and what comes before each of its angle brackets, each once - each of a length
+        /// of its own - and each a slice of its name, never a copy (<see cref="TextSlice"/>).
+        /// </summary>
+        private static IEnumerable<TextSlice> Names(string name)
+        {
+            var slices = new TextSlices(name);
+
+            yield return slices.Whole;
+
+            for (var at = name.IndexOf('<', StringComparison.Ordinal); at >= 0; at = name.IndexOf('<', at + 1))
+            {
+                yield return slices.Slice(0, at);
+            }
+        }
     }
 
     /// <summary>

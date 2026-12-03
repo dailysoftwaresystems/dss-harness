@@ -74,6 +74,9 @@ public abstract class DartRunnerShards : ITestShardStrategy
     public bool RunsPrograms => false;
 
     /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("package:test reads a name as a regular expression of Dart's, matched anywhere in a test's name, which is not read here");
+
+    /// <inheritdoc/>
     /// <remarks>Each unit of its file: its units are the files of its tests (<see cref="SourceFiles.Holding"/>).</remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
 

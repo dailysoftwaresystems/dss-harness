@@ -122,6 +122,9 @@ public sealed class PhpUnitShards : ITestShardStrategy
     public bool RunsPrograms => false;
 
     /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("PHPUnit reads a name as a regular expression of PHP's, matched anywhere in a test's name, which is not read here");
+
+    /// <inheritdoc/>
     /// <remarks>
     /// The class that runs it: a unit of its name, after the namespace it is in, whose file - where the listing names one,
     /// as PHPUnit 11.5 and later do - is one that declares that class. Where the listing names no file, every class of the

@@ -148,6 +148,19 @@ public interface ITestShardStrategy
     /// registry test holds each to its fixture's word (<c>runsPrograms</c>).
     /// </summary>
     bool RunsPrograms { get; }
+
+    /// <summary>
+    /// What <paramref name="name"/>, a unit named for a work item given alone after the invocation's filter option, chooses of
+    /// <paramref name="listing"/> - what the runner listed of every such name given together - read here as the runner reads
+    /// its filter; or why that is not read here (<see cref="NamedChoice.Unread"/>). Every strategy says it: a name it reads
+    /// that chose nothing is one its runner lists nothing for, said loudly; one it cannot read is said to be not known, with
+    /// why. Asked only of several names whose listing holds something: what one name chose, or names that listed nothing,
+    /// chose, needs no reading.
+    /// </summary>
+    /// <param name="tests">The leg's tests, as the names were listed: their command given every name.</param>
+    /// <param name="listing">What the runner listed of them.</param>
+    /// <param name="name">One of the names, as it was given.</param>
+    NamedChoice Named(SplitTests tests, TestListing listing, string name);
 }
 
 /// <summary>What a runner listed of a leg's tests.</summary>

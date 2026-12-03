@@ -178,6 +178,53 @@ public sealed class AffectedMatchTests
     }
 
     /// <summary>
+    /// An index of a strategy's listing holds and hashes characters linear in the length of its units' names, however many
+    /// places of a name it keys - each a slice of the name, never a copy (<c>TextSlice</c>): one name full of separators,
+    /// grown, costs steps that grow evenly.
+    /// </summary>
+    /// <param name="kind">The strategy.</param>
+    [Theory]
+    [InlineData("doctest")]
+    [InlineData("boost")]
+    [InlineData("unittest")]
+    public void AnIndex_IsLinearInTheLengthOfItsNames(string kind)
+    {
+        LinearWork.Holds(
+            size =>
+            {
+                var separated = string.Concat(Enumerable.Repeat(kind == "unittest" ? ".mm" : "<ab", size));
+                var (strategy, unit, test) = kind switch
+                {
+                    "doctest" => ((ITestShardStrategy)new DoctestShards(), $"t{separated}", new AffectedTest("test:t", "t", "tests/t.cpp", 1, 1, []) { Name = "t", Cases = true }),
+                    "boost" => ((ITestShardStrategy)new BoostTestShards(), $"case{separated}", new AffectedTest("test:case", "case", "tests/t.cpp", 1, 1, []) { Name = "case", Cases = true }),
+                    _ => ((ITestShardStrategy)new UnittestShards(), $"m{separated}.Cases.test_x", new AffectedTest("test:x", "test_x", "m.py", 1, 1, []) { Name = "test_x", Types = ["Cases"] }),
+                };
+                var listing = new TestListing([new TestUnit(unit, [])]) { StartsIn = string.Empty };
+
+                return () => Assert.Single(strategy.Holding(listing, test));
+            },
+            50,
+            kind);
+    }
+
+    /// <summary>
+    /// Every strategy says what a name given after its runner's filter option chose of a listing of names given together, or
+    /// why that is not read here: only GoogleTest reads it, as the help says.
+    /// </summary>
+    [Fact]
+    public void EveryStrategy_SaysWhatANameChose_OrWhyThatIsNotRead()
+    {
+        var listing = new TestListing([new TestUnit("Math.Adds", [])]);
+
+        foreach (var strategy in TestShardStrategies.All.Where(strategy => strategy is not GoogleTestShards).Append(new ConfiguredShardStrategy()))
+        {
+            var choice = strategy.Named(null!, listing, "Math.Adds");
+
+            Assert.True(choice.Units is null && choice.Untold is { Length: > 0 }, $"{strategy.Runner} reads a name it says nothing of");
+        }
+    }
+
+    /// <summary>
     /// A strategy, a listing of <paramref name="size"/> units and as many tests of the graph's, each held by one unit of it.
     /// </summary>
     /// <param name="kind">The strategy, and how its tests are named.</param>

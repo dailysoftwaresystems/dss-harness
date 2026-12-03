@@ -393,6 +393,8 @@ public sealed partial class TestServiceTests
 
         public bool RunsPrograms => false;
 
+        public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("it is asked nothing of names");
+
         public string Reports => "*.xml";
 
         public bool Matches(SplitTests tests) => true;

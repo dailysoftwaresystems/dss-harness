@@ -43,7 +43,7 @@ public sealed class AffectedLedgerTests
     public void TheLegsLine_SaysWhatItsChangesChose_AndSoDoesTheLineSaidAsItEnds()
     {
         const string Said = "its changes chose 3 of its 10 unit(s), 1 of them named for it; its runner lists nothing for 'Shop.Gone', named for it";
-        var untold = Chosen with { Unlisted = [], Untold = ["Shop.SlowTests", "Shop.Gone"] };
+        var untold = Chosen with { Unlisted = [], Untold = [new("Shop.SlowTests", "the runner's filter is not read here"), new("Shop.Gone", "the runner's filter is not read here")] };
 
         Assert.Contains(Report(Entry(Chosen)).Render(), row => row.EndsWith(Said, StringComparison.Ordinal));
         Assert.Equal($"linux: passed ({Said})", Assert.Single(new LegFinished("test", Entry(Chosen)).TextForms()).Text);
@@ -51,7 +51,8 @@ public sealed class AffectedLedgerTests
             "linux: passed (ran whole for its changes: noGraph: the run graphs no codebase)",
             Assert.Single(new LegFinished("test", Entry(Whole)).TextForms()).Text);
         Assert.Equal(
-            "linux: passed (its changes chose 3 of its 10 unit(s), 1 of them named for it; whether its runner lists anything for 'Shop.SlowTests', 'Shop.Gone', named for it, is not known)",
+            "linux: passed (its changes chose 3 of its 10 unit(s), 1 of them named for it; whether its runner lists anything for 'Shop.SlowTests', 'Shop.Gone', "
+                + "named for it, is not known: the runner's filter is not read here)",
             Assert.Single(new LegFinished("test", Entry(untold)).TextForms()).Text);
     }
 

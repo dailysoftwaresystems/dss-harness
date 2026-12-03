@@ -146,6 +146,11 @@ public sealed partial class HelpTests
                 + "named for the item, listed once more, together.",
             "A leg the changes leave whole is dealt every unit its command runs; one they choose none of is skipped-not-selected, and so is the "
                 + "one shard --shard asks for that the units chosen, dealt, do not reach.",
+            "Of several names, what each chose of that one listing is read here as GoogleTest reads a name with no wildcard, ':' or '-' given "
+                + "after --gtest_filter=: the test of that whole name. A name that chose nothing, and one alone, or among names, that listed "
+                + "nothing, is one the leg's runner lists nothing for, said on its line. For every other runner - ctest, Catch2, doctest, "
+                + "Boost.Test, .NET's, jest, vitest, mocha, jasmine, node's, Cypress, Playwright, pytest, unittest, PHPUnit, Pest, Dart's and a "
+                + "shard form - and such a name, the line says whether the runner lists anything for each is not known, and why.",
             "need not match successPattern where another of the leg's does, or where --shard runs one shard alone.",
             "A shard its machine did not take never hides one that is red: the leg is red, and says both.",
             "one phase, as long as at least one of their processes ran; and one digest, each failure in it naming its shard.",

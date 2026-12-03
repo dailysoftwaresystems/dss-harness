@@ -29,6 +29,9 @@ namespace DssHarness.Core.Testing.Affected;
 /// </remarks>
 public static class AffectedTests
 {
+    /// <summary>Why it is not known whether a leg's runner lists anything for a unit named for the item that it was never given.</summary>
+    private const string NotListed = "its runner was not given it to list";
+
     /// <summary>
     /// The graph's answer in the selection's words: its tests, those its doubts add, its doubts with the tests each adds,
     /// each change read in full that reaches no test with all it reached, the programs reached, and every change asked of.
@@ -101,15 +104,34 @@ public static class AffectedTests
     /// What it listed of the units named for the item, given them together as the step's filter is given;
     /// <see langword="null"/> where it was not asked them: none was named, or it could not be.
     /// </param>
-    /// <exception cref="ArgumentException"><paramref name="listing"/> is not given, and the ask alone does not leave the leg whole.</exception>
-    public static AffectedLeg Units(string leg, AffectedAsk ask, ITestShardStrategy strategy, TestListing? listing, TestListing? named = null)
+    /// <param name="namedBy">
+    /// What each name alone chooses of <paramref name="named"/>, as the strategy reads its runner's filter
+    /// (<see cref="ITestShardStrategy.Named"/>); given with <paramref name="named"/>, and asked only of several names whose
+    /// listing holds something.
+    /// </param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="listing"/> is not given, and the ask alone does not leave the leg whole; or <paramref name="named"/> is
+    /// given without <paramref name="namedBy"/>.
+    /// </exception>
+    public static AffectedLeg Units(
+        string leg,
+        AffectedAsk ask,
+        ITestShardStrategy strategy,
+        TestListing? listing,
+        TestListing? named = null,
+        Func<string, NamedChoice>? namedBy = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(leg);
         ArgumentNullException.ThrowIfNull(ask);
         ArgumentNullException.ThrowIfNull(strategy);
 
+        if (named is not null && namedBy is null)
+        {
+            throw new ArgumentException($"Leg '{leg}' is given what its runner listed of the units named for the item, and not what each chose of it.", nameof(namedBy));
+        }
+
         var doubts = DoubtsOf(ask, strategy);
-        var (unlisted, untold) = NamesOf(ask, named);
+        var (unlisted, untold) = NamesOf(ask, named, namedBy);
         IReadOnlyList<string> programs = [.. ask.Answer.Programs.Select(program => program.Id)];
 
         if (doubts.FirstOrDefault(doubt => doubt.Unbounded) is { } before)
@@ -236,7 +258,7 @@ public static class AffectedTests
     /// The leg <paramref name="leg"/>, whose runner is given no choice of its tests for <paramref name="ask"/> - no one
     /// strategy of this build serves it, it cannot be given one, or it could not list its tests: nothing says which of them
     /// the changes reach, so it runs whole, saying why - never fewer. Whether its runner lists anything for the units named
-    /// for the item is not known.
+    /// for the item is not known, for they were not listed.
     /// </summary>
     /// <param name="leg">The leg, as the configuration names it.</param>
     /// <param name="ask">The item's ask.</param>
@@ -252,7 +274,7 @@ public static class AffectedTests
         return new AffectedLeg(leg, 0, [], [.. ask.Answer.Doubts, runner], true, [.. ask.Answer.Programs.Select(program => program.Id)])
         {
             WholeBecause = runner.Said,
-            Untold = [.. ask.Named.Select(named => named.Unit)],
+            Untold = [.. ask.Named.Select(named => new AffectedUntold(named.Unit, NotListed))],
         };
     }
 
@@ -285,18 +307,50 @@ public static class AffectedTests
 
     /// <summary>
     /// Of the units named for the item, those the leg's runner is known to list nothing for, and those of which that is not
-    /// known, from what it listed of them together (<paramref name="named"/>): every name, where it listed nothing; none, where
-    /// it listed something for the one name given; and where it listed something for several, or was not asked, not which.
+    /// known, with why, from what it listed of them together (<paramref name="named"/>): every name, where it listed nothing;
+    /// none, where it listed something for the one name given; and of several, what each chose as the strategy reads its
+    /// runner's filter (<paramref name="namedBy"/>) - one it reads that chose nothing listed nothing, and one it does not read
+    /// is not known. Where it was not asked them, none is known. A step for each name read (<see cref="Work.Step"/>).
     /// </summary>
-    private static (IReadOnlyList<string> Unlisted, IReadOnlyList<string> Untold) NamesOf(AffectedAsk ask, TestListing? named)
+    private static (IReadOnlyList<string> Unlisted, IReadOnlyList<AffectedUntold> Untold) NamesOf(AffectedAsk ask, TestListing? named, Func<string, NamedChoice>? namedBy)
     {
         IReadOnlyList<string> names = [.. ask.Named.Select(one => one.Unit)];
 
-        return names.Count == 0 ? ([], [])
-            : named is null ? ([], names)
-            : named.Units.Count == 0 ? (names, [])
-            : names.Count == 1 ? ([], [])
-            : ([], names);
+        if (names.Count == 0 || named is null || namedBy is null)
+        {
+            return ([], [.. names.Select(name => new AffectedUntold(name, NotListed))]);
+        }
+
+        if (named.Units.Count == 0)
+        {
+            return (names, []);
+        }
+
+        if (names.Count == 1)
+        {
+            return ([], []);
+        }
+
+        var unlisted = new List<string>();
+        var untold = new List<AffectedUntold>();
+
+        foreach (var name in names)
+        {
+            Work.Step();
+
+            var choice = namedBy(name);
+
+            if (choice.Units is { Count: 0 })
+            {
+                unlisted.Add(name);
+            }
+            else if (choice.Units is null)
+            {
+                untold.Add(new AffectedUntold(name, choice.Untold ?? $"{name} was read as nothing"));
+            }
+        }
+
+        return (unlisted, untold);
     }
 
     /// <summary>A test the graph says a change reaches or a doubt adds, in the selection's words, with what reaches it.</summary>

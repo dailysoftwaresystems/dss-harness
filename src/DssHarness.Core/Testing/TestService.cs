@@ -895,7 +895,7 @@ public sealed class TestService(
                 : request.Split is not null ? await sharding.ListAsync(leg, tests, "to deal them to its shards", cancellationToken).ConfigureAwait(false)
                 : null;
             var listed = named is null ? null : await sharding.ListAsync(leg, named, "for the units named for its work item", cancellationToken).ConfigureAwait(false);
-            var affected = AffectedTests.Units(request.Leg, ask, strategy, listing, listed);
+            var affected = AffectedTests.Units(request.Leg, ask, strategy, listing, listed, listed is null ? null : name => strategy.Named(named!, listed, name));
 
             if (affected.Whole)
             {
