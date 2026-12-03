@@ -665,7 +665,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
 
             foreach (var test in before)
             {
-                test.Evidence = [.. entries.SelectMany(entry => Reach(entry, test))];
+                test.Evidence = [.. entries.GroupBy(entry => entry.Item!, StringComparer.Ordinal).Select(item => Reach([.. item], test)).OfType<FlowProofReach>()];
                 test.CombinedOnly = _item is null && test.Evidence.Count > 0 && test.Evidence.All(reach => reach.Came == AgainOutcomes.Passed);
             }
 
@@ -749,29 +749,40 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         }
 
         /// <summary>
-        /// What <paramref name="entry"/>, another work item's, selected of <paramref name="test"/>'s leg that holds it: the
-        /// leg whole, the test's unit by what chose it, the unit named for the item, or - where the leg itself is the one red
-        /// test - any unit of the leg; with how the test came out in the item's own run (<see cref="FlowAffectedTests.RanOf"/>).
+        /// What another work item selected of <paramref name="test"/>'s leg that holds it, read from every entry of the run's
+        /// record kept for that item - <paramref name="entries"/>, each naming it as its item: what its test steps chose, and
+        /// the units a step of it kept under the key it filled - the choice first: the leg whole, the test's unit by what
+        /// chose it, the unit named for the item, or - where the leg itself is the one red test - any unit of the leg; with
+        /// how the test came out in the item's own run (<see cref="FlowAffectedTests.RanOf"/>). Null where none selected it:
+        /// one reach for each item, however many entries it keeps.
         /// </summary>
-        private static IEnumerable<FlowProofReach> Reach(FlowAffectedTests entry, TestState test)
+        private static FlowProofReach? Reach(IReadOnlyList<FlowAffectedTests> entries, TestState test)
         {
-            var name = entry.Said;
-            var chosen = (entry.Legs ?? []).FirstOrDefault(leg => string.Equals(leg.Leg, test.Leg.Leg, StringComparison.Ordinal));
-            var reach = test.Unit is { } unit && entry.Everywhere.Contains(unit, StringComparer.Ordinal) ? new FlowProofReach(entry.Item!, name, AffectedSources.Named, [])
-                : chosen is null ? null
-                : chosen.Whole ? new FlowProofReach(entry.Item!, name, WholeSource, [])
-                : test.Leg.Whole && chosen.Units.Count > 0 ? new FlowProofReach(entry.Item!, name, UnitsSource, [])
-                : test.Unit is { } held && chosen.Units.FirstOrDefault(each => string.Equals(each.Name, held, StringComparison.Ordinal)) is { } selected ? new FlowProofReach(entry.Item!, name, selected.Source, selected.Path)
-                : null;
+            var kept = entries.OrderBy(entry => entry.Legs is null ? 1 : 0).ToList();
+            var item = kept[0].Item!;
+            var name = FlowAffectedTests.ItemSaid(item, kept.Select(entry => entry.Name).FirstOrDefault(named => named is { Length: > 0 }));
 
-            if (reach is null)
+            if (kept.Select(entry => SelectedBy(entry, test, item, name)).FirstOrDefault(found => found is not null) is not { } reach)
             {
-                yield break;
+                return null;
             }
 
-            yield return entry.RanOf(test.Leg.Leg, test.Unit, test.Name, itself: test.Leg.Whole) is { } ran
-                ? reach with { Came = ran.Came, Verdict = ran.Verdict, By = ran.By }
+            return kept.Select(entry => entry.RanOf(test.Leg.Leg, test.Unit, test.Name, itself: test.Leg.Whole)).FirstOrDefault(ran => ran is not null) is { } own
+                ? reach with { Came = own.Came, Verdict = own.Verdict, By = own.By }
                 : reach;
+        }
+
+        /// <summary>What <paramref name="entry"/>, one of <paramref name="item"/>'s, selected of <paramref name="test"/>'s leg that holds it; null where it selected nothing of it.</summary>
+        private static FlowProofReach? SelectedBy(FlowAffectedTests entry, TestState test, string item, string name)
+        {
+            var chosen = (entry.Legs ?? []).FirstOrDefault(leg => string.Equals(leg.Leg, test.Leg.Leg, StringComparison.Ordinal));
+
+            return test.Unit is { } unit && entry.Everywhere.Contains(unit, StringComparer.Ordinal) ? new FlowProofReach(item, name, AffectedSources.Named, [])
+                : chosen is null ? null
+                : chosen.Whole ? new FlowProofReach(item, name, WholeSource, [])
+                : test.Leg.Whole && chosen.Units.Count > 0 ? new FlowProofReach(item, name, UnitsSource, [])
+                : test.Unit is { } held && chosen.Units.FirstOrDefault(each => string.Equals(each.Name, held, StringComparison.Ordinal)) is { } selected ? new FlowProofReach(item, name, selected.Source, selected.Path)
+                : null;
         }
 
         /// <summary>

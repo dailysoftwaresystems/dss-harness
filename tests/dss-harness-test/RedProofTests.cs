@@ -291,6 +291,35 @@ public sealed class RedProofTests
     }
 
     /// <summary>
+    /// At the gate, the units a work item's step kept under the key it filled - its name, the item kept on the entry - select
+    /// a test as the item's choice does: an item with both entries is one selector, its choice read first and its own
+    /// result from whichever entry keeps one, and an item that kept units alone is a selector by them.
+    /// </summary>
+    [Fact]
+    public async Task AGateRedTest_IsSelectedOnceByEachItem_ByItsChoiceOrTheUnitsItKeptUnderItsName()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items, context) = await ReadyAsync(temp);
+        OrchestrationKit.Write(kit.Main, Rate, "broken\n");
+        Record(
+            kit,
+            new FlowAffectedTests("two", [RateUnit], $"{ItemSteps.Two}.verify", DateTimeOffset.UtcNow) { Item = ItemSteps.Two },
+            Entry(ItemSteps.Two, "two", OwnRun(AgainOutcomes.Passed, ItemSteps.Two)),
+            new FlowAffectedTests("three", [RateUnit], $"{Three}.verify", DateTimeOffset.UtcNow) { Item = Three });
+
+        var proof = (await kit.Harness.RedProof.ProveAsync(GateAsk(kit, items, context, Named(RateTest)), Runs([], Breaks), Token))!;
+
+        var test = Assert.Single(Assert.Single(proof.Legs).Tests);
+        Assert.Equal(
+            [(ItemSteps.Two, AffectedSources.Changes, (string?)AgainOutcomes.Passed), (Three, AffectedSources.Named, null)],
+            test.Evidence.Select(reach => (reach.Item, reach.Source, reach.Came)));
+        Assert.EndsWith(
+            $"selected by work item 'two' ({ItemSteps.Two}) (changes; passed in its own run), work item '{Three}' (named)",
+            test.Said(proof.ItemSaid),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// At the gate, a test every item that selected it passed in its own run is red only in the combined code; where taking
     /// out either item's folded change alone makes it pass, both are needed and neither is named.
     /// </summary>

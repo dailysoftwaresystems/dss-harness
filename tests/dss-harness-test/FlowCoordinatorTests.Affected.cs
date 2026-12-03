@@ -344,4 +344,45 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["rounds#1.first", "rounds#2.later", "after"], runner.Started);
     }
+
+    /// <summary>
+    /// How each unit a work item's test step ran came out is kept with the engine's keeper and time, as the item's entry is:
+    /// whatever the runner answered of either, never a keeper or a time of its own.
+    /// </summary>
+    [Fact]
+    public async Task EachUnitsOwnResultAWorkItemsStepAnswers_IsKeptWithTheEnginesKeeperAndTime()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: plan
+                type: orient
+              - name: items
+                forEach: plan.list
+                dependsOn: [plan]
+                steps:
+                  - name: verify
+                    type: test
+                    filterFrom: changes
+            """);
+        var records = new Snapshots();
+        var runner = new FakeRunner()
+            .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"list": ["a"]}""")))
+            .On("verify", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success) with
+            {
+                Affected = ChosenFor("items[0]", "a", [ChoseOn("native", "A.1")]) with
+                {
+                    Ran = [new FlowAffectedRan("native", "A.1", AgainOutcomes.Passed, [], "someone.else", default)],
+                },
+            });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
+
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.RunAsync(TestContext.Current.CancellationToken)).Status);
+
+        var entry = records.Affected[^1].Single(kept => kept.Key == "items[0]");
+        var ran = Assert.Single(entry.Ran);
+
+        Assert.Equal(("items[0].verify", entry.At), (ran.By, ran.At));
+        Assert.NotEqual(default, ran.At);
+    }
 }
