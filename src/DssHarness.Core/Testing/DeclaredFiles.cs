@@ -178,15 +178,18 @@ internal sealed record DeclaredFiles(
     /// directory's file system finds one - by which <see cref="Find"/> finds it - or a pattern it matches. Nothing is listed
     /// or read: for what is to be written there, before it is.
     /// </summary>
-    /// <param name="fileSystem">The file system the directory is on, which says how it compares names.</param>
+    /// <param name="names">
+    /// How the directory's file system compares names, asked once of it, or of the nearest directory of it that exists
+    /// where it is not made yet (<see cref="PathCase.Nearest"/>).
+    /// </param>
     /// <param name="declared">The entries, as the invocation declares them.</param>
     /// <param name="paths">The leg's directories, which fill the names an entry may use.</param>
     /// <param name="directory">The directory every entry is relative to.</param>
     /// <param name="file">The file, whole.</param>
     /// <param name="setting">What to call the setting where an entry's name is filled in.</param>
-    public static bool Names(IFileSystem fileSystem, IReadOnlyList<string> declared, LegPaths paths, string directory, string file, string setting)
+    public static bool Names(StringComparer names, IReadOnlyList<string> declared, LegPaths paths, string directory, string file, string setting)
     {
-        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentNullException.ThrowIfNull(names);
         ArgumentNullException.ThrowIfNull(declared);
         ArgumentNullException.ThrowIfNull(paths);
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
@@ -199,7 +202,7 @@ internal sealed record DeclaredFiles(
             return false;
         }
 
-        var comparison = PathCase.ComparisonOf(PathCase.In(fileSystem, directory));
+        var comparison = PathCase.ComparisonOf(names);
 
         foreach (var entry in declared)
         {

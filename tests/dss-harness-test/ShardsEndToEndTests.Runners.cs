@@ -77,16 +77,20 @@ public sealed partial class ShardsEndToEndTests
             InstalledAsync,
             (harness, _) => Node(harness, "vitest/vitest.mjs", "run", "--reporter=default", "--reporter=json", "--outputFile.json={resultsDir}/vitest.json"));
 
-    /// <summary>Playwright runs, in four shards, every file of each project of its whole run, and a project another needs in each shard that needs it.</summary>
+    /// <summary>
+    /// Playwright runs, in four shards, every file of each project of its whole run, and a project another needs in each shard
+    /// that needs it, keeping its transform cache in the test's own (<see cref="ToolCaches.Playwright"/>).
+    /// </summary>
     [Fact]
     public Task PlaywrightsShards_AreItsRunThatWasNotSplit()
         => AreTheWholeRunAsync(
             ShardProjects.Playwright,
             "playwright-shard.json",
             InstalledAsync,
-            (harness, _) => Node(harness, "@playwright/test/cli.js", "test"),
+            (harness, caches) => Node(harness, new Dictionary<string, string> { [ToolCaches.PlaywrightVariable] = caches.Playwright }, "@playwright/test/cli.js", "test"),
             whole: "whole.json",
-            again: ShardProjects.NeededByOthers);
+            again: ShardProjects.NeededByOthers,
+            keeps: caches => caches.Playwright);
 
     /// <summary><c>dart test</c> runs, in four shards, every file of its whole run but one that is another platform's, which neither runs.</summary>
     [Fact]
@@ -94,7 +98,7 @@ public sealed partial class ShardsEndToEndTests
         => AreTheWholeRunAsync(
             ShardProjects.Dart,
             "dart.jsonl",
-            (harness, temp, caches) => ResolvedAsync(harness, temp, caches, Found(harness, "dart"), [Unreported, "pub", "get", .. Offline]),
+            (harness, temp, caches) => ResolvedAsync(harness, temp, caches, Found(harness, "dart"), [Unreported, "pub", "get", Locked, .. Offline]),
             (harness, caches) => new TestInvocation
             {
                 Runner = Found(harness, "dart"),
@@ -109,7 +113,7 @@ public sealed partial class ShardsEndToEndTests
         => AreTheWholeRunAsync(
             ShardProjects.Flutter,
             "flutter.jsonl",
-            (harness, temp, caches) => ResolvedAsync(harness, temp, caches, Found(harness, "flutter", "flutter.bat"), [.. FlutterQuiet, "pub", "get", .. Offline]),
+            (harness, temp, caches) => ResolvedAsync(harness, temp, caches, Found(harness, "flutter", "flutter.bat"), [.. FlutterQuiet, "pub", "get", Locked, .. Offline]),
             (harness, caches) => new TestInvocation
             {
                 Runner = Found(harness, "flutter", "flutter.bat"),
@@ -171,6 +175,12 @@ public sealed partial class ShardsEndToEndTests
         await harness.CommitAllAsync(temp.Path, "a project of tests", TestContext.Current.CancellationToken);
         await prepare(harness, temp, caches);
 
+        // Its packages are the tree its lock names, which its package manager left as it was committed.
+        if (project.Lock is { } locked)
+        {
+            Assert.Equal(ShardFixtures.Text(locked.Folder, locked.Name), File.ReadAllText(temp.Combine(locked.Name)));
+        }
+
         var ran = await TestedAsync(temp, exit, report);
         var reported = whole is null ? ran.Reported : ReportedIn([temp.Combine(whole)]);
         var split = await TestedAsync(temp, exit, report, "--shards", "4");
@@ -219,11 +229,19 @@ public sealed partial class ShardsEndToEndTests
     private static readonly string[] FlutterQuiet = [Unreported, "--no-version-check"];
 
     /// <summary>
-    /// What installs the packages of a project for Node.js: from what this machine holds alone, where it may not fetch
-    /// (<see cref="Offline"/>); running none of their scripts; asking nothing of the registry beside them, nor of a newer npm;
-    /// and writing no log of the run, which npm otherwise keeps in its cache - the machine user's own, which it only reads here.
+    /// What has pub resolve a project to its lock alone (<see cref="ShardProject.Lock"/>): it fails where the lock does not
+    /// satisfy the project, or a package's hash is not the lock's, and changes no lock - as <c>npm ci</c> does for npm.
     /// </summary>
-    private static IReadOnlyList<string> NpmInstall => ["install", .. Offline, "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier", "--logs-max=0"];
+    private const string Locked = "--enforce-lockfile";
+
+    /// <summary>
+    /// What installs the packages of a project for Node.js: the tree its lock names alone (<see cref="ShardProject.Lock"/>),
+    /// failing where the lock does not satisfy the project and changing no lock, as <c>npm ci</c> does; from what this machine
+    /// holds alone, where it may not fetch (<see cref="Offline"/>); running none of their scripts; asking nothing of the
+    /// registry beside them, nor of a newer npm; and writing no log of the run, which npm otherwise keeps in its cache - the
+    /// machine user's own, which it only reads here.
+    /// </summary>
+    private static IReadOnlyList<string> NpmInstall => ["ci", .. Offline, "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier", "--logs-max=0"];
 
     /// <summary>
     /// What the runners are told for each run fetches nothing, sends nothing and writes nothing into a cache of the
@@ -239,43 +257,93 @@ public sealed partial class ShardsEndToEndTests
     }
 
     /// <summary>
-    /// A package manager's cache of the test's own, named to it by its variable, reads each package of the user's as the
-    /// user's holds it and writes none of it: what the manager writes there - a package or a content file new to it, the
-    /// hashes, the lists of versions and the index it rewrites, the projects pub marks - never reaches the user's, whose
-    /// every file stays as it was; and removing the test's own removes nothing of the user's.
+    /// A package manager's cache of the test's own, named to it by its variable, holds what the project's lock names alone -
+    /// each hosted package of pub's, each package npm fetches, where its cache keeps it - and reads each as the user's holds
+    /// it, writing none of it: what the user's holds that the lock does not name - another version, another package, its
+    /// list of versions or its hash, a package of an SDK's, one npm links - is not there; what the manager writes there - a
+    /// package or a content file new to it, the hashes, the lists of versions and the index it rewrites, the projects pub
+    /// marks - never reaches the user's, whose every file stays as it was; and removing the test's own removes nothing of
+    /// the user's.
     /// </summary>
     [Fact]
-    public void APackageManagersCacheOfTheTestsOwn_ReadsTheUsersAndWritesNoneOfIt()
+    public void APackageManagersCacheOfTheTestsOwn_HoldsWhatTheLockNamesAlone_ReadingTheUsersAndWritingNoneOfIt()
     {
         using var user = new TempDirectory();
         using var own = new TempDirectory();
+        using var project = new TempDirectory();
         var caches = new ToolCaches(own.Path);
+
+        // Where npm 10.9.0 keeps the entry of https://registry.npmjs.org/a/-/a-1.0.0.tgz in its index, and the content of
+        // "tarball" by its SHA-512, below its _cacache: as it was read of its cacache, make-fetch-happen and pacote.
+        const string Index = "index-v5/11/64/c5002e0b39d1b45405309b25f3dd7230df66fb84772ccc9dd009643ce678";
+        const string Content = "content-v2/sha512/58/14/0cf5fb8b929067eb4705714f465273811328705716cea7295ed200ff69b2bf5b4d50b5c16d12c0c68f7459616ae93f65316ac1e3436a65084e85af32d876";
         string[] held =
         [
             user.WriteFile("pub/hosted/pub.dev/test-1.0.0/pubspec.yaml", "name: test"),
+            user.WriteFile("pub/hosted/pub.dev/test-2.0.0/pubspec.yaml", "name: test"),
+            user.WriteFile("pub/hosted/pub.dev/other-1.0.0/pubspec.yaml", "name: other"),
             user.WriteFile("pub/hosted/pub.dev/.cache/test-versions.json", "{}"),
+            user.WriteFile("pub/hosted/pub.dev/.cache/other-versions.json", "{}"),
             user.WriteFile("pub/hosted-hashes/pub.dev/test-1.0.0.sha256", "abc"),
-            user.WriteFile("npm/_cacache/index-v5/aa/bb/key", "entry\n"),
-            user.WriteFile("npm/_cacache/content-v2/sha512/aa/bb/rest", "tarball"),
+            user.WriteFile("pub/hosted-hashes/pub.dev/other-1.0.0.sha256", "abc"),
+            user.WriteFile($"npm/_cacache/{Index}", "entry\n"),
+            user.WriteFile($"npm/_cacache/{Content}", "tarball"),
+
+            // https://registry.npmjs.org/b/-/b-1.0.0.tgz, and "other", which the lock does not name.
+            user.WriteFile("npm/_cacache/index-v5/0e/ee/8615a34ea5cfafd4cbf7598ca986e895ed8b744ed85b31530f39bc039397", "other\n"),
+            user.WriteFile("npm/_cacache/content-v2/sha512/e2/5a/c3845f8cbe12801a2dfa5a89d4c55dc47900f3b6edc9a9ee590f3c2b9312f665d0039c93828b7b58f33950bc817a0955a9c5000a8d3e280569f08745ca68", "other"),
         ];
+        var pubLock = project.WriteFile("pubspec.lock", """
+            packages:
+              flutter:
+                dependency: "direct main"
+                description: flutter
+                source: sdk
+                version: "0.0.0"
+              test:
+                dependency: "direct dev"
+                description:
+                  name: test
+                  sha256: "abc"
+                  url: "https://pub.dev"
+                source: hosted
+                version: "1.0.0"
+            sdks:
+              dart: ">=3.0.0 <4.0.0"
+            """);
+        var npmLock = project.WriteFile("package-lock.json", """
+            { "name": "units", "lockfileVersion": 3, "packages": {
+              "": { "name": "units", "devDependencies": { "a": "1.0.0", "mine": "file:mine" } },
+              "node_modules/a": { "version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "integrity": "sha512-WBQM9fuLkpBn60cFcU9GUnOBEyhwVxbOpyle0gD/abK/W01QtcFtEsDGj3RZYWrpP2UxasHjQ2plCE6FrzLYdg==", "dev": true },
+              "node_modules/mine/node_modules/a": { "version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "integrity": "sha512-WBQM9fuLkpBn60cFcU9GUnOBEyhwVxbOpyle0gD/abK/W01QtcFtEsDGj3RZYWrpP2UxasHjQ2plCE6FrzLYdg==", "dev": true },
+              "node_modules/mine": { "resolved": "mine", "link": true } } }
+            """);
         var before = Listed(user.Path);
 
-        var pub = Assert.Single(caches.Pub(user.Combine("pub")));
-        var npm = Assert.Single(caches.Npm(user.Combine("npm")));
+        var pub = Assert.Single(caches.Pub(user.Combine("pub"), pubLock));
+        var npm = Assert.Single(caches.Npm(user.Combine("npm"), npmLock));
 
         Assert.Equal((ToolCaches.PubVariable, CliRunner.NpmCacheVariable), (pub.Key, npm.Key));
         Assert.Equal((caches.PubCache, caches.NpmCache), (pub.Value!, npm.Value!));
         Assert.Equal(
-            ("name: test", "tarball"),
+            ("name: test", "tarball", "entry\n"),
             (File.ReadAllText(Path.Combine(caches.PubCache, "hosted", "pub.dev", "test-1.0.0", "pubspec.yaml")),
-                File.ReadAllText(Path.Combine(caches.NpmCache, "_cacache", "content-v2", "sha512", "aa", "bb", "rest"))));
+                File.ReadAllText(Path.Combine(caches.NpmCache, "_cacache", Content)),
+                File.ReadAllText(Path.Combine(caches.NpmCache, "_cacache", Index))));
+
+        // What the lock names, and nothing else of the user's.
+        Assert.Equal([".cache", "test-1.0.0"], Names(caches.PubCache, "hosted", "pub.dev"));
+        Assert.Equal(["test-versions.json"], Names(caches.PubCache, "hosted", "pub.dev", ".cache"));
+        Assert.Equal(["test-1.0.0.sha256"], Names(caches.PubCache, "hosted-hashes", "pub.dev"));
+        Assert.Equal(["hosted", "hosted-hashes"], Names(caches.PubCache));
+        Assert.Equal([Content, Index], Listed(Path.Combine(caches.NpmCache, "_cacache")).Select(file => file.Item1.Replace('\\', '/')));
 
         Directory.CreateDirectory(Path.Combine(caches.PubCache, "hosted", "pub.dev", "test-2.0.0"));
         Directory.CreateDirectory(Path.Combine(caches.PubCache, "active_roots"));
         File.AppendAllText(Path.Combine(caches.PubCache, "hosted", "pub.dev", ".cache", "test-versions.json"), "[]");
         File.AppendAllText(Path.Combine(caches.PubCache, "hosted-hashes", "pub.dev", "test-1.0.0.sha256"), "def");
-        File.AppendAllText(Path.Combine(caches.NpmCache, "_cacache", "index-v5", "aa", "bb", "key"), "more\n");
-        File.WriteAllText(Path.Combine(caches.NpmCache, "_cacache", "content-v2", "sha512", "aa", "bb", "new"), "fetched");
+        File.AppendAllText(Path.Combine(caches.NpmCache, "_cacache", Index), "more\n");
+        File.WriteAllText(Path.Combine(caches.NpmCache, "_cacache", "content-v2", "sha512", "58", "14", "new"), "fetched");
         Assert.Equal(before, Listed(user.Path));
 
         own.Dispose();
@@ -285,6 +353,48 @@ public sealed partial class ShardsEndToEndTests
         // Every file below the directory, by its path from it, with what it holds.
         static IReadOnlyList<(string, string)> Listed(string directory)
             => [.. Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).Select(file => (Path.GetRelativePath(directory, file), File.ReadAllText(file)))];
+
+        // What a directory holds, by name, and none below it.
+        static IReadOnlyList<string> Names(params string[] below)
+            => [.. Directory.EnumerateFileSystemEntries(Path.Combine(below)).Select(entry => Path.GetFileName(entry)).Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>
+    /// A project's lock (<see cref="ShardProject.Lock"/>) names packages of the public registries alone: npm's each from
+    /// npm's registry, with its hash; pub's each of pub.dev's - none of another registry, which the settings of the machine
+    /// it was made on could have named.
+    /// </summary>
+    [Theory]
+    [InlineData("jest")]
+    [InlineData("vitest")]
+    [InlineData("playwright")]
+    [InlineData("dart")]
+    [InlineData("flutter")]
+    public void AProjectsLock_NamesThePublicRegistrysPackagesAlone(string captures)
+    {
+        var (_, name) = new[] { ShardProjects.Jest, ShardProjects.Vitest, ShardProjects.Playwright, ShardProjects.Dart, ShardProjects.Flutter }
+            .Select(project => project.Lock!.Value)
+            .Single(locked => locked.Folder == captures);
+        var lockFile = ShardFixtures.PathOf(captures, name);
+
+        if (name == "package-lock.json")
+        {
+            var locked = ToolCaches.NpmLocked(lockFile);
+
+            Assert.NotEmpty(locked);
+            Assert.All(locked, package =>
+            {
+                Assert.StartsWith("https://registry.npmjs.org/", package.Address, StringComparison.Ordinal);
+                Assert.Matches("^sha[0-9]+-", package.Integrity);
+            });
+        }
+        else
+        {
+            var locked = ToolCaches.PubLocked(lockFile);
+
+            Assert.NotEmpty(locked);
+            Assert.All(locked, package => Assert.Equal("pub.dev", package.Host));
+        }
     }
 
     /// <summary>The first of <paramref name="names"/> this machine has, whole; the test ends where it has none (<see cref="BuildTools.LacksRunner(string)"/>).</summary>
@@ -304,33 +414,43 @@ public sealed partial class ShardsEndToEndTests
     private static string PhpUnit(HarnessFactory harness) => Found(harness, "phpunit.phar", "phpunit");
 
     /// <summary>A project's runner, started by Node.js from its packages.</summary>
-    private static TestInvocation Node(HarnessFactory harness, string module, params string[] arguments)
-        => new() { Runner = Found(harness, "node"), Args = [$"node_modules/{module}", .. arguments], SuccessPattern = "passed" };
+    private static TestInvocation Node(HarnessFactory harness, string module, params string[] arguments) => Node(harness, null, module, arguments);
+
+    /// <summary>A project's runner, started by Node.js from its packages, with <paramref name="env"/> in its process's environment.</summary>
+    private static TestInvocation Node(HarnessFactory harness, Dictionary<string, string>? env, string module, params string[] arguments)
+        => new() { Runner = Found(harness, "node"), Args = [$"node_modules/{module}", .. arguments], Env = env, SuccessPattern = "passed" };
 
     /// <summary>No cache of the test's own: what a program is started with where it writes into none.</summary>
     private static readonly IReadOnlyDictionary<string, string?> NoCache = new Dictionary<string, string?>();
 
     /// <summary>
-    /// Installs the packages of a project for Node.js (<see cref="NpmInstall"/>), through npm's cache of the test's own,
-    /// made of the one the machine's user's npm reads (<see cref="ToolCaches.Npm"/>).
+    /// Installs the packages of a project for Node.js from its lock (<see cref="NpmInstall"/>), through npm's cache of the
+    /// test's own, made of the one the machine's user's npm reads of what the lock names (<see cref="ToolCaches.Npm"/>) -
+    /// which npm, started as the install is, says it reads, so the user's own is never the one it writes.
     /// </summary>
     private static async Task InstalledAsync(HarnessFactory harness, TempDirectory temp, ToolCaches caches)
     {
         var npm = Found(harness, OperatingSystem.IsWindows() ? "npm.cmd" : "npm");
+        var own = caches.Npm(await ToolCaches.NpmCacheAsync(harness.ProcessRunner, npm, temp.Path), temp.Combine("package-lock.json"));
 
-        await RanAsync(harness, temp, caches.Npm(await ToolCaches.UserNpmAsync(harness.ProcessRunner, npm, temp.Path)), npm, [.. NpmInstall]);
+        // Started as the install is, npm says the cache it reads is the test's own.
+        Assert.Equal(
+            Path.GetFullPath(caches.NpmCache),
+            Path.GetFullPath((await RanAsync(harness, temp, own, npm, "config", "get", "cache", "--no-update-notifier", "--logs-max=0")).Trim()));
+
+        await RanAsync(harness, temp, own, npm, [.. NpmInstall]);
     }
 
     /// <summary>
-    /// Resolves the packages of a project of Dart's or Flutter's through pub's cache of the test's own, made of the one
-    /// <paramref name="program"/> reads (<see cref="ToolCaches.Pub"/>): every package the project was resolved to is read
-    /// there, and none from the user's own.
+    /// Resolves the packages of a project of Dart's or Flutter's to its lock (<see cref="Locked"/>) through pub's cache of
+    /// the test's own, made of the one <paramref name="program"/> reads of what the lock names (<see cref="ToolCaches.Pub"/>):
+    /// every package the project was resolved to is read there, and none from the user's own.
     /// </summary>
     private static async Task ResolvedAsync(HarnessFactory harness, TempDirectory temp, ToolCaches caches, string program, params string[] arguments)
     {
         var user = ToolCaches.UserPub(program);
 
-        await RanAsync(harness, temp, caches.Pub(user), program, arguments);
+        await RanAsync(harness, temp, caches.Pub(user, temp.Combine("pubspec.lock")), program, arguments);
 
         var resolved = File.ReadAllText(temp.Combine(".dart_tool", "package_config.json"));
 
@@ -357,9 +477,10 @@ public sealed partial class ShardsEndToEndTests
 
     /// <summary>
     /// Runs a program that finds what a project needs, with <paramref name="environment"/> - the caches of the test's own it
-    /// writes into - in its own process's; the test ends where it could not (<see cref="BuildTools.LacksRunner(string)"/>).
+    /// writes into - in its own process's, given no time to finish in; the test ends where it could not
+    /// (<see cref="BuildTools.LacksRunner(string)"/>). What it printed.
     /// </summary>
-    private static async Task RanAsync(HarnessFactory harness, TempDirectory temp, IReadOnlyDictionary<string, string?> environment, string program, params string[] arguments)
+    private static async Task<string> RanAsync(HarnessFactory harness, TempDirectory temp, IReadOnlyDictionary<string, string?> environment, string program, params string[] arguments)
     {
         var ran = await harness.ProcessRunner.RunAsync(
             new ProcessRequest
@@ -368,7 +489,6 @@ public sealed partial class ShardsEndToEndTests
                 Arguments = arguments,
                 WorkingDirectory = temp.Path,
                 Environment = environment,
-                Timeout = TimeSpan.FromMinutes(5),
             },
             TestContext.Current.CancellationToken);
 
@@ -378,6 +498,7 @@ public sealed partial class ShardsEndToEndTests
                 $"This machine lacks what the tests need: '{Path.GetFileName(program)} {string.Join(' ', arguments)}' exited {ran.ExitCode}: "
                 + $"{ran.StandardOutput.Trim()} {ran.StandardError.Trim()}");
         }
-    }
 
+        return ran.StandardOutput;
+    }
 }

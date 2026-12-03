@@ -184,7 +184,8 @@ public sealed class XunitShards : ITestShardStrategy
 
     /// <summary>
     /// What it reads of <paramref name="own"/>, its own arguments, on the platform's command line: each word as it reads it,
-    /// a response file it names by its words (<see cref="DotnetTest.ApplicationGiven"/>), from where it starts.
+    /// a response file it names by its words (<see cref="DotnetTest.ApplicationGiven"/>), from where it starts - where the
+    /// leg's tests start, as the harness starts it there itself.
     /// </summary>
     private static IReadOnlyList<string> Handed(SplitTests tests, IReadOnlyList<string> own)
         => [.. DotnetTest.ApplicationGiven(own, tests.Files, tests.Start).Select(word => word.Text)];
