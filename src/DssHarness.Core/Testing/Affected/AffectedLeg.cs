@@ -141,6 +141,35 @@ public sealed record AffectedUnit(string Name, string Source, IReadOnlyList<stri
             : null;
 }
 
+/// <summary>
+/// What one leg of a step that runs a run's work items together runs (a <c>test</c> step's <c>filterFrom: items</c>): the
+/// units the items kept on it, given as its filter as written units are; or every test of it, where an item ran it whole
+/// or an item that chose leg by leg chose nothing on it, saying which items and why. Made by the one owner of the run's
+/// record of affected tests read together.
+/// </summary>
+/// <param name="Units">The units it is given, each once; none where it runs whole, and none where nothing was kept for it.</param>
+/// <param name="WholeBecause">Why every test of it runs, naming each item that leaves it whole; <see langword="null"/> where it is given its units.</param>
+public sealed record AffectedTogether(IReadOnlyList<string> Units, string? WholeBecause)
+{
+    /// <summary>Why a leg the run's work items kept no unit on, and none left whole, runs no test: its line's detail.</summary>
+    public const string Nothing = "the run's work items kept no unit on it, and none ran it whole";
+
+    /// <summary>Whether every test of it runs: given no filter, its line saying why (<see cref="Line"/>).</summary>
+    [JsonIgnore]
+    public bool Whole => WholeBecause is not null;
+
+    /// <summary>Whether it runs no test: nothing was kept for it and nothing leaves it whole, so it ends not selected, nothing of it started.</summary>
+    [JsonIgnore]
+    public bool RunsNothing => !Whole && Units.Count == 0;
+
+    /// <summary>
+    /// What its line says of it where it runs whole: that it ran whole, and why - as a leg a work item's changes leave whole
+    /// says it - kept on its line however its work then ends; <see langword="null"/> where it is given its units.
+    /// </summary>
+    /// <param name="leg">The leg, as the configuration names it.</param>
+    public AffectedLeg? Line(string leg) => Whole ? new AffectedLeg(leg, 0, [], [], Whole: true, []) { WholeBecause = WholeBecause } : null;
+}
+
 /// <summary>A unit named for a work item of which it is not known whether a leg's runner lists anything, and why.</summary>
 /// <param name="Unit">The unit, as it was named.</param>
 /// <param name="Why">Why it is not known, as a clause.</param>

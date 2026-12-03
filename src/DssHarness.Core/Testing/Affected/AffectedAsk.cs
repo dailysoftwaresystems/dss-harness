@@ -82,6 +82,9 @@ public sealed record AffectedAsk(string Item, string Name, IReadOnlyList<Affecte
     [JsonIgnore]
     public bool SelectsNothing => Answer.ReachesNothing && Named.Count == 0;
 
+    /// <summary>What a step whose ask selects nothing read none of (<see cref="SelectsNothing"/>), as the clause its skip begins with.</summary>
+    public const string SelectsNone = "its work item's changes reach no test and leave none in doubt, and no unit is named for it";
+
     /// <summary>
     /// The hidden option of <c>test</c> that carries it, as the bytes it is kept as read as their base64 text, to the host that
     /// runs a leg for the machine that asked (<see cref="Carried"/>): typed by nobody.

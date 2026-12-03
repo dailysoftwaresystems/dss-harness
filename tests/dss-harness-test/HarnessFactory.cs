@@ -299,6 +299,9 @@ public sealed class HarnessFactory
     public DssHarness.Core.Orchestration.Flow.ItemChanges ItemChanges
         => new(OrchestrationStore, AgentService, CodebaseGraph, GitClient, FileSystem, FilePermissions, Output);
 
+    /// <summary>What a work item's own changes affect, asked as a test step asks it, as the tool registers it.</summary>
+    public DssHarness.Core.Orchestration.Flow.ItemAffected ItemAffected => new(ItemChanges, CodebaseGraph, FileSystem);
+
     /// <summary>The engine's own syncs of a run's codebase graph, over <see cref="CodebaseGraph"/>.</summary>
     public DssHarness.Core.Orchestration.Flow.FlowGraphSyncs GraphSyncs
         => _graphSyncs ??= new(CodebaseGraph, OrchestrationStore, FoldLedger, ContextLoader, Platform, FileSystem, Output, TimeProvider.System);

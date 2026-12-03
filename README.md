@@ -1375,6 +1375,21 @@ round runs `run.affectedTests`, the units of every item built in the run, where 
 `finalTests` is `affected`, its default, and every test where it is `all`
 (`--input finalTests=all`).
 
+A test step's `filterFrom` says where its units come from: `named`, the default, its filter;
+`changes`, what its work item's own changes affect, found from the run's codebase graph and chosen
+by each leg's runner after its own build - more tests, never fewer; `both`, those and its filter's
+units together; `items`, what the run's work items kept, leg by leg. `changes` and `both` work `in`
+an agent some step of the flow writes the tree of, in a flow that graphs the codebase. Such a step
+asks before any of its legs runs and keeps the ask in its directory (`affected-ask.json`); it ends
+skipped, saying its `noTests`, where its item's changes reach no test, leave none in doubt and no
+unit is named for it; and what each leg chose is kept under its item in `affected-tests.json`, never
+smaller - a unit once chosen stays, a leg once run whole stays whole. With `items` each leg runs
+every unit the items kept on it, every test where an item ran it whole or kept no choice on it - its
+line says which and why - and none where nothing was kept for it. `run.affectedTests` is names alone,
+so a filter that reads it is refused in a flow with a step that may choose by changes.
+`run.laterFilterFrom` is `both` past the first iteration of the nearest loop it is read in and absent
+elsewhere, so `run.laterFilterFrom ?? input.affectedFrom` gives a later round's work both.
+
 The models a step runs on are the configuration's, under `providers`: each provider is a company
 whose models the tool will reach - its API's address, its keys' names, its client - and each model's
 entry says what it takes, holds and costs, with the date its numbers were read - in what `init`

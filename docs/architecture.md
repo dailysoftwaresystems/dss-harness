@@ -2971,9 +2971,16 @@ the run's own names, which `WorkflowExpressions` holds), every operator held to 
 and a test that yields a boolean, `union(...)` lists, a null among them read as none, `??` and `empty(...)` anything) and
 every key to what it reads (a `when`, a test step's `filterWhen`, an `until` and a `blocking` a boolean, a `forEach`, a
 test step's `filter` and a key that takes a list a list) - a value refused only where none its reading allows could be
-what is taken, so that one that may be null is the run's to read. A test step's `filterWhen`, `affected` and `noTests`
-are refused where it gives no filter, for each says what becomes of the filter's units. Where the step starts, the
-engine reads its units (`FlowCoordinator.UnitsAtStart`): the filter, each unit once, where its `filterWhen` reads true
+what is taken, so that one that may be null is the run's to read. A test step's units come from where its `filterFrom`
+says (`WorkflowStep.FilterFromWords`, a word or a template that fills to one): `named`, the default, its filter;
+`changes`, what its work item's own changes affect; `both`, those and its filter's units, named for the item; `items`,
+what the run's work items kept, leg by leg. Its `filterWhen`, `affected` and `noTests` are refused where it gives no
+filter and chooses by none of the last three, for each says what becomes of its units. `changes` and `both` are refused
+unless the step works `in` an agent some step of the flow writes the tree of (`FlowClaims.Of`, over the configured
+runners' facts, `ConfiguredRunnerFacts`) and the flow graphs the codebase, and `changes` with a filter; `items` with a
+filter or an `affected`; and a filter that reads `run.affectedTests` in a flow that holds a step that may choose by
+changes, for names alone cannot say a leg run whole. Where the step starts, the engine reads its units
+(`FlowCoordinator.UnitsAtStart`): its filterFrom, filled; the filter, each unit once, where its `filterWhen` reads true
 or it gives none; a blank unit, or a value that is no list of names, fails the step 12; where it keeps them
 (`affected`), the entry under the key it fills is written to the run's `affected-tests.json` (`FlowAffectedTestsFile`,
 through `IFlowRecords.AffectedTests`) before its runner is asked - replaced by a later step under that key, removed
@@ -2981,8 +2988,28 @@ for a work item a plan update takes back and for a step its `when` skips, wherev
 (`FlowCoordinator.SkippedByItsWhen`: as the step is drawn, as a retry or the session that goes on after a failure
 that ended the run admits it again (`FlowCoordinator.AdmitByItsWhen`), and as a work-item place its add
 step's `when` skips is drawn) - and `run.affectedTests` reads every
-entry's units, each once (`FlowAffectedTestsFile.UnitsOf`), restored at a resume from the record alone; and a filter
-that reads no unit ends the step skipped with its `noTests`, its runner never asked. The runner gives the units to
+entry's names, each once (`FlowAffectedTestsFile.UnitsOf`), restored at a resume from the record alone; and a filter
+that reads no unit ends the step skipped with its `noTests`, its runner never asked (`FlowStepResult.NoTestsReason`,
+the one wording of every such skip). A step whose units are its work item's changes' keeps the item's entry before
+anything of it runs, owed on every leg (`FlowAffectedTests.Legs` empty), so one that ends before it answers - refused,
+past its time limit, thrown - or that runs every test as its filterWhen says leaves each leg of the run's gate whole for
+the item; it is handed the units named for the item (`FlowStepRun.Named`: its filter's under `both`, then those a check
+named), and its runner (`TestStepRunner`) asks what the item's changes affect of the view of its tree, synced where it
+starts (`FlowStepRunners.ReadsViewAtStart`, `ItemAffected`), keeps the ask in its directory (`affected-ask.json`), ends
+skipped, no leg asked, where it selects nothing (`AffectedAsk.SelectsNothing`, `FlowStepResult.Skipped`), and
+otherwise answers what each leg chose as its line kept it (`FlowStepResult.Affected`) however the legs ended; a step of
+no work item has nothing to ask of, runs every test and says why (`TestStepRunner.NotAsked`). The engine joins each
+answer into the item's entry, never smaller - a unit once chosen stays, a leg once run whole stays whole, and an entry
+owed on no leg yet is settled by an answer that owes none (`FlowCoordinator.KeepChosen`, `FlowAffectedTests.With`) -
+in a record of schema 2, which reads release 0.7.2's schema 1, names alone, as it is. A step of `items` reads the
+record together (`FlowAffectedTestsFile.Together`) and is skipped where no leg could run anything; each leg is given its
+own units (`FlowAffectedTogether.Of`), runs whole where an item ran it whole or holds no choice for it - its step's leg
+ended before it chose, ran every test, or was never one of its legs - its line saying which items and why, and ends
+`skipped-not-selected`, nothing of it started, where nothing was kept for it (`LegRunRequest.Together`, a host given
+its own units as its filter). Past the first iteration of the nearest loop a read is made in, as `iteration` reads it,
+`run.laterFilterFrom` is `both`, and it is absent elsewhere (`WorkflowExpressions.LaterFilterFrom`), so a later round's
+work, given by a check of the round before, reads `run.laterFilterFrom ?? input.affectedFrom`: a missing member of `run`
+reads as missing, which `??` takes. The runner gives the units to
 `TestService` as a list (`TestRequest.Filters`), and `TestInvocationResolver.CommandFor` joins them into one value
 after `filterArg` by the join `FilterUnits.JoinOf` says and gives each its own `filterArg` where nothing joins them.
 `FilterUnits` owns what the runners `init` seeds make of several units: none of ctest, `dotnet test` and `dart test`
@@ -7726,7 +7753,8 @@ where nothing changed; a process begun again links its first sync whole, from th
 
 The engine syncs on its own, through `FlowGraphSyncs`, only where the run has a graph and under the claim its step already
 holds: `FlowStepRunners` syncs the view of a step that reads it where it starts (`FlowStepRunners.ReadsViewAtStart`: a
-reason step, and a `class-closure` check, which reads what the worktree still declares) - its agent's, the one the step it
+reason step, a `class-closure` check, which reads what the worktree still declares, and a `test` step whose units are its
+work item's changes', which asks what they affect) - its agent's, the one the step it
 goes on with works in (`FlowCoordinator.WorkingOf`, which its claims are read through too), and a reader's own tree's once
 its runner readied the tree or found it as the attempt an answer goes on with left it, never at its start, and again
 where such a check judges a reason step's answer at the answer (`FlowStepRunners.CorrectionsOf`), for it reads the tree
@@ -12706,7 +12734,8 @@ units run programs where the changes reach a program (`program`) - both known be
 (`AffectedTests.WholeBy`) - one no single strategy serves (`runner`), and every leg of a run with no graph (`noGraph`).
 An answer reaches nothing only where it reaches no test and no program, adds none and holds no doubt no project bounds
 (`AffectedAnswer.ReachesNothing`), and a step's ask selects nothing only where its answer reaches nothing and no unit
-is named for its item, which always runs (`AffectedAsk.SelectsNothing`, the one rule a step is skipped by). A whole leg
+is named for its item, which always runs (`AffectedAsk.SelectsNothing`, the one rule a work item's test step that asks is
+skipped by, read before any of its legs runs: `TestStepRunner.NothingToRun`). A whole leg
 says what made it so and is given no choice. Nothing is capped.
 
 **How a leg runs its choice.** A test run given an item's ask (`TestRequest.Affected`; for a leg on a host, the hidden

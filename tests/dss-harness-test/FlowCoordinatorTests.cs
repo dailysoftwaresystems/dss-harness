@@ -11,7 +11,7 @@ namespace DssHarness.Tests;
 /// a step holds on trees, all-or-nothing admission against the limits, the retries of an incomplete step, what a step
 /// that runs legs ends with, the failure policies, Skipped and NotRun, the always steps, and what a block gathers.
 /// </summary>
-public sealed class FlowCoordinatorTests
+public sealed partial class FlowCoordinatorTests
 {
     /// <summary>Parses a definition, refusing a file that does not read: these tests run one that does.</summary>
     private static WorkflowDefinition Parse(string text)

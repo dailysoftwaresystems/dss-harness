@@ -5,6 +5,23 @@ using DssHarness.Core.Testing.Affected;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
+/// <summary>Asks what a work item's own changes affect, for its test step, before any of its legs runs (<see cref="ItemAffected"/>).</summary>
+public interface IItemAffected
+{
+    /// <summary>
+    /// The ask of the step <paramref name="instance"/> of a work item, over the view of <paramref name="worksIn"/>'s tree as
+    /// it stands; null where it is a step of no item.
+    /// </summary>
+    /// <param name="place">The run's place.</param>
+    /// <param name="context">The repository's context.</param>
+    /// <param name="instance">The step's instance.</param>
+    /// <param name="worksIn">The agent whose worktree the step's tests run in; <see langword="null"/> for the main tree.</param>
+    /// <param name="name">The item's name as its step fills it, for a reader.</param>
+    /// <param name="named">The units named for the item, which never come from the graph.</param>
+    /// <param name="cancellationToken">Stops the telling and the reads.</param>
+    Task<AffectedAsk?> AskAsync(FlowRunPlace place, HarnessContext context, string instance, string? worksIn, string name, IReadOnlyList<AffectedNamed> named, CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// The ask of a work item's test step (<see cref="AffectedAsk"/>): what the item changed itself, folded or not
 /// (<see cref="ItemChanges"/>), told in the codebase graph's words (<see cref="Affecting"/>) and walked over the view of the
@@ -14,7 +31,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="changes">Tells what the item changed itself, and what each part of it changed was before it.</param>
 /// <param name="graph">Reads the view of the tree the step works in.</param>
 /// <param name="fileSystem">Says whether the run has a graph.</param>
-public sealed class ItemAffected(ItemChanges changes, ICodebaseGraphService graph, IFileSystem fileSystem)
+public sealed class ItemAffected(ItemChanges changes, ICodebaseGraphService graph, IFileSystem fileSystem) : IItemAffected
 {
     /// <summary>
     /// The ask of the step <paramref name="instance"/> of a work item, the view of <paramref name="worksIn"/>'s tree as it

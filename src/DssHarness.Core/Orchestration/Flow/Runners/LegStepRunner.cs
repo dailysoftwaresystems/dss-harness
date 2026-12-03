@@ -13,6 +13,7 @@ using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Worktrees;
 
@@ -89,8 +90,12 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
             tree = worktree;
         }
 
-        // A type with nothing to run - a sweep whose arms expression yielded none - ends here, done and saying so:
-        // nothing is made and no leg is asked.
+        // What a type asks before any leg runs - a work item's test step, what its item's changes affect - is asked once,
+        // here, and handed on to its legs.
+        run = await AskedAsync(run, place, context, layout, cancellationToken).ConfigureAwait(false);
+
+        // A type with nothing to run - a sweep whose arms expression yielded none, a work item's test step whose ask
+        // selects nothing - ends here, saying so: nothing is made and no leg is asked.
         if (NothingToRun(run) is { } nothing)
         {
             return nothing;
@@ -168,7 +173,7 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
 
         if (ran.Result is not { } result)
         {
-            return FlowStepResult.Ended(passed: false, HarnessExit.ToolMissing, ran.Refusal!);
+            return Ran(run, FlowStepResult.Ended(passed: false, HarnessExit.ToolMissing, ran.Refusal!), []);
         }
 
         var output = Output(result, arms: Type == "check-mutations", (line, phase) => _legs.LogOf(line, phase, request));
@@ -183,7 +188,7 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
         // its legs ended - none could run, another run owns its records - is read by its legs' verdicts like any other.
         if (FlowStepLegs.EndedOutsideItsLegs(result, watch.PlacedLegs))
         {
-            return FlowStepResult.Ended(passed: false, result.ExitCode, result.Message, output) with { Cause = result.Cause, Attempt = account };
+            return Ran(run, FlowStepResult.Ended(passed: false, result.ExitCode, result.Message, output) with { Cause = result.Cause, Attempt = account }, lines);
         }
 
         // The coordinator decides the step by each leg's verdict; what is said beside them is what those verdicts say,
@@ -191,16 +196,19 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
         IReadOnlyList<FlowLeg> legs = [.. lines.Select(line => new FlowLeg(line.Leg, line.Verdict))];
         var deciding = legs.Where(leg => FlowLegVerdicts.ClassOf(leg.Verdict) != FlowLegClass.None).ToList();
 
-        return new FlowStepResult
-        {
-            Asked = null,
-            Passed = output["passed"]!.GetValue<bool>(),
-            Exit = deciding.Count == 0 ? HarnessExit.Success : FlowLegVerdicts.CodeOf(FlowLegVerdicts.Worst(deciding)!.Value),
-            Output = output,
-            Legs = legs,
-            Cause = result.Cause,
-            Attempt = account,
-        };
+        return Ran(
+            run,
+            new FlowStepResult
+            {
+                Asked = null,
+                Passed = output["passed"]!.GetValue<bool>(),
+                Exit = deciding.Count == 0 ? HarnessExit.Success : FlowLegVerdicts.CodeOf(FlowLegVerdicts.Worst(deciding)!.Value),
+                Output = output,
+                Legs = legs,
+                Cause = result.Cause,
+                Attempt = account,
+            },
+            lines);
     }
 
     /// <summary>No handoff turn of a machine step: its legs keep no conversation, and the engine writes the handoff itself.</summary>
@@ -308,11 +316,35 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
     protected abstract Task<LegRunResult> RunLegsAsync(FlowStepRun run, HarnessContext context, string tree, ILegRunWatch watch, ILegIsolation isolation, CancellationToken cancellationToken);
 
     /// <summary>
-    /// The step's ending where it has nothing to run - null for every type but a sweep whose <c>arms</c> expression
-    /// yielded none, which sweeps nothing: an empty list is no arm, never every arm.
+    /// The step as its legs run it, once what its type asks before any of them runs is asked - a work item's test step
+    /// whose units are its item's changes' asks what they affect (<see cref="FlowStepRun.Asked"/>); the step as it is for
+    /// every other type.
     /// </summary>
     /// <param name="run">The step, its keys filled.</param>
+    /// <param name="place">The run and its definition.</param>
+    /// <param name="context">The repository and its configuration, as the main checkout reads them.</param>
+    /// <param name="layout">The run's layout, which names the step's directory.</param>
+    /// <param name="cancellationToken">Stops the asking.</param>
+    protected virtual Task<FlowStepRun> AskedAsync(FlowStepRun run, FlowRunPlace place, HarnessContext context, OrchestratorLayout layout, CancellationToken cancellationToken)
+        => Task.FromResult(run);
+
+    /// <summary>
+    /// The step's ending where it has nothing to run - null for every type but a sweep whose <c>arms</c> expression
+    /// yielded none, which sweeps nothing: an empty list is no arm, never every arm; and a work item's test step whose ask
+    /// selects nothing, which ends skipped.
+    /// </summary>
+    /// <param name="run">The step, its keys filled and its ask asked (<see cref="AskedAsync"/>).</param>
     protected virtual FlowStepResult? NothingToRun(FlowStepRun run) => null;
+
+    /// <summary>
+    /// What the step answers once its legs' run ended, however it ended, with what its type keeps of their lines: a work
+    /// item's test step, what each leg chose (<see cref="FlowStepResult.Affected"/>); <paramref name="result"/> as it is for
+    /// every other type.
+    /// </summary>
+    /// <param name="run">The step, its keys filled and its ask asked.</param>
+    /// <param name="result">What the step answers of its legs.</param>
+    /// <param name="lines">Each line the legs' run kept; none where no leg ran.</param>
+    protected virtual FlowStepResult Ran(FlowStepRun run, FlowStepResult result, IReadOnlyList<LedgerLine> lines) => result;
 
     /// <summary>
     /// The tree of its own a type's legs work on instead of <paramref name="tree"/> - null for every type but a sweep
@@ -667,7 +699,14 @@ public sealed class BuildStepRunner(IHarnessContextLoader contextLoader, IHostPl
 /// The <c>test</c> step: its legs built, unless it says <c>skipBuild</c>, and tested through <see cref="ITestLegs"/>, as
 /// the <c>test</c> command does - with the filter's units the engine read where the step started (an expression's list in
 /// the place of the expression; none where its filterWhen read false), and the exclusions and labels its keys filled to,
-/// each left out where it filled to nothing.
+/// each left out where it filled to nothing. A step whose units are its work item's changes' (<c>filterFrom: changes</c>
+/// or <c>both</c>) asks, before any leg runs, what the item's own changes affect (<see cref="IItemAffected"/>), with the
+/// units named for the item, and keeps the ask in its directory (<see cref="OrchestratorLayout.AffectedAskFileName"/>):
+/// where it selects nothing (<see cref="AffectedAsk.SelectsNothing"/>, the one rule such a step is skipped by) the step
+/// ends skipped, no leg asked; otherwise each leg chooses its units by it after its own build, and what each chose is
+/// answered for the run's record (<see cref="FlowStepResult.Affected"/>), however the legs ended. A step of no work item
+/// has no changes to ask of, and every test of its legs runs, its output saying why. A step that runs the run's work items
+/// together (<c>filterFrom: items</c>) gives each leg what they kept on it (<see cref="FlowStepRun.Together"/>).
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
 /// <param name="platform">This machine.</param>
@@ -678,11 +717,113 @@ public sealed class BuildStepRunner(IHarnessContextLoader contextLoader, IHostPl
 /// <param name="tests">Tests the legs.</param>
 /// <param name="isolation">Decides the isolation the work of the step's legs is held inside.</param>
 /// <param name="graph">The engine's own reads of the run's codebase graph: the declarations at the places a red leg's digest names.</param>
-public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IFileSystem fileSystem, IHarnessOutput output, ChildSessions children, ITestLegs tests, IAgentIsolation isolation, FlowGraphSyncs graph)
+/// <param name="affected">Asks what a work item's own changes affect, over the view of the tree the step's tests run in.</param>
+public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IFileSystem fileSystem, IHarnessOutput output, ChildSessions children, ITestLegs tests, IAgentIsolation isolation, FlowGraphSyncs graph, IItemAffected affected)
     : LegStepRunner(contextLoader, platform, store, fileSystem, output, children, isolation, graph)
 {
+    /// <summary>What the output of a step whose units are its work item's changes', and that is of no work item, says under <see cref="NotAskedKey"/>.</summary>
+    public const string NotAsked = "it is a step of no work item, so no changes of one were asked of: every test of its legs ran";
+
+    /// <summary>The key of a test step's output that says why it asked no work item's changes, where its units are such changes' and it could not.</summary>
+    public const string NotAskedKey = "notAsked";
+
     /// <inheritdoc/>
     public override string Type => "test";
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Asked only of a step whose units are its work item's changes', and kept whole in the step's directory before any of
+    /// its legs runs, so a reader, a check and the report read what was asked even where the step is then skipped.
+    /// </remarks>
+    protected override async Task<FlowStepRun> AskedAsync(FlowStepRun run, FlowRunPlace place, HarnessContext context, OrchestratorLayout layout, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(layout);
+
+        if (!run.Step.FiltersByChanges)
+        {
+            return run;
+        }
+
+        var ask = await affected.AskAsync(place, context, run.Instance, run.WorksIn, run.Step.Affected ?? string.Empty, run.Named, cancellationToken).ConfigureAwait(false);
+
+        if (ask is not null)
+        {
+            var directory = layout.InstanceDirectory(run.Instance, run.WorksIn);
+            Files.CreateDirectory(directory);
+            JsonStateFile.Write(Files, Path.Combine(directory, OrchestratorLayout.AffectedAskFileName), ask);
+        }
+
+        return run with { Asked = ask };
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A work item's test step whose ask selects nothing - its item's changes reach no test and leave none in doubt, and no
+    /// unit is named for it - ends skipped, saying why (its <c>noTests</c>, where it gives one), and what it asked is the
+    /// item's choice: no leg owes one.
+    /// </remarks>
+    protected override FlowStepResult? NothingToRun(FlowStepRun run)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+
+        return run.Asked is { SelectsNothing: true } ask
+            ? FlowStepResult.SkippedFor(FlowStepResult.NoTestsReason(AffectedAsk.SelectsNone, run.Step.NoTests), Chosen(run, ask, lines: null))
+            : null;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A work item's test step answers what each of its legs chose, as each line kept it; a leg that ended before it chose
+    /// keeps nothing, and the run's record reads that leg as owed (<see cref="FlowAffectedTogether.Of"/>). A step whose
+    /// units are its item's changes' and that is of no item says, in its output, why every test of its legs ran.
+    /// </remarks>
+    protected override FlowStepResult Ran(FlowStepRun run, FlowStepResult result, IReadOnlyList<LedgerLine> lines)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(result);
+
+        if (run.Asked is { } ask)
+        {
+            return result with { Affected = Chosen(run, ask, lines) };
+        }
+
+        if (run.Step.FiltersByChanges && result.Output is JsonObject said)
+        {
+            said[NotAskedKey] = NotAsked;
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// What a work item's test step chose, for the run's record: under the item, its name as the step's <c>affected</c>
+    /// filled it, the units named for it, what its changes reach no test of, and each leg's choice as its line kept it -
+    /// none owed where the ask selects nothing (<paramref name="lines"/> null) - with each named unit every leg's runner
+    /// lists nothing for, where every leg chose. Its keeper and time are the engine's to say.
+    /// </summary>
+    private static FlowAffectedTests Chosen(FlowStepRun run, AffectedAsk ask, IReadOnlyList<LedgerLine>? lines)
+    {
+        IReadOnlyList<AffectedLeg>? legs = lines is null ? null : [.. lines.Select(line => line.Affected).OfType<AffectedLeg>()];
+        IReadOnlyList<string> nowhere = [];
+
+        // A named unit ran nowhere only where every leg chose, and each leg's runner lists nothing for it: a leg that ended
+        // before it chose may have run it.
+        if (lines is not null && legs is { Count: > 0 } chosen && chosen.Count == lines.Count)
+        {
+            nowhere = [.. ask.Named.Select(named => named.Unit).Where(unit => chosen.All(leg => leg.Unlisted.Contains(unit, StringComparer.Ordinal)))];
+        }
+
+        return new FlowAffectedTests(ask.Item, [], run.Instance, default)
+        {
+            Item = ask.Item,
+            Name = run.Step.Affected is { Length: > 0 } name ? name : null,
+            Named = ask.Named,
+            Legs = legs,
+            Untested = ask.Answer.Untested,
+            Nowhere = nowhere,
+        };
+    }
 
     /// <inheritdoc/>
     protected override Task<LegRunResult> RunLegsAsync(FlowStepRun run, HarnessContext context, string tree, ILegRunWatch watch, ILegIsolation isolation, CancellationToken cancellationToken)
@@ -694,7 +835,13 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
             {
                 Directory = tree,
                 LegNames = LegsOf(run.Step),
+
+                // The engine hands a step whose units are its work item's changes', or the run's work items', no filter: each
+                // leg chooses by the ask after its own build - every test of it where there was no item to ask of - or is
+                // given what the items kept on it.
                 Filters = run.Step.Filter?.Written ?? [],
+                Affected = run.Asked,
+                Together = run.Together is { } together ? together.Of : null,
                 Excludes = run.Step.Exclude,
                 Labels = run.Step.Labels,
                 SkipBuild = run.Step.SkipBuild == true,

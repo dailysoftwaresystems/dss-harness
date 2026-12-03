@@ -9832,7 +9832,7 @@ public sealed class FlowCoordinator
         // A test step's units are read where it starts and kept, where it keeps them, in the run's record of affected
         // tests before anything of it runs; one whose filter reads none runs no test and ends skipped, saying why, and
         // one whose filter cannot be read fails. Either way the graph changed where the loop was admitting.
-        IReadOnlyList<string>? units = null;
+        var units = new TestStart(null, WorkflowStep.FilterFromNamed, null, []);
 
         if (instance.Step.Type == "test" && !UnitsAtStart(instance, out units))
         {
@@ -9950,7 +9950,9 @@ public sealed class FlowCoordinator
 
                 if (step.Type == "test")
                 {
-                    step = step with { Filter = units is null ? null : new FlowList(units, Expression: null) };
+                    // Where its units come from is handed filled: a step whose filterWhen read false as named, so nothing
+                    // is chosen and every test of its legs runs.
+                    step = step with { Filter = units.Units is null ? null : new FlowList(units.Units, Expression: null), FilterFrom = units.From };
                 }
 
                 // A reason step's `writes` given as an expression is read where the step starts, and the names it
@@ -10074,7 +10076,7 @@ public sealed class FlowCoordinator
 
                 // The run's share of its dollars is reckoned here, as the run is built, under the grant that stands now.
                 instance.ShareGrant = _budgetGranted;
-                var result = await _runner.RunAsync(RunOf(instance, step, attempt, read, handoff?.Text) with { Prompts = prompts.Count > 0 ? prompts : null, PromptValues = prompts.Count > 0 ? promptValues : null, AnswerHolds = holds, AnswerChecks = checks }, token).ConfigureAwait(false);
+                var result = await _runner.RunAsync(RunOf(instance, step, attempt, read, handoff?.Text) with { Prompts = prompts.Count > 0 ? prompts : null, PromptValues = prompts.Count > 0 ? promptValues : null, AnswerHolds = holds, AnswerChecks = checks, Together = units.Together, Named = units.Named }, token).ConfigureAwait(false);
 
                 _ = _messages.Writer.TryWrite(new Message(instance, result, null, Attempt: attempt));
             }
@@ -10135,6 +10137,14 @@ public sealed class FlowCoordinator
         if (result.Skills is [_, ..] given)
         {
             instance.Skills = [.. instance.Skills.Concat(given).Distinct()];
+        }
+
+        // What a work item's test step chose of its tests is the item's, however the step then ends - red, skipped for
+        // choosing nothing, or brought to rest by a plan update that takes the item back, whose undo is still its change:
+        // kept under the item, merged and never smaller.
+        if (result.Affected is { } chosen)
+        {
+            KeepChosen(instance, chosen);
         }
 
         if (BeingEndedAround(instance) is { EndingFor: { } ending }
@@ -10259,6 +10269,16 @@ public sealed class FlowCoordinator
             Release(instance);
             var kind = FlowQuestions.ChecksKindOf(found);
             _ = Ask(instance, kind, $"'{instance.Id}' found what it cannot end on: {result.ChecksDetail ?? found}", FlowQuestions.OptionsOf(kind, instance.Step));
+            return;
+        }
+
+        if (result.Skipped is { } skipped)
+        {
+            // The runner found the step had nothing to run, and said why: it ends skipped, as a filter that reads no unit
+            // ends a test step, and the handlers of a skip follow.
+            instance.SkippedBecause = skipped;
+            End(instance, FlowInstanceState.Skipped, null, null);
+            HandlersFollow(instance, FlowInstanceState.Skipped);
             return;
         }
 
@@ -15782,7 +15802,7 @@ public sealed class FlowCoordinator
                 // a group's member walked down to, from where that iteration stands.
                 return PreviousOf(scope) is { } before ? StepRead(path, keysFrom: 0, scope, before) : new(FlowValue.Missing, 0);
             case "run":
-                return new(FlowValue.Of(RunValues()), 0);
+                return new(FlowValue.Of(RunValues(scope)), 0);
             case "carried":
                 // What one commit carries: read in a commit step's message and variables alone, which the validator holds it to.
                 return new(reader is { Step.Type: "commit" } ? FlowValue.Of(CarriedOf(reader)) : FlowValue.Missing, 0);
@@ -16236,9 +16256,12 @@ public sealed class FlowCoordinator
     /// reads its own effect. The run is failed where a failure ended it - one its policy stopped the run on - and done
     /// where every step that failed was passed over or handled. Its texts of what it checked (<see cref="FlowChecks"/>)
     /// are of every check of the run so far, its always steps among them; its affected tests every unit its record of
-    /// them holds, each once (<see cref="KeepUnits"/>).
+    /// them holds, each once (<see cref="KeepUnits"/>). Read in a scope past the first iteration of the nearest loop it is
+    /// in, as <c>iteration</c> reads it, they hold the filterFrom of such work (<see cref="WorkflowExpressions.LaterFilterFrom"/>),
+    /// and nowhere else.
     /// </summary>
-    private JsonObject RunValues()
+    /// <param name="scope">The scope the read is made in; null where it is made of the run as a whole.</param>
+    private JsonObject RunValues(Scope? scope = null)
     {
         var checks = _created.Where(instance => FlowChecks.IsCheck(instance.Step)).ToList();
 
@@ -16268,7 +16291,7 @@ public sealed class FlowCoordinator
         var reopened = FlowClosureRecords.ReopenedOf(closing).Select(@class => $"'{@class.Class}' reopened in {@class.Rounds.ToString(System.Globalization.CultureInfo.InvariantCulture)} round(s)").ToList();
         var counts = FlowClosureRecords.ItemsOf(closing).Select(item => item.Said()).ToList();
 
-        return new JsonObject
+        var values = new JsonObject
         {
             ["name"] = _runName ?? string.Empty,
             ["status"] = failed ? "failed" : paused ? "paused" : "done",
@@ -16292,6 +16315,24 @@ public sealed class FlowCoordinator
             [WorkflowExpressions.RunReopened] = reopened.Count > 0 ? string.Join("; ", reopened) : FlowChecks.None,
             [WorkflowExpressions.RunCounts] = counts.Count > 0 ? string.Join("; ", counts) : FlowChecks.None,
         };
+
+        // A later iteration's work is given by a check of the one before it - a self-audit's items - whose tests are in no
+        // baseline: its test steps run what its changes affect and the units named for it, together. The round is the
+        // nearest loop's that is in one, as iteration reads it; outside every loop, and in a first iteration, it is absent.
+        for (var at = scope; at is not null; at = at.Parent)
+        {
+            if (at.Iteration is { } round)
+            {
+                if (round > 1)
+                {
+                    values[WorkflowExpressions.LaterFilterFrom] = WorkflowStep.FilterFromBoth;
+                }
+
+                break;
+            }
+        }
+
+        return values;
     }
 
     /// <summary>
@@ -16843,24 +16884,45 @@ public sealed class FlowCoordinator
         }
     }
 
+    /// <summary>What a test step was found to run where it started (<see cref="UnitsAtStart"/>).</summary>
+    /// <param name="Units">
+    /// The units its filter read, each once - for a step whose units are its item's changes', those named for the item, none
+    /// under changes, whose filter never runs - or null where every test of its legs runs.
+    /// </param>
+    /// <param name="From">Where its units come from, filled (<see cref="WorkflowStep.FilterFrom"/>): named where its filterWhen read false, for nothing is chosen then.</param>
+    /// <param name="Together">What the run's work items kept, read together leg by leg, for a step that runs them (filterFrom items); null otherwise.</param>
+    /// <param name="Named">
+    /// For a step whose units are its work item's changes', the units named for the item, each once: its filter's under both,
+    /// then those a check named that its item's entry holds. None for every other step.
+    /// </param>
+    private sealed record TestStart(IReadOnlyList<string>? Units, string From, FlowAffectedTogether? Together, IReadOnlyList<Testing.Affected.AffectedNamed> Named);
+
     /// <summary>
-    /// A test step's units, read where it starts: its <c>filterWhen</c>, true or false, and where it reads true or the step
-    /// says none, its <c>filter</c> - the list written out, or the names its expression yields - each unit once, in the
-    /// order read; null where the step gives no filter, or its filterWhen read false, and every test of its legs runs.
-    /// Where the step keeps its units (<c>affected</c>), they are kept in the run's record of affected tests under the
-    /// key it fills to, before anything of the step runs (<see cref="KeepUnits"/>) - and the key's entry removed instead
-    /// where the step runs for a work item a plan update takes back. A filter that reads no unit ends the step skipped,
-    /// saying why: its <c>noTests</c>, where it gives one. What cannot be read - a filterWhen neither true nor false, a
-    /// filter that yields no list of names or a unit that is empty, a key or a reason that cannot be filled - fails the
-    /// step 12, as an unreadable when does. False where the step ended here, skipped or failed.
+    /// A test step's units, read where it starts: where they come from (its <c>filterFrom</c>, filled to one of its words);
+    /// its <c>filterWhen</c>, true or false; and where it reads true or the step says none, its <c>filter</c> - the list
+    /// written out, or the names its expression yields - each unit once, in the order read. A step whose units are its
+    /// filter's keeps them (<c>affected</c>) in the run's record of affected tests under the key it fills to, before
+    /// anything of the step runs (<see cref="KeepUnits"/>) - the key's entry removed instead where the step runs for a work
+    /// item a plan update takes back - and one whose filter reads no unit ends skipped, saying why: its <c>noTests</c>, where
+    /// it gives one. A step whose units are its work item's changes' (changes, both) is skipped by nothing here, for the
+    /// changes may reach tests: it keeps the item's entry as owed on every leg before anything of it runs, so one that ends
+    /// before it answers, or runs every test as its filterWhen says, leaves the gate whole for the item; its runner asks,
+    /// and what each leg chose is joined in under the item (<see cref="KeepChosen"/>), even for an item a plan update takes
+    /// back, whose undo is still its change. A step that runs the run's work items together (items) reads the record
+    /// leg by leg (<see cref="FlowAffectedTestsFile.Together"/>), and is skipped where the record holds nothing any leg
+    /// could run. Where a filterWhen reads false, nothing is chosen and every test of the step's legs runs. What cannot be
+    /// read - a filterFrom that fills to none of its words, a filterWhen neither true nor false, a filter that yields no
+    /// list of names or a unit that is empty, a key or a reason that cannot be filled - fails the step 12, as an unreadable
+    /// when does. False where the step ended here, skipped or failed.
     /// </summary>
     /// <param name="instance">The test step's instance, running.</param>
-    /// <param name="units">The units it runs; null for every test of its legs.</param>
-    private bool UnitsAtStart(FlowInstance instance, out IReadOnlyList<string>? units)
+    /// <param name="start">What it runs.</param>
+    private bool UnitsAtStart(FlowInstance instance, out TestStart start)
     {
         var step = instance.Step;
         var scope = instance.DeclaredScope!;
-        units = null;
+        start = new TestStart(null, WorkflowStep.FilterFromNamed, null, []);
+        IReadOnlyList<string>? units = null;
 
         bool Unread(string key, string problem)
         {
@@ -16869,7 +16931,46 @@ public sealed class FlowCoordinator
             return false;
         }
 
-        var given = step.Filter is not null;
+        // Ends the step skipped, saying why: what it read none of, and its noTests where it gives one.
+        bool Skip(string none)
+        {
+            string? said = null;
+
+            if (step.NoTests is { } noTests)
+            {
+                if (Filled(instance, noTests, out var unfilled) is not { } filled)
+                {
+                    return Unread("noTests", unfilled!);
+                }
+
+                said = filled;
+            }
+
+            instance.SkippedBecause = FlowStepResult.NoTestsReason(none, said);
+            End(instance, FlowInstanceState.Skipped, null, null);
+            HandlersFollow(instance, FlowInstanceState.Skipped);
+            return false;
+        }
+
+        var from = WorkflowStep.FilterFromNamed;
+
+        if (step.FilterFrom is { } written)
+        {
+            if (Filled(instance, written, out var unfilled) is not { } filled)
+            {
+                return Unread("filterFrom", unfilled!);
+            }
+
+            if (!WorkflowStep.FilterFromWords.Contains(filled, StringComparer.Ordinal))
+            {
+                return Unread("filterFrom", $"'{written}' fills to '{filled}', which is none of {string.Join(", ", WorkflowStep.FilterFromWords)}");
+            }
+
+            from = filled;
+        }
+
+        var named = from == WorkflowStep.FilterFromNamed;
+        var given = !named || step.Filter is not null;
 
         if (given && step.FilterWhen is { } filterWhen)
         {
@@ -16881,9 +16982,28 @@ public sealed class FlowCoordinator
             }
         }
 
-        if (given)
+        // A step whose units are its work item's changes' owes the item a choice, kept before anything of it runs as none
+        // made on any leg yet: so a step that ends before it answers - refused, stopped past its time limit, thrown - or
+        // that runs every test as its filterWhen says leaves each leg of the run's gate whole for the item, never fewer;
+        // what it chooses is joined in when it answers (KeepChosen).
+        var item = from is WorkflowStep.FilterFromChanges or WorkflowStep.FilterFromBoth
+            ? FlowItems.Among([.. _created.Where(made => made.Step.IsGroup).Select(ItemStepOf)]).ItemOf(instance.Id)
+            : null;
+
+        if (item is not null)
         {
-            IReadOnlyList<string> read = step.Filter!.Written;
+            KeepChosen(instance, new FlowAffectedTests(item, [], instance.Id, default) { Item = item, Legs = [] });
+        }
+
+        if (!named && !given)
+        {
+            // Nothing is chosen where the filterWhen reads false: every test of its legs runs, as where no filter is given.
+            return true;
+        }
+
+        if (given && step.Filter is not null)
+        {
+            IReadOnlyList<string> read = step.Filter.Written;
 
             if (step.Filter.Expression is { } expression)
             {
@@ -16912,6 +17032,40 @@ public sealed class FlowCoordinator
             units = [.. read.Distinct(StringComparer.Ordinal)];
         }
 
+        if (from == WorkflowStep.FilterFromItems)
+        {
+            // What every work item of the run kept, read together leg by leg as the step's runner runs each leg: a record
+            // that holds nothing any leg could run is a filter that reads no unit.
+            var together = FlowAffectedTestsFile.Together(_affected);
+
+            if (together.HoldsNothing)
+            {
+                return Skip("the run's work items kept no test");
+            }
+
+            start = new TestStart(null, from, together, []);
+            return true;
+        }
+
+        if (!named)
+        {
+            // Its runner asks what the item's own changes affect and keeps what each leg chose under the item. The units its
+            // filter names are the item's own, run beside them under both and never under changes; those a check named for
+            // the item, which its entry holds, run under either, for every test a check names runs. A step of no work item
+            // has no changes to ask of: its runner runs every test of its legs, saying why.
+            var checks = _affected.FirstOrDefault(held => item is not null && string.Equals(held.Item, item, StringComparison.Ordinal))?.Named
+                .Where(one => one.By == Testing.Affected.AffectedNamers.Check) ?? Enumerable.Empty<Testing.Affected.AffectedNamed>();
+
+            start = new TestStart(
+                null,
+                from,
+                null,
+                [.. (from == WorkflowStep.FilterFromBoth ? units ?? [] : []).Select(unit => new Testing.Affected.AffectedNamed(unit, Testing.Affected.AffectedNamers.Plan))
+                    .Concat(checks)
+                    .DistinctBy(one => one.Unit, StringComparer.Ordinal)]);
+            return true;
+        }
+
         if (step.Affected is { } affected)
         {
             if (Filled(instance, affected, out var unfilled) is not { } key)
@@ -16936,24 +17090,10 @@ public sealed class FlowCoordinator
 
         if (units is [])
         {
-            var reason = "its filter names no test, so none of its legs' tests ran";
-
-            if (step.NoTests is { } noTests)
-            {
-                if (Filled(instance, noTests, out var unfilled) is not { } filled)
-                {
-                    return Unread("noTests", unfilled!);
-                }
-
-                reason = filled.Length > 0 ? $"its filter names no test: {filled}" : reason;
-            }
-
-            instance.SkippedBecause = reason;
-            End(instance, FlowInstanceState.Skipped, null, null);
-            HandlersFollow(instance, FlowInstanceState.Skipped);
-            return false;
+            return Skip("its filter names no test");
         }
 
+        start = new TestStart(units, from, null, []);
         return true;
     }
 
@@ -16999,6 +17139,31 @@ public sealed class FlowCoordinator
         WriteAffected();
     }
 
+    /// <summary>
+    /// Keeps what <paramref name="by"/>, a work item's test step, chose under its item in the run's record of affected tests:
+    /// joined to what the item kept before - never smaller, a leg once run whole staying whole
+    /// (<see cref="FlowAffectedTests.With"/>) - or added after the others; and writes the record whole. Its keeper and time
+    /// are the engine's.
+    /// </summary>
+    /// <param name="by">The step that chose.</param>
+    /// <param name="chosen">What it chose, under its item.</param>
+    private void KeepChosen(FlowInstance by, FlowAffectedTests chosen)
+    {
+        var entry = chosen with { By = by.Id, At = _clock.GetUtcNow() };
+        var at = _affected.FindIndex(held => string.Equals(held.Key, entry.Key, StringComparison.Ordinal));
+
+        if (at >= 0)
+        {
+            _affected[at] = _affected[at].With(entry);
+        }
+        else
+        {
+            _affected.Add(entry);
+        }
+
+        WriteAffected();
+    }
+
     /// <summary>Removes <paramref name="key"/>'s entry from the run's record of affected tests, where it holds one, and writes the record whole.</summary>
     /// <param name="key">The key a step filled.</param>
     private void ForgetUnits(string key)
@@ -17012,12 +17177,24 @@ public sealed class FlowCoordinator
     /// <summary>
     /// Removes the entry <paramref name="skipped"/> - a test step skipped by its <c>when</c> - keeps its units under, where
     /// it keeps them: a step that does not run keeps none, so a work item a person leaves out of the run takes its units
-    /// out of the run's affected tests with it. A key that cannot be filled where the step was skipped leaves the record
-    /// as it is, for no entry can be named.
+    /// out of the run's affected tests with it. One that chooses by its item's changes removes nothing: what an earlier
+    /// visit chose was for changes the item made, which no skip undoes, and a step that never ran kept nothing - an item a
+    /// person leaves out holds no entry. A key, or a filterFrom, that cannot be filled where the step was skipped leaves the
+    /// record as it is, for no entry can be named.
     /// </summary>
     private void ForgetUnitsOf(FlowInstance skipped)
     {
-        if (skipped.Step.Type == "test" && skipped.Step.Affected is { } affected && Filled(skipped, affected, out _) is { Length: > 0 } key)
+        if (skipped.Step.Type != "test")
+        {
+            return;
+        }
+
+        if (skipped.Step.FilterFrom is { } from && Filled(skipped, from, out _) is not WorkflowStep.FilterFromNamed)
+        {
+            return;
+        }
+
+        if (skipped.Step.Affected is { } affected && Filled(skipped, affected, out _) is { Length: > 0 } key)
         {
             ForgetUnits(key);
         }

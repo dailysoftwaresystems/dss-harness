@@ -51,7 +51,29 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains("'union(list, list, ...)' for the lists joined, each value once in the order first read and a null read as none", prose, StringComparison.Ordinal);
         Assert.Contains(
-            Prose.Words($"{OrchestratorLayout.AffectedTestsFileName} the run's record of affected tests: the units each test step that keeps them (affected) ran"),
+            "A test step's filterFrom says where its units come from - named, changes, both, items, or a template that fills to one: "
+                + "named, the default, its filter; changes, what its work item's own changes affect, found from the run's codebase graph "
+                + "and chosen by each leg's runner after its own build, more tests and never fewer; both, those and its filter's units "
+                + "together, named for the item; items, what the run's work items kept, leg by leg.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"Such a step asks before any of its legs runs, keeping the ask in its directory ({OrchestratorLayout.AffectedAskFileName}); "
+                + "it ends skipped, saying its noTests, where its item's changes reach no test, leave none in doubt and no unit is named "
+                + $"for it; and what each leg chose is kept under its item in {OrchestratorLayout.AffectedTestsFileName}, never smaller - "
+                + "a unit once chosen stays, a leg once run whole stays whole - and a step of no work item runs every test, saying why.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "run.laterFilterFrom is both past the first iteration of the nearest loop it is read in, and absent elsewhere, so a later "
+                + "round's work, given by a check of the round before, is given both by 'run.laterFilterFrom ?? input.affectedFrom'.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            Prose.Words(
+                $"{OrchestratorLayout.AffectedTestsFileName} the run's record of affected tests: the units each test step that keeps them (affected) ran, "
+                + "under the key it filled, written before the step runs - which run.affectedTests reads - and what each leg of a work "
+                + "item's test step chose (filterFrom changes or both), under the item, never smaller, which filterFrom items reads leg by leg"),
             Prose.Words(HelpText.Of("orchestrators").StandardOutput),
             StringComparison.Ordinal);
     }

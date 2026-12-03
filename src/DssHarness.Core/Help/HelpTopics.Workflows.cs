@@ -369,6 +369,25 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
+            $"A test step's filterFrom says where its units come from - {string.Join(", ", WorkflowStep.FilterFromWords)}, or a "
+            + "template that fills to one: named, the default, its filter; changes, what its work item's own changes affect, "
+            + "found from the run's codebase graph and chosen by each leg's runner after its own build, more tests and never "
+            + "fewer; both, those and its filter's units together, named for the item; items, what the run's work items kept, "
+            + "leg by leg. changes and both work in an agent some step of the flow writes the tree of, in a flow that graphs "
+            + "the codebase, and changes gives no filter. Such a step asks before any of its legs runs, keeping the ask in its "
+            + $"directory ({OrchestratorLayout.AffectedAskFileName}); it ends skipped, saying its noTests, where its item's "
+            + "changes reach no test, leave none in doubt and no unit is named for it; and what each leg chose is kept under "
+            + $"its item in {OrchestratorLayout.AffectedTestsFileName}, never smaller - a unit once chosen stays, a leg once run "
+            + "whole stays whole - and a step of no work item runs every test, saying why. items gives no filter and no "
+            + "affected: each leg runs every unit the items kept on it, every test where an item ran it whole or kept no choice "
+            + "on it - its line says which and why - and none where nothing was kept for it. run.affectedTests is names "
+            + "alone, so a filter that reads it is refused in a flow with a step that may choose by changes. "
+            + $"run.{WorkflowExpressions.LaterFilterFrom} is {WorkflowStep.FilterFromBoth} past the first iteration of the "
+            + "nearest loop it is read in, and absent elsewhere, so a later round's work, given by a check of the round "
+            + $"before, is given both by 'run.{WorkflowExpressions.LaterFilterFrom} ?? input.affectedFrom'.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
             "validate-workflow holds a definition to the config.json it is checked under too: a run step whose runner, or a runner "
             + "its run checks name, writes the tree (writesTree) names with in the create-agent step whose worktree it works in, since "
             + "the run reads its definition in the main tree and folds into it; a workflow with a test step whose shards nothing "

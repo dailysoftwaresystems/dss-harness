@@ -69,8 +69,9 @@ public static class WorkflowExpressions
     /// <summary>
     /// The run's own values an expression reads after <c>run</c>: its name, how it stands without its <c>always</c>
     /// steps - its status, whether it is done, failed, paused or stopped, and how many failed steps were passed over -
-    /// the test units its record of affected tests holds, every entry's, each once, and the issues it owes its next
-    /// round, none of its ended work having settled them.
+    /// the test units its record of affected tests holds, every entry's, each once, the issues it owes its next round, none
+    /// of its ended work having settled them, and - read past a loop's first iteration alone - the filterFrom of that
+    /// later work (<see cref="LaterFilterFrom"/>).
     /// </summary>
     public static IReadOnlyDictionary<string, JsonSchemaSubset.Reading> RunValues { get; } = new Dictionary<string, JsonSchemaSubset.Reading>(StringComparer.Ordinal)
     {
@@ -82,15 +83,26 @@ public static class WorkflowExpressions
         ["stopped"] = JsonSchemaSubset.Reading.Of("boolean"),
         ["passedOver"] = JsonSchemaSubset.Reading.Of("integer"),
         [AffectedTests] = JsonSchemaSubset.Reading.ListOf(JsonSchemaSubset.Reading.Of("string")),
+        [LaterFilterFrom] = JsonSchemaSubset.Reading.Of("string"),
         // Each issue as the engine gives it (FlowNextIssue.Value), typed by the schema made from the same members.
         [NextRound] = JsonSchemaSubset.Reading.ListOf(JsonSchemaSubset.Read(FlowNextIssue.ValueSchema())),
     };
 
     /// <summary>
-    /// The run's value that reads its record of affected tests: every unit a test step kept under a key of it
-    /// (<c>affected</c>), in the order the entries were first written, each once.
+    /// The run's value that reads its record of affected tests: every unit a test step kept in it - under a key of it
+    /// (<c>affected</c>), or chosen leg by leg under a work item - in the order the entries were first written, each once.
+    /// Names alone: a leg a work item ran whole is not in it, which <c>filterFrom: items</c> reads leg by leg.
     /// </summary>
     public const string AffectedTests = "affectedTests";
+
+    /// <summary>
+    /// The run's value that holds the filterFrom of a later iteration's work: <c>both</c> where it is read in a scope past
+    /// the first iteration of the nearest loop it is in, as <c>iteration</c> reads it, and absent - Missing, which <c>??</c>
+    /// passes over - in a first iteration and outside every loop. A later round's work items come from a check of the round
+    /// before, whose tests are in no baseline, so they run what their changes affect and the units named for them together:
+    /// <c>run.laterFilterFrom ?? input.affectedFrom</c>.
+    /// </summary>
+    public const string LaterFilterFrom = "laterFilterFrom";
 
     /// <summary>
     /// The run's value that reads its issues owed its next round: each a defect a triage took from a round's work with

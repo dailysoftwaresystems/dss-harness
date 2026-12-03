@@ -1,0 +1,155 @@
+using System.Text.Json;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Testing.Affected;
+
+namespace DssHarness.Tests;
+
+/// <summary>
+/// The run's record of affected tests as schema 2 keeps it, and as a step that runs the run's work items together reads it
+/// leg by leg: a leg any item ran whole runs whole - the union of a whole leg with anything is the whole leg - and so does
+/// one an item owes a choice on and holds none for; what a later visit of an item chose joins what an earlier one did,
+/// never smaller; and a record release 0.7.2 wrote, names alone, reads as it is.
+/// </summary>
+public sealed class FlowAffectedRecordTests
+{
+    private static readonly DateTimeOffset At = new(2026, 12, 1, 10, 0, 0, TimeSpan.Zero);
+
+    private static AffectedLeg Whole(string leg, string why) => new(leg, 3, [], [], Whole: true, []) { WholeBecause = why };
+
+    private static AffectedLeg Chose(string leg, params string[] units)
+        => new(leg, 3, [.. units.Select(unit => new AffectedUnit(unit, AffectedSources.Changes, [], [], []))], [], Whole: false, []);
+
+    private static FlowAffectedTests Item(string item, string? name, IReadOnlyList<AffectedLeg>? legs)
+        => new(item, [], $"{item}.verify", At) { Item = item, Name = name, Legs = legs };
+
+    /// <summary>
+    /// A leg one work item ran whole runs whole where the items run together, though another item and a step's names give
+    /// it units, saying which item and why; a leg every item chose on runs every unit any kept on it, each once, the names
+    /// every leg is given among them; and a leg an item owes a choice on and holds none for runs whole, saying so of each
+    /// such item. run.affectedTests reads the names alone: a whole leg adds nothing to it.
+    /// </summary>
+    [Fact]
+    public void ALegOneItemRanWhole_RunsWholeWhereTheItemsRunTogether_ThoughAnotherItemNamedUnitsOnIt()
+    {
+        IReadOnlyList<FlowAffectedTests> entries =
+        [
+            Item("items[0]", "a", [Whole("native", "the run graphs no codebase"), Chose("wsl", "A.1")]),
+            Item("items[1]", "b", [Chose("native", "B.1"), Chose("wsl", "B.2", "A.1")]),
+            new FlowAffectedTests("kept", ["Named.1"], "named", At),
+        ];
+        var together = FlowAffectedTestsFile.Together(entries);
+
+        var native = together.Of("native");
+        var wsl = together.Of("wsl");
+        var arm = together.Of("arm");
+
+        Assert.Equal("work item 'a' (items[0]) ran it whole: the run graphs no codebase", native.WholeBecause);
+        Assert.True(native.Whole);
+        Assert.Empty(native.Units);
+        Assert.Null(wsl.WholeBecause);
+        Assert.Equal(["A.1", "B.2", "Named.1"], wsl.Units);
+        Assert.Equal(
+            "work item 'a' (items[0]) kept no choice of units on it, so what it needs there is not known; "
+                + "work item 'b' (items[1]) kept no choice of units on it, so what it needs there is not known",
+            arm.WholeBecause);
+        Assert.False(together.HoldsNothing);
+        Assert.Equal(["A.1", "B.1", "B.2", "Named.1"], FlowAffectedTestsFile.UnitsOf(entries));
+        Assert.Equal("native", native.Line("native")!.Leg);
+        Assert.Equal((true, native.WholeBecause), (native.Line("native")!.Whole, native.Line("native")!.WholeBecause));
+        Assert.Null(wsl.Line("wsl"));
+    }
+
+    /// <summary>
+    /// What a later visit of a work item chose joins what an earlier one did, never smaller: a leg either ran whole stays
+    /// whole, saying the newest whole one's why; a unit either chose stays; a leg only one chose is kept as it chose it;
+    /// the names given for the item are each kept once; and its name stays where the later one gives none.
+    /// </summary>
+    [Fact]
+    public void WhatALaterVisitChose_JoinsWhatAnEarlierOneDid_NeverSmaller()
+    {
+        var earlier = Item("items[0]", "a", [Chose("native", "A.1"), Whole("wsl", "first why")]) with { Named = [new AffectedNamed("N.1", AffectedNamers.Plan)] };
+        var later = Item("items[0]", null, [Whole("native", "later why"), Chose("wsl", "W.1"), Chose("arm", "R.1")])
+            with { Named = [new AffectedNamed("N.1", AffectedNamers.Plan), new AffectedNamed("N.2", AffectedNamers.Check)], By = "items[0].again" };
+
+        var joined = earlier.With(later);
+        var legs = joined.Legs!;
+
+        Assert.Equal(["native", "wsl", "arm"], legs.Select(leg => leg.Leg));
+        Assert.Equal((true, "later why"), (legs[0].Whole, legs[0].WholeBecause));
+        Assert.Equal((true, "first why"), (legs[1].Whole, legs[1].WholeBecause));
+        Assert.Equal(["W.1"], legs[1].Units.Select(unit => unit.Name));
+        Assert.Equal(["R.1"], legs[2].Names);
+        Assert.Equal(["N.1", "N.2"], joined.Named.Select(named => named.Unit));
+        Assert.Equal(("a", "items[0].again"), (joined.Name, joined.By));
+
+        var chosen = Item("items[0]", "a", [Chose("native", "A.1")]).With(Item("items[0]", "a", [Chose("native", "A.2", "A.1")]));
+
+        Assert.Equal(["A.2", "A.1"], chosen.Legs!.Single().Names);
+    }
+
+    /// <summary>
+    /// An item's entry owed on every leg - kept as its test step starts - is settled by a visit that owes no leg a choice,
+    /// its changes reaching nothing, and a record of that alone holds nothing for a gate; a choice a visit made is never
+    /// settled so; and an entry owed on every leg leaves each leg whole, saying so.
+    /// </summary>
+    [Fact]
+    public void AnEntryOwedOnEveryLeg_IsSettledByAVisitThatOwesNone_AndAChoiceIsNot()
+    {
+        var owed = Item("items[0]", null, []);
+        var none = Item("items[0]", "a", null);
+
+        Assert.Null(owed.With(none).Legs);
+        Assert.True(FlowAffectedTestsFile.Together([owed.With(none)]).HoldsNothing);
+        Assert.Equal(["native"], Item("items[0]", "a", [Chose("native", "A.1")]).With(none).Legs!.Select(leg => leg.Leg));
+        Assert.Empty(none.With(owed).Legs!);
+        Assert.False(FlowAffectedTestsFile.Together([owed]).HoldsNothing);
+        Assert.Equal(
+            "work item 'items[0]' kept no choice of units on it, so what it needs there is not known",
+            FlowAffectedTestsFile.Together([owed]).Of("native").WholeBecause);
+    }
+
+    /// <summary>
+    /// A record release 0.7.2 wrote - schema 1, names alone - reads as it is, its names given to every leg; one that says
+    /// schema 1 and holds what only schema 2 says, and one of a schema this build does not know, are refused; and a record
+    /// of schema 2 reads back as it was kept, each leg's choice with it.
+    /// </summary>
+    [Fact]
+    public void ARecordOfRelease072_ReadsAsItIs_AndOneOfSchema2ReadsBackAsKept()
+    {
+        const string written = """
+            {
+              "schema": 1,
+              "run": "r1",
+              "updatedAt": "2026-12-01 10:00:00",
+              "entries": [
+                {
+                  "key": "a",
+                  "units": [
+                    "X",
+                    "Y"
+                  ],
+                  "by": "items[0].verify",
+                  "at": "2026-12-01 10:00:00"
+                }
+              ]
+            }
+            """;
+        var file = JsonSerializer.Deserialize<FlowAffectedTestsFile>(written, JsonStateFile.Options)!;
+
+        Assert.Null(file.Problem());
+        Assert.Equal(["X", "Y"], FlowAffectedTestsFile.UnitsOf(file.Entries));
+        Assert.Equal(["X", "Y"], FlowAffectedTestsFile.Together(file.Entries).Of("native").Units);
+        Assert.Equal(
+            "its schema is 1, and its entry 'a' says what only a record of schema 2 says",
+            (file with { Entries = [file.Entries[0] with { Item = "items[0]" }] }).Problem());
+        Assert.Equal("its schema is 3, and this build reads 1 and 2", (file with { Schema = 3 }).Problem());
+
+        var kept = new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "r1", At, [Item("items[0]", "a", [Whole("native", "why"), Chose("wsl", "A.1")])]);
+        var read = JsonSerializer.Deserialize<FlowAffectedTestsFile>(JsonSerializer.Serialize(kept, JsonStateFile.Options), JsonStateFile.Options)!;
+
+        Assert.Null(read.Problem());
+        Assert.Equal("work item 'a' (items[0]) ran it whole: why", FlowAffectedTestsFile.Together(read.Entries).Of("native").WholeBecause);
+        Assert.Equal(["A.1"], FlowAffectedTestsFile.Together(read.Entries).Of("wsl").Units);
+    }
+}
