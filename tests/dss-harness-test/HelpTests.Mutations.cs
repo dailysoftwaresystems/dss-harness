@@ -400,4 +400,30 @@ public sealed partial class HelpTests
             tools,
             StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// The mutations topic says how prove-affected-tests judges an arm - caught where every test it reddened ran in what its
+    /// change selected, missed otherwise, a miss fixed at its cause - what ends a leg, and that the arms it alone reads are
+    /// never run in an ordinary test run, until check-mutations knows every language the graph reads.
+    /// </summary>
+    [Fact]
+    public void TheMutationsTopic_SaysHowTheProofOfAffectedTestsJudgesAnArm_AndWhoseArmsItAloneRuns()
+    {
+        var said = Prose.Words(HelpText.Of("mutations").StandardOutput);
+
+        foreach (var text in new[]
+        {
+            $"The arm is {ProofVerdicts.Caught} where every test it reddened in the whole run ran in the selected one, and "
+            + $"{ProofVerdicts.Missed} otherwise,",
+            "A miss is fixed in the graph, the walk or the unit match, with a fixture, and never added to a list of exceptions.",
+            $"a BUILD-RED arm reddens no test and is {ProofVerdicts.LeftOut}.",
+            $"its verdict is the worst: failed ({HarnessExit.CommandFailed}) where an arm was missed, unwitnessed "
+            + $"({LegExit.Unwitnessed}) where one could not be judged.",
+            "The arms run by this command alone are never run in an ordinary test run.",
+            "runs them by this command alone until check-mutations knows every language the codebase graph reads.",
+        })
+        {
+            Assert.Contains(text, said, StringComparison.Ordinal);
+        }
+    }
 }

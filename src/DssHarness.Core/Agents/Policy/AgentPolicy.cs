@@ -263,7 +263,7 @@ public sealed partial class AgentPolicy
         AgentService.CreateCommand, AgentService.SeedCommand, AgentService.RefreshCommand, AgentService.RebaseCommand,
         AgentService.FoldCommand, AgentService.DeleteCommand, Legs.LegsService.CommandName, Tools.ToolProvisionService.CommandName,
         Hosts.ToolUpdateService.CommandName, Sync.SyncService.CommandName, Build.BuildService.CommandName, Testing.TestService.CommandName,
-        Runners.RunnerRunService.CommandName, Mutations.MutationService.CommandName, RunStopService.CommandName,
+        Runners.RunnerRunService.CommandName, Mutations.MutationService.CommandName, Mutations.AffectedProof.CommandName, RunStopService.CommandName,
         CleanService.CommandName, HostExecService.CommandName, SetUps.SetUpService.UpCommand, SetUps.SetUpService.DownCommand,
         Hosts.HostAgentProtocol.CommandName, Sync.SyncServe.CommandName, Execution.HoldAwakeService.CommandName, Processes.ContainExec.CommandName,
         Processes.MxcProcessContainer.CommandName, WorkflowCacheService.CommandName,

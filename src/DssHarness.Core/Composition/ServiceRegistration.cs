@@ -465,6 +465,7 @@ public static class ServiceRegistration
         services.AddSingleton<ITestLegs, TestLegs>();
         services.AddSingleton<IRunnerLegs, RunnerLegs>();
         services.AddSingleton<IMutationLegs, MutationLegs>();
+        services.AddSingleton<IAffectedProofLegs, AffectedProofLegs>();
         services.AddSingleton<IShowLegs, ShowLegs>();
 
         // Leg machinery. Shared by build, test, run and check-mutations, so the isolation rules cannot hold for one
@@ -556,6 +557,10 @@ public static class ServiceRegistration
         services.AddSingleton(provider => new MutationFixtureStore(provider.GetRequiredService<IFileSystem>(), MutationFixtureStore.DefaultDirectory));
         services.AddSingleton<MutationService>();
         services.AddSingleton<ArmListingReader>();
+
+        // The proof of affected tests: each arm of the registry made in each leg's own copy, asked of as a work item's
+        // changes are, and run selected and whole, through the same leg machinery.
+        services.AddSingleton<AffectedProof>();
 
         // Guards that became commands.
         services.AddSingleton<IRootLitterService, RootLitterService>();

@@ -13928,6 +13928,59 @@ arm, the workers and the first part that differs (`KeyDifference`); one worker a
 compared its keys with no other's. A self-test's keys are on no line: nothing of a self-test is
 kept.
 
+### The proof of affected tests
+
+`prove-affected-tests` (`AffectedProof`, through `IAffectedProofLegs`) proves that the tests a work item's changes
+select miss none its changes break: for each selected leg and each arm of the registry the tree's configuration names
+- read and verified as every reader of it reads it (`ArmListingReader.ReadAsync`, which no sweep's rule refuses
+here), in the registry's order and on the legs each arm's S row names (`ArmSelection.For`) - the arm's change is made
+in the leg's own copy, given to the selection a work item's test step makes, and the leg is run twice through its own
+build. Nothing of it runs in an ordinary test run.
+
+**The copy.** It runs every leg through the machinery every leg command shares (`LegRunService.ExecuteAsync`), each in
+its own copy (`LocalTrees.Copy`): made, synced from the tree as it stands and built as `test --local-copy` makes and
+builds it, so any leg whose tests the harness runs is proved as it is built and run, and the tree's own files are only
+ever read. `check-mutations`' workers and their builds stay the sweep's own, for they are built as CMake with Ninja
+builds a variant and witnessed by ninja's records; the proof shares the registry, its reading and verifying, the arm
+selection and the site edit (`SiteEdit.ApplyAll`) - each text of a file looked for in the copy as it holds the file,
+and stood there exactly once - and nothing else. The arm's files are written, and put back and held to what the copy
+held before the next arm, whatever ended it, a stop among it: one that cannot be put back ends the leg, naming the
+file, which the next sync of the copy makes the tree's again. A leg another machine runs is refused there, for the
+proof works in the copy of the machine it is typed on.
+
+**The ask.** The proof's graph is its own, kept under its records as a side-task's is (`new OrchestratorLayout(name,
+directory)`): the tree's base, seeded from the newest graph of the repository's runs as every first sync is, and a view
+of each leg's copy, named for the leg. One owner makes an arm's change and asks of it (`ArmChange`), for the proof and
+for the record test alike: the change is made in memory, each text of a file looked for as the tree holds the file and
+standing there exactly once (`ArmChange.Made`, `SiteEdit.ApplyAll`); the tree's view is synced, as a step's start syncs
+the tree it works in, since a compare makes no graph where there is none; both sides of each file are kept and compared
+over that view, with what reached them before told (`CodebaseGraphService.CompareAsync`, `reach`), whichever side the
+tree holds; and the change is told as a fold tells one (`ItemChanges.Tell`, `ItemOwnChanges.Of`) and asked as a work
+item's changes are (`ItemAffected.Affecting`, `CodebaseAffected.Of`, `AffectedTests.Of`): what is proved is what a run
+chooses. The ask is kept beside the arm's records.
+
+**The runs and the judge.** The leg is built and its tests run as `test` runs a leg (`TestLegs.RunLegAsync`): first the
+units the ask selects, chosen among what the leg's runner lists of the build, then every test of that build. Which
+tests reddened, and which ran, is read from every report each run wrote (`ResultFiles.ReadTests`, `ReportedTest.Red`,
+each form by its own word for an ending), never from a digest's first failures. The arm is `caught` where every test it
+reddened in the whole run ran in the selected one - a unit chosen runs every test of it, and a selection that ran the
+leg whole runs them all - and `missed` otherwise: each such test is named with where the graph knows a test of its name,
+or that it knows none, and each test the change reached with the walk's path to it (`AffectedReach.Path`), so the fix
+starts there. A miss is fixed in the graph, the walk or the unit match, with a fixture, and never added to a list of
+exceptions. An arm is `unjudged` where its texts do not apply in the copy, its mutant does not build, a run wrote no
+report the proof reads, or a test its C rows name did not redden; a BUILD-RED arm reddens no test and is `leftOut`.
+
+**What it answers.** Each arm's `ProofEntry` - its verdict and why, the units selected of those listed or why the
+selection ran the leg whole, the tests it reddened, each missed with what the graph knows of it and what the change
+reached, the seconds both runs' tests took - is said on a line as it is reached, kept as the arm's `proof.json` beside
+its sides, ask and both runs' records under the run's `proof`, and carried on the leg's line of the ledger
+(`LegEntry.Proofs`) and in its `--json`. The leg's verdict is the worst: `failed` (20) where an arm was missed,
+`unwitnessed` (5) where one could not be judged, `passed` otherwise; the command names its records as it starts.
+
+**Whose arms.** A repository whose legs `check-mutations` does not sweep keeps its arms as ones the proof alone reads -
+their target, runner, cases and diag left out (`MutationArm.OnlyProved`) - and runs them by this command alone until
+`check-mutations` knows every language the codebase graph reads.
+
 ## Results digested
 
 What a red phase or a failed test prints is typed, never left as a log to search: one owner of the

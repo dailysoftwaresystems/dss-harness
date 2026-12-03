@@ -158,7 +158,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
     /// there: tests run against whatever the build left behind, so testing after a failed build
     /// reports on a binary nobody can name.
     /// </summary>
-    private static async Task<LegEntry> RunLegAsync(
+    internal static async Task<LegEntry> RunLegAsync(
         IBuildService builds,
         ITestService tests,
         CMakeToolchainReader toolchains,
