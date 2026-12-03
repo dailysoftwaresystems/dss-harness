@@ -106,7 +106,7 @@ public static partial class ResultFiles
                     {
                         var (_, name, owner) = Named(@case);
 
-                        each(new ReportedTest(name, owner, @case.Time, !@case.Skipped) { Source = @case.File });
+                        each(new ReportedTest(name, owner, @case.Time, !@case.Skipped) { Source = @case.File, Red = @case is { Ran: true, Red: true } });
                     });
 
                     return null;
@@ -341,7 +341,10 @@ public static partial class ResultFiles
                         (string?)element.Attribute("testName") ?? string.Empty,
                         null,
                         SecondsOf(element),
-                        (string?)element.Attribute("outcome") is not ("NotExecuted" or "NotRunnable")));
+                        (string?)element.Attribute("outcome") is not ("NotExecuted" or "NotRunnable"))
+                    {
+                        Red = (string?)element.Attribute("outcome") is "Failed" or "Error" or "Timeout" or "Aborted" or "Disconnected",
+                    });
                 }
                 else if (element.Elements().FirstOrDefault(child => child.Name.LocalName == "TestMethod") is { } method
                     && (string?)method.Attribute("name") is { Length: > 0 } name

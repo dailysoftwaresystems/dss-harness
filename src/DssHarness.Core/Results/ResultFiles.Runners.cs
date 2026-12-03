@@ -45,7 +45,7 @@ public static partial class ResultFiles
 
             each(results is null
                 ? new ReportedTest(name, null, null, Ran: false) { Loaded = true }
-                : new ReportedTest(name, null, DoctestSeconds(results)));
+                : new ReportedTest(name, null, DoctestSeconds(results)) { Red = (string?)results.Attribute("test_case_success") == "false" });
         });
 
         return ran ? null : "it is a listing of tests, and names none that ran";
@@ -80,7 +80,10 @@ public static partial class ResultFiles
                     break;
 
                 case XmlNodeType.Element when reader.LocalName == "TestCase":
-                    each(new ReportedTest(string.Join('/', [.. suites.Skip(1), reader["name"] ?? string.Empty]), null, null, !string.Equals(reader["result"], "skipped", StringComparison.Ordinal)));
+                    each(new ReportedTest(string.Join('/', [.. suites.Skip(1), reader["name"] ?? string.Empty]), null, null, !string.Equals(reader["result"], "skipped", StringComparison.Ordinal))
+                    {
+                        Red = reader["result"] is "failed" or "aborted",
+                    });
                     break;
 
                 case XmlNodeType.EndElement when reader.LocalName == "TestSuite" && suites.Count > 0:
@@ -296,7 +299,13 @@ public static partial class ResultFiles
         {
             var seconds = NumberOf(Member(told[at], "duration")) / 1000 ?? (notRun[at] ? 0 : (double?)null);
 
-            each(new ReportedTest(TextOf(Member(told[at], "fullTitle")) ?? string.Empty, null, seconds, !notRun[at]) { Source = TextOf(Member(told[at], "file")) });
+            each(new ReportedTest(TextOf(Member(told[at], "fullTitle")) ?? string.Empty, null, seconds, !notRun[at])
+            {
+                Source = TextOf(Member(told[at], "file")),
+
+                // A failed test carries its error; a passed one an empty object, or none.
+                Red = !notRun[at] && Member(told[at], "err") is JsonObject { Count: > 0 },
+            });
         }
     }
 

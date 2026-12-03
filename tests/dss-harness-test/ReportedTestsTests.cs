@@ -45,20 +45,36 @@ public sealed class ReportedTestsTests
 
     /// <summary>
     /// A test each form says was not run - skipped, disabled, or left for a run that asks for it by name - is told from one
-    /// that ran, whatever that came to.
+    /// that ran, whatever that came to; and one that reddened - failed, errored, timed out or aborted - from one that did
+    /// not, which the proof of affected tests judges a mutation by.
     /// </summary>
     [Theory]
-    [InlineData("""<testsuite><testcase name="a" status="run"/></testsuite>""", true)]
-    [InlineData("""<testsuite><testcase name="a" status="fail"><failure/></testcase></testsuite>""", true)]
-    [InlineData("""<testsuite><testcase name="a" status="disabled"/></testsuite>""", false)]
-    [InlineData("""<testsuite><testcase name="a" status="notrun"/></testsuite>""", false)]
-    [InlineData("""<testsuite><testcase name="a"><skipped message="not today"/></testcase></testsuite>""", false)]
-    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="Passed"/></Results></TestRun>""", true)]
-    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="Failed"/></Results></TestRun>""", true)]
-    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="NotExecuted"/></Results></TestRun>""", false)]
-    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="NotRunnable"/></Results></TestRun>""", false)]
-    public void A_test_that_did_not_run_is_told_from_one_that_did(string report, bool ran)
-        => Assert.Equal([new ReportedTest("a", null, null, ran)], Read(report));
+    [InlineData("""<testsuite><testcase name="a" status="run"/></testsuite>""", true, false)]
+    [InlineData("""<testsuite><testcase name="a" status="fail"><failure/></testcase></testsuite>""", true, true)]
+    [InlineData("""<testsuite><testcase name="a" status="disabled"/></testsuite>""", false, false)]
+    [InlineData("""<testsuite><testcase name="a" status="notrun"/></testsuite>""", false, false)]
+    [InlineData("""<testsuite><testcase name="a"><skipped message="not today"/></testcase></testsuite>""", false, false)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="Passed"/></Results></TestRun>""", true, false)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="Failed"/></Results></TestRun>""", true, true)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="NotExecuted"/></Results></TestRun>""", false, false)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="NotRunnable"/></Results></TestRun>""", false, false)]
+    [InlineData("""<testsuite><testcase name="a"><error message="thrown"/></testcase></testsuite>""", true, true)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="Error"/></Results></TestRun>""", true, true)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="Timeout"/></Results></TestRun>""", true, true)]
+    public void A_test_that_did_not_run_is_told_from_one_that_did(string report, bool ran, bool red)
+        => Assert.Equal([new ReportedTest("a", null, null, ran) { Red = red }], Read(report));
+
+    /// <summary>Catch2's, doctest's and Boost.Test's own reports each say which test reddened, by the word each writes for it.</summary>
+    [Theory]
+    [InlineData("""<Catch2TestRun><TestCase name="a"><OverallResult success="false" skips="0"/></TestCase></Catch2TestRun>""", true)]
+    [InlineData("""<Catch2TestRun><TestCase name="a"><OverallResult success="true" skips="0"/></TestCase></Catch2TestRun>""", false)]
+    [InlineData("""<doctest><TestSuite><TestCase name="a"><OverallResultsAsserts successes="0" failures="1" test_case_success="false"/></TestCase></TestSuite></doctest>""", true)]
+    [InlineData("""<doctest><TestSuite><TestCase name="a"><OverallResultsAsserts successes="1" failures="0" test_case_success="true"/></TestCase></TestSuite></doctest>""", false)]
+    [InlineData("""<TestResult><TestSuite name="master"><TestCase name="a" result="failed"/></TestSuite></TestResult>""", true)]
+    [InlineData("""<TestResult><TestSuite name="master"><TestCase name="a" result="aborted"/></TestSuite></TestResult>""", true)]
+    [InlineData("""<TestResult><TestSuite name="master"><TestCase name="a" result="passed"/></TestSuite></TestResult>""", false)]
+    public void A_frameworks_own_report_says_which_test_reddened(string report, bool red)
+        => Assert.Equal([red], Read(report).Select(test => test.Red));
 
     /// <summary>A result whose definition the file does not hold - a run cut short before it wrote them - is read by its shown name.</summary>
     [Fact]
@@ -158,7 +174,7 @@ public sealed class ReportedTestsTests
         => Assert.Equal(
             [
                 new ReportedTest("store keeps", null, 0.25) { Source = "/app/a.test.js" },
-                new ReportedTest("store loses", null, null) { Source = "/app/a.test.js" },
+                new ReportedTest("store loses", null, null) { Source = "/app/a.test.js", Red = true },
                 new ReportedTest("store waits", null, 0, Ran: false) { Source = "/app/a.test.js" },
                 new ReportedTest("untold", null, 0, Ran: false) { Source = "/app/a.test.js" },
                 new ReportedTest("/app/a.test.js", null, 0.75, Ran: false) { Source = "/app/a.test.js", Loaded = true },
@@ -187,7 +203,7 @@ public sealed class ReportedTestsTests
                 new ReportedTest("opens", null, 0.5) { Source = "/app/e2e/a.spec.ts", Project = "chromium" },
                 new ReportedTest("opens", null, 0, Ran: false) { Source = "/app/e2e/a.spec.ts", Project = "" },
                 new ReportedTest("menu > closed > opens", null, 0.75) { Source = "/app/e2e/a.spec.ts", Project = "chromium" },
-                new ReportedTest("signs in", null, 0) { Source = "/app/e2e/sub/b.spec.ts", Project = "chromium" },
+                new ReportedTest("signs in", null, 0) { Source = "/app/e2e/sub/b.spec.ts", Project = "chromium", Red = true },
             ],
             Read("""
                 {"config":{"rootDir":"/app/e2e","version":"1.65.1","projects":[]},"suites":[

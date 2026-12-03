@@ -20,7 +20,10 @@ public static partial class ResultFiles
             var result = test.Element("OverallResult");
             var seconds = double.TryParse((string?)result?.Attribute("durationInSeconds"), NumberStyles.Float, CultureInfo.InvariantCulture, out var took) ? took : (double?)null;
 
-            each(new ReportedTest((string?)test.Attribute("name") ?? string.Empty, null, seconds, (string?)result?.Attribute("skips") is null or "0"));
+            each(new ReportedTest((string?)test.Attribute("name") ?? string.Empty, null, seconds, (string?)result?.Attribute("skips") is null or "0")
+            {
+                Red = (string?)result?.Attribute("success") == "false",
+            });
         });
 
     /// <summary>
@@ -127,7 +130,11 @@ public static partial class ResultFiles
             var seconds = NumberOf(Member(test, "duration")) / 1000 ?? (ran ? (double?)null : 0);
 
             tested += seconds ?? 0;
-            each(new ReportedTest(TextOf(Member(test, "fullName")) ?? TextOf(Member(test, "title")) ?? string.Empty, null, seconds, ran) { Source = source });
+            each(new ReportedTest(TextOf(Member(test, "fullName")) ?? TextOf(Member(test, "title")) ?? string.Empty, null, seconds, ran)
+            {
+                Source = source,
+                Red = TextOf(Member(test, "status")) == "failed",
+            });
         }
 
         var whole = (NumberOf(Member(file, "endTime")) - NumberOf(Member(file, "startTime"))) / 1000;
@@ -147,7 +154,14 @@ public static partial class ResultFiles
                 test.Title,
                 null,
                 test.Results.Sum(result => result.Seconds ?? 0),
-                test.Results.Any(result => result.Status != "skipped")) { Source = test.Source, Project = test.Project });
+                test.Results.Any(result => result.Status != "skipped"))
+            {
+                Source = test.Source,
+                Project = test.Project,
+
+                // As its last try ended: one a retry made green is no red test.
+                Red = test.Results[^1].Status is "failed" or "timedOut" or "interrupted",
+            });
         }
     }
 
@@ -206,7 +220,12 @@ public static partial class ResultFiles
                             hidden ? source ?? test.Name : test.Name,
                             null,
                             (NumberOf(held["time"]) - test.At) / 1000,
-                            !hidden && FlagOf(held["skipped"]) != true) { Source = source, Loaded = hidden });
+                            !hidden && FlagOf(held["skipped"]) != true)
+                        {
+                            Source = source,
+                            Loaded = hidden,
+                            Red = !hidden && TextOf(held["result"]) is "failure" or "error",
+                        });
                         return true;
 
                     case "done":

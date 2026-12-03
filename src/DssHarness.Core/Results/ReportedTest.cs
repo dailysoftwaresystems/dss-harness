@@ -26,6 +26,13 @@ public sealed record ReportedTest(string Name, string? Class, double? Seconds, b
     public string? Project { get; init; }
 
     /// <summary>
+    /// Whether it reddened, as the file says it ended: failed, errored, timed out, aborted or crashed - what the proof of
+    /// affected tests judges a mutation by. False for one that passed, was skipped or disabled, and for a file's word that a
+    /// source was loaded.
+    /// </summary>
+    public bool Red { get; init; }
+
+    /// <summary>
     /// Whether this is no test, but the file's word that <see cref="Source"/> was loaded, with what that took beside its
     /// tests: a source file none of whose tests was chosen is reported by nothing else.
     /// </summary>
