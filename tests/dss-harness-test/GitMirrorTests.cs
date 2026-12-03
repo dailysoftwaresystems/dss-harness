@@ -814,11 +814,15 @@ public sealed class GitMirrorTests
     /// The copy of a split index a question reads is refreshed and marked whole, over the real git: where the tree's index
     /// is split, the refresh of the copy - every entry's change time moved by the mirror's links - and the marks of a tracked
     /// entry the mirror leaves out write the copy as one file, never a shared index beside the git directory a question is
-    /// given, so the mirror of the git directory holds the tree's one shared index alone, and the question answers.
+    /// given, so the mirror of the git directory holds the tree's one shared index alone, and the question answers - the
+    /// refresh alone writing the copy where the mirror leaves nothing out.
     /// </summary>
-    [Fact]
+    /// <param name="leftOut">Whether the mirror leaves an entry out, which is marked before the refresh.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     [UnsupportedOSPlatform("windows")]
-    public async Task ACopyOfASplitIndex_IsRefreshedAndMarkedWhole_WritingNoSharedIndex_OverTheRealGit()
+    public async Task ACopyOfASplitIndex_IsRefreshedAndMarkedWhole_WritingNoSharedIndex_OverTheRealGit(bool leftOut)
     {
         Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
 
@@ -841,8 +845,13 @@ public sealed class GitMirrorTests
         await harness.RunGitAsync(tree, ["config", "splitIndex.maxPercentChange", "0"], token);
         await harness.RunGitAsync(tree, ["update-index", "--split-index"], token);
         var shared = Assert.Single(Directory.GetFiles(git, "sharedindex.*"));
-        File.Delete(Path.Combine(tree, "f0.txt"));
-        TestLinks.Fifo(Path.Combine(tree, "f0.txt"));
+
+        if (leftOut)
+        {
+            File.Delete(Path.Combine(tree, "f0.txt"));
+            TestLinks.Fifo(Path.Combine(tree, "f0.txt"));
+        }
+
         var pins = new GitDirectoryPins();
         pins.Pin(tree, git, git);
         var runner = new Gated(harness.ProcessRunner, verb: null, entered: null, gate: Task.CompletedTask);
@@ -852,7 +861,8 @@ public sealed class GitMirrorTests
 
         Assert.True(status.Succeeded, status.StandardError);
         Assert.Empty(status.OutputLines);
-        Assert.Equal(["ls-files", "update-index", "update-index", "status"], runner.Verbs);
+        string[] verbs = leftOut ? ["ls-files", "update-index", "update-index", "status"] : ["update-index", "status"];
+        Assert.Equal(verbs, runner.Verbs);
         Assert.Equal([Path.GetFileName(shared)], Directory.GetFiles(Path.Combine(git, GitMirrors.PlaceName, "git"), "sharedindex.*").Select(file => Path.GetFileName(file)).ToArray());
         Assert.Equal([shared], Directory.GetFiles(git, "sharedindex.*"));
     }

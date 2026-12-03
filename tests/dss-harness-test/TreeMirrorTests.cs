@@ -2008,9 +2008,9 @@ public sealed class TreeMirrorTests
 
     /// <summary>
     /// A crash between a step's link into the tree and its rename over the entry leaves nothing in the tree for ever: the
-    /// file the step made under its own name beside the entry is found by that name when the mirror is next held - made
-    /// again and renamed over the entry where the step applies, removed where it does not, the work having changed the entry
-    /// since - and the steps after it finished.
+    /// file the step made under its own name beside the entry is found by that name when the mirror is next held - removed
+    /// and made again, the very inode git wrote, and renamed over the entry where the step applies, removed where it does
+    /// not, the work having changed the entry since - and the steps after it finished.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -2035,15 +2035,17 @@ public sealed class TreeMirrorTests
         }
 
         crashing.Armed = true;
+        var gits = Identity(mirror.Path, "a.txt");
 
         Assert.Throws<CrashedException>(() => mirror.SyncBack(baseline));
         Assert.Equal("a", File.ReadAllText(Path.Combine(tree, "a.txt")));
         Assert.Equal("A", File.ReadAllText(Assert.Single(Directory.GetFileSystemEntries(tree, "a.txt.dssharness-*"))));
 
-        // Made again and renamed over the entry where the step applies.
+        // Made again - the very inode git wrote, never a copy of it - and renamed over the entry where the step applies.
         using (var again = Hold(tree, place))
         {
             Assert.Empty(again.Finished);
+            Assert.Equal(gits, Identity(tree, "a.txt"));
             Assert.Equal(("A", "B"), (File.ReadAllText(Path.Combine(tree, "a.txt")), File.ReadAllText(Path.Combine(tree, "b.txt"))));
             Assert.Equal([".git", "a.txt", "b.txt"], Directory.GetFileSystemEntries(tree).Select(entry => Path.GetFileName(entry)).Order(StringComparer.Ordinal).ToArray());
         }
