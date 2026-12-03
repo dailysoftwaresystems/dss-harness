@@ -41,7 +41,7 @@ namespace DssHarness.Core.Agents.ClaudeCode;
 /// </para>
 /// <para>
 /// Every tool a launch has is served by the engine's tool server (<see cref="AgentToolServer"/>): the tool runtime's tools
-/// of the agent's capabilities - its file tools, its command tool and the web's - and the run's graph and measure tools,
+/// of the agent's capabilities - its file tools, its command tool and the web's - and the run's graph and leg tools,
 /// from one MCP server of type <c>sdk</c>, the one <c>--mcp-config</c> names, served in the engine's own process over the
 /// launch's control channel. Each call of it is asked of the engine first, by its ask rule, and run by the tool runtime as
 /// on the API clients; a call the engine never allowed runs nothing and fails the step. Claude Code's own shell and file
@@ -174,7 +174,7 @@ public sealed class ClaudeCodeClient(
         var policy = new AgentPolicy(_fileSystem, _platform, ground);
 
         // The runtime's tools the launch takes from the engine's tool server: every one the runtime offers the step - its
-        // file tools, its command tool and the web's by the step's capabilities, and the run's graph and measure tools
+        // file tools, its command tool and the web's by the step's capabilities, and the run's graph and leg tools
         // where the run gives them - each with an ask rule, from the one owner the API clients' tools come from
         // (AgentTools.Offered), so the launch is never told to take a tool the server does not list.
         var served = ClaudeCodeTools.Served(AgentTools.Offered(ground, AgentToolOffer.Of(run)));

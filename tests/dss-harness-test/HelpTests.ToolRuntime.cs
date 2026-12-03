@@ -41,7 +41,8 @@ public sealed partial class HelpTests
             "each under the capability that gives it: view_file (read); find_files (read); search_files (read); read_result (read); git_history (read); harness_read (read); create_file (write, alone "
                 + "in its turn); replace_in_file (write, alone in its turn); insert_in_file (write, alone in its turn); create_directory (write, "
                 + "alone in its turn); delete_file (write, alone in its turn); delete_directory (write, alone in its turn); move_path (write, "
-                + "alone in its turn); run_command (run, alone in its turn); web_fetch (web); web_search (web); graph (read); measure (run, alone in its turn).",
+                + "alone in its turn); run_command (run, alone in its turn); web_fetch (web); web_search (web); graph (read); measure (run, alone in its turn); "
+                + "build_leg (run, alone in its turn); run_runner (run, alone in its turn).",
             prose,
             StringComparison.Ordinal);
 

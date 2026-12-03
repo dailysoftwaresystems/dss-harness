@@ -37,6 +37,9 @@ internal sealed class Working
 
     /// <summary>Why the side-task runs without the graph it was to have, said once - in its chat, or its one shot's answer; null where nothing is missing.</summary>
     private readonly string? _withoutGraph;
+
+    /// <summary>The leg tools a turn on a ground is given, as a reason step's are (<see cref="AgentLegs.OfferedOn"/>); none where not given.</summary>
+    private readonly Func<Policy.AgentPolicyGround, AgentLegs?>? _legs;
     private readonly StreamTail _stream;
     private readonly List<SideTaskTurn> _turns = [];
 
@@ -71,7 +74,8 @@ internal sealed class Working
         Func<SideTaskRunsOn, string, CancellationToken, Task<(SideTaskSetUp? SetUp, CommandOutcome? Refused)>> setUpAgain,
         IAgentSpendSink spend,
         SideTaskGraph? graph = null,
-        string? withoutGraph = null)
+        string? withoutGraph = null,
+        Func<Policy.AgentPolicyGround, AgentLegs?>? legs = null)
     {
         _runner = runner ?? throw new ArgumentNullException(nameof(runner));
         _clients = clients ?? throw new ArgumentNullException(nameof(clients));
@@ -88,6 +92,7 @@ internal sealed class Working
         _spend = spend;
         _graph = graph;
         _withoutGraph = withoutGraph;
+        _legs = legs;
         _stream = new StreamTail(fileSystem, Path.Combine(layout.Directory, StoredStream.FileName));
 
         _conversation = record.Conversation;
@@ -740,6 +745,10 @@ internal sealed class Working
             Chat = messages is not null,
             Moved = _moved,
             Graph = _graph?.Support(_now.Ground),
+
+            // The leg tools by the ground the turn runs on now: a /model or /effort that set the side-task up again keeps them
+            // to the ground it set.
+            Legs = _legs?.Invoke(_now.Ground),
         };
     }
 
