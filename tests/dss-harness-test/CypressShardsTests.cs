@@ -173,8 +173,8 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
         _temp.WriteFile("cypress.config.mjs", "export default { e2e: { specPattern: 'cypress/e2e/*.cy.js' } };\n");
         var listing = await _strategy.ListAsync(Tests("cypress|run", new Answers((_, _) => throw new InvalidOperationException("Nothing is asked."))), TestContext.Current.CancellationToken);
 
-        Assert.Equal(["cypress/e2e/a.cy.js"], Named(_strategy.Holding(listing, "cypress/e2e/a.cy.js")));
-        Assert.Empty(_strategy.Holding(listing, "cypress/e2e/b.cy.js"));
+        Assert.Equal(["cypress/e2e/a.cy.js"], Named(_strategy.Holding(listing, GraphTests.In("cypress/e2e/a.cy.js"))));
+        Assert.Empty(_strategy.Holding(listing, GraphTests.In("cypress/e2e/b.cy.js")));
     }
 
     /// <inheritdoc/>

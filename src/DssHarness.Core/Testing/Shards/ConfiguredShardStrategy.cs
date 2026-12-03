@@ -44,6 +44,16 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
     public string Runner => "the invocation's shard form";
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Its units are what the repository's own list says, run by its own command: nothing says what they start, so a program
+    /// the changes reach may be run by any of them, and the leg runs whole for it - more, never fewer.
+    /// </remarks>
+    public bool RunsPrograms => true;
+
+    /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("nothing says how the invocation's own runner reads a name given after its filter option");
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -217,17 +227,6 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
     /// hold a test of a file only others' lines name - a doubt the selection runs the whole leg for, never a wrong pass.
     /// </remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
-
-    /// <summary>The units that hold a test the graph places in the file at <paramref name="path"/>: each a line of which names that file.</summary>
-    /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
-    /// <param name="path">The test's file, from the tree's root, with <c>/</c> between.</param>
-    internal IEnumerable<TestUnit> Holding(TestListing listing, string path)
-    {
-        ArgumentNullException.ThrowIfNull(listing);
-        ArgumentNullException.ThrowIfNull(path);
-
-        return ListingIndex.OfFile(listing, path);
-    }
 
     /// <summary>
     /// <paramref name="run"/> as <paramref name="form"/> has it run: its report's arguments, then <paramref name="chosen"/>,

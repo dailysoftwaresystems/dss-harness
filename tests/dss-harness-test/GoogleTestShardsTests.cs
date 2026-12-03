@@ -440,6 +440,30 @@ public sealed class GoogleTestShardsTests : IDisposable
         return printed.ToString();
     }
 
+    /// <summary>
+    /// Of the units named for a work item, listed together, each name with no wildcard, ':' or '-', given after GoogleTest's
+    /// own filter option, chose the test of its whole name, its case as written - none where the listing holds none; a name
+    /// that may choose several, or one given after another option, is not read, and says why.
+    /// </summary>
+    [Fact]
+    public void A_name_given_after_its_filter_option_chose_the_test_of_its_whole_name()
+    {
+        TestUnit adds = new("Math.Adds", []), lower = new("Math.adds", []);
+        var listing = new TestListing([adds, lower]);
+        var tests = Tests("units|--gtest_output=xml:{results}/r.xml", filter: $"{GoogleTestShards.Filter}=");
+        var other = Tests("units|--gtest_output=xml:{results}/r.xml", filter: "--only");
+
+        Assert.Same(adds, Assert.Single(_strategy.Named(tests, listing, "Math.Adds").Units!));
+        Assert.Empty(_strategy.Named(tests, listing, "Math.Gone").Units!);
+        Assert.Equal(
+            "'Math.*' holds a wildcard, a ':' or a '-', with which it may choose several tests, which is not read here",
+            _strategy.Named(tests, listing, "Math.*").Untold);
+        Assert.Null(_strategy.Named(tests, listing, "Math.Adds:Math.Subs").Units);
+        Assert.Equal(
+            "its names are given after '--only', which is not GoogleTest's own --gtest_filter=",
+            _strategy.Named(other, listing, "Math.Adds").Untold);
+    }
+
     private SplitTests Tests(string command, Answers? answers = null, string? filter = null)
     {
         var words = command.Split('|');

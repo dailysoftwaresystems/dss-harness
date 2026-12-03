@@ -19,7 +19,8 @@ namespace DssHarness.Tests;
 /// the graph finds no test in it; or that the strategy holds its test by its file, whose units then all run (<c>byFile</c>:
 /// code makes the test's name). A strategy that can tell no unit by any test says so and why (<c>none</c>), and is held to
 /// answer none for every test of its project, so that one that starts to guess is red. So a printed name is held to the
-/// runner, a declaration to the graph, and the strategy to both.
+/// runner, a declaration to the graph, and the strategy to both. Whether its units run programs nothing says which unit runs
+/// (<see cref="ITestShardStrategy.RunsPrograms"/>) is its fixture's word too (<c>runsPrograms</c>, false where it says none).
 /// </remarks>
 public sealed class AffectedStrategyTests
 {
@@ -31,7 +32,8 @@ public sealed class AffectedStrategyTests
     /// is - in its file, at a line it spans where a unit says one, run by the type a unit names where one does - and none
     /// where the fixture says it cannot tell them; every unit the runner listed is declared, at least one is told, and each
     /// one told is where a test the graph finds is. A test it holds is of a framework it names, so that one like it no unit
-    /// holds is never passed over as another leg's; and every framework it names is one the graph reads.
+    /// holds is never passed over as another leg's; every framework it names is one the graph reads; and it says its units run
+    /// programs exactly where its fixture does.
     /// </summary>
     /// <param name="name">The strategy's type's name.</param>
     [Theory]
@@ -57,6 +59,10 @@ public sealed class AffectedStrategyTests
         Assert.Empty(strategy.Frameworks.Except(CodeTestFrameworks.All, StringComparer.Ordinal));
 
         var fixture = Fixture.Read(holds);
+
+        Assert.True(
+            strategy.RunsPrograms == fixture.RunsPrograms,
+            $"{strategy.Runner} ({name}) says its units {(strategy.RunsPrograms ? "run" : "do not run")} programs, and its fixture that they {(fixture.RunsPrograms ? "do" : "do not")}.");
         var lister = (IListsItsFixture)Activator.CreateInstance(listers[0])!;
         IReadOnlyList<(string Path, string Text)> project;
         TestListing listing;
@@ -117,6 +123,19 @@ public sealed class AffectedStrategyTests
         Assert.Empty(wrong);
     }
 
+    /// <summary>
+    /// A strategy whose fixture is listed from its runner's real output is red, never skipped, where nothing of it is
+    /// captured: the registry test passes over no strategy.
+    /// </summary>
+    [Fact]
+    public void AFixtureWhoseCaptureIsMissing_IsRed_NeverSkipped()
+    {
+        var missing = Record.Exception(() => ShardCaptures.Captured("jest", new JestShards(), _ => false));
+
+        Assert.Equal("jest's fixture is listed from its runner's real output, and none is in fixtures/shards/jest.", Assert.IsType<Xunit.Sdk.FailException>(missing).Message);
+        Assert.Null(Record.Exception(() => ShardCaptures.Captured("jest", new JestShards(), _ => true)));
+    }
+
     /// <summary>Whether <paramref name="strategy"/> says itself which units hold a test, rather than leaving it to the interface.</summary>
     private static bool Declares(ITestShardStrategy strategy)
     {
@@ -145,7 +164,8 @@ public sealed class AffectedStrategyTests
     /// <summary>A fixture's <c>holds.json</c>.</summary>
     /// <param name="None">Why the strategy can tell no unit by any test; <see langword="null"/> where it tells them.</param>
     /// <param name="Units">Each unit the runner listed, where it is declared, in its order.</param>
-    private sealed record Fixture(string? None, IReadOnlyList<Declaration> Units)
+    /// <param name="RunsPrograms">Whether its units run programs nothing says which unit runs.</param>
+    private sealed record Fixture(string? None, IReadOnlyList<Declaration> Units, bool RunsPrograms)
     {
         /// <summary>The fixture at <paramref name="holds"/>.</summary>
         public static Fixture Read(string holds)
@@ -161,7 +181,8 @@ public sealed class AffectedStrategyTests
                     unit.TryGetProperty("line", out var line) ? line.GetInt32() : null,
                     unit.TryGetProperty("type", out var type) ? type.GetString() : null,
                     unit.TryGetProperty("unheld", out var unheld) ? unheld.GetString() : null,
-                    unit.TryGetProperty("byFile", out var byFile) && byFile.GetBoolean()))]);
+                    unit.TryGetProperty("byFile", out var byFile) && byFile.GetBoolean()))],
+                root.TryGetProperty("runsPrograms", out var runs) && runs.GetBoolean());
         }
     }
 

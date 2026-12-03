@@ -31,9 +31,12 @@ public sealed record AffectedAnswer(
     [JsonIgnore]
     public IEnumerable<AffectedDoubt> Unbounded => Doubts.Where(doubt => doubt.Unbounded);
 
-    /// <summary>Whether it selects nothing on any leg: no test reached or added, and no doubt that leaves a leg whole.</summary>
+    /// <summary>
+    /// Whether it selects nothing on any leg: no test reached or added, no doubt that leaves a leg whole, and no program
+    /// reached - which leaves whole a leg whose units run programs (<see cref="Shards.ITestShardStrategy.RunsPrograms"/>).
+    /// </summary>
     [JsonIgnore]
-    public bool SelectsNothing => Tests.Count == 0 && DoubtTests.Count == 0 && !Unbounded.Any();
+    public bool SelectsNothing => Tests.Count == 0 && DoubtTests.Count == 0 && !Unbounded.Any() && Programs.Count == 0;
 
     /// <summary>What is wrong with it; <see langword="null"/> where nothing is.</summary>
     public string? Problem()

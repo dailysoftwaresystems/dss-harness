@@ -24,6 +24,7 @@ using DssHarness.Core.Runners;
 using DssHarness.Core.Runs;
 using DssHarness.Core.SetUps;
 using DssHarness.Core.Sync;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Tools;
 using DssHarness.Core.Worktrees;
@@ -1451,6 +1452,35 @@ public sealed partial class LegRunServiceTests
         // configuration is put right: neither tells a caller to try again.
         Assert.Equal(OutcomeCause.None, outcome.Cause);
         Assert.StartsWith(Path.Combine(temp.Path, ".harness-config", "runs") + Path.DirectorySeparatorChar, RunDirectoryOf(outcome, json), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What a work item's changes chose of a leg's tests, kept by its work as it is chosen, is on the leg's line however that
+    /// line is made - here from the exception its work threw after the choice - in the ledger the run answers with.
+    /// </summary>
+    [Fact]
+    public async Task AChoiceKeptByALegsWork_IsOnItsLine_ThoughItsWorkThenThrew()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var chosen = new AffectedLeg("native", 2, [new AffectedUnit("Shop.CartTests", AffectedSources.Named, [], [], [])], [], false, []);
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            OneLeg(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            work: work =>
+            {
+                work.Chose(chosen);
+                throw new InvalidOperationException("the leg's tests could not be given what was chosen");
+            });
+
+        var line = Assert.Single(LedgerDocument.Read(Assert.Single(outcome.Data))!.Legs!).Entry(said => said);
+
+        Assert.Equal(("native", LegVerdict.Poisoned), (line.Leg, line.Verdict));
+        Assert.Equivalent(chosen, line.Affected, strict: true);
     }
 
     /// <summary>

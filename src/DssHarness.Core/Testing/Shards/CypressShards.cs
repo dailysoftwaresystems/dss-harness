@@ -109,6 +109,12 @@ public sealed class CypressShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Cypress];
 
     /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("Cypress reads a name as a glob of spec files, which is not read here");
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -201,17 +207,6 @@ public sealed class CypressShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
-
-    /// <summary>The units that hold a test the graph places in the file at <paramref name="path"/>: the unit of that file.</summary>
-    /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
-    /// <param name="path">The test's file, from the tree's root, with <c>/</c> between.</param>
-    internal IEnumerable<TestUnit> Holding(TestListing listing, string path)
-    {
-        ArgumentNullException.ThrowIfNull(listing);
-        ArgumentNullException.ThrowIfNull(path);
-
-        return ListingIndex.OfFile(listing, path);
-    }
 
     /// <summary>How <paramref name="command"/> starts Cypress, read in <paramref name="tree"/>; null where it does not.</summary>
     /// <param name="tree">Where the command starts, and its files; <see langword="null"/> where that is not known.</param>

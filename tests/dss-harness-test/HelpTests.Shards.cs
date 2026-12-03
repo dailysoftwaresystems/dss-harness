@@ -169,7 +169,18 @@ public sealed partial class HelpTests
             "So do those of GoogleTest, Catch2 and PHPUnit, which run one at a time in one process,",
             "its reports name every test it was dealt and no other.",
             "is red, and every unit it did not report whole is named - a file where no report says it was loaded, or names a test of it, but "
-                + "Playwright's; and so is one that reported a test it was not dealt, each named with the shard it was dealt to, or as never listed.",
+                + "Playwright's; and so is one that reported a test it was not dealt, each named with the shard it was dealt to, as listed and not "
+                + "chosen, or as never listed.",
+            "Where a work item's changes choose a leg's tests, the units dealt are those chosen: listed once on the leg's build, as its command "
+                + "runs them - what its excludes, a host's own and its labels leave out left out - with the units its runner lists for the units "
+                + "named for the item, listed once more, together.",
+            "A leg the changes leave whole is dealt every unit its command runs; one they choose none of is skipped-not-selected, and so is the "
+                + "one shard --shard asks for that the units chosen, dealt, do not reach.",
+            "Of several names, what each chose of that one listing is read here as GoogleTest reads a name with no wildcard, ':' or '-' given "
+                + "after --gtest_filter=: the test of that whole name. A name that chose nothing, and one alone, or among names, that listed "
+                + "nothing, is one the leg's runner lists nothing for, said on its line. For every other runner - ctest, Catch2, doctest, "
+                + "Boost.Test, .NET's, jest, vitest, mocha, jasmine, node's, Cypress, Playwright, pytest, unittest, PHPUnit, Pest, Dart's and a "
+                + "shard form - and such a name, the line says whether the runner lists anything for each is not known, and why.",
             "need not match successPattern where another of the leg's does, or where --shard runs one shard alone.",
             "A shard its machine did not take never hides one that is red: the leg is red, and says both.",
             "one phase, as long as at least one of their processes ran; and one digest, each failure in it naming its shard.",

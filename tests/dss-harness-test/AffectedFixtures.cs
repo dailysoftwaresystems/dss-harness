@@ -1,6 +1,18 @@
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
+
+/// <summary>Tests of the codebase graph's, as a strategy is asked which of its units hold one (<see cref="ITestShardStrategy.Holding"/>).</summary>
+internal static class GraphTests
+{
+    /// <summary>
+    /// A test the graph places in the file at <paramref name="path"/> - from the tree's root, with <c>/</c> between - and
+    /// nowhere else: of no framework, run by no type, named by its file.
+    /// </summary>
+    /// <param name="path">Its file.</param>
+    public static AffectedTest In(string path) => new($"test:{path}", path, path, 1, 1, []);
+}
 
 /// <summary>
 /// The projects of the selection's fixtures (<see cref="AffectedStrategyTests"/>), each by its paths from the tree's root:

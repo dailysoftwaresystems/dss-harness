@@ -127,6 +127,12 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Catch2];
 
     /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("Catch2 reads a name as a test spec - wildcards, tags, exclusions, its case folded - which is not read here");
+
+    /// <inheritdoc/>
     /// <remarks>
     /// The test case of its name - a scenario's with what Catch2 puts before it, as the graph says it - and of a template test
     /// case every one Catch2 lists for it, <c>name - type</c>. Its tags are no part of its name. None where code makes its

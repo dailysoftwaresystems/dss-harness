@@ -7,7 +7,8 @@ namespace DssHarness.Core.Testing.Shards;
 /// A listing's units found by what a strategy says holds a test (<see cref="ITestShardStrategy.Holding"/>): by their whole
 /// name, by each file they name (<see cref="TestUnit.Sources"/>), and by a key of a strategy's own. Each made once for a
 /// listing, at the first question asked of it, and kept while the listing is: so asking it of every test a change reaches
-/// is linear in the tests and the units, never their product.
+/// is linear in the tests and the units, never their product - a step for each unit indexed and each unit found
+/// (<see cref="Work.Step"/>).
 /// </summary>
 internal static class ListingIndex
 {
@@ -21,7 +22,7 @@ internal static class ListingIndex
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(name);
 
-        return IndexOf(listing).ByName[name];
+        return Found(IndexOf(listing).ByName[name]);
     }
 
     /// <summary>
@@ -38,7 +39,40 @@ internal static class ListingIndex
 
         var index = IndexOf(listing);
 
-        return SourceFiles.Holders(path, listing.StartsIn).SelectMany(holder => index.ByFile[holder]).Distinct<TestUnit>(ReferenceEqualityComparer.Instance).OrderBy(unit => index.Order[unit]);
+        return Found(SourceFiles.Holders(path, listing.StartsIn).SelectMany(holder => index.ByFile[holder]).Distinct<TestUnit>(ReferenceEqualityComparer.Instance)).OrderBy(unit => index.Order[unit]);
+    }
+
+    /// <summary>
+    /// The units of <paramref name="listing"/> whose files hold the file at <paramref name="path"/>, as <see cref="OfFile(TestListing, string)"/>
+    /// says, that <paramref name="keysOf"/> gives <paramref name="key"/>: a strategy's own way to find a file's units by what it
+    /// reads of a test, indexed once for the listing under <paramref name="kind"/> by each file and key of each unit. In the
+    /// listing's order, each once: a step for each unit indexed and each unit found (<see cref="Work.Step"/>).
+    /// </summary>
+    /// <param name="listing">A strategy's listing.</param>
+    /// <param name="path">A test's file.</param>
+    /// <param name="kind">What names the index, the same for the same <paramref name="keysOf"/>.</param>
+    /// <param name="keysOf">Each key a unit is found by among its file's.</param>
+    /// <param name="key">The key asked for.</param>
+    public static IEnumerable<TestUnit> OfFile(TestListing listing, string path, string kind, Func<TestUnit, IEnumerable<string>> keysOf, string key)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(kind);
+        ArgumentNullException.ThrowIfNull(keysOf);
+        ArgumentNullException.ThrowIfNull(key);
+
+        var index = IndexOf(listing);
+        var byFile = Own(listing, $"{nameof(OfFile)}:{kind}", made => made.Units
+            .SelectMany(unit =>
+            {
+                Work.Step();
+
+                return unit.Sources.SelectMany(source => keysOf(unit).Select(own => (Key: (Source: source, Own: own), Unit: unit))).Distinct();
+            })
+            .ToLookup(pair => pair.Key, pair => pair.Unit));
+
+        return Found(SourceFiles.Holders(path, listing.StartsIn).SelectMany(holder => byFile[(holder, key)]).Distinct<TestUnit>(ReferenceEqualityComparer.Instance))
+            .OrderBy(unit => index.Order[unit]);
     }
 
     /// <summary>
@@ -82,6 +116,14 @@ internal static class ListingIndex
 
     private static Index IndexOf(TestListing listing) => Indexes.GetValue(listing, made => new Index(made));
 
+    /// <summary><paramref name="units"/>, a step for each as it is found.</summary>
+    private static IEnumerable<TestUnit> Found(IEnumerable<TestUnit> units)
+        => units.Select(unit =>
+        {
+            Work.Step();
+            return unit;
+        });
+
     /// <summary>One listing's index.</summary>
     private sealed class Index(TestListing listing)
     {
@@ -108,6 +150,7 @@ internal static class ListingIndex
 
             for (var at = 0; at < listing.Units.Count; at++)
             {
+                Work.Step();
                 order.TryAdd(listing.Units[at], at);
             }
 

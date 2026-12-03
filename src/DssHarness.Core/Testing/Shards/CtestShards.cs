@@ -71,6 +71,9 @@ public sealed class CtestShards : ITestShardStrategy
     public bool RunsPrograms => true;
 
     /// <inheritdoc/>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("ctest reads a name as a regular expression of its own, matched anywhere in a test's name, which is not read here");
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

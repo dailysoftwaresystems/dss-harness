@@ -56,14 +56,14 @@ public sealed class ConfiguredShardStrategyTests : IDisposable, IListsItsFixture
             [("Cart", "tests/cart.py tests/cart_more.py"), ("Order", "tests/order.py"), ("Whole", "tests/whole.py")],
             listing.Units.Select(unit => (unit.Name, string.Join(' ', unit.Sources))));
         Assert.All(listing.Units, unit => Assert.Null(unit.Source));
-        Assert.Equal(["Cart"], _strategy.Holding(listing, "tests/cart_more.py").Select(unit => unit.Name));
-        Assert.Equal(["Order"], _strategy.Holding(listing, "app/tests/order.py").Select(unit => unit.Name));
-        Assert.Empty(_strategy.Holding(listing, "tests/other.py"));
+        Assert.Equal(["Cart"], _strategy.Holding(listing, GraphTests.In("tests/cart_more.py")).Select(unit => unit.Name));
+        Assert.Equal(["Order"], _strategy.Holding(listing, GraphTests.In("app/tests/order.py")).Select(unit => unit.Name));
+        Assert.Empty(_strategy.Holding(listing, GraphTests.In("tests/other.py")));
 
         var unnamed = await _strategy.ListAsync(Tests(Printing("Cart\tadds\ttests/cart.py\nOther\tholds\nOrder\tkeeps\ttests/order.py\n")), TestContext.Current.CancellationToken);
 
         Assert.All(unnamed.Units, unit => Assert.Empty(unit.Sources));
-        Assert.Empty(_strategy.Holding(unnamed, "tests/cart.py"));
+        Assert.Empty(_strategy.Holding(unnamed, GraphTests.In("tests/cart.py")));
     }
 
     /// <summary>A list of no test is one: that its command chooses none is for whoever deals them to say.</summary>

@@ -85,6 +85,29 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.GoogleTest];
 
     /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Given after <c>--gtest_filter=</c>, a name that holds no wildcard (<c>*</c>, <c>?</c>), no <c>:</c> between patterns and
+    /// no <c>-</c> before those to leave out chooses the one test of that whole name, its case as written - GoogleTest's
+    /// <c>UnitTestOptions::MatchesFilter</c> - found by the listing's index of names. A name that holds one may choose several
+    /// tests, which is not read here; nor is a name given after another option.
+    /// </remarks>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(name);
+
+        return tests.Invocation.FilterArg != $"{Filter}="
+            ? NamedChoice.Unread($"its names are given after '{tests.Invocation.FilterArg}', which is not GoogleTest's own {Filter}=")
+            : name.AsSpan().IndexOfAny("*?:-") >= 0
+                ? NamedChoice.Unread($"'{name}' holds a wildcard, a ':' or a '-', with which it may choose several tests, which is not read here")
+                : NamedChoice.Of(ListingIndex.Named(listing, name));
+    }
+
+    /// <inheritdoc/>
     /// <remarks>
     /// A test of one suite, both named whole: the unit <c>Suite.Test</c>; and of a test a runner makes cases of - typed or
     /// parameterized - every unit its listing prints for it, <c>[prefix/]Suite[/n].Test[/n or name]</c>: the name split at
