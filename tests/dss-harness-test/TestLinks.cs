@@ -281,7 +281,20 @@ internal static class TestLinks
     }
 
     /// <summary>
-    /// A witness of a pipe (<see cref="Witnessed"/>): its write end opened on a thread of the witness's own, again each time
+    /// <see cref="Witnessed(string)"/> by the bytes of a path, which need not be UTF-8: null where the file system refuses
+    /// the name, as macOS's refuses one that is no UTF-8.
+    /// </summary>
+    /// <param name="path">Where it is made.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static Witness? Witnessed(byte[] path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        return MkFifoByBytes([.. path, 0], 0x180) == 0 ? new Witness([.. path, 0]) : null;
+    }
+
+    /// <summary>
+    /// A witness of a pipe (<see cref="Witnessed(string)"/>): its write end opened on a thread of the witness's own, again each time
     /// an open lets it through, so a reader that opens the pipe - git, where it opened a name the work could have written - is
     /// let through at once, reads nothing and is counted, and none is ever held; until <see cref="Release"/> opens it to read
     /// itself without waiting (O_NONBLOCK), which lets the thread's last open through and ends it. Nothing is timed, and
@@ -301,8 +314,15 @@ internal static class TestLinks
         /// <summary>Starts the witness of the pipe at <paramref name="path"/>.</summary>
         /// <param name="path">The pipe.</param>
         internal Witness(string path)
+            : this([.. Encoding.UTF8.GetBytes(path), 0])
         {
-            _path = [.. Encoding.UTF8.GetBytes(path), 0];
+        }
+
+        /// <summary>Starts the witness of the pipe at the path <paramref name="spoken"/> spells, its bytes ended by a NUL.</summary>
+        /// <param name="spoken">The pipe's path.</param>
+        internal Witness(byte[] spoken)
+        {
+            _path = spoken;
             _thread = new Thread(Hold) { IsBackground = true, Name = "pipe witness" };
             _thread.Start();
         }
@@ -417,6 +437,10 @@ internal static class TestLinks
     [DllImport("libc", EntryPoint = "mkfifo", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern int MkFifo([MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint mode);
+
+    [DllImport("libc", EntryPoint = "mkfifo", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int MkFifoByBytes(byte[] path, uint mode);
 
     /// <summary>
     /// Makes the links <paramref name="make"/> makes, or skips the test where this machine does not let this user make a

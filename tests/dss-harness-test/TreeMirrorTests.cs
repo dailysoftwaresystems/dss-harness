@@ -1512,8 +1512,8 @@ public sealed class TreeMirrorTests
 
         using var temp = new TempDirectory();
         var (tree, place) = Scene(temp);
-        Write(temp, "repository/HEAD", "ref: refs/heads/main\n");
-        Write(temp, "sub/.git", "gitdir: ../repository\n");
+        Write(temp, "repository/.git/HEAD", "ref: refs/heads/main\n");
+        Write(temp, "sub/.git", "gitdir: ../repository/.git\n");
         var sub = Path.Combine(tree, "sub");
         var native = new Timed();
         native.Times[sub] = (new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc), new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc));
@@ -1526,7 +1526,7 @@ public sealed class TreeMirrorTests
 
         // Rewritten in place, the same inode: the mirror holds what it judged.
         File.WriteAllText(Path.Combine(sub, ".git"), "gitdir: /elsewhere/.git\n");
-        Assert.Equal("gitdir: ../repository\n", File.ReadAllText(Path.Combine(mirror.Path, "sub", ".git")));
+        Assert.Equal("gitdir: ../repository/.git\n", File.ReadAllText(Path.Combine(mirror.Path, "sub", ".git")));
 
         // The directory's times as they were: listed all the same, and the rewritten file judged again.
         native.Listed.Clear();
@@ -1916,7 +1916,9 @@ public sealed class TreeMirrorTests
         Directory.CreateDirectory(Path.Combine(place, TreeMirror.Below));
         var nested = Path.Combine(place, TreeMirror.Below, "n");
         var crashing = new Crashing();
-        using var mirror = TreeMirror.Hold(crashing, new HiddenPlaces(new HarnessFactory().FileSystem, []), own, Path.Combine(own, ".git"), nested);
+
+        // Never let go: the crash ends the process that held it, and its place is the launch's to finish and remove.
+        var mirror = TreeMirror.Hold(crashing, new HiddenPlaces(new HarnessFactory().FileSystem, []), own, Path.Combine(own, ".git"), nested);
         mirror.Sync(Token);
         var baseline = mirror.Listed(Token);
         File.WriteAllText(Path.Combine(mirror.Path, "new.txt"), "n");
@@ -2102,6 +2104,8 @@ public sealed class TreeMirrorTests
     /// A sync back weighs a link and a directory of the tree as it weighs a file, by the very inode the sync held: a link
     /// the work re-aimed meanwhile is left as the work made it, never replaced by git's, and a directory the work removed and
     /// made again meanwhile is left, never removed - each said; and one the work did not touch is carried as git left it.
+    /// Each made anew is told from the one the sync held though the system gave it that one's inode again, as ext4 gives the
+    /// next file made the lowest inode free: by the handle the file system names it by, which holds the inode's generation.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -2131,11 +2135,16 @@ public sealed class TreeMirrorTests
         Directory.Delete(Path.Combine(mirror.Path, "e"));
         Directory.Delete(Path.Combine(mirror.Path, "f"));
 
-        // Meanwhile the work re-aims one link and makes one directory anew.
+        // Meanwhile the work re-aims one link and makes one directory anew: each removed and made again, which the system may
+        // give the inode it freed.
+        var held = (Identity(tree, "l"), Identity(tree, "e"));
         File.Delete(Path.Combine(tree, "l"));
         File.CreateSymbolicLink(Path.Combine(tree, "l"), "c");
         Directory.Delete(Path.Combine(tree, "e"));
         Directory.CreateDirectory(Path.Combine(tree, "e"));
+
+        Assert.NotEqual(held.Item1, Identity(tree, "l"));
+        Assert.NotEqual(held.Item2, Identity(tree, "e"));
 
         var left = mirror.SyncBack(baseline);
 
@@ -2495,10 +2504,6 @@ public sealed class TreeMirrorTests
         }
     }
 
-    /// <summary>
-    /// This system's way of acting on held directories, keeping in order what was made durable - a journal's file begun, by
-    /// that name, and a directory by its name - each file put in place by its name, and each hard link by the name linked.
-    /// </summary>
     /// <summary>This system's way of acting on held directories, each hard link kept: the name linked and the name it is linked as.</summary>
     private sealed class Staged : PassThroughNative
     {
@@ -2511,6 +2516,10 @@ public sealed class TreeMirrorTests
         }
     }
 
+    /// <summary>
+    /// This system's way of acting on held directories, keeping in order what was made durable - a journal's file begun, by
+    /// that name, and a directory by its name - each file put in place by its name, and each hard link by the name linked.
+    /// </summary>
     private sealed class Ordered : PassThroughNative
     {
         /// <summary>What was asked, in order.</summary>

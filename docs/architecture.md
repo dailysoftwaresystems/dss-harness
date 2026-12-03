@@ -1854,8 +1854,10 @@ write of its own is written with `core.ignoreStat` off, in one place (`GitClient
 with it reads an edited file as its entry's blob. `GitClient.HashAsync` is the one caller of `hash-object`, told what
 differs - written or not, filtered or not, as which path, what git is told first, into which directory.
 The three are brought to the form git stores - a file of a work tree copied by the tool into the question's scratch
-first, opened as itself, a link refused and anything but a regular file refused before a byte is read, never waited on
-(`GitClient.CopiedAsync`), so git is never handed a path of a tree an isolated agent works over, which it would open as
+first, opened as itself, a link refused, a pipe, a socket or a device refused before anything opens it - told by what
+opens nothing of it, `O_PATH` on Linux and `fstatat` on macOS, as an open acts on one even where it waits on nothing: a
+pipe's writer let through, a device's driver asked (`UnixHeld.OpenFile`) - and one put there meanwhile before a byte is
+read, never waited on (`GitClient.CopiedAsync`), so git is never handed a path of a tree an isolated agent works over, which it would open as
 the work left it - unpacked by git into files (`UnpackedAsync`) and
 merged there by `git merge-file -p --diff3` (`MergeAsync`), outside any repository, so a file of
 any size merges as a small one does and never passes through memory; the merged text is kept as a
@@ -4634,7 +4636,10 @@ repository of its own's mirror), so a nested tree the work replaced by a link af
 is refused by the sync, the copy of the index, the sync back and a crash's finish alike, never followed into a place the
 isolation seals - and only where the tree still holds what it held
 at the baseline - the very inode, a file's as the mirror took it, a link's and a directory's as the sync held them
-(`TreeMirror.Known.Links`, `Known.Identity`), since the mirror's link is a copy and its directory its own: an entry the
+(`TreeMirror.Known.Links`, `Known.Identity`), since the mirror's link is a copy and its directory its own; told on Linux
+by the device, the inode and the handle the file system names it by (`name_to_handle_at`, `UnixFiles.Identity`), which
+holds the inode's generation, as ext4 may give a freed inode to the next file made at once, so a link removed and made again, or a
+directory, never passes for the one the sync held: an entry the
 work changed meanwhile, a link it re-aimed or a directory it made anew among them, or one the mirror leaves out, is left as the tree holds it and
 said, as is every entry left out, which git never met. The git directory's are carried by git's own lock protocol
 (`TreeMirror` `PlannedGit`, `AppliedByLocks`), so a git of the work's and the tool's way back
@@ -4803,7 +4808,7 @@ removed as itself. A write is a file made new in the held directory, then rename
 a directory removed whole is emptied entry by entry relative to each held directory, on a stack
 of its own that holds one directory below the one asked at a time however deep the tree is, each
 held again as itself on the way back up - by `..` checked against its device and inode on Linux
-and macOS, by its file id on Windows (`IHeldNative.OpenAbove`), one moved or replaced meanwhile
+(with the handle its file system names it by) and macOS, by its file id on Windows (`IHeldNative.OpenAbove`), one moved or replaced meanwhile
 refused - and each listed by its handle, never by a path (on macOS by a descriptor of its own,
 since a deep directory's path outgrows MAXPATHLEN), a link among them removed as the
 link, and a directory a volume is mounted on never gone into but refused (`HeldDirectory.IsMountedOn`,

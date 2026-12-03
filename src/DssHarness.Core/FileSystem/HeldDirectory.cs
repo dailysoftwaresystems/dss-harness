@@ -279,8 +279,9 @@ public sealed class HeldDirectory : IDisposable
     internal bool TellsHolds => _native.TellsHolds;
 
     /// <summary>
-    /// Opens the file <paramref name="name"/> of this directory to read: opened as itself - a link refused, and anything but
-    /// a regular file refused before a byte is read, a pipe never waited on.
+    /// Opens the file <paramref name="name"/> of this directory to read: opened as itself - a link refused, a pipe, a socket
+    /// or a device refused before anything opens it, as an open acts on one, and one put there meanwhile before a byte is
+    /// read, a pipe never waited on.
     /// </summary>
     /// <param name="name">One name.</param>
     /// <returns>The file, opened to read; a <see cref="FileStream"/>, whose handle tells its mode (<see cref="CopyInto(string, HeldDirectory, string)"/>).</returns>
@@ -843,8 +844,9 @@ public sealed class HeldDirectory : IDisposable
     }
 
     /// <summary>
-    /// What tells the entry <paramref name="name"/> of this directory from every other file on this machine, without opening
-    /// it: its device and inode. Null where nothing is there, or this system cannot say.
+    /// What tells the entry <paramref name="name"/> of this directory from every other file this machine holds or held,
+    /// without opening it (<see cref="IHeldNative.EntryIdentityOf(SafeFileHandle, string, string)"/>). Null where nothing is
+    /// there, or this system cannot say.
     /// </summary>
     /// <param name="name">One name.</param>
     internal byte[]? IdentityOf(string name) => _native.EntryIdentityOf(_handle, Checked(name), Child(name));
@@ -1303,7 +1305,10 @@ internal interface IHeldNative
     /// <summary>Every entry of the directory <paramref name="directory"/> holds.</summary>
     IReadOnlyList<HeldName> Entries(SafeFileHandle directory, string path);
 
-    /// <summary>Opens the regular file <paramref name="name"/> of <paramref name="parent"/> to read, as itself.</summary>
+    /// <summary>
+    /// Opens the regular file <paramref name="name"/> of <paramref name="parent"/> to read, as itself: where it stands as a
+    /// pipe, a socket or a device, refused before anything opens it (<see cref="HeldDirectory.OpenRead"/>).
+    /// </summary>
     SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path);
 
     /// <summary>Makes the file <paramref name="name"/> of <paramref name="parent"/>, new, to write.</summary>
@@ -1340,9 +1345,10 @@ internal interface IHeldNative
     bool IsMountedOn(SafeFileHandle parent, SafeFileHandle child, string path);
 
     /// <summary>
-    /// What tells the directory <paramref name="directory"/> holds from every other on this machine, read by its handle, so
-    /// it can be held again as itself once its handle is let go (<see cref="OpenAbove"/>); null where this system cannot
-    /// tell it, and its handle is then kept.
+    /// What tells the directory <paramref name="directory"/> holds from every other this machine holds or held, read by its
+    /// handle, so it can be held again as itself once its handle is let go (<see cref="OpenAbove"/>) - on Linux its device,
+    /// its inode and the handle its file system names it by, which tells one given an inode another had; null where this
+    /// system cannot tell it, and its handle is then kept.
     /// </summary>
     byte[]? IdentityOf(SafeFileHandle directory, string path);
 
@@ -1447,9 +1453,10 @@ internal interface IHeldNative
     void CopyLink(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path);
 
     /// <summary>
-    /// What tells the entry <paramref name="name"/> of <paramref name="parent"/> from every other file on this machine, read
-    /// without opening it - its device and inode (<see cref="HeldDirectory.IdentityOf(string)"/>); null where nothing is
-    /// there, or this system cannot say.
+    /// What tells the entry <paramref name="name"/> of <paramref name="parent"/> from every other file this machine holds or
+    /// held, read without opening it - its device and inode, and on Linux the handle its file system names it by, so a file
+    /// made anew under an inode the system gave again is told from the one that had it
+    /// (<see cref="HeldDirectory.IdentityOf(string)"/>); null where nothing is there, or this system cannot say.
     /// </summary>
     byte[]? EntryIdentityOf(SafeFileHandle parent, string name, string path);
 }

@@ -940,8 +940,10 @@ internal sealed partial class TreeMirror
         {
             into.Move(temporary, into, entry);
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            // The rename refused: what the step made under its own name goes. A fault of another kind leaves it, as a crash
+            // does, for the finish to find by that name.
             Gone(into, temporary);
             throw;
         }

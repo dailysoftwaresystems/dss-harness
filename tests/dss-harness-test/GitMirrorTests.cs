@@ -718,8 +718,8 @@ public sealed class GitMirrorTests
 
     /// <summary>
     /// A merge of a file of a pinned tree never hands git the file's own path, over the real git: the tool reads it into the
-    /// question's scratch as itself, so a pipe the work put there is refused before a byte is read - the merge answered as one
-    /// git could not store - opened by the tool alone, never waiting; the file a regular one again, it merges.
+    /// question's scratch as itself, so a pipe the work put there is refused before anything opens it - the merge answered as
+    /// one git could not store - told by what opens nothing of it; the file a regular one again, it merges.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -750,8 +750,8 @@ public sealed class GitMirrorTests
             opened = witness.Release();
         }
 
-        // The tool's own open, which never waits, and nothing else's: git, handed the pipe's path, would have opened it too.
-        Assert.Equal(1, opened);
+        // Opened by nothing: the tool tells the pipe by what opens nothing of it, and git, handed its path, would have opened it.
+        Assert.Equal(0, opened);
         Assert.False(merged.IsClean);
         Assert.StartsWith($"Could not read 'm.txt' as git would store it: '{file}' could not be read as a regular file - ", merged.NotStored, StringComparison.Ordinal);
 
@@ -797,7 +797,7 @@ public sealed class GitMirrorTests
 
         var listed = await client.ListIndexAsync(tree, token, new NestedRepository(inner, Path.Combine(inner, ".git")));
 
-        Assert.Equal([('H', "n.txt"), ('H', "o.txt")], listed.Select(entry => (entry.Tag, entry.Name.Text)).ToArray());
+        Assert.Equal([('H', "README.md"), ('H', "n.txt"), ('H', "o.txt")], listed.Select(entry => (entry.Tag, entry.Name.Text)).ToArray());
         Assert.Equal(before, File.ReadAllBytes(own));
     }
 
@@ -1871,8 +1871,8 @@ public sealed class GitMirrorTests
         Assert.True(File.Exists(marker), "git over the repository itself ran no filter: the scene proves nothing");
         File.Delete(marker);
 
-        // An include that is a pipe: read by its handle, never waited on - the configuration left out, said once, and the
-        // question answered over no configuration at all.
+        // An include that is a pipe: told by what opens nothing of it, never opened by the tool or by git - the configuration
+        // left out, said once, and the question answered over no configuration at all.
         File.Delete(included);
         var witness = TestLinks.Witnessed(included);
         GitCommandResult piped;
