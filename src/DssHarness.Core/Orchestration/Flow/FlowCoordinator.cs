@@ -11104,7 +11104,7 @@ public sealed class FlowCoordinator
 
     /// <summary>
     /// Runs again, each once (<see cref="RunTheReporterAgain"/>), every reporter whose work an issue <paramref name="settled"/>
-    /// settles stops: the reporter of each triage among them whose issue stops it, and of each duplicate of one of them -
+    /// settles stops (<see cref="StoppedBy"/>): the reporter of each triage among them whose issue stops it, and of each duplicate of one of them -
     /// what that one's triage decides and its fix settle the duplicate too (<see cref="WithTheirDuplicates"/>), so a step
     /// the same issue stopped beside its first reporter runs again once that issue is settled, as a join's reporter does:
     /// once its fix ends, or once its triage ends deciding no fix where another issue that stops the step was fixed. In
@@ -11120,16 +11120,18 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>
-    /// The reporters whose work <paramref name="settled"/>' issues stop: the reporter of each triage among them, and of each
-    /// duplicate of one of them (<see cref="WithTheirDuplicates"/>), whose issue blocks it - in that order, each once. The
-    /// one owner of which reporters a settled issue may send the run back to (<see cref="RunTheReportersAgain"/>), whatever
-    /// settled it - a visit's end, a triage's, a duplicate's triage ending after the fix it repeats - and so of which
-    /// reporters' agents take in the main tree as each is sent back (<see cref="TakeInFor"/>).
+    /// The reporters <paramref name="settled"/>' issues may have stopped: the reporter of each triage among them, and of
+    /// each duplicate of one of them (<see cref="WithTheirDuplicates"/>) - in that order, each once. The one owner of which
+    /// reporters a settled issue may send the run back to (<see cref="RunTheReportersAgain"/>), whatever settled it - a
+    /// visit's end, a triage's, a duplicate's triage ending after the fix it repeats - and so of which reporters' agents
+    /// take in the main tree as each is sent back (<see cref="TakeInFor"/>). Whether an issue stops its reporter at all,
+    /// and whether every one that does is settled, is the reporter's own rule (<see cref="RunTheReporterAgain"/>), read
+    /// there once.
     /// </summary>
     /// <param name="settled">Triages whose issue was settled further.</param>
     private IEnumerable<FlowInstance> StoppedBy(IReadOnlyList<FlowInstance> settled)
         => WithTheirDuplicates(settled)
-            .Select(triage => triage is { Issue.Blocks: true, RaisedBy: { } stopped } ? stopped : null)
+            .Select(triage => triage.RaisedBy)
             .OfType<FlowInstance>()
             .Distinct<FlowInstance>(ReferenceEqualityComparer.Instance);
 
