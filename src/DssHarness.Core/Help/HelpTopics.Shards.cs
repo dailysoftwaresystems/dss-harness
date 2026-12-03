@@ -249,7 +249,12 @@ public static partial class HelpTopics
         builder.AppendLine("given. The block is read from the one object the configuration exports, itself or");
         builder.AppendLine("given to defineConfig, written out whole: a configuration that exports anything else,");
         builder.AppendLine("or spreads another object into it, is refused, as is a pattern computed, or holding [");
-        builder.AppendLine("] ( ) or !, and as are --component and --project.");
+        builder.AppendLine("] ( ) or !, and as are --component and --project. Cypress takes what the block's");
+        builder.AppendLine("setupNodeEvents returns as its configuration, so one is read where the block writes");
+        builder.AppendLine("it out: one that returns a value, changes its config or hands it on is refused, as is");
+        builder.AppendLine("one the block gives by a name or a call, and so is a variable of the leg's");
+        builder.AppendLine("environment that Cypress reads as its specPattern or excludeSpecPattern, as");
+        builder.AppendLine("CYPRESS_SPEC_PATTERN: such a leg is split by a shard form of its own (below).");
         builder.AppendLine();
         builder.AppendLine("What else a command writes, as coverage, each shard writes where its args say. Under");
         builder.AppendLine("{resultsDir} each has its own; anywhere else, one shard's takes the place of another's.");

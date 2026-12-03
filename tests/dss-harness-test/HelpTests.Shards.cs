@@ -82,7 +82,10 @@ public sealed partial class HelpTests
                 + "its own, read back from the report of the junit reporter as of the one spec it was given. The block is read from the one object "
                 + "the configuration exports, itself or given to defineConfig, written out whole: a configuration that exports anything else, or "
                 + "spreads another object into it, is refused, as is a pattern computed, or holding [ ] ( ) or !, and as are --component and "
-                + "--project.",
+                + "--project. Cypress takes what the block's setupNodeEvents returns as its configuration, so one is read where the block "
+                + "writes it out: one that returns a value, changes its config or hands it on is refused, as is one the block gives by a name "
+                + "or a call, and so is a variable of the leg's environment that Cypress reads as its specPattern or excludeSpecPattern, as "
+                + "CYPRESS_SPEC_PATTERN: such a leg is split by a shard form of its own (below).",
             "doctest's filter is a wildcard matched byte by byte, the case of ASCII letters aside,",
             "A name with a '*' or '?' that another name could match is given by its place among the tests listed, by --first and --last beside "
                 + "the command's own filters; every other by its name. On Windows, whose programs read their command line in the system's code "

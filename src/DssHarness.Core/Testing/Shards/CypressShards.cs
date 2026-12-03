@@ -33,6 +33,13 @@ namespace DssHarness.Core.Testing.Shards;
 /// be read refuses its leg before it is built, as a command this strategy cannot read does, and is never read as the default.
 /// </para>
 /// <para>
+/// Two more things give Cypress its configuration over what the block writes, and each refuses the leg where it may: the
+/// block's <c>setupNodeEvents</c> hook, whose returned object Cypress takes as its configuration (<see cref="E2e.Hook"/>), and
+/// a variable of the environment Cypress reads as the option of its name (<see cref="Overriding"/>). Neither can be told
+/// from the text of the configuration, so such a leg is split by a <c>shard</c> form of its test settings, never by the
+/// default pattern.
+/// </para>
+/// <para>
 /// The documentation shows the <c>junit</c> reporter given its file by <c>--reporter-options mochaFile=</c>, and a JUnit
 /// report names each test, not its file: each unit is given a run of its own, whose report is of the one spec it was given
 /// (<see cref="ShardRun.Source"/>).
@@ -52,6 +59,18 @@ public sealed class CypressShards : ITestShardStrategy
     private const string SpecPattern = "specPattern";
 
     private const string ExcludeSpecPattern = "excludeSpecPattern";
+
+    /// <summary>The e2e block's hook, whose returned object Cypress takes as its configuration.</summary>
+    private const string SetupNodeEvents = "setupNodeEvents";
+
+    /// <summary>What begins, in any case, the name of a variable of the environment Cypress reads as an option of its configuration.</summary>
+    private const string EnvironmentPrefix = "CYPRESS_";
+
+    /// <summary>What begins, in any case of ASCII, every name Cypress may read so; a name beyond ASCII among them is not read here.</summary>
+    private const string PrefixLetters = "cypre";
+
+    /// <summary>What follows a reason the spec files cannot be found from the configuration's text: what splits such a leg.</summary>
+    private const string SplitIt = $"give its test settings a {ConfiguredShardStrategy.Key} form of their own, which says how its tests are split";
 
     /// <summary>The default pattern of the documented end-to-end testing type.</summary>
     private const string DefaultPattern = "cypress/e2e/**/*.cy.{js,jsx,ts,tsx}";
@@ -230,6 +249,11 @@ public sealed class CypressShards : ITestShardStrategy
             return ([], [], $"no configuration file of Cypress's ({string.Join(", ", Configurations)}) is where its tests start, and Cypress runs none without one");
         }
 
+        if (Overriding(tests) is { } set)
+        {
+            return ([], [], set);
+        }
+
         using var text = CodeText.Of(tests.Files.ReadAllText(Path.Combine(tests.Start, file)));
         var read = E2e.Read(JsLexer.Scan(text, markup: false).Scan);
 
@@ -244,6 +268,112 @@ public sealed class CypressShards : ITestShardStrategy
         return patterns.Concat(leftOut).FirstOrDefault(pattern => pattern.AsSpan().IndexOfAny(Unread) >= 0) is { } unread
             ? ([], [], $"'{file}' writes the pattern '{unread}', whose {string.Join(", ", Unread.Where(character => unread.Contains(character, StringComparison.Ordinal)).Select(character => $"'{character}'"))} Cypress reads as more than a character, and the spec files are found here by '*', '**', '?' and '{{a,b}}' alone: write it with those")
             : (patterns, leftOut, null);
+    }
+
+    /// <summary>
+    /// Why a variable of the environment the tests start in may set a pattern their spec files are found by over the
+    /// configuration's, naming the first such by its name; null where none does.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// As Cypress's source reads its environment (<c>packages/config</c>: <c>getProcessEnvVars</c>, <c>parseEnv</c>,
+    /// <c>matchesConfigKey</c>) - read, not measured: a variable that holds anything, whose name upper-cased begins with
+    /// <c>CYPRESS_</c>, is read past its first eight characters as the option so named, or else as the one lodash's
+    /// <c>camelCase</c> names its lower-case (<see cref="OptionOf"/>), and an option so found is set over the configuration's.
+    /// Its environment alone is read so: what <c>--env</c> and <c>cypress.env.json</c> set, and the configuration's own
+    /// <c>env</c>, are values of <c>Cypress.env()</c>, never options.
+    /// </para>
+    /// <para>
+    /// A name in ASCII is read here as that source reads it. One that holds a character beyond ASCII is not: JavaScript
+    /// upper-cases it by Unicode's full mappings, and lodash splits it into words and takes the marks off its letters by
+    /// tables of its own. Its upper case begins with <c>CYPRE</c> only where its first five characters are those letters in
+    /// either case: no other character's upper case is one of them, and the one whose full mapping begins with <c>Y</c>,
+    /// U+1E99, has a combining ring after it (Unicode's <c>SpecialCasing.txt</c>, read). So such a name is refused where it
+    /// begins so, and is none of Cypress's otherwise.
+    /// </para>
+    /// </remarks>
+    /// <param name="tests">The leg's tests.</param>
+    private static string? Overriding(SplitTests tests)
+    {
+        string? first = null, why = null;
+
+        foreach (var (name, value) in tests.Variables())
+        {
+            if (value is not { Length: > 0 } || (first is not null && string.CompareOrdinal(name, first) >= 0)
+                || !name.StartsWith(PrefixLetters, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!System.Text.Ascii.IsValid(name))
+            {
+                (first, why) = (name, $"its environment sets '{name}', a name beyond ASCII that begins as those Cypress reads as options of its configuration do, and is not read here as Cypress reads one, so whether it sets the pattern its spec files are found by is not known: unset it for the leg, or {SplitIt}");
+            }
+            else if (name.StartsWith(EnvironmentPrefix, StringComparison.OrdinalIgnoreCase) && OptionOf(name[EnvironmentPrefix.Length..]) is { } option)
+            {
+                (first, why) = (name, $"its environment sets '{name}', which Cypress reads as its {option} over the one its configuration gives, by which its spec files are found: unset it for the leg, or {SplitIt}");
+            }
+        }
+
+        return why;
+    }
+
+    /// <summary>
+    /// The option of the two its spec files are found by that Cypress reads <paramref name="rest"/>, a variable's name in ASCII
+    /// past <c>CYPRESS_</c>, as: that name itself, or what lodash's <c>camelCase</c> makes of it in lower case - its
+    /// apostrophes taken out, its words the runs of its letters and of its digits, each word after the first with its first
+    /// letter upper-cased, joined; null where it is neither.
+    /// </summary>
+    /// <remarks>
+    /// lodash 4.17.21, read: <c>camelCase</c> lower-cases each word of <c>words(deburr(string).replace(reApos, ''))</c> and
+    /// capitalizes each after the first; on ASCII, <c>deburr</c> changes nothing, <c>reApos</c> takes out <c>'</c>, and
+    /// <c>words</c> splits lower-case letters from digits and from every other character. Neither option holds a digit, so a
+    /// name that does is neither.
+    /// </remarks>
+    /// <param name="rest">The name past its prefix.</param>
+    private static string? OptionOf(string rest)
+    {
+        if (rest is SpecPattern or ExcludeSpecPattern)
+        {
+            return rest;
+        }
+
+        var camel = new System.Text.StringBuilder();
+        var words = 0;
+        var inWord = false;
+
+        foreach (var character in rest.ToLowerInvariant())
+        {
+            if (char.IsAsciiDigit(character))
+            {
+                return null;
+            }
+
+            if (character == '\'')
+            {
+                continue;
+            }
+
+            if (!char.IsAsciiLetterLower(character))
+            {
+                inWord = false;
+                continue;
+            }
+
+            if (!inWord)
+            {
+                inWord = true;
+                words++;
+                camel.Append(words > 1 ? char.ToUpperInvariant(character) : character);
+                continue;
+            }
+
+            camel.Append(character);
+        }
+
+        var made = camel.ToString();
+
+        return made is SpecPattern or ExcludeSpecPattern ? made : null;
     }
 
     /// <summary>What a configuration's <c>e2e</c> block writes of the patterns its spec files are found by.</summary>
@@ -466,6 +596,13 @@ public sealed class CypressShards : ITestShardStrategy
                         return (null, null, $"spreads another object into its e2e block, which may give its spec files' pattern{WriteThem}");
                     case EntryKind.ComputedKey:
                         return (null, null, $"computes a key of its e2e block, which may be its spec files' pattern{WriteThem}");
+                    case EntryKind.Computed or EntryKind.Valued when entry.Key == SetupNodeEvents:
+                        if (Hook(scan, entry.Kind, entry.Value, entry.End) is { } hook)
+                        {
+                            return (null, null, $"{hook}, and what such a hook makes of the pattern Cypress finds its spec files by is not read here: {SplitIt}");
+                        }
+
+                        break;
                     case EntryKind.Computed when entry.Key is SpecPattern or ExcludeSpecPattern:
                         return (null, null, $"computes its {entry.Key}{WriteThem}");
                     case EntryKind.Valued when entry.Key is SpecPattern or ExcludeSpecPattern:
@@ -489,6 +626,435 @@ public sealed class CypressShards : ITestShardStrategy
 
             return (patterns, leftOut, null);
         }
+
+        /// <summary>
+        /// Why the e2e block's <c>setupNodeEvents</c>, the entry of <paramref name="kind"/> from <paramref name="at"/> to
+        /// <paramref name="end"/>, may give Cypress another configuration than the one it was given, to end a sentence that
+        /// begins with the configuration file's name; null where it provably gives none.
+        /// </summary>
+        /// <remarks>
+        /// Cypress's documentation of its configuration API says it takes an object the hook returns, or a promise's, as its
+        /// configuration, diffed against the one it gave the hook, and changes nothing where the hook returns nothing. So the hook
+        /// is read where it is written out in the block - a method, a function or an arrow function with a body, its parameters
+        /// plain names - and gives none where it returns no value of its own, and reads its config, its second parameter, by its
+        /// members alone: it assigns, deletes, updates or calls none of them, hands the config itself to nothing, and names
+        /// neither <c>arguments</c> nor <c>eval</c>, which reach it by no name. Anything else is refused, never read as a hook
+        /// that gives no pattern: a hook given by a name, a call or a <c>require</c>, which is not read here, too.
+        /// </remarks>
+        private static string? Hook(ScannedText scan, EntryKind kind, int at, int end)
+        {
+            if (HookParts(scan, kind, at, end) is not { } parts)
+            {
+                return $"gives its e2e block's {SetupNodeEvents} by code not written out there";
+            }
+
+            var (parameters, body) = parts;
+
+            if (ParameterNames(scan, parameters) is not { } names)
+            {
+                return $"has its e2e block's {SetupNodeEvents} take its parameters in a form other than plain names";
+            }
+
+            if (body < 0 || ReturnsAValue(scan, body))
+            {
+                return $"has its e2e block's {SetupNodeEvents} return a value, which Cypress takes as its configuration";
+            }
+
+            return ConfigUse(scan, body, names.Count > 1 ? scan.Text(names[1]) : null) switch
+            {
+                Use.Unnamed => $"has its e2e block's {SetupNodeEvents} name arguments or eval, which reach its config by no name",
+                Use.Handed => $"has its e2e block's {SetupNodeEvents} change its config or hand it on",
+                _ => null,
+            };
+        }
+
+        /// <summary>How a hook's body uses its config.</summary>
+        private enum Use
+        {
+            /// <summary>By reading its members alone.</summary>
+            Read,
+
+            /// <summary>By anything else: a member assigned, deleted, updated or called, or the config itself handed on.</summary>
+            Handed,
+
+            /// <summary>By <c>arguments</c> or <c>eval</c>, which may reach it by no name.</summary>
+            Unnamed,
+        }
+
+        /// <summary>
+        /// Where a hook written out from <paramref name="at"/> to <paramref name="end"/> has its parameters' bracket - -1 of an
+        /// arrow function that takes one name alone, which is no config - and its body's brace - -1 where its body is an
+        /// expression, which returns its value; null where it is not written out: a method, <c>async</c> or not, of an entry of
+        /// <paramref name="kind"/> <see cref="EntryKind.Computed"/>; else a <c>function</c> or an arrow function, <c>async</c>
+        /// or not, the whole value of a <see cref="EntryKind.Valued"/> entry. A type said of what it returns may stand between
+        /// its parameters and its body.
+        /// </summary>
+        private static (int Parameters, int Body)? HookParts(ScannedText scan, EntryKind kind, int at, int end)
+        {
+            if (kind == EntryKind.Computed)
+            {
+                var name = scan.Is(at, "async") && !scan.Is(at + 1, "(") ? at + 1 : at;
+
+                if (!scan.Is(name, SetupNodeEvents) || !scan.Is(name + 1, "(") || BodyAfter(scan, name + 1, end) is not { } method)
+                {
+                    return null;
+                }
+
+                return (name + 1, method);
+            }
+
+            var start = scan.Is(at, "async") && (scan.Is(at + 1, "function") || scan.Is(at + 1, "(") || (scan.IsName(at + 1) && scan.Is(at + 2, "=>"))) ? at + 1 : at;
+
+            if (scan.Is(start, "function"))
+            {
+                var open = scan.IsName(start + 1) ? start + 2 : start + 1;
+
+                if (!scan.Is(open, "(") || BodyAfter(scan, open, end) is not { } function)
+                {
+                    return null;
+                }
+
+                return (open, function);
+            }
+
+            int parameters, arrow;
+
+            if (scan.Is(start, "("))
+            {
+                (parameters, arrow) = (start, ArrowAfter(scan, scan.Past(start), end));
+            }
+            else if (scan.IsName(start) && scan.Is(start + 1, "=>"))
+            {
+                (parameters, arrow) = (-1, start + 1);
+            }
+            else
+            {
+                return null;
+            }
+
+            if (arrow < 0)
+            {
+                return null;
+            }
+
+            if (!scan.Is(arrow + 1, "{"))
+            {
+                return (parameters, -1);
+            }
+
+            if (scan.Past(arrow + 1) != end)
+            {
+                return null;
+            }
+
+            return (parameters, arrow + 1);
+        }
+
+        /// <summary>
+        /// Where the body of a function whose parameters' bracket is at <paramref name="open"/> begins, it being the last of
+        /// what ends at <paramref name="end"/>, right after the parameters or after a type said of what it returns; null where
+        /// anything else stands there.
+        /// </summary>
+        private static int? BodyAfter(ScannedText scan, int open, int end)
+        {
+            var past = scan.Past(open);
+            var body = scan.Match(end - 1);
+
+            if (end - 1 <= past || !scan.Is(end - 1, "}") || body < past || !scan.Is(body, "{"))
+            {
+                return null;
+            }
+
+            if (body != past && !scan.Is(past, ":"))
+            {
+                return null;
+            }
+
+            return body;
+        }
+
+        /// <summary>
+        /// Where the arrow of an arrow function is, whose parameters end before <paramref name="past"/>: right there, or after a
+        /// type said of what it returns, the first at the top level before <paramref name="end"/>; -1 where none is.
+        /// </summary>
+        private static int ArrowAfter(ScannedText scan, int past, int end)
+        {
+            if (scan.Is(past, "=>"))
+            {
+                return past;
+            }
+
+            if (!scan.Is(past, ":"))
+            {
+                return -1;
+            }
+
+            for (var at = past + 1; at < end; at = scan.Opens(at) ? scan.Past(at) : at + 1)
+            {
+                if (scan.Is(at, "=>"))
+                {
+                    return at;
+                }
+            }
+
+            return -1;
+        }
+
+        /// <summary>
+        /// Where each of the parameters in the bracket at <paramref name="open"/> is named, each a plain name with a type said of
+        /// it or not - none where it is -1, of an arrow function that takes one name alone, which is no config; null where any
+        /// is anything else: a pattern, a default, the rest, or a type said of <c>this</c>, after which the config is another.
+        /// </summary>
+        private static List<int>? ParameterNames(ScannedText scan, int open)
+        {
+            if (open < 0)
+            {
+                return [];
+            }
+
+            var names = new List<int>();
+            var close = scan.Past(open) - 1;
+
+            for (var at = open + 1; at < close;)
+            {
+                var next = Next(scan, at, close);
+
+                if (!scan.IsName(at) || scan.Is(at, "this") || !(next == at + 1 || scan.Is(at + 1, ":") || (scan.Is(at + 1, "?") && (next == at + 2 || scan.Is(at + 2, ":")))))
+                {
+                    return null;
+                }
+
+                // A type said of it holds no code; a default after it is code that runs.
+                for (var part = at + 1; part < next; part = scan.Opens(part) ? scan.Past(part) : part + 1)
+                {
+                    if (scan.Is(part, "="))
+                    {
+                        return null;
+                    }
+                }
+
+                names.Add(at);
+                at = next + 1;
+            }
+
+            return names;
+        }
+
+        /// <summary>
+        /// Whether the body whose brace is at <paramref name="body"/> returns a value of its own: a <c>return</c> with anything
+        /// after it but its statement's end, which a function, an arrow function or a method written inside it does not count
+        /// for. A method is known as one only in an object written where an expression is, and anything not known as a
+        /// function's is the body's own, so a return is never passed over that is the body's.
+        /// </summary>
+        private static bool ReturnsAValue(ScannedText scan, int body)
+        {
+            var close = scan.Past(body) - 1;
+            var methods = new HashSet<int>();
+            var objects = new HashSet<int>();
+
+            for (var at = body + 1; at < close;)
+            {
+                if (scan.Is(at, "return") && !Member(scan, at) && !scan.Is(at + 1, ":"))
+                {
+                    if (!scan.Is(at + 1, ";") && !scan.Is(at + 1, "}"))
+                    {
+                        return true;
+                    }
+                }
+                else if (scan.Is(at, "=>") && scan.Is(at + 1, "{"))
+                {
+                    at = scan.Past(at + 1);
+                    continue;
+                }
+                else if (scan.Is(at, "function") && !Member(scan, at) && FunctionBody(scan, at) is { } nested)
+                {
+                    at = scan.Past(nested);
+                    continue;
+                }
+                else if (scan.Is(at, "{") && methods.Contains(at))
+                {
+                    at = scan.Past(at);
+                    continue;
+                }
+                else if (scan.Is(at, "{") && (objects.Contains(at) || IsExpression(scan, at - 1)))
+                {
+                    Methods(scan, at, methods, objects);
+                }
+
+                at++;
+            }
+
+            return false;
+        }
+
+        /// <summary>Whether the name at <paramref name="at"/> is a member's, after <c>.</c> or <c>?.</c>, and no word of the language's.</summary>
+        private static bool Member(ScannedText scan, int at) => scan.Is(at - 1, ".") || scan.Is(at - 1, "?.");
+
+        /// <summary>The brace of the body of the <c>function</c> at <paramref name="at"/>, right after its parameters; null where none is there.</summary>
+        private static int? FunctionBody(ScannedText scan, int at)
+        {
+            var open = at + 1;
+
+            open = scan.Is(open, "*") ? open + 1 : open;
+            open = scan.IsName(open) ? open + 1 : open;
+
+            return scan.Is(open, "(") && scan.Past(open) is var past && scan.Is(past, "{") ? past : null;
+        }
+
+        /// <summary>Whether what follows the token at <paramref name="before"/> is an expression, and a brace there an object's.</summary>
+        private static bool IsExpression(ScannedText scan, int before)
+            => scan.Is(before, "(") || scan.Is(before, "[") || scan.Is(before, ",") || scan.Is(before, "=") || scan.Is(before, "?")
+                || scan.Is(before, "...") || scan.Is(before, "||") || scan.Is(before, "&&") || scan.Is(before, "??");
+
+        /// <summary>
+        /// Adds the brace of each method's body of the object whose brace is at <paramref name="open"/> to
+        /// <paramref name="methods"/>, and the brace of each object an entry of it is to <paramref name="objects"/>.
+        /// </summary>
+        private static void Methods(ScannedText scan, int open, HashSet<int> methods, HashSet<int> objects)
+        {
+            foreach (var entry in Entries(scan, open))
+            {
+                if (entry.Kind == EntryKind.Valued)
+                {
+                    if (scan.Is(entry.Value, "{") && scan.Past(entry.Value) == entry.End)
+                    {
+                        objects.Add(entry.Value);
+                    }
+
+                    continue;
+                }
+
+                // A method: what may stand before its key, its key - a name, a string, a number, or one in brackets - its
+                // parameters, and its body last, a type said of what it returns or not between them.
+                var key = entry.Value;
+
+                while (key + 1 < entry.End && (scan.Is(key, "async") || scan.Is(key, "get") || scan.Is(key, "set") || scan.Is(key, "static") || scan.Is(key, "*")) && !scan.Is(key + 1, "("))
+                {
+                    key++;
+                }
+
+                var parameters = scan.Is(key, "[") ? scan.Past(key) : key + 1;
+
+                if (entry.Kind != EntryKind.Spread && scan.Is(parameters, "(") && BodyAfter(scan, parameters, entry.End) is { } body)
+                {
+                    methods.Add(body);
+                }
+            }
+        }
+
+        /// <summary>
+        /// How the body whose brace is at <paramref name="body"/> uses <paramref name="config"/>, the name of its config, and
+        /// whether it names <c>arguments</c> or <c>eval</c>: read by its members alone - each use of the name a chain of
+        /// <c>.</c> or <c>?.</c> and names, neither assigned, deleted, updated nor called, nor part of what is assigned to as a
+        /// whole, as <c>[config.a] = b</c> is - or anything else. Each token is looked at a bounded number of times.
+        /// </summary>
+        private static Use ConfigUse(ScannedText scan, int body, string? config)
+        {
+            var close = scan.Past(body) - 1;
+
+            // How many uses of the name come before each token of the body, so a bracket asks of those it holds at once.
+            var uses = new int[close - body + 1];
+
+            for (var at = body + 1; at < close; at++)
+            {
+                uses[at - body] = uses[at - body - 1];
+
+                if ((scan.Is(at, "arguments") || scan.Is(at, "eval")) && !Member(scan, at))
+                {
+                    return Use.Unnamed;
+                }
+
+                if (config is null || !scan.Is(at, config) || Member(scan, at))
+                {
+                    continue;
+                }
+
+                if (!MembersRead(scan, at, close))
+                {
+                    return Use.Handed;
+                }
+
+                uses[at - body]++;
+            }
+
+            uses[close - body] = uses[close - body - 1];
+
+            for (var at = body + 1; at < close; at++)
+            {
+                if ((scan.Is(at, "[") || scan.Is(at, "{")) && scan.Past(at) is var past && past <= close
+                    && (scan.Is(past, "=") || scan.Is(past, "of") || scan.Is(past, "in"))
+                    && uses[past - 1 - body] > uses[at - body])
+                {
+                    return Use.Handed;
+                }
+            }
+
+            return Use.Read;
+        }
+
+        /// <summary>
+        /// Whether the use of a config's name at <paramref name="at"/> reads its members alone: the name is followed by one or
+        /// more <c>.</c> or <c>?.</c> and a name, and what follows the chain neither calls, indexes, assigns nor updates it, and
+        /// nothing before it updates or deletes it.
+        /// </summary>
+        private static bool MembersRead(ScannedText scan, int at, int close)
+        {
+            if (scan.Is(at - 1, "delete") || (Adjacent(scan, at - 2, at - 1) && ((scan.Is(at - 1, "+") && scan.Is(at - 2, "+")) || (scan.Is(at - 1, "-") && scan.Is(at - 2, "-")))))
+            {
+                return false;
+            }
+
+            var after = at + 1;
+
+            while ((scan.Is(after, ".") || scan.Is(after, "?.")) && scan.IsName(after + 1))
+            {
+                after += 2;
+            }
+
+            if (after == at + 1 || after >= close)
+            {
+                return after != at + 1;
+            }
+
+            if (scan[after].Kind == ScanTokenKind.Name)
+            {
+                return !scan.Is(after, "in") && !scan.Is(after, "of");
+            }
+
+            if (scan.Is(after, ";") || scan.Is(after, ")") || scan.Is(after, "]") || scan.Is(after, "}") || scan.Is(after, ",") || scan.Is(after, "?")
+                || scan.Is(after, ":") || scan.Is(after, "===") || scan.Is(after, "!==") || scan.Is(after, "==") || scan.Is(after, "!=")
+                || scan.Is(after, "&&") || scan.Is(after, "||") || scan.Is(after, "??") || scan.Is(after, "**"))
+            {
+                return true;
+            }
+
+            // An operator of single characters: written together, they assign where they end with '=' - but '<=' and '>=',
+            // which compare - and update where they begin with '++' or '--'.
+            var run = new System.Text.StringBuilder();
+
+            for (var part = after; part < close && scan[part].Kind == ScanTokenKind.Punctuation && scan[part].Length == 1 && (part == after || Adjacent(scan, part - 1, part)); part++)
+            {
+                var character = scan.Text(part)[0];
+
+                if (!"+-*/%<>&|^=".Contains(character, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                run.Append(character);
+            }
+
+            var written = run.ToString();
+
+            return written.Length > 0
+                && !written.StartsWith("++", StringComparison.Ordinal)
+                && !written.StartsWith("--", StringComparison.Ordinal)
+                && (!written.EndsWith('=') || written is "<=" or ">=");
+        }
+
+        /// <summary>Whether the tokens at <paramref name="first"/> and <paramref name="second"/> are written with nothing between them.</summary>
+        private static bool Adjacent(ScannedText scan, int first, int second)
+            => first >= 0 && second < scan.Count && scan[first].End == scan[second].Start;
 
         /// <summary>Where the entry of the block that begins at <paramref name="at"/> ends: its <c>,</c>, or the block's end.</summary>
         private static int Next(ScannedText scan, int at, int close)

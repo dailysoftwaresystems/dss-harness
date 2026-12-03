@@ -73,6 +73,7 @@ internal static class Shards
             Platform = PlatformNames.Linux,
             Files = new PhysicalFileSystem(FilePermissionsFactory.Create()),
             Variable = _ => null,
+            Variables = () => [],
             Ask = answers.AskAsync,
         };
     }

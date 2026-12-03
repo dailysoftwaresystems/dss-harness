@@ -1541,7 +1541,7 @@ public sealed class ShardedTestsTests
 
     /// <summary>
     /// A strategy reads a variable as its runner's processes find it: as the invocation sets it, else as its host does,
-    /// else as this process has it, by the names its system tells apart.
+    /// else as this process has it, by the names its system tells apart - each by its name, and all of them together.
     /// </summary>
     [Fact]
     public async Task AStrategy_ReadsAVariableAsItsRunnerFindsIt()
@@ -1550,9 +1550,15 @@ public sealed class ShardedTestsTests
 
         await kit.RunAsync(new ShardSplit(2));
 
+        var asked = kit.Strategy.Asked!;
+        var all = asked.Variables().ToList();
+
         Assert.Equal(
             ["the leg", "the host", Environment.GetEnvironmentVariable("PATH"), null],
-            ((string[])["FROM", "OF_THE_HOST", "PATH", $"NOT_SET_{Guid.NewGuid():N}"]).Select(kit.Strategy.Asked!.Variable));
+            ((string[])["FROM", "OF_THE_HOST", "PATH", $"NOT_SET_{Guid.NewGuid():N}"]).Select(asked.Variable));
+        Assert.Equal(
+            ["the leg", "the host", Environment.GetEnvironmentVariable("PATH")],
+            ((string[])["FROM", "OF_THE_HOST", "PATH"]).Select(name => all.Single(variable => ProcessRunner.NameOf(variable.Key) == ProcessRunner.NameOf(name)).Value));
         Assert.False(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PATH")));
     }
 

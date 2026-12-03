@@ -12795,7 +12795,19 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   the spec it was given (`ShardRun.Source`) - written from its documentation alone, as it says. The block is read from
   the one object the configuration exports (`export default`, `module.exports =`), itself or given alone to
   `defineConfig`, written out whole; one that exports a name, a call, another file's `require` or nothing, or whose object
-  spreads another or computes a key, is refused naming why, never read as one that names no pattern.
+  spreads another or computes a key, is refused naming why, never read as one that names no pattern. Cypress takes the
+  object the block's `setupNodeEvents` returns as its configuration (its configuration API's documentation), so the hook
+  is read where the block writes it out (`CypressShards.E2e.Hook`) - a method, a function or an arrow function with a
+  body, its parameters plain names - and passes where it returns no value of its own (a function, an arrow function or a
+  method written inside it returns its own) and reads its config, its second parameter, by its members alone: one that
+  returns a value, assigns, deletes, updates or calls a member of its config, hands the config on or names `arguments` or
+  `eval` is refused, as is one the block gives by a name, a call or a `require`. So is a variable of the leg's environment
+  Cypress reads as its `specPattern` or `excludeSpecPattern` (`CypressShards.Overriding`), as its source reads one: a
+  name that, upper-cased, begins with `CYPRESS_`, read past it as the option so named or as the one lodash's `camelCase`
+  names its lower case - `CYPRESS_SPEC_PATTERN`, `cypress_spec_pattern`, `CYPRESS_specPattern` - where it holds anything;
+  a name beyond ASCII whose first five letters are those is refused unread. `--env`, `cypress.env.json` and the
+  configuration's `env` set `Cypress.env()` alone, never an option. Each such refusal names a `shard` form of the leg's
+  test settings as the way to split it.
 - **Pest** (`PestShards`) lists by PHPUnit's `--list-tests-xml`, each test file a unit by the class Pest makes of it,
   whose file is found by Pest's own rule from the files below its test directory; a shard is given its classes in one
   `--filter`, as Pest reads a test's name. It was measured with its plugins registered and without, alike.

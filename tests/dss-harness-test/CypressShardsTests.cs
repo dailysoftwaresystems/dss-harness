@@ -32,8 +32,8 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     /// <summary>
     /// The spec files are those under the pattern the configuration's e2e block writes as text - <c>**</c> any depth,
     /// <c>{a,b}</c> one of the two - less those its excluding pattern names, and the documented default's where the block
-    /// names none; never below <c>node_modules</c>. What a comment says, the component testing type's block and a key of
-    /// that name elsewhere are none of it.
+    /// names none; never below <c>node_modules</c>. What a comment says, the component testing type's block, a key of that
+    /// name elsewhere and a <c>setupNodeEvents</c> hook that returns nothing and only reads its config are none of it.
     /// </summary>
     [Fact]
     public async Task The_spec_files_are_found_by_the_e2e_blocks_pattern_or_the_default()
@@ -52,7 +52,11 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
             + "  component: { specPattern: 'src/**/*.cy.ts' },\n"
             + "  e2e: {\n"
             + "    baseUrl: 'http://localhost:3000',\n"
-            + "    setupNodeEvents(on, config) { return { ...config, specPattern: 'src/**/*.cy.ts' }; },\n"
+            + "    setupNodeEvents(on, config) {\n"
+            + "      // implement node event listeners here\n"
+            + "      on('task', { log(message) { console.log(message); return null; } });\n"
+            + "      if (config.isTextTerminal) { return; }\n"
+            + "    },\n"
             + "    /* specPattern: 'src/**', */\n"
             + "  },\n"
             + "});\n");
@@ -197,6 +201,163 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     }
 
     /// <summary>
+    /// The e2e block's <c>setupNodeEvents</c> hook, whose returned object Cypress takes as its configuration, is refused where
+    /// it may give one other than the block's text: where it returns a value - an object, its config, a call's, an arrow
+    /// function's expression - changes its config - a member assigned, updated, deleted or called, or assigned through a
+    /// pattern - hands it on, or names <c>arguments</c> or <c>eval</c>; where it is not written out in the block - a name, a
+    /// call, a getter, a name alone - and where its parameters are other than plain names. Each refusal names the shard form
+    /// that splits such a leg, never the pattern the block writes.
+    /// </summary>
+    [Theory]
+    [InlineData("setupNodeEvents(on, config) { return { ...config, specPattern: 'src/**/*.cy.ts' }; }", HookReturns)]
+    [InlineData("setupNodeEvents(on, config) { return config; }", HookReturns)]
+    [InlineData("setupNodeEvents(on, config) { return require('./cypress/plugins/index.js')(on, config); }", HookReturns)]
+    [InlineData("setupNodeEvents(on, config) { if (config.isTextTerminal) return config }", HookReturns)]
+    [InlineData("setupNodeEvents(on, config) { on('task', { log(message) { return null; } }); if (config.isTextTerminal) { return config.env; } }", HookReturns)]
+    [InlineData("setupNodeEvents: (on, config) => ({ ...config, specPattern: 'src/**/*.cy.ts' })", HookReturns)]
+    [InlineData("setupNodeEvents: async (on, config) => { on('task', {}); return config; }", HookReturns)]
+    [InlineData("setupNodeEvents(on, config) { config.specPattern = 'src/**/*.cy.ts'; }", HookChanges)]
+    [InlineData("setupNodeEvents: function (on, config) { config.env.specs = 'src'; }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { config.specPattern += ',src/**/*.cy.ts'; }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { config.excludeSpecPattern ||= 'cypress/e2e/a.cy.js'; }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { config.retries++; }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { delete config.excludeSpecPattern; }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { [config.specPattern] = ['src/**/*.cy.ts']; }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { Object.assign(config, { specPattern: 'src/**/*.cy.ts' }); }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { plugin(on, config); }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { const given = config; given.specPattern = 'src/**/*.cy.ts'; }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { config.env.set('specs', 'src'); }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { arguments[1].specPattern = 'src/**/*.cy.ts'; }", HookUnnamed)]
+    [InlineData("setupNodeEvents(on, config) { eval('config.specPattern = 1'); }", HookUnnamed)]
+    [InlineData("setupNodeEvents: require('./cypress/plugins/index.js')", HookElsewhere)]
+    [InlineData("setupNodeEvents: plugins", HookElsewhere)]
+    [InlineData("setupNodeEvents", HookElsewhere)]
+    [InlineData("get setupNodeEvents() { return (on, config) => config; }", HookElsewhere)]
+    [InlineData("setupNodeEvents(on, { env }) {}", HookParameters)]
+    [InlineData("setupNodeEvents(on, config = {}) {}", HookParameters)]
+    [InlineData("setupNodeEvents(on, config: object = {}) {}", HookParameters)]
+    [InlineData("setupNodeEvents(on, ...rest) {}", HookParameters)]
+    [InlineData("setupNodeEvents(this: void, on, config) {}", HookParameters)]
+    public async Task A_hook_that_may_give_another_configuration_is_refused(string hook, string why)
+    {
+        _temp.WriteFile("cypress.config.ts", $"module.exports = {{ e2e: {{ specPattern: 'src/**/*.cy.js', {hook} }} }};\n");
+
+        var refused = $"'cypress.config.ts' {why}, and what such a hook makes of the pattern Cypress finds its spec files by is not read here: {SplitIt}";
+
+        Assert.Equal(refused, _strategy.Problem(Tests("cypress|run")));
+
+        var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("cypress|run"), TestContext.Current.CancellationToken));
+
+        Assert.Equal($"Cypress's spec files could not be found: {refused}. No test was run.", listed.Message);
+    }
+
+    /// <summary>
+    /// A <c>setupNodeEvents</c> hook written out in the e2e block - a method, <c>async</c> or not, a function or an arrow
+    /// function with a body, its key a name or a string, with types said of its parameters and of what it returns or not -
+    /// that returns no value of its own and reads its config by its members alone leaves the block's pattern to find the spec
+    /// files: what a function, an arrow function or a method written inside it returns is none of the hook's.
+    /// </summary>
+    [Theory]
+    [InlineData("setupNodeEvents(on, config) {}")]
+    [InlineData("async setupNodeEvents(on, config) { await Promise.resolve(); }")]
+    [InlineData("setupNodeEvents: function (on, config) { on('before:run', () => {}); }")]
+    [InlineData("setupNodeEvents: on => { on('task', {}); }")]
+    [InlineData("'setupNodeEvents': async (on, config) => { if (!config.isTextTerminal) { return; } }")]
+    [InlineData("setupNodeEvents(on: Cypress.PluginEvents, config: Cypress.PluginConfigOptions): void {}")]
+    [InlineData("setupNodeEvents: async (on: Cypress.PluginEvents, config?: Cypress.PluginConfigOptions): Promise<void> => { on('task', {}); }")]
+    [InlineData("setupNodeEvents(on, config) { on('task', { read: (name) => { return name; }, write: function (name) { return name; }, get size() { return 1; } }); on('after:run', function done() { return 0; }); }")]
+    [InlineData("setupNodeEvents(on, config) { const url = config.baseUrl + '/a'; if (config.env.retries <= 1 && config.isTextTerminal) { on('task', { url() { return url; } }); } }")]
+    public async Task A_hook_that_only_reads_its_config_leaves_the_blocks_pattern(string hook)
+    {
+        _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
+        _temp.WriteFile("src/f.cy.js", string.Empty);
+        _temp.WriteFile("cypress.config.ts", $"module.exports = {{ e2e: {{ specPattern: 'src/**/*.cy.js', {hook} }} }};\n");
+
+        Assert.Null(_strategy.Problem(Tests("cypress|run")));
+
+        var listing = await _strategy.ListAsync(Tests("cypress|run"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["src/f.cy.js"], listing.Units.Select(unit => unit.Source));
+    }
+
+    /// <summary>
+    /// A variable of the leg's environment that Cypress reads as its specPattern or excludeSpecPattern over the
+    /// configuration's - one that holds anything, named <c>CYPRESS_</c> in any case and then the option's own name, or one
+    /// lodash's camelCase makes it of in lower case, apostrophes taken out - is refused naming it, as one beyond ASCII that
+    /// begins as such a name does is: whose upper case is <c>CYPRESS_</c> by a long s, or whose letter loses its mark.
+    /// </summary>
+    [Theory]
+    [InlineData("CYPRESS_SPEC_PATTERN", "specPattern")]
+    [InlineData("cypress_spec_pattern", "specPattern")]
+    [InlineData("Cypress_Spec-Pattern", "specPattern")]
+    [InlineData("CYPRESS_specPattern", "specPattern")]
+    [InlineData("CYPRESS__SPEC__PATTERN__", "specPattern")]
+    [InlineData("CYPRESS_SPEC_PAT'TERN", "specPattern")]
+    [InlineData("CYPRESS_EXCLUDE_SPEC_PATTERN", "excludeSpecPattern")]
+    [InlineData("CYPRESS_excludeSpecPattern", "excludeSpecPattern")]
+    [InlineData("cypreſſ_spec_pattern", null)]
+    [InlineData("cypress_spéc_pattern", null)]
+    public async Task A_variable_cypress_reads_as_a_pattern_is_refused(string name, string? option)
+    {
+        _temp.WriteFile("cypress.config.js", "module.exports = { e2e: { specPattern: 'src/**/*.cy.js' } };\n");
+
+        var tests = Setting((name, "src/**/*.cy.js"), ("CYPRESS_BASE_URL", "http://localhost:3000"));
+        var refused = option is null
+            ? $"its environment sets '{name}', a name beyond ASCII that begins as those Cypress reads as options of its configuration do, and is not read here as Cypress reads one, so whether it sets the pattern its spec files are found by is not known: unset it for the leg, or {SplitIt}"
+            : $"its environment sets '{name}', which Cypress reads as its {option} over the one its configuration gives, by which its spec files are found: unset it for the leg, or {SplitIt}";
+
+        Assert.Equal(refused, _strategy.Problem(tests));
+
+        var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(tests, TestContext.Current.CancellationToken));
+
+        Assert.Equal($"Cypress's spec files could not be found: {refused}. No test was run.", listed.Message);
+    }
+
+    /// <summary>
+    /// A variable Cypress reads as no pattern of its spec files leaves the configuration's to find them: one that holds
+    /// nothing, one named past <c>CYPRESS_</c> as neither option nor what camelCase makes either of - a digit is a word of
+    /// its own, an apostrophe joins what it stands between - one of another option, one without the prefix, and one beyond
+    /// ASCII whose upper case does not begin as Cypress's names do.
+    /// </summary>
+    [Theory]
+    [InlineData("CYPRESS_SPEC_PATTERN", "")]
+    [InlineData("CYPRESS_SPECPATTERN", "cypress/e2e/*.cy.js")]
+    [InlineData("CYPRESS_SpecPattern", "cypress/e2e/*.cy.js")]
+    [InlineData("CYPRESS_SPEC_PATTERN2", "cypress/e2e/*.cy.js")]
+    [InlineData("CYPRESS_SPEC'PATTERN", "cypress/e2e/*.cy.js")]
+    [InlineData("CYPRESS_BASE_URL", "http://localhost:3000")]
+    [InlineData("CYPRESSSPEC_PATTERN", "cypress/e2e/*.cy.js")]
+    [InlineData("SPEC_PATTERN", "cypress/e2e/*.cy.js")]
+    [InlineData("ÇYPRESS_SPEC_PATTERN", "cypress/e2e/*.cy.js")]
+    public async Task A_variable_cypress_reads_as_no_pattern_leaves_the_configurations(string name, string value)
+    {
+        _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
+        _temp.WriteFile("src/f.cy.js", string.Empty);
+        _temp.WriteFile("cypress.config.js", "module.exports = { e2e: { specPattern: 'src/**/*.cy.js' } };\n");
+
+        var tests = Setting((name, value));
+
+        Assert.Null(_strategy.Problem(tests));
+
+        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["src/f.cy.js"], listing.Units.Select(unit => unit.Source));
+    }
+
+    /// <summary>Of the variables Cypress reads as its patterns, the one a refusal names is the least name, however they come.</summary>
+    [Fact]
+    public void The_least_name_cypress_reads_as_a_pattern_is_the_one_refused()
+    {
+        _temp.WriteFile("cypress.config.js", "module.exports = { e2e: {} };\n");
+
+        var tests = Setting(("CYPRESS_SPEC_PATTERN", "src/**/*.cy.js"), ("CYPRESS_BASE_URL", "http://localhost:3000"), ("CYPRESS_EXCLUDE_SPEC_PATTERN", "a.cy.js"), ("CYPRESS_specPattern", "src/**/*.cy.js"));
+
+        Assert.Equal(
+            $"its environment sets 'CYPRESS_EXCLUDE_SPEC_PATTERN', which Cypress reads as its excludeSpecPattern over the one its configuration gives, by which its spec files are found: unset it for the leg, or {SplitIt}",
+            _strategy.Problem(tests));
+    }
+
+    /// <summary>
     /// Each spec file is given a run of its own, with the JUnit report of the <c>junit</c> reporter written below its results
     /// as the documentation shows (<c>mochaFile=</c>): a run's report is of the one spec it was given, which it says.
     /// </summary>
@@ -250,6 +411,24 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     private const string ExportIt = "and the e2e block that gives its spec files' pattern is read here from an object written out whole alone: "
         + "export the object itself, or give it alone to defineConfig, as Cypress's documentation does";
 
+    /// <summary>What ends a refusal of a leg whose spec files cannot be found from its configuration's text: what splits it.</summary>
+    private const string SplitIt = "give its test settings a shard form of their own, which says how its tests are split";
+
+    /// <summary>Why a hook that returns a value is refused.</summary>
+    private const string HookReturns = "has its e2e block's setupNodeEvents return a value, which Cypress takes as its configuration";
+
+    /// <summary>Why a hook that changes its config, or hands it on, is refused.</summary>
+    private const string HookChanges = "has its e2e block's setupNodeEvents change its config or hand it on";
+
+    /// <summary>Why a hook that names what reaches its config by no name is refused.</summary>
+    private const string HookUnnamed = "has its e2e block's setupNodeEvents name arguments or eval, which reach its config by no name";
+
+    /// <summary>Why a hook not written out in the block is refused.</summary>
+    private const string HookElsewhere = "gives its e2e block's setupNodeEvents by code not written out there";
+
+    /// <summary>Why a hook whose parameters are not plain names is refused.</summary>
+    private const string HookParameters = "has its e2e block's setupNodeEvents take its parameters in a form other than plain names";
+
     private static TestUnit Unit(string path) => new(path, []) { Source = path, Given = path };
 
     private static IEnumerable<string> Named(IEnumerable<TestUnit> units) => units.Select(unit => unit.Name);
@@ -262,4 +441,12 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
 
         return Shards.Tests(_temp.Path, words[0], _ => words[1..], answers ?? new Answers((_, _) => throw new InvalidOperationException("Nothing is asked.")));
     }
+
+    /// <summary><c>cypress run</c>'s tests, whose processes start with <paramref name="variables"/> set, in the order given.</summary>
+    private SplitTests Setting(params (string Name, string? Value)[] variables)
+        => Tests("cypress|run") with
+        {
+            Variable = name => variables.FirstOrDefault(variable => variable.Name == name).Value,
+            Variables = () => variables.Select(variable => new KeyValuePair<string, string?>(variable.Name, variable.Value)),
+        };
 }
