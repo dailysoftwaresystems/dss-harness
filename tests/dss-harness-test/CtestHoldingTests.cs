@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Json;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Testing.Shards;
@@ -112,25 +113,32 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
     /// filter, as doctest_discover_tests adds one, a wildcard among them - list the program once, their filters taken off, and
     /// each holds what its filter chooses of that listing: among several entries, only those that choose a test hold it; one
     /// whose filter chooses no listed name holds none. One that starts it otherwise - given an option only doctest takes,
-    /// that chooses nothing, and no filter - lists it as it starts it, and holds every test.
+    /// that chooses nothing, and no filter - lists it as it starts it, and holds every test; and one whose filter is not read
+    /// here - a name beyond ASCII on a Windows leg, whose program reads its command line in the system's code page - is
+    /// listed by its own command, and holds what that lists.
     /// </summary>
     [Fact]
     public async Task Entries_of_one_program_list_it_once_and_each_holds_what_its_filter_chooses()
     {
         var asked = new List<TestCommand>();
         var document = JsonDepth.ParseNode(Kept(ShardFixtures.Text("ctest", "programs-show-only.json"), "doc", "doc_one", "doc_none", "fails", "will_fail"))!;
+        var entries = document["tests"]!.AsArray();
+        var beyond = entries[2]!.DeepClone();
 
-        document["tests"]![0]!["command"]!.AsArray().Add("--no-intro");
+        entries[0]!["command"]!.AsArray().Add("--no-intro");
+        beyond["name"] = "beyond";
+        beyond["command"] = new JsonArray("D:/a/app/app/build/doc_units.exe", "--test-case=caf\u00e9");
+        entries.Add(beyond);
 
-        var listing = await _strategy.ListAsync(Tests(document.ToJsonString(), asked), TestContext.Current.CancellationToken);
+        var listing = await _strategy.ListAsync(Tests(document.ToJsonString(), asked) with { Platform = PlatformNames.Windows }, TestContext.Current.CancellationToken);
 
         Assert.Equal(
-            ["--no-intro --list-test-cases --reporters=xml", "--list-test-cases --reporters=xml"],
+            ["--no-intro --list-test-cases --reporters=xml", "--list-test-cases --reporters=xml", "--test-case=caf\u00e9 --list-test-cases --reporters=xml"],
             asked.Where(command => Path.GetFileName(command.Program) == "doc_units.exe")
                 .Select(command => string.Join(' ', command.Arguments.Where(argument => !argument.StartsWith("--out=", StringComparison.Ordinal)))));
-        Assert.Equal(["doc", "fails", "will_fail"], _strategy.Holding(listing, Doctest("fails")).Select(unit => unit.Name));
-        Assert.Equal(["doc", "doc_one"], _strategy.Holding(listing, Doctest("in a suite")).Select(unit => unit.Name));
-        Assert.Equal(["doc"], _strategy.Holding(listing, Doctest("adds")).Select(unit => unit.Name));
+        Assert.Equal(["doc", "fails", "will_fail", "beyond"], _strategy.Holding(listing, Doctest("fails")).Select(unit => unit.Name));
+        Assert.Equal(["doc", "doc_one", "beyond"], _strategy.Holding(listing, Doctest("in a suite")).Select(unit => unit.Name));
+        Assert.Equal(["doc", "beyond"], _strategy.Holding(listing, Doctest("adds")).Select(unit => unit.Name));
         Assert.Empty(_strategy.Holding(listing, Doctest("is listed by no program")));
     }
 

@@ -153,6 +153,7 @@ public sealed class XunitFilterTests : IDisposable
     [InlineData("-filter~/a/b/c/d/e")]
     [InlineData("-filter~/*/*/*/(Adds)|(Runs)&(Prints)")]
     [InlineData("-filter~/*/*/*/(Adds)|Runs")]
+    [InlineData("-filter~/*/*/*/(Adds)|xRuns)")]
     [InlineData("-filter~/*/*/*/!*")]
     [InlineData("-filter~/[Category=Slow")]
     [InlineData("-class~Café")]

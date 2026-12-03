@@ -231,6 +231,7 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
     [InlineData("--run_test=shop/cart/*twice", "shop/cart/sells_twice")]
     [InlineData("--run_test=shop/*/sells", "shop/cart/sells")]
     [InlineData("--run_test=*/*art*/*", "shop/cart/sells|shop/cart/sells_twice")]
+    [InlineData("--run_test=shop/cart/*ell*", "shop/cart/sells|shop/cart/sells_twice")]
     [InlineData("--run_test=shop/adds,removes", "shop/adds|shop/removes")]
     [InlineData("--run_test=shop/adds:top", "shop/adds|top")]
     [InlineData("--run_test=@fast", "other/one|shop/adds")]
