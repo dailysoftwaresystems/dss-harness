@@ -127,7 +127,8 @@ internal sealed class ItemSteps(OrchestrationKit kit)
         kit.Harness.AgentService,
         kit.Harness.FoldLedger,
         kit.Harness.GraphSyncs,
-        kit.Harness.ItemChanges);
+        kit.Harness.ItemChanges,
+        kit.Harness.RerunTree);
 
     /// <summary>
     /// Refreshes <paramref name="agent"/> with everything the main tree moved as the step <paramref name="instance"/>,

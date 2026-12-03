@@ -130,4 +130,34 @@ public sealed partial class HelpTests
 
         Assert.Contains("legs -v' says the room on each host it measured", text, StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// The space topic says the copies a run keeps of its trees to run red tests again in, the room they take and what takes
+    /// them away; the layout topic, and so the README's block, names where they are and what each is.
+    /// </summary>
+    [Fact]
+    public void TheSpaceTopic_SaysTheCopiesARunRunsRedTestsAgainIn_AndWhatTakesThemAway()
+    {
+        var said = Prose.Words(HelpText.Of("space").StandardOutput);
+
+        Assert.Contains(
+            "A run keeps, in its temp, a copy of each tree whose red tests it runs again without one work item's changes - rerun for "
+                + "the main tree, rerun-<agent> for an agent's ('help layout') - each a worktree of the commit the tree stands on, with "
+                + "the build directories of the legs run in it: the room a build of that tree takes, kept while its agent lives so each "
+                + "build there stays incremental. clean leaves them; the agent's deletion takes its copy away, and the run's deletion "
+                + "takes away every one left.",
+            said,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            (".orchestrators/<o>/temp/rerun[-<agent>]/",
+                "ignored; the copy of the main tree, or of an agent's tree, that red tests are run again in without one work item's "
+                + "changes: a worktree of the commit the tree stands on, made again where that moves, holding what git ignores only as "
+                + "its own runs leave it; kept between runs so its builds stay incremental, and taken away with its agent and with the run"),
+            HelpTopics.LayoutEntries);
+        Assert.Contains(
+            "temp/rerun[-<agent>]/ the copy of the main tree, or of an agent's tree, that red tests are run again in without one work "
+                + "item's changes",
+            Prose.Words(HelpText.Of("orchestrators").StandardOutput),
+            StringComparison.Ordinal);
+    }
 }

@@ -540,6 +540,20 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// </summary>
     public string TempDirectory => Path.Combine(Directory, Repository.HarnessLayout.OrchestratorTempDirectoryName);
 
+    /// <summary>
+    /// The name of the copy the main tree's red tests are run again in without one work item's changes, in the run's temp
+    /// (<see cref="RerunCopy"/>); an agent's is this name, a dash and the agent's, so no agent's name makes one the other's.
+    /// </summary>
+    public const string RerunCopyName = "rerun";
+
+    /// <summary>
+    /// Where the copy of the tree of <paramref name="agent"/> - or of the main tree, for none - is kept that its red tests are
+    /// run again in without one work item's changes (<see cref="Flow.RerunTree"/>): in the run's temp, beside the copies a
+    /// sweep makes, kept warm while the agent lives and taken away by its deletion, and with the run's.
+    /// </summary>
+    /// <param name="agent">The agent whose tree it is a copy of; null for the main tree.</param>
+    public string RerunCopy(string? agent) => Path.Combine(TempDirectory, agent is null ? RerunCopyName : $"{RerunCopyName}-{agent}");
+
     /// <summary>Where a launch of the run at <paramref name="runDirectory"/> keeps its temporary directory: the name the
     /// launch is known by, in the run's temp.</summary>
     /// <param name="runDirectory">The run's own directory.</param>

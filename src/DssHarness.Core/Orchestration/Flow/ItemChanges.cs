@@ -895,7 +895,8 @@ public sealed record ItemOwnChanges(
 }
 
 /// <summary>
-/// Both sides of one file's change by a work item, which take it out of a tree again and leave everyone else's there. They
+/// Both sides of one file's change by a work item, which take it out of a tree again and leave everyone else's there
+/// (<see cref="OwnTakeOut"/>, the one owner of that rule; <see cref="RerunTree"/> writes what it gives into a copy). They
 /// are taken out newest first, and of one entry what was added goes before what was removed comes back, for either may
 /// stand in the other's way. Where the tree holds <paramref name="After"/>, it is to hold <paramref name="Before"/>; where
 /// it holds <paramref name="Before"/> it was taken out already; and where it holds anything else, others changed the file

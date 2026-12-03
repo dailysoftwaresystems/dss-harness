@@ -286,7 +286,7 @@ public sealed class FoldStepTests
         var output = Substitute.For<DssHarness.Core.Output.IHarnessOutput>();
         var failing = new FlowGraphSyncs(graph, store, Ledger(kit), kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.FileSystem, output, TimeProvider.System);
 
-        var folded = await new FoldStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, store, kit.Harness.AgentService, Ledger(kit), failing, kit.Harness.ItemChanges).RunAsync(Run(kit, Fold()), Token);
+        var folded = await new FoldStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, store, kit.Harness.AgentService, Ledger(kit), failing, kit.Harness.ItemChanges, kit.Harness.RerunTree).RunAsync(Run(kit, Fold()), Token);
 
         var blob = (await kit.Harness.RunGitAsync(kit.Main, ["hash-object", "b.txt"], Token)).StandardOutput.Trim();
         Assert.True(folded.Passed, folded.Error);
@@ -339,7 +339,7 @@ public sealed class FoldStepTests
         var output = Substitute.For<DssHarness.Core.Output.IHarnessOutput>();
         var failing = new FlowGraphSyncs(graph, store, Ledger(kit), kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.FileSystem, output, TimeProvider.System);
 
-        var deleted = await new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, store, kit.Harness.AgentService, Ledger(kit), failing, kit.Harness.ItemChanges).RunAsync(Run(kit, Delete()), Token);
+        var deleted = await new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, store, kit.Harness.AgentService, Ledger(kit), failing, kit.Harness.ItemChanges, kit.Harness.RerunTree).RunAsync(Run(kit, Delete()), Token);
 
         Assert.True(deleted.Passed, deleted.Error);
         Assert.Equal([Agent], store.GraphViews(kit.Layout));
@@ -612,7 +612,7 @@ public sealed class FoldStepTests
 
     /// <summary>The fold step over <paramref name="agents"/> and the run's ledger of its folds.</summary>
     private static FoldStepRunner Folding(OrchestrationKit kit, IAgentService agents)
-        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges);
+        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges, kit.Harness.RerunTree);
 
     /// <summary>
     /// The ledger settles each fold as it ended: an apply that stopped (21) stopped, with what it recorded it left - each
@@ -630,7 +630,7 @@ public sealed class FoldStepTests
         var throwing = Substitute.For<IAgentService>();
         throwing.FoldAsync(Arg.Any<FoldAgentRequest>(), Arg.Any<CancellationToken>())
             .Returns(call => call.Arg<FoldAgentRequest>().Apply ? Task.FromException<UseCaseResult<AgentVerbFacts>>(new IOException("the disk went away")) : Task.FromResult(sound));
-        FoldStepRunner Folding(IAgentService agents) => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges);
+        FoldStepRunner Folding(IAgentService agents) => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges, kit.Harness.RerunTree);
 
         var stopped = await Folding(Scripted(sound, Answer(HarnessExit.Incomplete, "stopped part way", null, [], []))).RunAsync(Run(kit, Fold()), Token);
         var thrown = await Assert.ThrowsAsync<IOException>(() => Folding(throwing).RunAsync(Run(kit, Fold(), attempt: 2), Token));
@@ -669,7 +669,7 @@ public sealed class FoldStepTests
         agents.FoldAsync(Arg.Any<FoldAgentRequest>(), Arg.Any<CancellationToken>())
             .Returns(call => Task.FromResult(call.Arg<FoldAgentRequest>().Apply ? Answer(HarnessExit.Success, "folded", RequestStanding.Sound, [], [])
                 : call.Arg<FoldAgentRequest>().Allowances.New.Count > 0 ? Answer(HarnessExit.Success, "would fold", RequestStanding.Sound, [], []) : drys.Dequeue()));
-        var runner = new FoldStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges);
+        var runner = new FoldStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges, kit.Harness.RerunTree);
         var answered = new[] { new FlowAnswerGiven("q1", "allow") };
 
         var asked = await runner.RunAsync(Run(kit, Fold()), Token);
@@ -713,7 +713,7 @@ public sealed class FoldStepTests
         OrchestrationKit.Write(kit.Main, "b.txt", "two\nwritten by the fold that crashed\n");
         await OrchestrationKit.WrittenAsync(Ledger(kit), kit.Layout, kit.Main, crashed);
 
-        var deleted = await new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges).RunAsync(Run(kit, step, attempt: 2), Token);
+        var deleted = await new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges, kit.Harness.RerunTree).RunAsync(Run(kit, step, attempt: 2), Token);
 
         Assert.True(deleted.Passed, deleted.Error);
         Assert.Equal(
@@ -826,7 +826,7 @@ public sealed class FoldStepTests
 
         var deleted = await Deleting(kit).RunAsync(Run(kit, Delete()), Token);
         var agents = Substitute.For<IAgentService>();
-        var again = await new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges)
+        var again = await new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges, kit.Harness.RerunTree)
             .RunAsync(Run(kit, Delete(), attempt: 2), Token);
 
         Assert.True(deleted.Passed, deleted.Error);
@@ -841,6 +841,52 @@ public sealed class FoldStepTests
 
         Assert.True(bare.Passed, bare.Error);
         Assert.Null(bare.Output);
+    }
+
+    /// <summary>
+    /// A deletion that deleted its agent takes away the copy its red tests were run again in, as its worktree went - the
+    /// directory and git's record of it - and so does one run again once its agent was deleted; one that did not delete it
+    /// keeps the copy, for the agent lives.
+    /// </summary>
+    [Fact]
+    public async Task ADeletion_TakesAwayTheCopyItsAgentsRedTestsRanAgainIn()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync(Agent);
+        var commit = (await kit.Harness.GitClient.ResolveCommitAsync(worktree, "HEAD", Token))!;
+        var nothing = new ItemOwnChanges("item", [], [], [], [], []);
+        var view = await kit.Harness.RerunTree.ViewAsync(kit.Layout, kit.Main, worktree, Agent, commit, nothing, Token);
+
+        Assert.Equal(kit.Layout.RerunCopy(Agent), view.Copy);
+        Assert.True(Directory.Exists(view.Copy));
+
+        // An apply that answered its agent is not deleted yet keeps the copy: its dry run sound, its apply incomplete.
+        var sound = Answer(HarnessExit.Success, "would delete", RequestStanding.Sound, [], []);
+        var notYet = Answer(HarnessExit.Incomplete, "not deleted yet", RequestStanding.Sound, [], []);
+        var agents = Substitute.For<IAgentService>();
+        agents.DeleteAsync(Arg.Any<DeleteAgentRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(call.Arg<DeleteAgentRequest>().Apply ? notYet : sound));
+        var incomplete = await new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges, kit.Harness.RerunTree)
+            .RunAsync(Run(kit, Delete() with { DiscardUncommitted = true }), Token);
+
+        Assert.False(incomplete.Passed);
+        _ = await agents.Received(1).DeleteAsync(Arg.Is<DeleteAgentRequest>(request => request.Apply), Arg.Any<CancellationToken>());
+        Assert.True(Directory.Exists(view.Copy));
+
+        // A step of its own, so nothing of the one above is read as its record.
+        var deleted = await Deleting(kit).RunAsync(Run(kit, Delete() with { Name = "delete-again" }), Token);
+
+        Assert.True(deleted.Passed, deleted.Error);
+        Assert.False(Directory.Exists(view.Copy));
+        Assert.Null(await kit.Harness.WorktreeService.FindCopyAsync(kit.Main, view.Copy, Token));
+
+        // Made again behind a deletion's back, it goes with the attempt that finds its agent deleted.
+        await kit.Harness.RerunTree.ViewAsync(kit.Layout, kit.Main, kit.Main, Agent, (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!, nothing, Token);
+        var again = await Deleting(kit).RunAsync(Run(kit, Delete(), attempt: 2), Token);
+
+        Assert.True(again.Passed, again.Error);
+        Assert.False(Directory.Exists(view.Copy));
     }
 
     /// <summary>
@@ -1213,7 +1259,7 @@ public sealed class FoldStepTests
         var ledger = new FoldLedger(kit.Harness.OrchestrationStore, new SideTaskFirst(kit.Harness.FileSystem, Path.Combine(kit.Main, "b.txt"), "two\nagent edit\n", sideTask), TimeProvider.System);
         var (runner, step) = type == "fold"
             ? ((IFlowStepTypeRunner)new FoldStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, ledger, kit.Harness.GraphSyncs, kit.Harness.ItemChanges), Fold())
-            : (new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, ledger, kit.Harness.GraphSyncs, kit.Harness.ItemChanges), Delete());
+            : (new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, ledger, kit.Harness.GraphSyncs, kit.Harness.ItemChanges, kit.Harness.RerunTree), Delete());
         var head = await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token);
 
         var ended = await runner.RunAsync(Run(kit, step), Token);
@@ -1315,7 +1361,7 @@ public sealed class FoldStepTests
             },
         };
         var agents = kit.Harness.Agents(kit.Harness.FileSystem, kit.Harness.AnchorRegistryService, git);
-        var runner = new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges);
+        var runner = new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges, kit.Harness.RerunTree);
         var head = await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token);
 
         var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(Run(kit, Delete()), Token));
@@ -1369,7 +1415,7 @@ public sealed class FoldStepTests
         => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges);
 
     private static DeleteAgentStepRunner Deleting(OrchestrationKit kit)
-        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges);
+        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges, kit.Harness.RerunTree);
 
     private static RefreshStepRunner Refreshing(OrchestrationKit kit)
         => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, kit.Harness.GraphSyncs, kit.Harness.ItemChanges);

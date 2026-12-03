@@ -136,6 +136,17 @@ public interface IWorktreeService : IUseCase
     /// <param name="directory">The directory the copies were made in.</param>
     Task<IReadOnlyList<string>> RemoveCopiesUnderAsync(string mainCheckoutRoot, string directory);
 
+    /// <summary>
+    /// git's record of a worktree at <paramref name="path"/> - a copy a <see cref="CreateCopyAsync"/> made, the commit it
+    /// stands on among it - whether or not its directory is there still; null where git records none there. Nothing is
+    /// written: a copy kept between uses is asked whether it is still the one it was made as before it is used again.
+    /// </summary>
+    /// <param name="mainCheckoutRoot">The main checkout, whose list of worktrees is read.</param>
+    /// <param name="path">Where the copy is, or was.</param>
+    /// <param name="cancellationToken">Stops the question.</param>
+    /// <exception cref="HarnessException">git's list could not be read (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    Task<GitWorktree?> FindCopyAsync(string mainCheckoutRoot, string path, CancellationToken cancellationToken = default);
+
     /// <summary>Lists existing worktrees with the commit each was made from.</summary>
     /// <exception cref="HarnessException">The repository is not initialised.</exception>
     Task<IReadOnlyList<WorktreeListing>> ListAsync(
@@ -1838,6 +1849,14 @@ public sealed class WorktreeService(
                 administrativeDirectory: null,
                 new WorktreeInspector(_gitClient, _fileSystem, _platform, _output),
                 $"make the copy again, which takes it away first, or delete '{ReportText.Printable(path)}' and run 'git worktree prune'"));
+    }
+
+    public Task<GitWorktree?> FindCopyAsync(string mainCheckoutRoot, string path, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckoutRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        return new WorktreeInspector(_gitClient, _fileSystem, _platform, _output).FindRecordAsync(mainCheckoutRoot, path, cancellationToken);
     }
 
     public async Task<IReadOnlyList<string>> RemoveCopiesUnderAsync(string mainCheckoutRoot, string directory)

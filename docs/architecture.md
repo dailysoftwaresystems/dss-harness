@@ -5790,11 +5790,34 @@ everyone else's: from the newest to the oldest, a file that holds what the chang
 one that already is needs nothing; and one others changed too is merged three ways (`IGitClient.MergeAsync`) from what
 the change made, the copy's file on one side and what was there before the change on the other. Of one change, the files
 it added go before those it took out come back, for one may stand where the other's directory was. A merge that
-conflicts, a link that is neither side, and a file in doubt are a change that cannot be taken out alone. Where whose a
+conflicts, a side that is a link, and a file in doubt are a change that cannot be taken out alone. Where whose a
 change is cannot be told, its sides say so as the change does (`ItemFileSides.OwnerKnown`), and it blames nobody. The
 contents are source, and are read only where the run's records are: `.orchestrators/` is ignored
 by git, carried by no sync, handed, folded, refreshed or rebased with no agent, and listed by no graph
 (`HarnessLayout.NamedRootSlots`), and the output logs hold them to their mask, or leave them out.
+
+**The copy red tests are run again in** (`RerunTree`; a view of it a `RerunView`) is one kept copy per tree: a detached
+worktree of the commit the tree stands on, in the run's temp (`OrchestratorLayout.RerunCopy`: `rerun` for the main tree,
+`rerun-<agent>` for an agent's, so no agent's name makes one the other's), made by the one owner of such copies
+(`IWorktreeService.CreateCopyAsync`) under `MainTreeWriteLock`, and made again where git's record of it
+(`IWorktreeService.FindCopyAsync`) no longer stands detached on that commit - a rebase moved the base, or it was taken
+away. It is kept between views, so the builds of the legs run in it stay incremental; a `delete-agent` that deleted its
+agent takes it away (`RerunTree.TakeAwayAsync`, one that cannot be said and the deletion done all the same), and
+`delete-orchestrator` every one left (`RemoveCopiesUnderAsync`). A view (`RerunTree.ViewAsync`) is what each path of the
+copy is to hold: each path the tree holds otherwise than the commit, tracked or not (`GitDiffering.NamesAsync`, the one
+owner of that pair of reads), with the tree's bytes and bit read once with no link on the way
+(`FileIdentity.OfUnfollowedAsync`, the one such read, a fold's among it; kept into the view's scratch where a side is
+taken out of it), and each of the item's sides taken out of it newest first by the rule above, built (`OwnTakeOut`: a
+merge only where the path's `merge` attribute asks for git's own merge of text, `TwoChanges.OtherMergeAsync` being the
+one reading of it, and its bit a merge's, `TwoChanges.MergedBit`). It is written where the copy holds other content or
+another bit and nowhere else, so a path the last view left alike keeps its time (`VerifiedFileCopy.CopyUnfollowedAsync`
+from the tree, `RewriteUnfollowedAsync` from the run's own files, each read back before it is put in place); each path
+the copy holds apart from its commit that the view does not name goes back to the commit (`IGitClient.CheckOutAtAsync`,
+or removed where the commit holds no file there); and what is to hold no file goes first, with the directories that
+leaves empty. A path that cannot be taken out without what others made of the file is left as the tree holds it, never
+half taken out, and is untaken with why (`RerunView.Untaken`) - as is a doubt of the item at a path, a link the tree
+holds, a name that is not UTF-8, and a path that could not be read or written; a doubt of no path is untold
+(`RerunView.Untold`). A view with either is not the tree without the item (`RerunView.Whole`).
 
 Where the main tree moved on a path too, what of the agent's change is its own is proved, never taken as read, by one
 rule (`SequenceApart`), with no git process and no diff: what the two trees held, what the agent made of it and what the
@@ -8032,7 +8055,8 @@ in the view the step is served by `FlowStepGraph.ChangedBy`: each declaration on
 its lines only where the view's own worktree alone holds the change; one it no longer holds said taken out, by its file,
 where the item's newest change took it out; each doubt of no one file listed with the files that could not be compared). For
 a step of no item, whose work is every item's, it starts from `ICodebaseGraphService.ChangesAsync`: the paths that differ from the base
-(`ICodebaseGraphService.DifferingAsync`: git's diff against it and the untracked list, kept to what the graph's
+(`ICodebaseGraphService.DifferingAsync`: git's diff against it and the untracked list, the pair `GitDiffering.NamesAsync`
+reads for the copy red tests are run again in too, kept to what the graph's
 `include` and `exclude` list), each file's blob at the base sized first (`IGitClient.ReadBlobSizesAsync`) and read in
 groups of about `CodebaseGraphService.BaseBlobsTogether`
 bytes, a larger blob alone - and read in memory as a sync reads a file (`CodebaseGraphService.Read`, the one reading of a

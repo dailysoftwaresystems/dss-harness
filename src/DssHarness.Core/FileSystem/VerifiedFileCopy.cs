@@ -277,12 +277,78 @@ public static class VerifiedFileCopy
         return Task.FromResult(given);
     }
 
+    /// <summary>
+    /// <see cref="RewriteAsync"/> where the tree written is a place an isolated process writes and the source is a file no
+    /// such process moves - one of the run's own: its bytes read once, a block at a time, required to be what was measured,
+    /// written anew relative to the destination's directory held from <paramref name="root"/> with no link on the way
+    /// (<see cref="UnfollowedFiles"/>), as a file that can be run or one that cannot, read back and only then put in place.
+    /// </summary>
+    /// <param name="fileSystem">Reads the source, and holds the destination's directory.</param>
+    /// <param name="source">The file whose bytes are written.</param>
+    /// <param name="root">The root of the tree it is written in.</param>
+    /// <param name="destination">Where they go; a file there is replaced, a link there replaced as itself.</param>
+    /// <param name="expected">The SHA-256 the source held when it was measured; a source that holds anything else now is not copied.</param>
+    /// <param name="executable">Whether the file written is one that can be run, where the platform keeps that.</param>
+    /// <param name="cancellationToken">Stops it before the file is put in place.</param>
+    /// <exception cref="LinkOnTheWayException">A link stands on the way.</exception>
+    /// <exception cref="IOException">
+    /// The source is not what was measured, or what was written did not read back as it did; nothing was put in place.
+    /// </exception>
+    public static async Task<FileContent> RewriteUnfollowedAsync(
+        IFileSystem fileSystem,
+        string source,
+        string root,
+        string destination,
+        string expected,
+        bool executable,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentException.ThrowIfNullOrWhiteSpace(source);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        ArgumentException.ThrowIfNullOrWhiteSpace(expected);
+
+        var from = fileSystem.OpenRead(source);
+
+        await using (from.ConfigureAwait(false))
+        {
+            FileContent written = default;
+
+            UnfollowedFiles.Written(
+                fileSystem,
+                root,
+                destination,
+                write =>
+                {
+                    written = Hashed(from, write, cancellationToken);
+                    RequireMeasured(source, written, expected);
+                },
+                OperatingSystem.IsWindows() ? null : RunnableAs(executable),
+                back =>
+                {
+                    var made = Hashed(back, Stream.Null, cancellationToken);
+
+                    if (made != written)
+                    {
+                        throw new IOException(Miswritten(destination, made, written));
+                    }
+
+                    cancellationToken.ThrowIfCancellationRequested();
+                });
+
+            return written;
+        }
+    }
+
     /// <summary>The mode a file made as one that can be run, or one that cannot, is given (<see cref="PosixFilePermissions.Executable"/>).</summary>
     [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     private static Func<UnixFileMode, UnixFileMode> RunnableAs(bool executable) => made => PosixFilePermissions.Executable(made, executable);
 
-    /// <summary>What <paramref name="from"/> holds, hashed as it is copied to <paramref name="to"/>, a block at a time.</summary>
-    private static FileContent Hashed(Stream from, Stream to, CancellationToken cancellationToken)
+    /// <summary>
+    /// What <paramref name="from"/> holds, hashed as it is copied to <paramref name="to"/>, a block at a time: the one loop
+    /// every copy here reads, hashes and writes by, and a view's keeping of a tree's file read once (<see cref="Orchestration.Flow.RerunTree"/>).
+    /// </summary>
+    internal static FileContent Hashed(Stream from, Stream to, CancellationToken cancellationToken)
     {
         using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
         var buffer = new byte[81920];

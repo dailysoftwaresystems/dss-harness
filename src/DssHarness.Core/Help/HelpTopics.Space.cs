@@ -52,6 +52,14 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
+            "A run keeps, in its temp, a copy of each tree whose red tests it runs again without one work item's changes - "
+            + $"{OrchestratorLayout.RerunCopyName} for the main tree, {OrchestratorLayout.RerunCopyName}-<agent> for an agent's ('help layout') - "
+            + "each a worktree of the commit the tree stands on, with the build directories of the legs run in it: the room "
+            + "a build of that tree takes, kept while its agent lives so each build there stays incremental. clean leaves "
+            + "them; the agent's deletion takes its copy away, and the run's deletion takes away every one left.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
             $"clean {CleanService.FormerWorkersOption} removes only the workers an earlier version of this tool kept beside the "
             + "repository's trees, as <tree>.mutation-<key><mark>-<n>, or in them, as "
             + $"<tree>/{HarnessLayout.FormerMutationsDirectoryName}/<key><mark>-<n>, once a machine: here beside and in the main "
