@@ -17291,13 +17291,14 @@ public sealed class FlowCoordinator
     /// Keeps what <paramref name="by"/>, a work item's test step, chose under its item in the run's record of affected tests:
     /// joined to what the item kept before - never smaller, a leg once run whole staying whole
     /// (<see cref="FlowAffectedTests.With"/>) - or added after the others; and writes the record whole. Its keeper and time
-    /// are the engine's.
+    /// are the engine's, and so are those of each result it kept of a unit (<see cref="FlowAffectedTests.Ran"/>).
     /// </summary>
     /// <param name="by">The step that chose.</param>
     /// <param name="chosen">What it chose, under its item.</param>
     private void KeepChosen(FlowInstance by, FlowAffectedTests chosen)
     {
-        var entry = chosen with { By = by.Id, At = _clock.GetUtcNow() };
+        var now = _clock.GetUtcNow();
+        var entry = chosen with { By = by.Id, At = now, Ran = [.. chosen.Ran.Select(ran => ran with { By = by.Id, At = now })] };
         var at = _affected.FindIndex(held => string.Equals(held.Key, entry.Key, StringComparison.Ordinal));
 
         if (at >= 0)

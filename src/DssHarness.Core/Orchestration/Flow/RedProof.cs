@@ -36,8 +36,15 @@ public static class FlowProofVerdicts
     /// </summary>
     public const string Untold = "untold";
 
+    /// <summary>
+    /// At a step of no work item - the gate - it was red again in the same tree, which holds no item's own changes to take
+    /// out: who broke it is told by the work items that selected it (<see cref="FlowProofTest.Evidence"/>), each with its
+    /// own result of it, each whose folded changes the tree holds tried without them.
+    /// </summary>
+    public const string Red = "red";
+
     /// <summary>Every verdict, in the order a record counts them.</summary>
-    public static IReadOnlyList<string> All { get; } = [Own, Before, Changing, Untold];
+    public static IReadOnlyList<string> All { get; } = [Own, Before, Changing, Untold, Red];
 }
 
 /// <summary>
@@ -83,16 +90,54 @@ public sealed record FlowProofRuns(string With, string? Again, string? Without, 
 /// <param name="WithoutAgain">How it came out there once more; null where it was not run.</param>
 public sealed record FlowProofCandidate(string Item, string Name, string Verdict, string Why, bool Known, string? Without, string? WithoutAgain);
 
-/// <summary>Another work item whose own record of affected tests selected a red test, with what selected it.</summary>
+/// <summary>
+/// A work item - another than the step's own - whose own record of affected tests selected a red test, with what
+/// selected it and how the test came out in its own test steps.
+/// </summary>
 /// <param name="Item">The item, as the run's record keeps it.</param>
 /// <param name="Name">How the item is said.</param>
-/// <param name="Source">What selected the test's unit for it (<see cref="AffectedSources"/>), or <c>whole</c> where it ran the leg whole.</param>
-/// <param name="Path">The way from its changes to the unit, as its choice keeps it; none where it ran the leg whole.</param>
+/// <param name="Source">
+/// What selected the test's unit for it (<see cref="AffectedSources"/>); <c>whole</c> where it ran the leg whole, and
+/// <c>units</c> where it ran units of a leg whose one red test is the leg itself.
+/// </param>
+/// <param name="Path">The way from its changes to the unit, as its choice keeps it; none where it ran the leg whole or the leg is the red test.</param>
 public sealed record FlowProofReach(string Item, string Name, string Source, IReadOnlyList<AffectedStep> Path)
 {
-    /// <summary>The reach as a clause says it: the item, and what selected the test for it.</summary>
-    public string Said()
-        => $"{Name} ({(Source == RedProof.WholeSource ? "it ran the leg whole" : Path.Count == 0 ? Source : $"{Source}: {string.Join(" > ", Path.Select(step => step.Name))}")})";
+    /// <summary>
+    /// How the test came out in the newest of the item's own test steps that ran it (<see cref="FlowAffectedTests.RanOf"/>):
+    /// passed, red, unbuilt, unreported or stopped; null where none of them kept how.
+    /// </summary>
+    public string? Came { get; init; }
+
+    /// <summary>What that step's proof made of it, where it was red there and the proof ended; null otherwise.</summary>
+    public string? Verdict { get; init; }
+
+    /// <summary>That step; null where none kept how it came out.</summary>
+    public string? By { get; init; }
+
+    /// <summary>The reach as a clause says it: the item, what selected the test for it, and how it came out in its own run where that is kept.</summary>
+    public string Said() => $"{Name} ({Selected()}{(OwnRun() is { } own ? $"; {own}" : string.Empty)})";
+
+    /// <summary>The reach as a clause says it without its own run: the item, and what selected the test for it.</summary>
+    public string SaidAlone() => $"{Name} ({Selected()})";
+
+    /// <summary>What selected the test for the item.</summary>
+    private string Selected()
+        => Source == RedProof.WholeSource ? "it ran the leg whole"
+            : Source == RedProof.UnitsSource ? "it ran units of the leg"
+            : Path.Count == 0 ? Source
+            : $"{Source}: {string.Join(" > ", Path.Select(step => step.Name))}";
+
+    /// <summary>How the test came out in the item's own run, as a clause; null where that is not kept.</summary>
+    private string? OwnRun() => Came switch
+    {
+        null => null,
+        AgainOutcomes.Passed => "passed in its own run",
+        AgainOutcomes.Red => Verdict is { } verdict ? $"red in its own run ({verdict})" : "red in its own run",
+        FlowProofOutcomes.Unbuilt => "its leg did not build in its own run",
+        AgainOutcomes.Unreported => "its own run was red and named no test of it",
+        _ => "its own run of it stopped",
+    };
 }
 
 /// <summary>One red test of a red leg, and what its proof made of it.</summary>
@@ -107,25 +152,37 @@ public sealed record FlowProofTest(string Test, string? Unit, string Verdict, st
     /// <summary>Each other work item the test was tried without, to find which broke it.</summary>
     public IReadOnlyList<FlowProofCandidate> Candidates { get; init; } = [];
 
-    /// <summary>Each other work item whose own record selected the test, with what selected it: evidence, never blame.</summary>
+    /// <summary>
+    /// Each other work item whose own record selected the test, with what selected it and how the test came out in its own
+    /// run: evidence, never blame.
+    /// </summary>
     public IReadOnlyList<FlowProofReach> Evidence { get; init; } = [];
 
     /// <summary>
-    /// What the run's red results say of it after its leg: its verdict and why, and the other work items its record names.
-    /// The one owner of these words: the step's output, <c>{run.red}</c> and the report say them as written here.
+    /// Whether, at a step of no work item, it is red only in the combined code: at least one work item selected it, and it
+    /// passed in each one's own run.
     /// </summary>
-    /// <param name="item">How the work item the step is of is said.</param>
-    public string Said(string item)
+    public bool CombinedOnly { get; init; }
+
+    /// <summary>
+    /// What the run's red results say of it after its leg: its verdict and why, and the work items its record names. The one
+    /// owner of these words: the step's output, <c>{run.red}</c> and the report say them as written here.
+    /// </summary>
+    /// <param name="item">How the work item the step is of is said; null for a step of no work item.</param>
+    public string Said(string? item)
     {
         var said = Verdict switch
         {
             FlowProofVerdicts.Own => $"{item}'s own: {Why}",
             FlowProofVerdicts.Before => $"red without {item}'s own changes too: {Why}",
             FlowProofVerdicts.Changing => $"changes from run to run: {Why}",
+            FlowProofVerdicts.Red when CombinedOnly => $"red only in the combined code: {string.Join(", ", Evidence.Select(reach => reach.SaidAlone()))}, each green in its own run; {Why}",
+            FlowProofVerdicts.Red when Evidence.Count == 0 => $"red, and selected by no work item: {Why}",
+            FlowProofVerdicts.Red => $"red: {Why}",
             _ => $"could not be told: {Why}",
         };
 
-        return Evidence.Count == 0 ? said : $"{said}; also selected by {string.Join(", ", Evidence.Select(reach => reach.Said()))}";
+        return Evidence.Count == 0 || CombinedOnly ? said : $"{said}; {(item is null ? "selected" : "also selected")} by {string.Join(", ", Evidence.Select(reach => reach.Said()))}";
     }
 }
 
@@ -222,7 +279,11 @@ public sealed record RedProofAsk(FlowRunPlace Place, HarnessContext Context, str
 /// (<see cref="RerunTree"/>), built there, then on that build. Each red test gets one verdict by <see cref="VerdictOf"/>,
 /// and an owner only where it is proved: the item, where it passed twice without its changes and all that was taken out
 /// is known to be its own; another work item, where the test is red without the item's changes too and taking out that
-/// other item's folded changes alone made it pass twice (<see cref="OwnerOf"/>).
+/// other item's folded changes alone made it pass twice (<see cref="OwnerOf"/>). At a step of no work item - the gate - a
+/// test red again in its tree has no item's changes to take out (<see cref="FlowProofVerdicts.Red"/>): each work item
+/// whose record selected it is named with its own result of it, it is red only in the combined code where each of them
+/// passed it in its own run, and each whose folded changes the tree holds is tried as at an item's step, so the one that
+/// is needed is named there too.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -248,6 +309,9 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
     /// <summary>The source a reach says where the other item ran the red test's leg whole.</summary>
     public const string WholeSource = "whole";
 
+    /// <summary>The source a reach says where the other item ran units of a leg whose one red test is the leg itself.</summary>
+    public const string UnitsSource = "units";
+
     private readonly ItemChanges _changes = changes;
     private readonly RerunTree _copies = copies;
     private readonly IGitClient _git = git;
@@ -256,8 +320,8 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
 
     /// <summary>
     /// The proof of the red legs of <paramref name="ask"/>'s step, each run made by <paramref name="run"/>; null where no
-    /// leg is red, or the step is of no work item. Whatever an earlier attempt of the step kept is taken away first, so the
-    /// step's directory holds this attempt's proof alone.
+    /// leg is red. Whatever an earlier attempt of the step kept is taken away first, so the step's directory holds this
+    /// attempt's proof alone.
     /// </summary>
     /// <param name="ask">The step and its legs' lines.</param>
     /// <param name="run">Runs legs as the step runs its own, answering what they reached; null where nothing ran.</param>
@@ -276,7 +340,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
 
         var red = ask.Lines.Where(line => FlowLegVerdicts.ClassOf(line.Verdict) == FlowLegClass.Red).ToList();
 
-        if (red.Count == 0 || FlowInstanceId.ItemOrNone(ask.Instance) is null)
+        if (red.Count == 0)
         {
             return null;
         }
@@ -291,11 +355,14 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
     /// in its tree, it changes from run to run; anything but red there, it could not be told; where the tree without the
     /// item's changes could not be made (<paramref name="untold"/>), it could not be told; passed twice without them, it is
     /// the item's own; red twice, it was red before them; passed once and red once, it changes; anything else there - not
-    /// built, not there, skipped, stopped - it could not be told.
+    /// built, not there, skipped, stopped - it could not be told. At a step of no work item, red again in its tree - or a
+    /// build red there, not built again - it is red there (<see cref="FlowProofVerdicts.Red"/>): there are no item's own
+    /// changes to take out.
     /// </summary>
     /// <param name="runs">How it came out in each run.</param>
     /// <param name="untold">Why the tree without the item's changes could not be made; null where it was.</param>
-    public static (string Verdict, string Why) VerdictOf(FlowProofRuns runs, string? untold)
+    /// <param name="ofItem">Whether the step is of a work item.</param>
+    public static (string Verdict, string Why) VerdictOf(FlowProofRuns runs, string? untold, bool ofItem = true)
     {
         ArgumentNullException.ThrowIfNull(runs);
 
@@ -307,6 +374,11 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         if (runs.Again is not (AgainOutcomes.Red or FlowProofOutcomes.NotRun))
         {
             return (FlowProofVerdicts.Untold, $"run again in the same tree it was {Words(runs.Again)}");
+        }
+
+        if (!ofItem)
+        {
+            return (FlowProofVerdicts.Red, runs.Again == FlowProofOutcomes.NotRun ? "its build failed, and a build reads the same inputs in the same tree" : "it was red when run again in the same tree");
         }
 
         if (untold is not null)
@@ -330,16 +402,18 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
     /// changes together and neither is blamed alone.
     /// </summary>
     /// <param name="candidates">Each other item it was tried without.</param>
-    public static (string? Owner, string Why) OwnerOf(IReadOnlyList<FlowProofCandidate> candidates)
+    /// <param name="other">Whether they are other than the step's own work item; false at a step of no work item.</param>
+    public static (string? Owner, string Why) OwnerOf(IReadOnlyList<FlowProofCandidate> candidates, bool other = true)
     {
         ArgumentNullException.ThrowIfNull(candidates);
 
         var needed = candidates.Where(candidate => candidate.Verdict == FlowProofCandidateVerdicts.Needed).ToList();
+        var whose = other ? "other work item" : "work item";
 
         return needed switch
         {
-            [] when candidates.Count == 0 => (null, "no other work item whose folded changes this tree holds selected it, so who broke it is not known"),
-            [] => (null, "taking out no other work item's changes alone made it pass, so who broke it is not known"),
+            [] when candidates.Count == 0 => (null, $"no {whose} whose folded changes this tree holds selected it, so who broke it is not known"),
+            [] => (null, $"taking out no {whose}'s changes alone made it pass, so who broke it is not known"),
             [{ Known: true } one] => (one.Item, $"{one.Name} broke it: it passed without {one.Name}'s changes, twice"),
             [var one] => (null, $"it passed without {one.Name}'s changes, twice, but some of what was taken out for it may be another's, so it is not named"),
             _ => (null, $"it is red only with {string.Join(" and ", needed.Select(candidate => $"{candidate.Name}'s"))} changes together: taking out either made it pass, so neither is blamed alone"),
@@ -396,9 +470,10 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
 
     /// <summary>
     /// <paramref name="output"/> - a test step's - with what <paramref name="proof"/> made of each red leg: each red entry's
-    /// <c>tests</c>, each red test with its verdict, its owner and why, and what the run's red results say of it; and the
+    /// <c>tests</c>, each red test with its verdict, its owner and why, whether it is red only in the combined code, each work
+    /// item that selected it with how it came out in that item's own run, and what the run's red results say of it; and the
     /// output's <c>proof</c>, how many red tests each verdict holds and where the proof is kept. A step whose red legs were not
-    /// proved - of no work item - says no test under each entry, and no proof.
+    /// proved says no test under each entry, and no proof.
     /// </summary>
     /// <param name="output">The step's output.</param>
     /// <param name="proof">The proof of its red legs; null where none was made.</param>
@@ -419,7 +494,17 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
                 ["verdict"] = test.Verdict,
                 ["owner"] = test.Owner,
                 ["why"] = test.Why,
-                ["said"] = test.Said(proof!.ItemSaid ?? "the work item"),
+                ["combinedOnly"] = test.CombinedOnly,
+                ["selectedBy"] = new JsonArray([.. test.Evidence.Select(reach => (JsonNode)new JsonObject
+                {
+                    ["item"] = reach.Item,
+                    ["name"] = reach.Name,
+                    ["source"] = reach.Source,
+                    ["path"] = new JsonArray([.. reach.Path.Select(step => (JsonNode?)JsonValue.Create(step.Name))]),
+                    ["came"] = reach.Came,
+                    ["verdict"] = reach.Verdict,
+                })]),
+                ["said"] = test.Said(proof!.ItemSaid),
             })]);
         }
 
@@ -431,6 +516,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
                 [FlowProofVerdicts.Before] = proof.Counted[FlowProofVerdicts.Before],
                 [FlowProofVerdicts.Changing] = proof.Counted[FlowProofVerdicts.Changing],
                 [FlowProofVerdicts.Untold] = proof.Counted[FlowProofVerdicts.Untold],
+                [FlowProofVerdicts.Red] = proof.Counted[FlowProofVerdicts.Red],
                 ["record"] = record,
             };
     }
@@ -441,8 +527,8 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         private readonly List<LegState> _legs = [.. red.Select(LegState.Of)];
         private readonly List<FlowProofRun> _runs = [];
         private readonly List<FlowProofView> _views = [];
-        private string _item = string.Empty;
-        private string _itemSaid = string.Empty;
+        private string? _item;
+        private string? _itemSaid;
 
         /// <summary>Every red test of every red leg.</summary>
         private IEnumerable<TestState> Tests => _legs.SelectMany(leg => leg.Tests);
@@ -451,18 +537,22 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         {
             ItemOwnChanges? own = null;
             string? unknown = null;
+            var item = FlowInstanceId.ItemOrNone(ask.Instance);
 
-            try
+            if (item is not null)
             {
-                own = await owner._changes.OfAsync(ask.Place, ask.Context, ask.Instance, reach: false, sides: true, cancellationToken).ConfigureAwait(false);
-            }
-            catch (HarnessException unread)
-            {
-                unknown = $"what the work item changed itself could not be told: {unread.Message.TrimEnd('.')}";
+                try
+                {
+                    own = await owner._changes.OfAsync(ask.Place, ask.Context, ask.Instance, reach: false, sides: true, cancellationToken).ConfigureAwait(false);
+                }
+                catch (HarnessException unread)
+                {
+                    unknown = $"what the work item changed itself could not be told: {unread.Message.TrimEnd('.')}";
+                }
             }
 
-            _item = own?.Item ?? FlowInstanceId.ItemOrNone(ask.Instance)!;
-            _itemSaid = FlowAffectedTests.ItemSaid(_item, ask.ItemName);
+            _item = own?.Item ?? item;
+            _itemSaid = _item is null ? null : FlowAffectedTests.ItemSaid(_item, ask.ItemName);
             Keep(ended: false);
 
             // Run again in the same tree, on the build the step's run made: a test that passes changes from run to run.
@@ -476,7 +566,18 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
 
             var still = StillRed();
 
-            if (still.Count > 0)
+            if (_item is null)
+            {
+                // A step of no work item has no own changes to take out: what is red again is told by the items that
+                // selected it.
+                foreach (var test in Tests)
+                {
+                    test.Decide(null, known: false);
+                }
+
+                await CandidatesAsync(cancellationToken).ConfigureAwait(false);
+            }
+            else if (still.Count > 0)
             {
                 var untold = unknown;
                 RerunView? view = null;
@@ -520,13 +621,16 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         private List<TestState> StillRed() => [.. Tests.Where(test => test.Again is AgainOutcomes.Red or FlowProofOutcomes.NotRun)];
 
         /// <summary>
-        /// Each other work item whose own record selected a test red without this item's changes too, as evidence; and each
-        /// of them whose folded changes the tree holds tried once, for all its tests: the tree without its changes, built and
-        /// run twice. A test with exactly one needed - its changes known its own - is that item's.
+        /// Each other work item whose own record selected a test red without this item's changes too - at a step of no work
+        /// item, each one that selected a test red again in its tree - as evidence, with how the test came out in its own
+        /// run, a test every one of them passed being red only in the combined code; and each of them whose folded changes
+        /// the tree holds tried once, for all its tests: the tree without its changes, built and run twice. A test with
+        /// exactly one needed - its changes known its own - is that item's.
         /// </summary>
         private async Task CandidatesAsync(CancellationToken cancellationToken)
         {
-            var before = Tests.Where(test => test.Verdict == FlowProofVerdicts.Before).ToList();
+            var before = Tests.Where(test => test.Verdict == (_item is null ? FlowProofVerdicts.Red : FlowProofVerdicts.Before)).ToList();
+            var whose = _item is null ? "work item" : "other work item";
 
             if (before.Count == 0)
             {
@@ -543,7 +647,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
             {
                 foreach (var test in before)
                 {
-                    test.OwnerWhy = $"the run's record of affected tests could not be read, so no other work item could be tried: {unread.Message.TrimEnd('.')}";
+                    test.OwnerWhy = $"the run's record of affected tests could not be read, so no {whose} could be tried: {unread.Message.TrimEnd('.')}";
                 }
 
                 return;
@@ -552,6 +656,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
             foreach (var test in before)
             {
                 test.Evidence = [.. entries.SelectMany(entry => Reach(entry, test))];
+                test.CombinedOnly = _item is null && test.Evidence.Count > 0 && test.Evidence.All(reach => reach.Came == AgainOutcomes.Passed);
             }
 
             var tried = before.SelectMany(test => test.Evidence.Select(reach => reach.Item)).Distinct(StringComparer.Ordinal).ToList();
@@ -619,7 +724,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
             {
                 if (test.OwnerWhy is null)
                 {
-                    (test.Owner, test.OwnerWhy) = OwnerOf(test.Candidates);
+                    (test.Owner, test.OwnerWhy) = OwnerOf(test.Candidates, other: _item is not null);
                 }
             }
         }
@@ -635,31 +740,28 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
 
         /// <summary>
         /// What <paramref name="entry"/>, another work item's, selected of <paramref name="test"/>'s leg that holds it: the
-        /// leg whole, the test's unit by what chose it, or the unit named for the item.
+        /// leg whole, the test's unit by what chose it, the unit named for the item, or - where the leg itself is the one red
+        /// test - any unit of the leg; with how the test came out in the item's own run (<see cref="FlowAffectedTests.RanOf"/>).
         /// </summary>
         private static IEnumerable<FlowProofReach> Reach(FlowAffectedTests entry, TestState test)
         {
             var name = entry.Said;
+            var chosen = (entry.Legs ?? []).FirstOrDefault(leg => string.Equals(leg.Leg, test.Leg.Leg, StringComparison.Ordinal));
+            var reach = test.Unit is { } unit && entry.Everywhere.Contains(unit, StringComparer.Ordinal) ? new FlowProofReach(entry.Item!, name, AffectedSources.Named, [])
+                : chosen is null ? null
+                : chosen.Whole ? new FlowProofReach(entry.Item!, name, WholeSource, [])
+                : test.Leg.Whole && chosen.Units.Count > 0 ? new FlowProofReach(entry.Item!, name, UnitsSource, [])
+                : test.Unit is { } held && chosen.Units.FirstOrDefault(each => string.Equals(each.Name, held, StringComparison.Ordinal)) is { } selected ? new FlowProofReach(entry.Item!, name, selected.Source, selected.Path)
+                : null;
 
-            if (test.Unit is { } unit && entry.Everywhere.Contains(unit, StringComparer.Ordinal))
+            if (reach is null)
             {
-                yield return new FlowProofReach(entry.Item!, name, AffectedSources.Named, []);
                 yield break;
             }
 
-            if ((entry.Legs ?? []).FirstOrDefault(leg => string.Equals(leg.Leg, test.Leg.Leg, StringComparison.Ordinal)) is not { } chosen)
-            {
-                yield break;
-            }
-
-            if (chosen.Whole)
-            {
-                yield return new FlowProofReach(entry.Item!, name, WholeSource, []);
-            }
-            else if (test.Unit is { } held && chosen.Units.FirstOrDefault(each => string.Equals(each.Name, held, StringComparison.Ordinal)) is { } selected)
-            {
-                yield return new FlowProofReach(entry.Item!, name, selected.Source, selected.Path);
-            }
+            yield return entry.RanOf(test.Leg.Leg, test.Unit, test.Name, itself: test.Leg.Whole) is { } ran
+                ? reach with { Came = ran.Came, Verdict = ran.Verdict, By = ran.By }
+                : reach;
         }
 
         /// <summary>
@@ -865,15 +967,19 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
 
         public IReadOnlyList<FlowProofReach> Evidence { get; set; } = [];
 
+        /// <summary>Whether it is red only in the combined code (<see cref="FlowProofTest.CombinedOnly"/>).</summary>
+        public bool CombinedOnly { get; set; }
+
         private FlowProofRuns Runs => new(AgainOutcomes.Red, Again, Without, WithoutAgain);
 
         /// <summary>
         /// Its verdict by the one table (<see cref="VerdictOf"/>), and the item as its owner where it is its own and all
-        /// that was taken out is <paramref name="known"/> to be the item's.
+        /// that was taken out is <paramref name="known"/> to be the item's; <paramref name="item"/> null at a step of no work
+        /// item.
         /// </summary>
-        public void Decide(string item, bool known)
+        public void Decide(string? item, bool known)
         {
-            (Verdict, Why) = VerdictOf(Runs, Untold);
+            (Verdict, Why) = VerdictOf(Runs, Untold, ofItem: item is not null);
 
             if (Verdict != FlowProofVerdicts.Own)
             {
@@ -896,6 +1002,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
             {
                 Candidates = [.. Candidates],
                 Evidence = Evidence,
+                CombinedOnly = ended && CombinedOnly,
             };
     }
 }

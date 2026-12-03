@@ -3079,6 +3079,19 @@ checkpoint's known red - so `mend` is given only what is `own`, `changing` or `u
 rest again on everyone's code together, where the self-audit judges it and one from before the run goes to the triage.
 A stop while it is proved cuts the attempt as a stop while its legs run does (`LegStepRunner.StoppedWhileProving`).
 
+**A red test at the gate** - a test step of no work item - is proved by the same owner, through the same pass. It has no
+item's own changes to take out: run again in its tree and red there, its verdict is `red` (`FlowProofVerdicts.Red`, by
+`RedProof.VerdictOf` with no item), never `before`, so `FlowProof.HeldOnly` never holds its leg. Every work item whose
+entry in `affected-tests.json` selects it is evidence - by its changes, a doubt, a name, the leg whole, or, where the leg
+itself is the one red test (its build), any unit of the leg (`RedProof.UnitsSource`) - each with how the test came out in
+that item's own run (`FlowAffectedTests.RanOf`): each item's test step keeps under its entry how each unit each leg ran
+came out (`FlowAffectedTests.Ran`, `FlowAffectedRan.Of` from the leg's line and the step's proof, its keeper and time the
+engine's in `KeepChosen`), merged by leg and unit with the newest kept, so the gate reads the newest of the item's own
+results, a red test with its verdict. A test each of whose selectors passed it in its own run is red only in the combined
+code (`FlowProofTest.CombinedOnly`); one no item selected says so. Each selector whose folded changes the tree holds is
+then tried as a candidate is at an item's step, in the main tree's copy, and named only where it alone is needed
+(`RedProof.OwnerOf`); two needed and neither is named. A record of release 0.7.2 keeps no own results and reads as it is.
+
 The runner gives the units to
 `TestService` as a list (`TestRequest.Filters`), and `TestInvocationResolver.CommandFor` joins them into one value
 after `filterArg` by the join `FilterUnits.JoinOf` says and gives each its own `filterArg` where nothing joins them.

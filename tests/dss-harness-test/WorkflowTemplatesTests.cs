@@ -51,8 +51,9 @@ public sealed class WorkflowTemplatesTests
     /// <summary>
     /// The mend prompt says what the engine proved of each red test before the builder was asked, and what each verdict
     /// asks - its own to repair, a changing result to make stable, an untold one to look at as its own, one red before its
-    /// changes not its to repair - each by the word the proof writes; and the self-audit is told that a red without its
-    /// item's changes went to no item's repair, so it is the self-audit's to judge.
+    /// changes not its to repair - each by the word the proof writes, every verdict a work item's step can give; and the
+    /// self-audit is told what the gate's proof says of a red test, and that a red without its item's changes, or one the
+    /// gate found, went to no item's repair, so it is the self-audit's to judge.
     /// </summary>
     [Fact]
     public void TheMendPrompt_SaysWhatEachVerdictOfTheProofAsks()
@@ -64,10 +65,18 @@ public sealed class WorkflowTemplatesTests
         Assert.Contains("- `changing`: its result changed from run to run, in your tree or without your changes. Make it stable.", mend, StringComparison.Ordinal);
         Assert.Contains("- `untold`: it could not be told, and `why` says what stopped it. Look at it as yours; it is never \"not mine\".", mend, StringComparison.Ordinal);
         Assert.Contains("- `before`: it was red without your changes too, twice. It is not yours to repair, and it is listed only so you know it is there: the round's gate runs it again on everyone's code together.", mend, StringComparison.Ordinal);
-        Assert.All(FlowProofVerdicts.All, verdict => Assert.Contains($"- `{verdict}`: ", mend, StringComparison.Ordinal));
+        Assert.All(FlowProofVerdicts.All.Where(verdict => verdict != FlowProofVerdicts.Red), verdict => Assert.Contains($"- `{verdict}`: ", mend, StringComparison.Ordinal));
+        Assert.DoesNotContain($"`{FlowProofVerdicts.Red}`", mend, StringComparison.Ordinal);
+
+        var audit = Prose.Words(WorkflowTemplates.TextOf("prompts/self-audit.md")!);
+
         Assert.Contains(
-            "One red without its item's changes too went to no item's repair: it is yours to judge, and one that was there before the run goes to the triage:",
-            Prose.Words(WorkflowTemplates.TextOf("prompts/self-audit.md")!),
+            "at the gate, which work items selected it and how it came out in each one's own run, the one item whose changes alone broke it where one is proved, red only in the combined code where each item passed it alone, or selected by no item.",
+            audit,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "One red without its item's changes too went to no item's repair, nor did any the gate found: they are yours to judge, and one that was there before the run goes to the triage:",
+            audit,
             StringComparison.Ordinal);
     }
 

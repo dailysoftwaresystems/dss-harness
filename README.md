@@ -1458,6 +1458,17 @@ together, where the self-audit judges it. It costs one more run of what is red i
 of the copy (incremental after the first) and two runs there, and for each other item tried a view,
 a build and two runs; the step holds its tree until it is done.
 
+At the gate - a test step of no work item - a red test is proved too. It runs again in the same
+tree; red again there, its verdict is `red`, never `before`, so its leg fails as it would. It names
+every work item whose own record selected it, with how the test came out in that item's own run
+(each item's test step keeps, under the item's entry in `affected-tests.json`, how each unit it ran
+came out - `ran` - each red test with its verdict, the newest kept), and says it is red only in the
+combined code where each of them passed it in its own run, or that no work item selected it. Each of
+them whose folded changes the tree holds is tried as at an item's step, without them in the copy of
+the main tree (`.orchestrators/<o>/temp/rerun`), and named only where it alone is needed; where two
+are, neither is named, for the test is red only with their changes together. The gate's red entries
+say it in `tests` (`selectedBy`, `combinedOnly`), and `run.red` after each leg.
+
 The models a step runs on are the configuration's, under `providers`: each provider is a company
 whose models the tool will reach - its API's address, its keys' names, its client - and each model's
 entry says what it takes, holds and costs, with the date its numbers were read - in what `init`

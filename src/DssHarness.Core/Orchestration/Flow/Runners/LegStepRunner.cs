@@ -811,9 +811,11 @@ public sealed class BuildStepRunner(IHarnessContextLoader contextLoader, IHostPl
 /// answered for the run's record (<see cref="FlowStepResult.Affected"/>), however the legs ended. A step of no work item
 /// has no changes to ask of, and every test of its legs runs, its output saying why. A step that runs the run's work items
 /// together (<c>filterFrom: items</c>) gives each leg what they kept on it (<see cref="FlowStepRun.Together"/>). Each red
-/// leg of a work item's step is proved before the step answers - who broke each red test, run again with and without the
-/// item's own changes (<see cref="RedProof"/>) - holding the step's tree until its attempt ends; each red entry of its
-/// output says each red test's verdict, and a leg whose every red test was red without the item's changes too fails nothing.
+/// leg is proved before the step answers - who broke each red test, run again with and without the item's own changes, or
+/// at a step of no work item, the gate, again in its tree and without each item that selected it (<see cref="RedProof"/>) -
+/// holding the step's tree until its attempt ends; each red entry of its output says each red test's verdict, and a leg
+/// whose every red test was red without the item's changes too fails nothing. A work item's step keeps, under its item, how
+/// each unit each leg ran came out (<see cref="FlowAffectedTests.Ran"/>): what the gate reads as the item's own result.
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
 /// <param name="platform">This machine.</param>
@@ -924,7 +926,7 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
         ArgumentNullException.ThrowIfNull(run);
 
         return run.Asked is { SelectsNothing: true } ask
-            ? FlowStepResult.SkippedFor(FlowStepResult.NoTestsReason(AffectedAsk.SelectsNone, run.Step.NoTests), Chosen(run, ask, lines: null))
+            ? FlowStepResult.SkippedFor(FlowStepResult.NoTestsReason(AffectedAsk.SelectsNone, run.Step.NoTests), Chosen(run, ask, lines: null, proof: null))
             : null;
     }
 
@@ -941,7 +943,7 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
 
         if (run.Asked is { } ask)
         {
-            return result with { Affected = Chosen(run, ask, lines) };
+            return result with { Affected = Chosen(run, ask, lines, result.Proof) };
         }
 
         if (run.Step.FiltersByChanges && result.Output is JsonObject said)
@@ -956,9 +958,11 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
     /// What a work item's test step chose, for the run's record: under the item, its name as the step's <c>affected</c>
     /// filled it, the units named for it, what its changes reach no test of, and each leg's choice as its line kept it -
     /// none owed where the ask selects nothing (<paramref name="lines"/> null) - with each named unit every leg's runner
-    /// lists nothing for, where every leg chose. Its keeper and time are the engine's to say.
+    /// lists nothing for, where every leg chose; and how each unit each leg ran came out, each red test with what
+    /// <paramref name="proof"/> made of it (<see cref="FlowAffectedRan.Of(LedgerLine, FlowProof, string)"/>). Its keeper and
+    /// time are the engine's to say.
     /// </summary>
-    private static FlowAffectedTests Chosen(FlowStepRun run, AffectedAsk ask, IReadOnlyList<LedgerLine>? lines)
+    private static FlowAffectedTests Chosen(FlowStepRun run, AffectedAsk ask, IReadOnlyList<LedgerLine>? lines, FlowProof? proof)
     {
         IReadOnlyList<AffectedLeg>? legs = lines is null ? null : [.. lines.Select(line => line.Affected).OfType<AffectedLeg>()];
         IReadOnlyList<string> nowhere = [];
@@ -978,6 +982,7 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
             Legs = legs,
             Untested = ask.Answer.Untested,
             Nowhere = nowhere,
+            Ran = [.. (lines ?? []).SelectMany(line => FlowAffectedRan.Of(line, proof, run.Instance))],
         };
     }
 

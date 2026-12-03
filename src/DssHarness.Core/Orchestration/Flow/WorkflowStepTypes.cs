@@ -680,7 +680,8 @@ public static class WorkflowStepTypes
     /// whose lines the digest's ranges number, and where the run's records are; and, only of a red leg whose tests ran in
     /// shards, each shard that did not pass, and its whole command where they did and were not shown to run what it does.
     /// A test step's, which <paramref name="proved"/> its red legs, says of each red entry each red test with its verdict, its
-    /// owner, why and how the run's red results say it, and how many red tests each verdict holds, with where the proof is
+    /// owner, why, whether it is red only in the combined code, each work item that selected it with how it came out in its
+    /// own run, and how the run's red results say it, and how many red tests each verdict holds, with where the proof is
     /// kept (<see cref="RedProof.Tell"/>).
     /// </summary>
     private static string LegsOutput(bool arms, bool proved = false) => ObjectOf(
@@ -692,11 +693,11 @@ public static class WorkflowStepTypes
             [
                 ("leg", Text), ("verdict", Text), ("phase", TextOrNull), ("detail", Text), ("tail", ListOf(Text)), ("digest", DigestOutput), ("log", TextOrNull),
                 .. arms ? new[] { ("arm", TextOrNull) } : [("failedUnits", FailedUnitsOutput), ("shards", ShardsOutput), (LegWhole.Name, WholeOutput)],
-                .. proved ? new[] { ("tests", ListOf(ObjectOf(("test", Text), ("unit", TextOrNull), ("verdict", Text), ("owner", TextOrNull), ("why", Text), ("said", Text)))) } : [],
+                .. proved ? new[] { ("tests", ProvedTestsOutput) } : [],
             ]))),
             ("runDirectory", TextOrNull),
             ("isolation", IsolationOutput),
-            .. proved ? new[] { ("proof", ObjectOrNullOf((FlowProofVerdicts.Own, WholeNumber), (FlowProofVerdicts.Before, WholeNumber), (FlowProofVerdicts.Changing, WholeNumber), (FlowProofVerdicts.Untold, WholeNumber), ("record", Text))) } : [],
+            .. proved ? new[] { ("proof", ObjectOrNullOf([.. FlowProofVerdicts.All.Select(verdict => (verdict, WholeNumber)), ("record", Text)])) } : [],
 
             // A sweep's alone: what it says where its arms named none and nothing was swept, and the copy of a commit
             // it ran on, with what of it could not be taken away.
@@ -859,6 +860,21 @@ public static class WorkflowStepTypes
         ("stepsPlanned", WholeNumber),
         ("unattributed", WholeNumber),
         ("said", Text));
+
+    /// <summary>
+    /// What a test step's red entry says of each red test its proof judged (<see cref="RedProof.Tell"/>): the test, its
+    /// unit, verdict, owner and why, whether it is red only in the combined code, each work item that selected it with what
+    /// selected it and how it came out in its own run, and what the run's red results say of it.
+    /// </summary>
+    private static string ProvedTestsOutput => ListOf(ObjectOf(
+        ("test", Text),
+        ("unit", TextOrNull),
+        ("verdict", Text),
+        ("owner", TextOrNull),
+        ("why", Text),
+        ("combinedOnly", Flag),
+        ("selectedBy", ListOf(ObjectOf(("item", Text), ("name", Text), ("source", Text), ("path", ListOf(Text)), ("came", TextOrNull), ("verdict", TextOrNull)))),
+        ("said", Text)));
 
     /// <summary>A schema of an object holding exactly <paramref name="properties"/>, each named and none other, as the subset closes every object.</summary>
     private static string ObjectOf(params (string Name, string Schema)[] properties) => Closed("\"object\"", properties);

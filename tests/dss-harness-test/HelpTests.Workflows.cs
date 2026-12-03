@@ -121,6 +121,44 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// The workflows topic, the README and the architecture say what the gate - a test step of no work item - proves of a
+    /// red test: the work items that selected it with each one's own result, red only in the combined code, the one item
+    /// tried without its changes that alone broke it; and the test step's output declares what its red entries say of it.
+    /// </summary>
+    [Fact]
+    public void TheWorkflowsTopic_TheReadmeAndTheArchitecture_SayWhatTheGateProvesOfARedTest()
+    {
+        var prose = Prose.Words(HelpText.Of("workflows").StandardOutput);
+
+        Assert.Contains(
+            "A test step of no work item - the gate - proves its red legs too: each red test runs again in the same tree, and one "
+                + "red again there is red, never before, so its leg fails as it would. It names every work item whose own record "
+                + "selected it, with how the test came out in that item's own run - each item's test step keeps, under its item in "
+                + "the run's affected tests, how each unit it ran came out, each red test with its verdict, the newest kept - and "
+                + "says it is red only in the combined code where each of them passed it in its own run, or that no work item "
+                + "selected it. Each of them whose folded changes the tree holds is tried as at an item's step, without them in the "
+                + "copy of that tree ('help space'), and named only where it alone is needed; where two are, neither is named, for "
+                + "the test is red only with their changes together. Each red entry's tests says each, with selectedBy and "
+                + "combinedOnly. It costs one more run of what is red, and for each item tried a view, a build and two runs.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "At the gate - a test step of no work item - a red test is proved too. It runs again in the same tree; red again there, its verdict is `red`, never `before`, so its leg fails as it would.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "**A red test at the gate** - a test step of no work item - is proved by the same owner, through the same pass.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+
+        var output = WorkflowStepTypes.Find("test")!.Output!;
+
+        Assert.Contains("\"combinedOnly\":{\"type\":\"boolean\"}", output, StringComparison.Ordinal);
+        Assert.Contains("\"selectedBy\":{\"type\":\"array\"", output, StringComparison.Ordinal);
+        Assert.Contains($"\"{FlowProofVerdicts.Red}\":{{\"type\":\"integer\"}}", output, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The workflows topic says what a leg step's red entry carries of the units its build failed - failedUnits, which the
     /// output's schema declares - and that {run.red} says what the leg's line said of them, and what it carries of the
     /// errors its phase printed - digest, the first four distinct said for a model with the rest counted, the tail then

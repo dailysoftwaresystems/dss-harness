@@ -1623,11 +1623,12 @@ public sealed partial class LegStepRunnerTests : IDisposable
     }
 
     /// <summary>
-    /// A test step of no work item proves nothing here: no leg is run again, each red entry names no test and the output no
-    /// proof - and it holds its tree all the same, never saying every leg is placed.
+    /// A test step of no work item - the gate - proves its red leg too, in the tree it ran in: its red test run again there
+    /// on the build its run made, asked by name, each red entry saying its verdict and the output counting it; and it holds
+    /// its tree all the while, never saying every leg is placed.
     /// </summary>
     [Fact]
-    public async Task ATestStepOfNoWorkItem_RunsNothingAgain_AndHoldsItsTree()
+    public async Task ATestStepOfNoWorkItem_ProvesItsRedLegInItsOwnTree_AndHoldsIt()
     {
         var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
         var legs = new FakeLegs
@@ -1640,12 +1641,20 @@ public sealed partial class LegStepRunnerTests : IDisposable
 
         var result = await runner.RunAsync(Run(new WorkflowStep { Name = "gate", Type = "test" }, repository.Path, said, instance: "rounds#1.gate"), Token);
 
-        Assert.Single(legs.Asked);
-        Assert.Null(result.Proof);
         Assert.Equal(["placed native in the tree"], said.Events);
-        Assert.Equal("native", result.Output!["red"]![0]!["leg"]!.GetValue<string>());
-        Assert.Empty(result.Output!["red"]![0]!["tests"]!.AsArray());
-        Assert.Null(result.Output!["proof"]);
+
+        var again = Assert.IsType<TestLegsRequest>(legs.Asked[1]);
+        Assert.Equal((repository.Path, true), (again.Directory, again.SkipBuild));
+        Assert.Equal(["Shop.RateTests.Holds"], again.Again!("native")!.Tests.Select(test => test.Name));
+
+        var test = Assert.Single(Assert.Single(result.Proof!.Legs).Tests);
+        Assert.Equal((FlowProofVerdicts.Untold, "run again in the same tree it was unreported: no report read whole names it"), (test.Verdict, test.Why));
+        Assert.Null(result.Proof.Item);
+
+        var output = result.Output!.AsObject();
+        Assert.Equal("could not be told: run again in the same tree it was unreported: no report read whole names it", output["red"]![0]!["tests"]![0]!["said"]!.GetValue<string>());
+        Assert.Equal(1, output["proof"]![FlowProofVerdicts.Untold]!.GetValue<int>());
+        Assert.Empty(JsonSchemaSubset.Problems(JsonNode.Parse(WorkflowStepTypes.Find("test")!.Output!)!, output));
     }
 
     /// <summary>
@@ -1747,6 +1756,43 @@ public sealed partial class LegStepRunnerTests : IDisposable
     }
 
     /// <summary>
+    /// A work item's test step keeps, under its item, how each unit each leg ran came out - a red unit with each red test of
+    /// it and what the step's proof made of it, a unit beside it passed, a leg run whole as one - and nothing of a leg that
+    /// chose nothing: what the gate reads as the item's own result.
+    /// </summary>
+    [Fact]
+    public async Task AWorkItemsTestStep_KeepsHowEachUnitItRanCameOut_EachRedTestWithItsVerdict()
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        const string Item = "rounds#1.items[0]";
+        var ask = AffectedAsk.NoGraph(Item, "a", [], "the run graphs no codebase");
+        var native = new AffectedLeg("native", 2, [new AffectedUnit("Shop.RateTests", AffectedSources.Changes, [], [], []), new AffectedUnit("Shop.PriceTests", AffectedSources.Changes, [], [], [])], [], Whole: false, []);
+        var wsl = new AffectedLeg("wsl", 2, [], [], Whole: true, []) { WholeBecause = "the run graphs no codebase" };
+        var legs = new FakeLegs
+        {
+            Answer = Result(
+                [
+                    new LegEntry { Leg = "native", Verdict = LegVerdict.Failed, Affected = native, Red = new DssHarness.Core.Testing.LegRed([new DssHarness.Core.Testing.LegRedTest("Shop.RateTests.Holds", "Shop.RateTests")]) },
+                    new LegEntry { Leg = "wsl", Verdict = LegVerdict.Passed, Affected = wsl },
+                ],
+                HarnessExit.CommandFailed,
+                "red"),
+        };
+        var step = new WorkflowStep { Name = "verify", Type = "test", FilterFrom = WorkflowStep.FilterFromChanges, Affected = "a" };
+
+        var result = await TestRunner(harness, legs, new GivenAsk(ask)).RunAsync(Run(step, repository.Path, instance: $"{Item}.verify"), Token);
+
+        Assert.Equal(
+            [
+                ("native", (string?)"Shop.RateTests", AgainOutcomes.Red, "Shop.RateTests.Holds:untold"),
+                ("native", "Shop.PriceTests", AgainOutcomes.Passed, string.Empty),
+                ("wsl", null, AgainOutcomes.Passed, string.Empty),
+            ],
+            result.Affected!.Ran.Select(ran => (ran.Leg, ran.Unit, ran.Came, string.Join(",", ran.Red.Select(red => $"{red.Test}:{red.Verdict}")))));
+        Assert.All(result.Affected.Ran, ran => Assert.Equal($"{Item}.verify", ran.By));
+    }
+
+    /// <summary>
     /// A work item's test step whose ask selects nothing - its changes reach no test, leave none in doubt, and no unit is
     /// named for it - ends skipped before any leg is asked, saying why with its noTests, keeps the ask, and answers its
     /// item's choice with no leg owing one; a step of no work item has nothing to ask of, runs every test of its legs, and
@@ -1809,7 +1855,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
 
     /// <summary>The test step's runner over <paramref name="legs"/>, asking an item's changes of <paramref name="asks"/>.</summary>
     private static TestStepRunner TestRunner(HarnessFactory harness, FakeLegs legs, IItemAffected asks)
-        => new(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, asks);
+        => new(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, asks, legs, harness.RedProof);
 
     /// <summary>An item's ask as a test gives it, the same for every step, keeping what each step asked it with.</summary>
     private sealed class GivenAsk(AffectedAsk? ask) : IItemAffected

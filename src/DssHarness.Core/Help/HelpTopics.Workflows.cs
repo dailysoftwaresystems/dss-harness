@@ -415,6 +415,18 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
+            "A test step of no work item - the gate - proves its red legs too: each red test runs again in the same tree, and one "
+            + "red again there is red, never before, so its leg fails as it would. It names every work item whose own record "
+            + "selected it, with how the test came out in that item's own run - each item's test step keeps, under its item in "
+            + "the run's affected tests, how each unit it ran came out, each red test with its verdict, the newest kept - and "
+            + "says it is red only in the combined code where each of them passed it in its own run, or that no work item "
+            + "selected it. Each of them whose folded changes the tree holds is tried as at an item's step, without them in the "
+            + "copy of that tree ('help space'), and named only where it alone is needed; where two are, neither is named, for "
+            + "the test is red only with their changes together. Each red entry's tests says each, with selectedBy and "
+            + "combinedOnly. It costs one more run of what is red, and for each item tried a view, a build and two runs.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
             "validate-workflow holds a definition to the config.json it is checked under too: a run step whose runner, or a runner "
             + "its run checks name, writes the tree (writesTree) names with in the create-agent step whose worktree it works in, since "
             + "the run reads its definition in the main tree and folds into it; a workflow with a test step whose shards nothing "
