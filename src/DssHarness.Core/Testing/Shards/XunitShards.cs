@@ -21,6 +21,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// file of arguments, named after <c>@@</c>, holds one a line and no comment, and is its whole command line
 /// or refused, so everything it is given is in the file. 4.0.2 says <c>-trx</c> goes with the next major version and takes
 /// <c>-result-trx</c>, which 3.2.2 does not know. It exits 0 where it ran no test, which is caught by what it reported.
+/// A ctest entry's own filter - <c>-class</c>, <c>-method</c>, <c>-namespace</c>, <c>-trait</c>, a query - is not read
+/// here as the other frameworks' are (<see cref="IReadsItsFilter"/>): how xUnit.net matches one was not read from its
+/// source, so such an entry lists itself by its own command.
 /// </remarks>
 public sealed class XunitShards : ITestShardStrategy, IOwnOptions
 {

@@ -12146,12 +12146,17 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   the selection, each entry whose command one other strategy knows by its own options, and no strategy by how it starts
   (`OwnProgram`), is listed by that strategy, once for each command and directory, and holds a test where that
   strategy's `Holding` says so; a program several entries start alike is asked that once. Where that strategy reads the
-  entry's own filter here (`IReadsItsFilter`: GoogleTest's `--gtest_filter` of whole names, doctest's `--test-case` as
-  doctest reads it, Catch2's one spec that is a name alone) - what `gtest_discover_tests`, `doctest_discover_tests` and
-  `catch_discover_tests` give each entry - the program is listed with that filter taken off, once for all its entries,
-  and each entry holds what its filter chooses of that listing (`ProgramListing.Chosen`): the listings are as many as
-  the programs, not the entries, and each entry is read in steps linear in its filter. A filter not read so - a wildcard
-  that may choose more than one name - has its entry listed by its own command. An entry whose command names
+  entry's own filter here (`IReadsItsFilter`), each framework's own matching ported from its source - GoogleTest's
+  positive and negative `:` globs on a name's bytes (`gtest.cc`), doctest's `wildcmp` and case rule with its long and
+  short spellings (`doctest.h`), Catch2's `TestSpecParser` state for state with its tags, hidden tests and `--nothrow`,
+  Boost.Test's `--run_test` as `deduce_run_status` applies it, dependencies and labels among it - the program is listed
+  choosing every test, once for all its entries (`IReadsItsFilter.ProgramAsync`: Boost.Test's also drawn as a tree,
+  `--list_content=DOT`, read beside `--list_content` in one order), and each entry holds what its filter chooses of that
+  listing (`ProgramListing.Chosen`): the listings are as many as the programs, not the entries, and a filter of whole
+  names is looked up, so one entry a test is linear. `Holding` indexes a listing's entries once (`ListingIndex.Own`):
+  a test asks each program once and finds its entries by a lookup a name. A form not read - a GoogleTest file of
+  options, a Catch2 spec that may name a tag alias or a file of specs beside specs, a filter beyond ASCII on a Windows
+  leg, xUnit.net's filters - has its entry listed by its own command. An entry whose command names
   no framework's option - the bare program `add_test` usually declares - may hold any test, and asking it another
   framework's listing option would run it (doctest runs its tests given an option it does not know), so it is known to
   none, as is one whose listing failed in any way: then no entry is said to hold any test, and the leg runs whole. Which

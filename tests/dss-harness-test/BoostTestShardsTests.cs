@@ -191,14 +191,14 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
     private static TestUnit Unit(string path) => new(path, [new ListedTest(path, path)]) { Given = path };
 
     /// <summary>A program's tree as <c>--list_content</c> writes it: a suite with a disabled case and a suite inside, a suite of a label, and a case alone.</summary>
-    private const string Listed = "shop*\n    adds*\n    removes*\n    slow_one \n    cart*\n        sells*\n        sells_twice*\nother*\n    one*\ntop*\n";
+    internal const string Listed = "shop*\n    adds*\n    removes*\n    slow_one \n    cart*\n        sells*\n        sells_twice*\nother*\n    one*\ntop*\n";
 
     /// <summary>
     /// The same tree as <c>--list_content=DOT</c> draws it, read from Boost.Test's <c>dot_content_reporter</c>: <c>removes</c>
     /// depends on <c>adds</c>, <c>adds</c> and <c>other</c> carry the label <c>fast</c>, <c>slow_one</c> the label
     /// <c>slow</c>.
     /// </summary>
-    private const string Drawn = "digraph G {rankdir=LR;\n"
+    internal const string Drawn = "digraph G {rankdir=LR;\n"
         + "tu1[shape=ellipse,peripheries=2,fontname=Helvetica,color=green,label=\"units\"];\n{\n"
         + "tu2[shape=Mrecord,fontname=Helvetica,color=green,label=\"shop|units.cpp(3)\"];\ntu1 -> tu2;\n{\n"
         + "tu3[shape=Mrecord,fontname=Helvetica,color=green,label=\"adds|units.cpp(5)|labels: @fast\"];\ntu2 -> tu3;\n"

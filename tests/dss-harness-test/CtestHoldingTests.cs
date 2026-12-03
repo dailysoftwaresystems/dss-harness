@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using DssHarness.Core.Json;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Affected;
@@ -163,6 +164,48 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
             },
             100,
             "which ctest entries hold each test");
+
+    /// <summary>
+    /// An entry whose filter its strategy reads here is weighed as the program its filter leaves: Boost.Test's own
+    /// <c>--run_test</c>, which that strategy refuses where it is to run shards, is read of its program's tree, and each
+    /// entry holds what it chooses - a test it depends on among them.
+    /// </summary>
+    [Fact]
+    public async Task An_entrys_filter_its_strategy_refuses_for_shards_is_read_of_its_program()
+    {
+        var document = JsonDepth.ParseNode(Kept(ShardFixtures.Text("ctest", "programs-show-only.json"), "doc_one", "doc_none"))!;
+        var entries = document["tests"]!.AsArray();
+
+        entries[0]!["command"] = new JsonArray("D:/a/app/app/build/boost_units.exe", "--log_level=test_suite", "--run_test=shop/removes");
+        entries[1]!["command"] = new JsonArray("D:/a/app/app/build/boost_units.exe", "--log_level=test_suite", "--run_test=other");
+
+        var tests = Shards.Tests(
+            _temp.Path,
+            Ctest.Program,
+            _ => ["--test-dir", "build"],
+            new Answers((command, _) =>
+            {
+                if (command.Program == Ctest.Program)
+                {
+                    return command.Arguments is ["--version"]
+                        ? new ShardAnswer(0, "ctest version 4.3.2\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).\n", string.Empty)
+                        : new ShardAnswer(0, document.ToJsonString(), string.Empty);
+                }
+
+                var sink = command.Arguments.Single(argument => argument.StartsWith("--report_sink=", StringComparison.Ordinal))["--report_sink=".Length..];
+
+                File.WriteAllText(sink, command.Arguments.Contains("--list_content=DOT") ? BoostTestShardsTests.Drawn : BoostTestShardsTests.Listed);
+                return new ShardAnswer(0, string.Empty, string.Empty);
+            })) with { ForSelection = true };
+        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["doc_one"], _strategy.Holding(listing, Boost("shop", "adds")).Select(unit => unit.Name));
+        Assert.Equal(["doc_none"], _strategy.Holding(listing, Boost("other", "one")).Select(unit => unit.Name));
+        Assert.Empty(_strategy.Holding(listing, Boost(null, "top")));
+
+        static AffectedTest Boost(string? suite, string name)
+            => new($"units.cpp:{name}", name, "tests/units.cpp", 1, 2, ["boost"]) { Groups = suite is null ? [] : [suite], Name = name };
+    }
 
     /// <summary>ctest's description of its entries with only those named <paramref name="names"/> kept, as they are.</summary>
     private static string Kept(string described, params string[] names)
