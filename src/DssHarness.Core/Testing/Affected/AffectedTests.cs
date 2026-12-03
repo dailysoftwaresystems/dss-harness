@@ -303,6 +303,115 @@ public static class AffectedTests
     }
 
     /// <summary>
+    /// The units <paramref name="leg"/> runs to run <paramref name="again"/>'s red tests again, of <paramref name="listing"/> -
+    /// what its runner listed on the leg's own build, as its command runs its tests: each red test is found in it by the one
+    /// rule a test a report named is (<see cref="ShardedTests.UnitOf"/>), each unit that holds one chosen once, in the
+    /// listing's order, with the red tests it holds and the units it must run in one process with
+    /// (<see cref="TestUnit.Together"/>); a red test no unit holds is absent, and never given to the runner. A step for each
+    /// unit indexed, each red test, and each unit of a group chosen (<see cref="Work.Step"/>): linear in what is given.
+    /// </summary>
+    /// <param name="leg">The leg, as the configuration names it.</param>
+    /// <param name="again">The red tests to run again.</param>
+    /// <param name="strategy">The strategy that serves the leg's runner.</param>
+    /// <param name="listing">What it listed of the leg's own build.</param>
+    public static AffectedLeg Again(string leg, AgainAsk again, ITestShardStrategy strategy, TestListing listing)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(leg);
+        ArgumentNullException.ThrowIfNull(again);
+        ArgumentNullException.ThrowIfNull(strategy);
+        ArgumentNullException.ThrowIfNull(listing);
+
+        var unitOf = ShardedTests.UnitsOf(listing);
+        var held = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var seen = new HashSet<(string Unit, string Test)>();
+        var absent = new List<string>();
+        var gone = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var test in again.Tests)
+        {
+            Work.Step();
+
+            if (ShardedTests.UnitOf(strategy, unitOf, test.Reported()) is not { } unit)
+            {
+                if (gone.Add(test.Name))
+                {
+                    absent.Add(test.Name);
+                }
+
+                continue;
+            }
+
+            if (!held.TryGetValue(unit, out var tests))
+            {
+                held[unit] = tests = [];
+            }
+
+            if (seen.Add((unit, test.Name)))
+            {
+                tests.Add(test.Name);
+            }
+        }
+
+        // The groups of units that run in one process: a unit chosen brings each other of its group.
+        var groups = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        foreach (var unit in listing.Units)
+        {
+            Work.Step();
+
+            if (unit.Together is { } key)
+            {
+                if (!groups.TryGetValue(key, out var group))
+                {
+                    groups[key] = group = [];
+                }
+
+                group.Add(unit.Name);
+            }
+        }
+
+        var chosen = new HashSet<string>(held.Keys, StringComparer.Ordinal);
+
+        foreach (var unit in listing.Units)
+        {
+            if (held.ContainsKey(unit.Name) && unit.Together is { } key && groups.Remove(key, out var group))
+            {
+                foreach (var other in group)
+                {
+                    Work.Step();
+                    chosen.Add(other);
+                }
+            }
+        }
+
+        var named = new HashSet<string>(StringComparer.Ordinal);
+        IReadOnlyList<AffectedUnit> units =
+        [
+            .. listing.Units
+                .Where(unit => chosen.Contains(unit.Name) && named.Add(unit.Name))
+                .Select(unit => new AffectedUnit(unit.Name, AffectedSources.Again, held.TryGetValue(unit.Name, out var tests) ? [.. tests] : [], [], [])),
+        ];
+
+        return new AffectedLeg(leg, listing.Units.Count, units, [], false, []) { Again = true, Absent = absent };
+    }
+
+    /// <summary>
+    /// The leg <paramref name="leg"/> run whole to run its red tests again, saying why: the leg itself is the one red test
+    /// (<see cref="AgainAsk.ItsLeg"/>), no one strategy serves its runner, or it could not list its tests - what its reports
+    /// then say of each red test is how it came out.
+    /// </summary>
+    /// <param name="leg">The leg, as the configuration names it.</param>
+    /// <param name="why">Why it runs whole, as a clause.</param>
+    /// <param name="listed">How many units its runner listed; 0 where it was not listed.</param>
+    public static AffectedLeg AgainWhole(string leg, string why, int listed = 0)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(leg);
+        ArgumentException.ThrowIfNullOrWhiteSpace(why);
+
+        return new AffectedLeg(leg, listed, [], [], true, []) { WholeBecause = why, Again = true };
+    }
+
+    /// <summary>
     /// Whether <paramref name="test"/>, which no unit holds, is of a framework the runner <paramref name="strategy"/> serves
     /// does not run - so another leg's, and no doubt here: the graph names its frameworks and the strategy its own, and they
     /// share none. Where either names none, it may be this leg's, and is not passed over.

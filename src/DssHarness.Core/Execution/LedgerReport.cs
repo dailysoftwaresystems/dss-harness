@@ -153,6 +153,9 @@ public sealed record LedgerLine(
     /// <summary>Every test the leg's run reported red, as <see cref="LegEntry.Red"/> says.</summary>
     public Testing.LegRed? Red { get; init; }
 
+    /// <summary>Of a run again of the leg's red tests, how each came out, as <see cref="LegEntry.Again"/> says.</summary>
+    public IReadOnlyList<Testing.Affected.LegAgainTest>? Again { get; init; }
+
     /// <summary>What the leg's failing phase digested to, as <see cref="LegEntry.Digest"/> says: the typed errors, whole.</summary>
     public ResultDigest? Digest { get; init; }
 
@@ -476,6 +479,7 @@ public sealed class LedgerReport
                     Shards = entry.Shards,
                     Affected = entry.Affected,
                     Red = entry.Red,
+                    Again = entry.Again,
                     Digest = entry.Digest,
                     Arms = entry.Arms,
                     Tree = entry.Tree,
@@ -566,6 +570,7 @@ public sealed class LedgerReport
         rows.AddRange(RenderFirstErrors());
         rows.AddRange(RenderFailedUnits());
         rows.AddRange(RenderRedTests());
+        rows.AddRange(RenderAgain());
         rows.AddRange(RenderShards());
         rows.AddRange(RenderTails());
         rows.AddRange(RenderKeptOnFailure());
@@ -627,6 +632,25 @@ public sealed class LedgerReport
             rows.Add(string.Empty);
             rows.Add($"{line.Leg}: {line.Red!.Describe()}");
             rows.AddRange(line.Red.Tests.Select(test => "  " + test.Describe()));
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// Of each leg whose red tests were run again, how each came out, as a block below the table: how many under the leg,
+    /// then each test by its name, with the unit that held it where one did, and what it came to - every one, however many
+    /// (<see cref="LegEntry.Again"/>).
+    /// </summary>
+    private IReadOnlyList<string> RenderAgain()
+    {
+        var rows = new List<string>();
+
+        foreach (var line in Lines.Where(line => line.Again is not null))
+        {
+            rows.Add(string.Empty);
+            rows.Add($"{line.Leg}: {ReportText.Counted(line.Again!.Count, "red test")} run again");
+            rows.AddRange(line.Again.Select(test => $"  {test.Name}{(test.Unit is { } unit ? $" (unit '{unit}')" : string.Empty)}: {test.Came}"));
         }
 
         return rows;
@@ -1124,6 +1148,9 @@ public sealed class LedgerReport
                         Unknown = red.Unknown is { } unknown ? show(unknown) : null,
                     }
                     : null,
+
+                // Of a run again of its red tests, how each came out, in the order they were asked.
+                line.Again,
 
                 // Where the leg worked: its path alone for a leg in its tree, and for a copy the tree it is a copy of and the
                 // reading it holds, where that is known - this run's, or what a run on what is staged found there.

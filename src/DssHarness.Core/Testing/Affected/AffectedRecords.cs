@@ -18,8 +18,14 @@ public static class AffectedSources
     /// </summary>
     public const string Named = "named";
 
+    /// <summary>
+    /// It holds a test a run of the leg reported red, run again to tell who broke it (<see cref="AgainAsk"/>): never the
+    /// graph's, and never a work item's own choice.
+    /// </summary>
+    public const string Again = "again";
+
     /// <summary>Every source, in the order a record counts them.</summary>
-    public static IReadOnlyList<string> All { get; } = [Changes, Doubt, Named];
+    public static IReadOnlyList<string> All { get; } = [Changes, Doubt, Named, Again];
 }
 
 /// <summary>Who named a unit for a work item (<see cref="AffectedNamed.By"/>): never the graph.</summary>

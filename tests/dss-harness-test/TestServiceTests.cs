@@ -369,7 +369,7 @@ public sealed partial class TestServiceTests
 
         Assert.Equal(LegVerdict.Failed, result.Verdict.Verdict);
         Assert.Equal(
-            [new LegRedTest("Suite.a"), new LegRedTest("Suite.b"), new LegRedTest("demo.one")],
+            [new LegRedTest("Suite.a"), new LegRedTest("Suite.b"), new LegRedTest("demo.one") { Class = "demo" }],
             result.Entry.Red!.Tests.OrderBy(test => test.Name, StringComparer.Ordinal));
         Assert.Null(result.Entry.Red.Unknown);
     }
@@ -398,7 +398,7 @@ public sealed partial class TestServiceTests
 
         Assert.True(names.Count > ResultDigest.Bound, "more red tests than the digest keeps");
         Assert.Equal(ResultDigest.Bound, result.Entry.Digest!.Failures.Count);
-        Assert.Equal(names.Select(name => new LegRedTest($"Suite.{name}")), result.Entry.Red!.Tests);
+        Assert.Equal(names.Select(name => new LegRedTest($"Suite.{name}") { Class = "Suite" }), result.Entry.Red!.Tests);
     }
 
     /// <summary>

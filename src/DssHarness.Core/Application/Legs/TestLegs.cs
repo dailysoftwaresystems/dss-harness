@@ -57,6 +57,14 @@ public sealed record TestLegsRequest : LegWorkWithSetUpsRequest
     /// Given to a host for each leg it runs as the bytes it is kept as. <see langword="null"/> where the filters choose.
     /// </summary>
     public AffectedAsk? Affected { get; init; }
+
+    /// <summary>
+    /// The red tests of each leg to run again, to tell who broke them, by the leg's name (<see cref="TestRequest.Again"/>):
+    /// each leg it gives an ask lists its tests on its own build and runs the units that hold them, or runs whole where it
+    /// names none; a leg it gives none runs as <see cref="Filters"/> choose. Given to a host for the leg it runs as the bytes
+    /// the ask is kept as. <see langword="null"/> where nothing is run again.
+    /// </summary>
+    public Func<string, AgainAsk?>? Again { get; init; }
 }
 
 /// <summary>
@@ -96,8 +104,9 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                 Split = request.Split,
                 ShardsAtOnce = request.ShardsAtOnce,
 
-                // A host's leg chooses its units by the same ask, after its own build: carried as the bytes it is kept as.
-                RemoteArgumentsOf = request.Affected?.Carried() is { } carried ? _ => [AffectedAsk.Option, HostArgument.Carrying(carried)] : null,
+                // A host's leg chooses its units by the same ask, after its own build, or finds its red tests to run again:
+                // carried as the bytes each is kept as.
+                RemoteArgumentsOf = request.Affected is not null || request.Again is not null ? leg => HostArgumentsFor(request, leg.Name) : null,
 
                 // Built first unless told not to, and tested either way.
                 Workload = new LegWorkload(Build: !request.SkipBuild, Test: true, []) { SetUp = request.SetUp },
@@ -109,6 +118,22 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
             },
             (work, token) => RunLegAsync(_builds, _tests, _toolchains, work, filters, request, token),
             cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// What a host that runs <paramref name="leg"/> is given beside the arguments every leg's host is: a work item's ask,
+    /// carried as the bytes it is kept as, which the host's leg chooses its units by after its own build; or the leg's red
+    /// tests to run again (<see cref="TestLegsRequest.Again"/>), carried alike; none otherwise.
+    /// </summary>
+    /// <param name="request">The test's request.</param>
+    /// <param name="leg">The leg, as the configuration names it.</param>
+    internal static IReadOnlyList<HostArgument> HostArgumentsFor(TestLegsRequest request, string leg)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        return request.Affected?.Carried() is { } carried ? [AffectedAsk.Option, HostArgument.Carrying(carried)]
+            : request.Again?.Invoke(leg)?.Carried() is { } again ? [AgainAsk.Option, HostArgument.Carrying(again)]
+            : [];
     }
 
     /// <summary>
@@ -166,6 +191,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
             Time = work.Time,
             Split = asked.Split,
             Affected = asked.Affected,
+            Again = asked.Again?.Invoke(leg.Name),
             Turns = work.Turns,
             GrantShards = work.GrantShards,
             AdmitUnit = work.AdmitUnit,

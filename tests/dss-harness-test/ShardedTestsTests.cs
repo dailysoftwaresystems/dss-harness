@@ -2090,6 +2090,115 @@ public sealed class ShardedTestsTests
             (proved.ExitCode, proved.Message));
     }
 
+    /// <summary>
+    /// A run again of a leg's red tests lists the leg on its own build, finds each red test in the listing, and runs only the
+    /// units that hold them - each whole, as every unit runs - in one shard; its line says it ran its red tests again, and how
+    /// each came out: one its report says red, red, and one it says ran, passed.
+    /// </summary>
+    [Fact]
+    public async Task ARunAgain_RunsOnlyTheUnitsHoldingItsRedTests_AndSaysHowEachCameOut()
+    {
+        using var kit = new Kit(Units(("A", 2), ("B", 2), ("C", 1))) { Again = Again("B.2", "C.1") };
+
+        kit.Exits = _ => 1;
+        kit.Fails = test => test == "C.1";
+
+        var result = await kit.RunAsync(split: null);
+
+        Assert.Equal(["s1of1: B.1 B.2 C.1"], kit.Ran);
+        Assert.Single(kit.Listings);
+        Assert.Equal(
+            [("B", AffectedSources.Again, "B.2"), ("C", AffectedSources.Again, "C.1")],
+            result.Entry.Affected!.Units.Select(unit => (unit.Name, unit.Source, string.Join('|', unit.Tests))));
+        Assert.Equal("ran its red tests again in 2 of its 3 unit(s)", result.Entry.Affected.Describe());
+        Assert.Equal([new LegAgainTest("B.2", "B", AgainOutcomes.Passed), new LegAgainTest("C.1", "C", AgainOutcomes.Red)], result.Entry.Again);
+        Assert.Equal(["C.1"], result.Entry.Red!.Tests.Select(test => test.Name));
+    }
+
+    /// <summary>
+    /// A red test no unit of the leg's listing holds is absent: nothing runs it and nothing names it to the runner, and the
+    /// leg's line says so; where no unit holds any of them, no test runs and the leg is not selected.
+    /// </summary>
+    [Fact]
+    public async Task ARedTestNoUnitHolds_IsAbsent_NeverGivenToTheRunner()
+    {
+        using var some = new Kit(Units(("A", 1), ("B", 1))) { Again = Again("B.1", "Z.9") };
+        using var none = new Kit(Units(("A", 1))) { Again = Again("Z.9") };
+
+        var ran = await some.RunAsync(split: null);
+        var skipped = await none.RunAsync(split: null);
+
+        Assert.Equal(["s1of1: B.1"], some.Ran);
+        Assert.Equal(["Z.9"], ran.Entry.Affected!.Absent);
+        Assert.Equal("ran its red tests again in 1 of its 2 unit(s); no unit it lists holds 'Z.9', so it did not run", ran.Entry.Affected.Describe());
+        Assert.Equal([new LegAgainTest("B.1", "B", AgainOutcomes.Passed), new LegAgainTest("Z.9", null, AgainOutcomes.Absent)], ran.Entry.Again);
+        Assert.Empty(none.Ran);
+        Assert.Equal((LegVerdict.SkippedNotSelected, "no unit it lists holds a red test it was asked to run again"), (skipped.Entry.Verdict, skipped.Entry.Detail));
+        Assert.Equal([new LegAgainTest("Z.9", null, AgainOutcomes.Absent)], skipped.Entry.Again);
+    }
+
+    /// <summary>
+    /// A leg whose red is the leg itself - no test of it was named red - runs whole, and so does one no strategy serves,
+    /// saying why; how each red test came out is then what the reports its results name say of it.
+    /// </summary>
+    [Fact]
+    public async Task ALegWhoseRedIsItself_OrThatNoStrategyServes_RunsWhole_ItsReportsSayingHowEachCameOut()
+    {
+        using var itself = new Kit(Units(("A", 1), ("B", 1))) { Again = new AgainAsk([]) };
+        using var unserved = new Kit(Units(("A", 1), ("B", 1))) { Again = Again("A.1", "B.1"), Served = false, Results = ["{resultsDir}/report.xml"] };
+
+        unserved.Exits = _ => 1;
+        unserved.Fails = test => test == "A.1";
+        unserved.Check(null, []);
+
+        var whole = await itself.RunAsync(split: null);
+        var unread = await unserved.RunAsync(split: null);
+
+        Assert.Equal(["test: A.1 B.1"], itself.Ran);
+        Assert.Equal($"ran whole to run its red tests again: {AgainAsk.ItsLeg}", whole.Entry.Affected!.Describe());
+        Assert.Empty(whole.Entry.Again!);
+        Assert.Empty(itself.Listings);
+        Assert.Equal(["test: A.1 B.1"], unserved.Ran);
+        Assert.Equal(
+            "ran whole to run its red tests again: no shard strategy of this build lists what 'suite' runs, so nothing says which unit holds each red test",
+            unread.Entry.Affected!.Describe());
+        Assert.Equal([new LegAgainTest("A.1", null, AgainOutcomes.Red), new LegAgainTest("B.1", null, AgainOutcomes.Passed)], unread.Entry.Again);
+    }
+
+    /// <summary>
+    /// Red tests to run again are refused before the build beside a filter, for the units that hold them are the run's to
+    /// find; beside a work item's ask, which chooses by its changes; and beside a proof of shards.
+    /// </summary>
+    [Fact]
+    public void ARunAgain_IsRefusedBesideAFilterAWorkItemsAskOrAProofOfShards()
+    {
+        using var kit = new Kit(Units(("A", 1))) { Again = Again("A.1"), Filters = ["A"] };
+
+        var filtered = Assert.Throws<HarnessException>(() => kit.Check(null));
+
+        kit.Filters = [];
+        kit.Affected = Ask(Reached("A"));
+
+        var asked = Assert.Throws<HarnessException>(() => kit.Check(null));
+
+        kit.Affected = null;
+
+        var proved = Assert.Throws<HarnessException>(() => kit.Check(new ShardSplit(2, Proves: true)));
+
+        Assert.Equal(
+            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given red tests to run again and --filter beside them, so nothing was run: the units that hold them are found in its listing (--again). Give no --filter beside it."),
+            (filtered.ExitCode, filtered.Message));
+        Assert.Equal(
+            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given red tests to run again and a work item's ask beside them, so nothing was run: --again runs the units that hold its red tests, and --affected those its changes choose. Give one or the other."),
+            (asked.ExitCode, asked.Message));
+        Assert.Equal(
+            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given red tests to run again and --prove-shards, so nothing was run: --prove-shards holds a leg's shards to what its whole command runs, and a run again runs the units that hold its red tests. Give one or the other."),
+            (proved.ExitCode, proved.Message));
+    }
+
+    /// <summary>The red tests of the names given, as a run of a leg of the kit's reports them: by their names alone.</summary>
+    private static AgainAsk Again(params string[] names) => new([.. names.Select(name => new LegRedTest(name))]);
+
     /// <summary>An item's ask of the tests named, each of the leg's runner's framework unless another is given.</summary>
     private static AffectedAsk Ask(params AffectedReach[] reached) => new("item-1", "cart", [], AffectedAnswer.None with { Tests = [.. reached] });
 
@@ -2189,6 +2298,12 @@ public sealed class ShardedTestsTests
 
         /// <summary>What a work item's changes affect, where its leg is given their ask; none where it runs what its filters choose.</summary>
         public AffectedAsk? Affected { get; set; }
+
+        /// <summary>The red tests its leg runs again; none where it runs what its filters choose.</summary>
+        public AgainAsk? Again { get; set; }
+
+        /// <summary>What its invocation names as its results; none where it names none.</summary>
+        public List<string>? Results { get; set; }
 
         /// <summary>The filter units its leg is given.</summary>
         public IReadOnlyList<string> Filters { get; set; } = [];
@@ -2480,6 +2595,7 @@ public sealed class ShardedTestsTests
                         SuccessPattern = "suite output",
                         CountPattern = CountPattern,
                         RemoteExcludes = [.. RemoteExcludes],
+                        Results = Results,
                     },
                 },
             },
@@ -2488,6 +2604,7 @@ public sealed class ShardedTestsTests
             HostEnvironment = new Dictionary<string, string> { ["FROM"] = "from the host", ["OF_THE_HOST"] = "the host" },
             Split = split,
             Affected = Affected,
+            Again = Again,
             Filters = Filters,
             Excludes = Excludes,
             InCopy = InCopy,

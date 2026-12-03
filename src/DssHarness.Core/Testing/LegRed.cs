@@ -15,6 +15,42 @@ namespace DssHarness.Core.Testing;
 /// <param name="Shard">The shard that ran it, by its number from 1; <see langword="null"/> where its tests ran in one process, or it is the whole command's.</param>
 public sealed record LegRedTest(string Name, string? Unit = null, int? Shard = null)
 {
+    /// <summary>The class its report names it of, where the report names one: its <see cref="Name"/> begins with it and a dot.</summary>
+    public string? Class { get; init; }
+
+    /// <summary>
+    /// The source file its report names it in, as its runner names that file from where the leg's tests start
+    /// (<c>SourceFiles.Name</c>) - so a copy of the tree elsewhere names it alike; <see langword="null"/> where the report names none.
+    /// </summary>
+    public string? Source { get; init; }
+
+    /// <summary>The project of its runner's that ran it, where its report names one, as Playwright's does.</summary>
+    public string? Project { get; init; }
+
+    /// <summary>
+    /// The test as its report named it, its time aside: what its runner's strategy reads to say which names its listing
+    /// lists it by (<c>ITestShardStrategy.ListedAs</c>), as it did when the run named it red - the one rule a test reported is
+    /// found in a listing by, so a run again finds it where any run would.
+    /// </summary>
+    public Results.ReportedTest Reported()
+        => new(Class is { } owner && Name.StartsWith(owner + ".", StringComparison.Ordinal) ? Name[(owner.Length + 1)..] : Name, Class, null)
+        {
+            Source = Source,
+            Project = Project,
+            Red = true,
+        };
+
+    /// <summary>The red test <paramref name="test"/> is, with the unit that holds it and the shard that ran it where they are known.</summary>
+    /// <param name="test">The test its report named red, its source named from where the leg's tests start.</param>
+    /// <param name="unit">The unit that holds it.</param>
+    /// <param name="shard">The shard that ran it.</param>
+    public static LegRedTest Of(Results.ReportedTest test, string? unit = null, int? shard = null)
+    {
+        ArgumentNullException.ThrowIfNull(test);
+
+        return new LegRedTest(test.Full, unit, shard) { Class = test.Class, Source = test.Source, Project = test.Project };
+    }
+
     /// <summary>The test as a line names it: its name, then the unit that holds it and the shard that ran it, where it has them.</summary>
     public string Describe()
         => (Unit, Shard) switch

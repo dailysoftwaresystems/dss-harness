@@ -83,6 +83,12 @@ internal sealed record ShardedLeg
     /// dealt to the shards as every unit listed is otherwise; <see langword="null"/> where every unit listed runs.
     /// </summary>
     public IReadOnlyList<TestUnit>? Chosen { get; init; }
+
+    /// <summary>
+    /// The names of the red tests a run again asks how each came out (<see cref="Affected.AgainAsk.Names"/>): each report's
+    /// word of each is kept (<see cref="TestsRan.Came"/>); <see langword="null"/> where nothing is asked.
+    /// </summary>
+    public IReadOnlySet<string>? Asked { get; init; }
 }
 
 /// <summary>One process of a leg's tests, ended.</summary>
@@ -118,6 +124,12 @@ internal abstract record TestsRan(ReachedVerdict Reached, IReadOnlyList<TestProc
 
     /// <summary>Why which of its tests are red is not known, or not all of it - a report could not be read whole, or it wrote none; <see langword="null"/> where every report was read whole.</summary>
     public string? RedUnread { get; init; }
+
+    /// <summary>
+    /// What its reports said of each test a run again asked of (<see cref="ShardedLeg.Asked"/>), by its name: red, passed or
+    /// skipped (<see cref="Affected.AgainOutcomes.Tell"/>); empty where nothing is asked, or its reports named none of them.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Came { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
 }
 
 /// <summary>The leg's whole command, ended, and its shards held to what it ran.</summary>
@@ -743,6 +755,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         var process = await ProcessAsync(leg, run, start, cancellationToken).ConfigureAwait(false);
         var whole = new Dictionary<Told, int>();
         var red = new List<LegRedTest>();
+        var came = new Dictionary<string, string>(StringComparer.Ordinal);
         var unread = ShardReports.Read(
             _fileSystem,
             run,
@@ -752,6 +765,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             {
                 Add(whole, leg, listing, test);
                 KeepRed(red, leg, unitOf, test, shard: null);
+                Affected.AgainOutcomes.Tell(came, leg.Asked, test);
             },
             leg.Strategy.MergedReports);
         var missed = More(whole, shards);
@@ -804,14 +818,14 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             added.Count == 0 ? null : added,
             passed ? null : process.Phase.Phase);
 
-        return (new WholeRan(fact, reached, [new TestProcess(process.Phase, results)]) { Red = red, RedUnread = unread }, process);
+        return (new WholeRan(fact, reached, [new TestProcess(process.Phase, results)]) { Red = red, RedUnread = unread, Came = came }, process);
     }
 
     /// <summary>
     /// Each name a unit of <paramref name="listing"/> lists, with the unit that holds it - the first that lists it, as a
     /// shard is dealt it - so a test a report names red is told with its unit in one look, however many there are.
     /// </summary>
-    private static Dictionary<string, string> UnitsOf(TestListing listing)
+    internal static Dictionary<string, string> UnitsOf(TestListing listing)
     {
         var unitOf = new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -838,18 +852,29 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             return;
         }
 
-        string? unit = null;
+        red.Add(LegRedTest.Of(test, UnitOf(leg.Strategy, unitOf, test), shard));
+    }
 
-        foreach (var name in leg.Strategy.ListedAs(test))
+    /// <summary>
+    /// The unit of a listing that holds <paramref name="test"/>, as a report named it: the first name <paramref name="strategy"/>
+    /// says its runner lists it by (<see cref="ITestShardStrategy.ListedAs"/>) that a unit lists, of <paramref name="unitOf"/>
+    /// (<see cref="UnitsOf"/>); <see langword="null"/> where no unit lists it. The one rule a test a report named is found in
+    /// a listing by - a red test as it is kept, and as a run again finds it.
+    /// </summary>
+    /// <param name="strategy">The strategy that serves the leg's runner.</param>
+    /// <param name="unitOf">Each name the listing's units list, with the unit that holds it.</param>
+    /// <param name="test">The test, as a report named it, its source named from where the leg's tests start.</param>
+    internal static string? UnitOf(ITestShardStrategy strategy, IReadOnlyDictionary<string, string> unitOf, ReportedTest test)
+    {
+        foreach (var name in strategy.ListedAs(test))
         {
             if (unitOf.TryGetValue(name, out var holding))
             {
-                unit = holding;
-                break;
+                return holding;
             }
         }
 
-        red.Add(new LegRedTest(test.Full, unit, shard));
+        return null;
     }
 
     /// <summary>Counts <paramref name="test"/> among <paramref name="told"/>, unless it is none, or one its runner runs of its own accord wherever it is needed.</summary>
@@ -889,7 +914,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         Dictionary<Told, int>? told)
     {
         var dealt = shard.Dealt;
-        var (unreported, undealt, unread, red) = Read(leg, shard, listing, unitOf, dealtTo, shownHere, seconds, told);
+        var (unreported, undealt, unread, red, came) = Read(leg, shard, listing, unitOf, dealtTo, shownHere, seconds, told);
         var took = shard.Ran.Aggregate(TimeSpan.Zero, (sum, ran) => sum + ran.Phase.Duration);
         var came = new List<ReachedVerdict>();
 
@@ -929,6 +954,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         return new ShardRan(fact, reached, processes)
         {
             Red = red,
+            Came = came,
             RedUnread = unread ?? (unreported.Count == 0 ? null : $"{dealt.Name} did not report {ReportText.Counted(unreported.Count, "unit")} it was dealt whole: {string.Join(", ", unreported)}"),
         };
     }
@@ -976,7 +1002,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// whole command, each test they report is counted in <paramref name="told"/>. Every test they say red is kept, by its
     /// name, with the unit of <paramref name="unitOf"/> that holds it and this shard's number, however many there are.
     /// </summary>
-    private (IReadOnlyList<string> Unreported, IReadOnlyList<UndealtTest> Undealt, string? Unread, IReadOnlyList<LegRedTest> Red) Read(
+    private (IReadOnlyList<string> Unreported, IReadOnlyList<UndealtTest> Undealt, string? Unread, IReadOnlyList<LegRedTest> Red, IReadOnlyDictionary<string, string> Came) Read(
         ShardedLeg leg,
         Running shard,
         TestListing listing,
@@ -996,6 +1022,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             .ToDictionary(group => group.Key, group => new Reported(group.Count()), StringComparer.Ordinal);
         string? unread = null;
         var red = new List<LegRedTest>();
+        var came = new Dictionary<string, string>(StringComparer.Ordinal);
 
         for (var at = 0; at < shard.Ran.Count; at++)
         {
@@ -1006,6 +1033,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             {
                 (named, ran) = (true, ran || test.Ran);
                 KeepRed(red, leg, unitOf, test, shard.Dealt.Index);
+                Affected.AgainOutcomes.Tell(came, leg.Asked, test);
 
                 if (told is not null)
                 {
@@ -1071,7 +1099,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             }
         }
 
-        return (unreported, [.. undealt.Values], unread, red);
+        return (unreported, [.. undealt.Values], unread, red, came);
     }
 
     /// <summary>

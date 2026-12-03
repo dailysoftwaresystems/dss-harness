@@ -14256,9 +14256,27 @@ its results name, a file that names no test - a compiler's log beside them - non
 which tests are red is not known whole, `LegRed.Unknown` says why - no report of each test the
 harness reads (`LegRed.NoReport`), a report that could not be read whole, a unit a shard did not
 report whole - never that none was. The leg's red tests are listed beneath the table, and `--json`
-carries them as `red`: `tests`, each one's `name`, `unit` and `shard`, and `unknown`; a host's line
-carries them back as it carries the rest, and a line an earlier release wrote, which names none,
-reads as one that named none.
+carries them as `red`: `tests`, each one's `name`, `class`, `source` and `project` as its report named
+it - its source named as its runner names it from where the leg's tests start, so a copy of the tree
+elsewhere names it alike - its `unit` and its `shard`, and `unknown`; a host's line carries them back as
+it carries the rest, and a line an earlier release wrote, which names none, reads as one that named none.
+
+**A leg's red tests run again** (`TestRequest.Again`, an `AgainAsk`; `TestLegsRequest.Again` by the
+leg's name, carried to a host as the hidden `--again` and the bytes it is kept as) are the second
+way a leg's tests are chosen among (`TestService.AgainAsync`, beside `ChooseAsync`): the leg lists
+its tests on its own build, as its command runs them, and each red test is found in the listing by
+the one rule a test a report named is (`ShardedTests.UnitOf`: the first name its strategy lists it by,
+`LegRedTest.Reported` giving the test back as its report named it, that a unit lists). Each unit that
+holds one runs once, whole, with the units it runs in one process with (`AffectedTests.Again`, its
+units of source `again`), through the sharded run as a work item's choice is; a red test no unit holds
+is `Absent`, never given to the runner as a filter. Where none is named - the leg itself is the one red
+test (`AgainAsk.ItsLeg`) - or no one strategy serves its runner, it cannot be given a choice or it could
+not list, the leg runs whole, saying why (`AffectedTests.AgainWhole`). What its reports say of each red
+test asked of is kept as they are read, red over passed over skipped (`AgainOutcomes.Tell`), and the
+leg's line says how each came out (`LegEntry.Again`, each a `LegAgainTest`): passed, red, skipped,
+absent, or unreported where it ran and no report read whole named it - beneath the table, and in
+`--json` as `again`, read back from a host's line, a line of an earlier release reading as none. It is
+refused beside a filter, a work item's ask and `--prove-shards`, as the ask is.
 
 `--keep-going` (`KeepGoing.Option`), on `build`, `test` and `run`, and `keepGoing` on a workflow's
 `build`, `test` and `run` steps, has each leg's build go on past its failing units. It rides the

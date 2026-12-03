@@ -257,6 +257,14 @@ public sealed record LegEntry
     public Testing.LegRed? Red { get; init; }
 
     /// <summary>
+    /// Of a run again of the leg's red tests (<see cref="Testing.TestRequest.Again"/>), how each came out, in the order they
+    /// were asked: passed, red or skipped as its reports said, absent where no unit of its listing holds it, unreported where
+    /// it ran and no report read whole named it (<see cref="Testing.Affected.LegAgainTest"/>). <see langword="null"/> on every
+    /// other leg.
+    /// </summary>
+    public IReadOnlyList<Testing.Affected.LegAgainTest>? Again { get; init; }
+
+    /// <summary>
     /// The units the leg's build failed to build, where its build's own tool failed it and that failure is its verdict:
     /// each by its source, how many, and how far a tool that stops at its first failures got (<see cref="Build.FailedUnits"/>).
     /// <see langword="null"/> on every other leg.

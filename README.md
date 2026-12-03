@@ -230,6 +230,12 @@ a unit it was dealt whole. A test is red where its report says it failed, errore
 crashed, by the rule the digest reads that form's failures by where it reads them, so the digest's
 first failures are among them; the digest keeps the first for a reader, and this list cuts none.
 
+A leg's red tests can be run again, to tell who broke them: the leg lists its tests on its own build
+and runs only the units that hold them, each found by the names its runner lists a test its report
+named by - one no unit holds is absent, never given to the runner - or runs whole where nothing
+names a red test of it, or no strategy serves its runner. Its line says how each came out - passed,
+red, skipped, absent or unreported - beneath the ledger and in `--json` as `again`.
+
 What a red leg's phase that did not pass printed is digested, typed: a build's log by the parsers its
 toolchain chose, a test's structured results where its invocation names any and, beside them, its log
 by its runner's parsers, a runner's failing step by every runtime's stack form, with

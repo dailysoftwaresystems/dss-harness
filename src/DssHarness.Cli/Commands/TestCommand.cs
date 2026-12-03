@@ -87,6 +87,15 @@ internal static class TestCommand
         Hidden = true,
     };
 
+    /// <summary>
+    /// The hidden option that carries the red tests of the leg a host runs to run again, as the bytes they are kept as read
+    /// as their base64 text: given by the machine that asked, and typed by nobody (<see cref="AgainAsk.Option"/>).
+    /// </summary>
+    private static readonly Option<string?> AgainOption = new(AgainAsk.Option)
+    {
+        Hidden = true,
+    };
+
     internal static Command Create()
     {
         var command = new Command(
@@ -109,6 +118,7 @@ internal static class TestCommand
         command.Options.Add(LocalCopyOption);
         command.Options.Add(InPlaceOption);
         command.Options.Add(AffectedOption);
+        command.Options.Add(AgainOption);
         command.Options.Add(DispatchOptions.KeepGoing);
         command.Options.Add(DispatchOptions.Here);
         command.Options.Add(DispatchOptions.SetUp);
@@ -117,6 +127,7 @@ internal static class TestCommand
         CommandRunner.Wire(command, async (context, run, cancellationToken) =>
         {
             var arguments = context.ParseResult;
+            var again = arguments.GetValue(AgainOption) is { } carriedAgain ? AgainAsk.OfCarried(carriedAgain) : null;
 
             return (await context.Get<ITestLegs>()
                 .RunAsync(
@@ -148,6 +159,9 @@ internal static class TestCommand
                             arguments.GetValue(IsolatedShardsOption),
                             arguments.GetValue(ProveShardsOption)),
                         Affected = arguments.GetValue(AffectedOption) is { } carried ? AffectedAsk.OfCarried(carried) : null,
+
+                        // A host runs the one leg it was given, so the red tests carried are that leg's.
+                        Again = again is null ? null : _ => again,
                     },
                     run!,
                     cancellationToken)
