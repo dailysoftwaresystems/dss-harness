@@ -2662,6 +2662,47 @@ public sealed partial class TestServiceTests
         Assert.InRange(many.Compared - few.Compared, 0, 290);
     }
 
+    /// <summary>
+    /// A file several applications wrote is asked whether a note before the run named it by one lookup, never held to each
+    /// file noted: what placing a run's reports costs never grows with the files written and the files noted together - at
+    /// most two comparisons of paths for each file written more, however many were noted.
+    /// </summary>
+    [Fact]
+    public void AFileSeveralApplicationsWrote_IsAskedOfTheNotedFilesByOneLookup_NeverHeldToEach()
+    {
+        using var temp = new TempDirectory();
+        var digests = new ReportDigests("k3y", temp.Combine("witness"));
+        var results = temp.Combine("results");
+        IReadOnlyList<string> noted = [.. Enumerable.Range(0, 100).Select(at => Path.Combine(results, $"n{at}.trx"))];
+
+        // Each file written by two applications, by a name each gives as it is, under the directory their process gave them.
+        int Compared(int written)
+        {
+            var paths = new CountingPaths(StringComparer.Ordinal);
+
+            _ = DotnetTest.OneReportFileHanded(
+                [[
+                    .. Enumerable.Range(0, 2 * written).Select(at => new HandedApplication(
+                        temp.Combine($"A{at}.dll"),
+                        results,
+                        temp.Path,
+                        [($"the TestingPlatformCommandLineArguments of 'A{at}.dll'", [new AskedArgument($"--report-trx-filename=w{at / 2}.trx", null, Own: false)])],
+                        digests)),
+                ]],
+                _ => true,
+                [],
+                noted,
+                paths);
+
+            return paths.Compared;
+        }
+
+        var (few, many) = (Compared(10), Compared(300));
+
+        Assert.True(few > 0);
+        Assert.InRange(many - few, 0, 2 * 290);
+    }
+
     /// <summary>A comparer of paths that counts how many times two are compared.</summary>
     private sealed class CountingPaths(StringComparer inner) : StringComparer
     {

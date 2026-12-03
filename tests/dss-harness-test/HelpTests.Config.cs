@@ -145,8 +145,8 @@ public sealed partial class HelpTests
             $"Where they write xUnit v3's own report (--report-xunit-trx, or any option that begins {DotnetTest.XunitReports}, by one "
                 + "dash or two and in any case, as the platform reads an option) - asked by the args, by a response file they name "
                 + "after @, read as dotnet reads one until its own arguments end at a -- (each line an argument, a file a line names "
-                + "read in turn) and as each application reads one after it (the words of each line, a double quote holding white "
-                + "space in one, a file a word names read in turn), by a variable they start with - the leg's, its host's, or one the "
+                + "read in turn, once however many name it, where it is named last) and as each application reads one after it (the words of each line, a "
+                + "double quote holding white space in one, a file a word names read in turn, once however many name it, where it is named last), by a variable they start with - the leg's, its host's, or one the "
                 + "harness was itself started with - which the platform reads as its configuration "
                 + $"({TestingPlatformConfiguration.OptionsSection}__ and the option's name, in any case), or by "
                 + $"an application's configuration file, the one {TestingPlatformConfiguration.Option} names or else the one beside each "
@@ -166,7 +166,7 @@ public sealed partial class HelpTests
         Assert.Contains(
             "- asked by the args, by a response file they name (`@file`, read as `dotnet` reads one until its own arguments end at "
                 + "a `--`, and after it as each application reads one: the words of each line, a double quote holding white space in "
-                + "one; a file a file names read in turn), by a variable they start with (the leg's, its host's, or one the harness "
+                + "one; a file a file names read in turn, once however many name it, where it is named last), by a variable they start with (the leg's, its host's, or one the harness "
                 + "was itself started with), which the platform reads "
                 + $"as its configuration (`{TestingPlatformConfiguration.OptionsSection}__` and the option's name), or by an application's "
                 + "configuration file (the one "
@@ -196,13 +196,14 @@ public sealed partial class HelpTests
                 + "response file after `@`, until `dotnet`'s own arguments end, the lines that file holds, read as `dotnet`'s own "
                 + "command line reads one (the SDK's parser's `TokenPerLine`, read of 10.0.115) by "
                 + $"`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.ResponseFileLines)}` - a line that names "
-                + "another file read in turn, and a `--` among them ending its own there, as System.CommandLine reads what a file gives "
+                + "another file read in turn, once however many name it, what it gives standing where it is named last "
+                + "(`ResponseFileWalk`, so the work is linear in the files and the names of them), and a `--` among them ending its own there, as System.CommandLine reads what a file gives "
                 + "it in its place - and after them the words each application reads of one: each line trimmed, none that is blank or "
                 + "starts with a `#`, parted at white space but where a double quote holds it, each quote left out, a word that names "
-                + "another file read in turn (2.5.1's `ResponseFileHelper`, read) by "
+                + "another file read in turn, once alike (2.5.1's `ResponseFileHelper`, read) by "
                 + $"`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.ResponseFileWords)}`, which the witness "
-                + "reads a response file a project gives its application by too, a file that one names being unread there, as nothing "
-                + "kept what it held; each from where the command starts, one that is not there, cannot be read, holds a quote it does "
+                + "reads a response file a project gives its application by too, a file that one names read there where MSBuild "
+                + "hashed it as the tests began; each from where the command starts, one that is not there, cannot be read, holds a quote it does "
                 + "not close or names one it is read of standing as it is, as each refuses it before any test runs; what a property "
                 + "they give MSBuild hands the "
                 + $"applications, word by word (`{nameof(DotnetTest)}.{nameof(DotnetTest.Handed)}`, below); each option a variable the "
@@ -336,7 +337,8 @@ public sealed partial class HelpTests
         Assert.Contains(Said, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
         Assert.Contains(Said, Prose.Document("README.md"), StringComparison.Ordinal);
         Assert.Contains(
-            "and the harness reads it there by one lookup of its digest (`MSBuildWitness.ShownOf`), never walking the tree; one "
+            "and the harness reads it there by one lookup of its digest (`MSBuildWitness.ShownOf`), each file a word names asked "
+                + "by one lookup of an index of the record's files made once, never walking the tree; one "
                 + "in neither - named by a value, or by a response file in turn - is not read, and the property is unread, saying "
                 + $"why by the one owner of which files those are (`MSBuildWitness.UnshownOf`, `{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.Unshown)}`).",
             Prose.Document("docs", "architecture.md"),
@@ -399,8 +401,8 @@ public sealed partial class HelpTests
         // How each option the platform's applications read is read, said wherever it is: each sentence the code holds to.
         foreach (var sentence in new[]
         {
-            "a response file before its `--` read as `dotnet` reads one, its lines in its place, a file a line names in turn, a `--` "
-                + "among them ending what `dotnet` keeps (`DotnetTest.Given`)",
+            "a response file before its `--` read as `dotnet` reads one, its lines in its place, a file a line names in turn, once "
+                + "however many name it, where it is named last, a `--` among them ending what `dotnet` keeps (`DotnetTest.Given`)",
             "What the command gives the applications is read as each reads it (`DotnetTest.ApplicationsRead`): what `dotnet test` "
                 + "hands it, a response file it names by its words, and each option by one dash or two and in any case (`DotnetTest.IsOption`)",
             "what `dotnet test` keeps for itself, by its own spelling, each of them from its one list (`DotnetTest.PropertyOptions`, "
@@ -425,7 +427,8 @@ public sealed partial class HelpTests
                 + "names none, and one it names is held to the shard's place, `TestApplications.Problem`).",
             "read as each reader reads them (`TestApplications.Listing`, over `DotnetTest.Words`): `dotnet test`'s listing and each "
                 + "application's are given a response file that holds one as the words it holds but those, one that holds none as it is "
-                + "named, and a response file after a report's option is never taken for its value.",
+                + "named, one that gives no word where it is named - named again later, where its words stand - left out there, and a "
+                + "response file after a report's option is never taken for its value.",
             "Every property is held to it after the run, whoever gave it, and a file a note before the run named is not said again, "
                 + "whether a value names it as it is or by a digest.",
             $"An MSBuild older than {MSBuildWitness.DigestsSince} (`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.DigestsSince)}`), whose "

@@ -1815,6 +1815,107 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
+    /// What MSBuild hashed of the files a record shows is asked by one lookup each, of an index of them made once: reading a
+    /// chain of response files, each naming the next, takes steps linear in how many there are - each hashed file the index
+    /// looks at, each lookup of where the record shows one, each file read - never a look at every file for each name.
+    /// </summary>
+    [Fact]
+    public void AChainOfResponseFiles_IsReadInStepsLinearInItsFiles()
+    {
+        var legs = new List<Leg>();
+
+        try
+        {
+            LinearWork.Holds(
+                count =>
+                {
+                    var leg = new Leg();
+
+                    legs.Add(leg);
+
+                    return Named(
+                        leg,
+                        [.. Enumerable.Range(0, count).Select(at => ($"c{at}.rsp", at + 1 < count ? $"@c{at + 1}.rsp\n" : "--no-progress\n"))]);
+                },
+                20,
+                "the steps of reading a chain of response files");
+        }
+        finally
+        {
+            legs.ForEach(leg => leg.Dispose());
+        }
+    }
+
+    /// <summary>
+    /// Each response file a record's arguments name in turn is read once, however many name it: reading files that each name
+    /// two that name the same takes steps linear in how deep they go - each file read and each word placed a step - never a
+    /// file again for each name that reaches it.
+    /// </summary>
+    [Fact]
+    public void ResponseFilesThatEachNameTwoThatNameTheSame_AreEachReadOnce()
+    {
+        var legs = new List<Leg>();
+
+        try
+        {
+            LinearWork.Holds(
+                depth =>
+                {
+                    var leg = new Leg();
+
+                    legs.Add(leg);
+
+                    return Named(
+                        leg,
+                        [
+                            ("d.rsp", "@l1a.rsp\n@l1b.rsp\n"),
+                            .. Enumerable.Range(1, depth).SelectMany(layer => new[] { 'a', 'b' }.Select(side =>
+                                ($"l{layer}{side}.rsp", layer < depth ? $"@l{layer + 1}a.rsp\n@l{layer + 1}b.rsp\n" : "--no-progress\n"))),
+                        ]);
+                },
+                3,
+                "the steps of reading files that each name two that name the same");
+        }
+        finally
+        {
+            legs.ForEach(leg => leg.Dispose());
+        }
+    }
+
+    /// <summary>
+    /// A leg whose tests' TestingPlatformCommandLineArguments name the first of <paramref name="files"/>, each written in its
+    /// tree and hashed and shown by the record as the targets file says them; what asks whether its tests leave none out,
+    /// which every file read says they do not.
+    /// </summary>
+    /// <param name="leg">The leg.</param>
+    /// <param name="files">Each file's name and what it holds, the first the one the arguments name.</param>
+    private static Action Named(Leg leg, IReadOnlyList<(string Name, string Text)> files)
+    {
+        var key = leg.Witness.Saying(new Dictionary<string, string?>(), [])[MSBuildWitness.DigestKey]!;
+        var written = files.Select(file => leg.Write(file.Name, file.Text)).ToList();
+
+        string Digest(string file)
+            => $"{ReportDigest.Mark}{ReportDigest.WholeKind}{ReportDigest.Hash(key, file)}{ReportDigest.Apart}{ReportDigest.Hash(key, file.ToUpperInvariant())}";
+
+        leg.Lists(("T", true));
+        leg.Built(("T", "T.dll", true));
+        leg.Witness.BeginTests("test");
+        leg.Says(
+            "T",
+            "T.dll",
+            leg.TestedIn,
+            sets: "TestingPlatformCommandLineArguments",
+            platform: "true",
+            options: $"@{Digest(written[0])}",
+            @base: leg.Whole("."),
+            named: string.Join('|', written.Select(file => Hashed(file) + Digest(file))),
+            calibration: $"18.0.37 {Digest(ReportDigest.Calibration)}",
+            shown: string.Join('|', written.Select(file => $"{Digest(file)}={Path.GetFileName(file)}")));
+
+        return () => Assert.Null(leg.Unproved("test"));
+    }
+
+    /// <summary>
     /// The calibration a record says (<see cref="ReportDigest.Calibration"/>) is made as every digest of it is: where MSBuild
     /// is given the key and is new enough to take the algorithm (<see cref="MSBuildWitness.DigestsSince"/>), and never
     /// otherwise, as an older one fails the build it is asked in; of the calibration text, which the targets file spells

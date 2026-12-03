@@ -129,7 +129,8 @@ internal static class TestApplications
     /// <paramref name="arguments"/> as a listing is given them: without the options that have an application write a report,
     /// in every spelling the platform reads one by (<see cref="DotnetTest.OptionName"/>), and their values - read as they
     /// are read (<see cref="DotnetTest.Words"/>), so one a response file holds is left out too: that file is given as the
-    /// words it holds but those, and one that holds none is given as it is named. A word that names a response file is
+    /// words it holds but those, and one that holds none of them is given as it is named; one that gives no word where it
+    /// is named - it holds none, or it is named again later, where its words stand - is left out there. A word that names a response file is
     /// never an option's value: the platform reads it as the file's words. A listing has nothing to report, and the
     /// platform's TRX extension refuses the two together.
     /// </summary>
@@ -142,7 +143,9 @@ internal static class TestApplications
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
-        var words = DotnetTest.Words(arguments, fileSystem, start, applicationsStart, own);
+        // Each word read a step, by its place or in turn (Work.Looked): so the work below is counted as what it looks at,
+        // however it looks, and is linear in the arguments and their words.
+        var words = Work.Looked(DotnetTest.Words(arguments, fileSystem, start, applicationsStart, own));
         var kept = new bool[words.Count];
         var reports = false;
 
@@ -162,13 +165,11 @@ internal static class TestApplications
             kept[at] = !reports;
         }
 
-        // The words of each argument, by an index of them made in one pass: each argument's are asked once, a step each
-        // (Work), so the work is linear in the arguments and their words.
+        // The words of each argument, by an index of them made in one pass: each argument's are asked once, a step each.
         var byArgument = new List<int>?[arguments.Count];
 
         for (var at = 0; at < words.Count; at++)
         {
-            Work.Step();
             (byArgument[words[at].From] ??= []).Add(at);
         }
 
@@ -178,6 +179,13 @@ internal static class TestApplications
         {
             Work.Step();
             IReadOnlyList<int> of = byArgument[from] ?? [];
+
+            // One that gives no word is left out: a response file that holds none, or one named again later, whose words
+            // stand there (DotnetTest.Words) - with what of them a listing is given.
+            if (of.Count == 0)
+            {
+                continue;
+            }
 
             if (Work.Each(of).All(at => kept[at]))
             {

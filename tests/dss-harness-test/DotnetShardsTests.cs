@@ -639,7 +639,8 @@ public sealed class DotnetShardsTests : IDisposable
 
     /// <summary>
     /// What a listing is given of a run's arguments is made in work linear in the arguments and their words, never their
-    /// product: each argument's words are found by an index made in one pass, never by asking every word of each.
+    /// product: each argument's words are found by an index made in one pass, never by asking every word of each - each
+    /// read of a word a step, however it is read, so such a search is counted as the work it is.
     /// </summary>
     [Fact]
     public void A_listings_arguments_are_made_in_work_linear_in_their_words()
@@ -655,6 +656,84 @@ public sealed class DotnetShardsTests : IDisposable
                 own: false),
             50,
             "the steps of a listing's arguments");
+    }
+
+    /// <summary>
+    /// Each response file the arguments name is read once, however many name it - as dotnet reads its own, and as an
+    /// application reads its - so what reading files that each name two that name the same costs is linear in how deep
+    /// they go: each file read and each word placed a step, never a file again for each name that reaches it.
+    /// </summary>
+    /// <param name="own">Whether they are dotnet test's own, or an application's.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Each_response_file_is_read_once_however_many_name_it(bool own)
+    {
+        var files = new HarnessFactory().FileSystem;
+
+        LinearWork.Holds(
+            depth =>
+            {
+                var at = Directory.CreateDirectory(Path.Combine(_temp.Path, $"{own}-{depth}")).FullName;
+
+                File.WriteAllText(Path.Combine(at, "d.rsp"), "@l1a.rsp\n@l1b.rsp\n");
+
+                for (var layer = 1; layer <= depth; layer++)
+                {
+                    foreach (var side in "ab")
+                    {
+                        File.WriteAllText(Path.Combine(at, $"l{layer}{side}.rsp"), layer < depth ? $"@l{layer + 1}a.rsp\n@l{layer + 1}b.rsp\n" : "--no-progress\n");
+                    }
+                }
+
+                return () => Assert.Equal(
+                    [("--no-progress", 0), ("--no-progress", 0)],
+                    DotnetTest.Words(["@d.rsp"], files, own ? at : null, at, own));
+            },
+            4,
+            "the steps of reading files that each name two that name the same");
+    }
+
+    /// <summary>
+    /// A response file named again gives what it holds where it is named last, once - by dotnet's reading and by an
+    /// application's, each word with the file it is in and the argument it stands under: the last of each option, which is
+    /// what each keeps of one given twice, stands where they read it. A listing leaves out a name of it that gives no word
+    /// there, so a report option its words hold is left out of them where they stand.
+    /// </summary>
+    [Fact]
+    public void A_response_file_named_again_gives_its_words_where_it_is_named_last()
+    {
+        var files = new HarnessFactory().FileSystem;
+
+        File.WriteAllText(Path.Combine(_temp.Path, "a.rsp"), "@b.rsp\n@c.rsp\n@b.rsp\n");
+        File.WriteAllText(Path.Combine(_temp.Path, "b.rsp"), "--report-trx\n--filter-class\nB\n");
+        File.WriteAllText(Path.Combine(_temp.Path, "c.rsp"), "--filter-class\nC\n");
+
+        Assert.Equal(
+            [
+                new AskedArgument("test", null, Own: true),
+                new AskedArgument("--filter-class", "c.rsp", Own: true),
+                new AskedArgument("C", "c.rsp", Own: true),
+                new AskedArgument("--report-trx", "b.rsp", Own: true),
+                new AskedArgument("--filter-class", "b.rsp", Own: true),
+                new AskedArgument("B", "b.rsp", Own: true),
+            ],
+            DotnetTest.Given(["test", "@a.rsp"], files, _temp.Path, null));
+        Assert.Equal(
+            [
+                new AskedArgument("--filter-class", "c.rsp", Own: false),
+                new AskedArgument("C", "c.rsp", Own: false),
+                new AskedArgument("--report-trx", "b.rsp", Own: false),
+                new AskedArgument("--filter-class", "b.rsp", Own: false),
+                new AskedArgument("B", "b.rsp", Own: false),
+            ],
+            DotnetTest.ApplicationGiven(["@a.rsp"], files, _temp.Path));
+        Assert.Equal(
+            [("--filter-class", 1), ("C", 1), ("--report-trx", 2), ("--filter-class", 2), ("B", 2)],
+            DotnetTest.Words(["@b.rsp", "@c.rsp", "@b.rsp"], files, _temp.Path, null, own: true));
+        Assert.Equal(
+            ["@c.rsp", "--filter-class", "B"],
+            TestApplications.Listing(["@b.rsp", "@c.rsp", "@b.rsp"], files, _temp.Path, null, own: true));
     }
 
     /// <summary>

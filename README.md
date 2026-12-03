@@ -468,7 +468,8 @@ adds it with the files it writes. Where they write xUnit v3's own report (`--rep
 or any option that begins `--report-xunit-`, by one dash or two and in any case, as the platform
 reads an option) - asked by the args, by a response file they name (`@file`, read as `dotnet`
 reads one until its own arguments end at a `--`, and after it as each application reads one: the
-words of each line, a double quote holding white space in one; a file a file names read in turn),
+words of each line, a double quote holding white space in one; a file a file names read in turn,
+once however many name it, where it is named last),
 by a variable they start with (the leg's, its host's, or one the harness was itself started with),
 which the platform reads as its configuration
 (`commandLineOptions__` and the option's name), or by an application's configuration file (the

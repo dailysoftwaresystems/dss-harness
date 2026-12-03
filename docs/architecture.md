@@ -11678,7 +11678,8 @@ Microsoft.Testing.Platform, with the .NET SDKs 10.0.115 and 11.0.100:
   a package's content is not one: each file a value or a project names that MSBuild hashed is shown on the record's
   `shown` line beside its digest - by its path from the tree's root where it is in the tree (`DssHarnessTreeRoot`, which
   the harness gives), as it is where it is below `$(NuGetPackageRoot)` - and the harness reads it there by one lookup
-  of its digest (`MSBuildWitness.ShownOf`), never walking the tree; one in neither - named by a value, or by a response
+  of its digest (`MSBuildWitness.ShownOf`), each file a word names asked by one lookup of an index of the
+  record's files made once, never walking the tree; one in neither - named by a value, or by a response
   file in turn - is not read, and the property is unread, saying why by the one owner of which files those are
   (`MSBuildWitness.UnshownOf`, `MSBuildWitness.Unshown`). Each option is then counted by the one rule a
   `testconfig.json`'s options are, the files read as a run settings file is, from where the application starts: where
@@ -11686,7 +11687,8 @@ Microsoft.Testing.Platform, with the .NET SDKs 10.0.115 and 11.0.100:
   started), or the project's directory where the platform's own task does, as MSBuild starts each task there, which is
   read from MSBuild's source and not measured; and a response file for the arguments it holds, read by its lines as the
   platform reads it, each trimmed and one that is blank or starts with `#` skipped, and a response file one names in
-  turn read so too, a cycle not again; a value given to no option, words that cannot be told apart, and a file that
+  turn read so too, once however many name it, what it gives standing where it is named last (`ResponseFileWalk`),
+  a cycle not again; a value given to no option, words that cannot be told apart, and a file that
   cannot be read count.
   The others count as a response file, a settings file or any option an extension adds can leave tests out, or pass
   tests that failed, behind words that say no filter. Each project says which of them it is given, and never what one
@@ -12285,12 +12287,14 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
 - **`dotnet test` on Microsoft.Testing.Platform** (`TestingPlatformShards`) names the applications, with how many tests
   it shows of each, and each is asked itself (`TestApplications`), given what of the command's arguments `dotnet test`
   hands on - a response file before its `--` read as `dotnet` reads one, its lines in its place, a file a line
-  names in turn, a `--` among them ending what `dotnet` keeps (`DotnetTest.Given`) -
+  names in turn, once however many name it, where it is named last, a `--` among them ending what `dotnet` keeps
+  (`DotnetTest.Given`) -
   by `--list-tests json`, which says each test's class,
   or where its platform has no JSON by xUnit v3's own runner, with none of the run's report options, which the
   platform's TRX extension refuses beside a listing - read as each reader reads them (`TestApplications.Listing`, over
   `DotnetTest.Words`): `dotnet test`'s listing and each application's are given a response file that holds one as the
-  words it holds but those, one that holds none as it is named, and a response file after a report's option is never
+  words it holds but those, one that holds none as it is named, one that gives no word where it is named - named
+  again later, where its words stand - left out there, and a response file after a report's option is never
   taken for its value. An application that lists another number than `dotnet test` shows
   of it is refused: its project gives it something the listing does not know. They are given their tests in a file after
   `--`: by class, else by method, where each of them takes that as xUnit v3 does, the command gives neither it nor a
@@ -13757,13 +13761,14 @@ platform reads one - one dash or two, never three, in any case, up to a `:` or `
 with): the command's arguments (`DotnetTest.Given`); in the place of one that names a response file
 after `@`, until `dotnet`'s own arguments end, the lines that file holds, read as `dotnet`'s own command
 line reads one (the SDK's parser's `TokenPerLine`, read of 10.0.115) by
-`TestingPlatformConfiguration.ResponseFileLines` - a line that names another file read in turn, and a
-`--` among them ending its own there, as System.CommandLine reads what a file gives it in its place -
+`TestingPlatformConfiguration.ResponseFileLines` - a line that names another file read in turn, once
+however many name it, what it gives standing where it is named last (`ResponseFileWalk`, so the work is
+linear in the files and the names of them), and a `--` among them ending its own there, as System.CommandLine reads what a file gives it in its place -
 and after them the words each application reads of one: each line trimmed, none that is blank or
 starts with a `#`, parted at white space but where a double quote holds it, each quote left out, a word
-that names another file read in turn (2.5.1's `ResponseFileHelper`, read) by
+that names another file read in turn, once alike (2.5.1's `ResponseFileHelper`, read) by
 `TestingPlatformConfiguration.ResponseFileWords`, which the witness reads a response file a project
-gives its application by too, a file that one names being unread there, as nothing kept what it held;
+gives its application by too, a file that one names read there where MSBuild hashed it as the tests began;
 each from where the command starts, one that is not there, cannot be read, holds a quote it does not
 close or names one it is read of standing as it is, as each refuses it before any test runs; what a property they give MSBuild
 hands the applications, word by word (`DotnetTest.Handed`, below); each option a variable the
