@@ -234,7 +234,7 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
         var choose = reads.Chooser(program, new TestListing([.. Names.Select(name => new TestUnit(name, []))]));
 
         Assert.Equal("units --test-suite=*", Line(program.Command));
-        Assert.Equal(chosen?.Split('|', StringSplitOptions.RemoveEmptyEntries) ?? Names.Distinct().Order(StringComparer.Ordinal), choose(tests)!.Order(StringComparer.Ordinal));
+        Assert.Equal(chosen?.Split('|', StringSplitOptions.RemoveEmptyEntries) ?? [.. Names.Distinct().Order(StringComparer.Ordinal)], choose(tests)!.Order(StringComparer.Ordinal));
         Assert.Equal("units --no-skip", Line(reads.Unfiltered(Tests("units|--no-skip"))!));
     }
 
@@ -272,7 +272,7 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
         var program = tests with { Command = reads.Unfiltered(tests)! };
         var choose = reads.Chooser(program, new TestListing([.. Names.Select(name => new TestUnit(name, []))]));
 
-        Assert.Equal(chosen?.Split('|', StringSplitOptions.RemoveEmptyEntries) ?? Names.Distinct().Order(StringComparer.Ordinal), choose(tests)!.Order(StringComparer.Ordinal));
+        Assert.Equal(chosen?.Split('|', StringSplitOptions.RemoveEmptyEntries) ?? [.. Names.Distinct().Order(StringComparer.Ordinal)], choose(tests)!.Order(StringComparer.Ordinal));
     }
 
     /// <summary>

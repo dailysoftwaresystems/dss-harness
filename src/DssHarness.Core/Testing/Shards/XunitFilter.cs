@@ -107,11 +107,11 @@ internal sealed class XunitFilter
                 return null;
             }
 
-            foreach (var field in Looked)
+            foreach (var part in Looked)
             {
-                if (_included.TryGetValue(field, out var patterns) && patterns.TrueForAll(pattern => pattern.Whole is not null))
+                if (_included.TryGetValue(part, out var patterns) && patterns.TrueForAll(pattern => pattern.Whole is not null))
                 {
-                    return (field, patterns.ConvertAll(pattern => pattern.Whole!));
+                    return (part, patterns.ConvertAll(pattern => pattern.Whole!));
                 }
             }
 

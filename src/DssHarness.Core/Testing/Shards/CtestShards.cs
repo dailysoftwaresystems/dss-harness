@@ -397,8 +397,8 @@ public sealed class CtestShards : ITestShardStrategy
             }
         }
 
-        return strategy.Problem(own) is null && await ListedAsync(own, strategy, null, asked, cancellationToken).ConfigureAwait(false) is { } whole
-            ? new ProgramListing(strategy, whole.Listing)
+        return strategy.Problem(own) is null && await ListedAsync(own, strategy, null, asked, cancellationToken).ConfigureAwait(false) is { } itself
+            ? new ProgramListing(strategy, itself.Listing)
             : null;
     }
 
