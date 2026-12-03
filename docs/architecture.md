@@ -11667,13 +11667,21 @@ Microsoft.Testing.Platform, with the .NET SDKs 10.0.115 and 11.0.100:
   that `--config-file`, `--settings` or an `@` names as a keyed digest of the path it names (`ReportDigest`), each other
   value as `_`, and each file named, and each response file one of those names in turn, by the digest of its path with a
   hash of what it held - and as `!` where not. The run settings file VSTest is given is said so too, with whether it is
-  of the old kinds by its extension. A small project beside the targets file (`witness.responses.proj`) hashes each
-  response file and each one it names in turn - a line that starts with `#` skipped, each read from where the application
-  starts - calling itself for each, so MSBuild, which builds a project once for the same properties, hashes each file
-  once however many name it; one being read already - marked by a directory named by its digest, made before what the
-  file names is looked at, so a file that names itself is one - is a cycle, which the platform refuses, and is not read
-  again: the project never calls itself as it runs, and where the mark cannot be made nothing the file names is read. A
-  line's names are split as every split of the targets file is, from what the pattern returns unescaped. A value given
+  of the old kinds by its extension. A small project beside the targets file (`witness.responses.proj`) says each word
+  and hashes each file a word names, and each response file one names in turn - a line that starts with `#` skipped,
+  each read from where the application starts. Each word and each name is an item of its own, made as the project is
+  read for the list it is given, and none is said by a batch: MSBuild batches items by the values they hold compared in
+  any case, so two names that differ only in case - two files where the file system tells them apart - would be one,
+  and one of them said as the other. Each file is hashed once however many name it: a response file read is marked by a
+  directory named by its digest, made before what the file names is looked at and kept until all are read, so one that
+  is marked - read already, or being read, as one that names itself is, a cycle, which the platform refuses - is not
+  asked for again, the project never calls itself as it runs, and where the mark cannot be made nothing the file names
+  is read. Each file's hash and where it is shown are written where it is read, never handed back through the files
+  that name it, so the work is linear in the words, the files and the names of them. A file's names are found in what
+  it holds, read whole, each name whole - a quote, `$(`, `@(`, `%` or `;` in one its own - as MSBuild keeps each element
+  of a list a function returns escaped (`MSBuildWitness.EachMatch`, the one way the targets file splits a text into
+  items too; a text unescaped to be split is read again, an `@(` as an item list, a `%XX` as a character and a `;` as
+  two). A value given
   at run time may hold a secret and is said by its digest alone; the path of a file that is itself the repository's or
   a package's content is not one: each file a value or a project names that MSBuild hashed is shown on the record's
   `shown` line beside its digest - by its path from the tree's root where it is in the tree (`DssHarnessTreeRoot`, which
