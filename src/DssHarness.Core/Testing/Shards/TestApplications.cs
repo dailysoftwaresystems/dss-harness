@@ -352,8 +352,8 @@ internal static class TestApplications
     {
         var named = DotnetTest.OptionValues(handed, TestingPlatformConfiguration.Option.TrimStart('-')).LastOrDefault() ?? TestingPlatformConfiguration.Beside(application.Path);
 
-        // As the application reads it: from where it starts, where that is known (SplitTests.ApplicationsStart).
-        if (SpeltPath.Whole(named, tests.ApplicationsStart ?? (Path.IsPathFullyQualified(named) ? named : null)) is not { } file || !tests.Files.FileExists(file))
+        // As the application reads it: from where it starts, where that is known (SplitTests.StartOf).
+        if (SpeltPath.Whole(named, tests.StartOf(application.Path) ?? (Path.IsPathFullyQualified(named) ? named : null)) is not { } file || !tests.Files.FileExists(file))
         {
             return;
         }
@@ -406,7 +406,7 @@ internal static class TestApplications
         IReadOnlyList<string> handed,
         CancellationToken cancellationToken)
     {
-        var listing = Listing(arguments, tests.Files, null, tests.ApplicationsStart, own: false);
+        var listing = Listing(arguments, tests.Files, null, tests.StartOf(application.Path), own: false);
         var json = await AskAsync(tests, application, [.. listing, "--list-tests", "json"], cancellationToken).ConfigureAwait(false);
 
         // None chosen is an answer, which it exits 8 over, and a listing of none.

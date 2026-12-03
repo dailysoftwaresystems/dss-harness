@@ -1074,6 +1074,7 @@ public sealed class TestService(
                 Results = results,
                 Start = start,
                 ApplicationsStart = ApplicationsStart(WitnessOf(request, invocation), start),
+                ApplicationStarts = WitnessOf(request, invocation)?.ApplicationStarts(start),
                 Tree = request.TreeRoot,
                 Platform = request.PlatformKey,
                 Files = _fileSystem,

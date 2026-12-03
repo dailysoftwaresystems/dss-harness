@@ -232,6 +232,21 @@ public sealed record SplitTests
     public required string? ApplicationsStart { get; init; }
 
     /// <summary>
+    /// Where each of the runner's test applications starts, by its path, whole, as the leg's build said each project's
+    /// (<see cref="Build.MSBuildWitness.ApplicationStarts"/>): where the projects name different directories, each is started
+    /// in its own; <see langword="null"/> where that is not known, and <see cref="ApplicationsStart"/> is asked for all.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? ApplicationStarts { get; init; }
+
+    /// <summary>
+    /// Where <paramref name="application"/> starts, whole: where its own project says (<see cref="ApplicationStarts"/>), else
+    /// where they all start (<see cref="ApplicationsStart"/>); <see langword="null"/> where neither is known.
+    /// </summary>
+    /// <param name="application">The application, as the runner names it.</param>
+    public string? StartOf(string application)
+        => ApplicationStarts is { } starts && starts.TryGetValue(application, out var start) ? start : ApplicationsStart;
+
+    /// <summary>
     /// The tree of the leg whose tests these are, whole: what a strategy reads of the files its runner reads is read through
     /// no link, from it where they are below it.
     /// </summary>

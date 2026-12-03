@@ -12324,7 +12324,9 @@ response file, its results directory, its configuration file and its run setting
 its project's RunWorkingDirectory, which the SDK makes whole from the project's directory as it reads the project, as
 the last build's record says it for every test project (`MSBuildWitness.ApplicationsStart`, carried by
 `SplitTests.ApplicationsStart`), or where `dotnet test` starts where the project names none; `dotnet test`'s own
-response files are read from where it starts. A listing starts each application there. Where the records say more
+response files are read from where it starts. A listing starts each application there - where the records say
+directories of their own, each in its own project's (`MSBuildWitness.ApplicationStarts`, `SplitTests.StartOf`), and
+reads what it is handed from there. Where the records say more
 directories than one, or one does not say it, none of what the applications read from there is read, and the leg's
 tests prove nothing for what it names (`DotnetTest.Unplaced`). A target that changes RunWorkingDirectory as the tests
 start (`ComputeRunArguments` runs after the build's record is written) is not seen. The witness asks the same of a

@@ -888,7 +888,7 @@ internal sealed partial class MSBuildWitness
                 return null;
             }
 
-            var starts = Read(Made).Where(said => said.Tests).Select(said => said.Start is { } start ? start.Length > 0 ? start : startedIn : null).ToList();
+            var starts = Read(Made).Where(said => said.Tests).Select(said => StartOf(said, startedIn)).ToList();
 
             return starts.Count > 0 && starts.All(start => start is not null) && starts.Distinct(paths).Count() == 1 ? starts[0] : null;
         }
@@ -897,6 +897,52 @@ internal sealed partial class MSBuildWitness
             return null;
         }
     }
+
+    /// <summary>
+    /// Where each test application the last build of the project made starts where <c>dotnet test</c> starts it from
+    /// <paramref name="startedIn"/>, by its path, whole - as <see cref="ApplicationsStart"/> reads each project's record -
+    /// so one whose project names a directory of its own is started there wherever the others start. <see langword="null"/>
+    /// where a project's record does not say it, or none can be read.
+    /// </summary>
+    /// <param name="startedIn">Where <c>dotnet test</c> starts, whole.</param>
+    public IReadOnlyDictionary<string, string>? ApplicationStarts(string startedIn)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(startedIn);
+
+        try
+        {
+            if (!_fileSystem.FileExists(Whole))
+            {
+                return null;
+            }
+
+            var starts = new Dictionary<string, string>(PathCase.In(_fileSystem, _buildDirectory));
+
+            foreach (var said in Read(Made).Where(said => said.Tests && said.Path.Length > 0))
+            {
+                if (StartOf(said, startedIn) is not { } start)
+                {
+                    return null;
+                }
+
+                starts.TryAdd(said.Path, start);
+            }
+
+            return starts;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Where <c>dotnet test</c> started from <paramref name="startedIn"/> starts the test application <paramref name="said"/>
+    /// says: its RunWorkingDirectory, whole, or <paramref name="startedIn"/> where it names none; <see langword="null"/> where
+    /// the record does not say, as one an older harness wrote does not.
+    /// </summary>
+    private static string? StartOf(Said said, string startedIn)
+        => said.Start is { } start ? start.Length > 0 ? start : startedIn : null;
 
     /// <summary>
     /// Why what <c>dotnet test</c> ran in <paramref name="phase"/> proves nothing of what the last build of the project made

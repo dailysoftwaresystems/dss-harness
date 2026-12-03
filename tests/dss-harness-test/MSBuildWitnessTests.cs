@@ -2089,7 +2089,8 @@ public sealed class MSBuildWitnessTests
     /// Where <c>dotnet test</c> starts the test applications of the last build is what the record of every test project of it
     /// said: its RunWorkingDirectory, whole, or where <c>dotnet test</c> starts where it names none - a project that is no
     /// test project not read - and nothing where they say more directories than one, or one record does not say it, as an
-    /// older harness's does not.
+    /// older harness's does not. Each application's own is said by its path wherever every record says one, as a listing
+    /// starts each where its project says.
     /// </summary>
     /// <param name="starts">What each of the two test projects said: a directory of the tree, empty for none, <c>-</c> where its record does not say.</param>
     /// <param name="expected">The one directory, of the tree; <see langword="null"/> where none.</param>
@@ -2111,8 +2112,12 @@ public sealed class MSBuildWitnessTests
         leg.Witness.EndBuild();
 
         Assert.Equal(expected is null ? null : leg.Whole(expected), leg.Witness.ApplicationsStart(leg.Whole("s")));
+        Assert.Equal(
+            starts.Contains("-") ? null : (IReadOnlyDictionary<string, string>)new Dictionary<string, string> { [leg.Output("A.dll")] = Own(starts[0]), [leg.Output("B.dll")] = Own(starts[1]) },
+            leg.Witness.ApplicationStarts(leg.Whole("s")));
 
         string? Start(string said) => said switch { "-" => null, "" => string.Empty, _ => leg.Whole(said) };
+        string Own(string said) => leg.Whole(said.Length == 0 ? "s" : said);
     }
 
     /// <summary>Where no build that finished says anything, nothing says where the test applications start.</summary>

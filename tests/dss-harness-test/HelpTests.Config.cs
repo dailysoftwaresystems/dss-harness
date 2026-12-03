@@ -282,7 +282,9 @@ public sealed partial class HelpTests
             "as the last build's record says it for every test project "
                 + $"(`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.ApplicationsStart)}`, carried by `{nameof(SplitTests)}."
                 + $"{nameof(SplitTests.ApplicationsStart)}`), or where `dotnet test` starts where the project names none; `dotnet test`'s "
-                + "own response files are read from where it starts. A listing starts each application there. Where the records say "
+                + "own response files are read from where it starts. A listing starts each application there - where the records say "
+                + "directories of their own, each in its own project's (`MSBuildWitness.ApplicationStarts`, `SplitTests.StartOf`), and "
+                + "reads what it is handed from there. Where the records say "
                 + "more directories than one, or one does not say it, none of what the applications read from there is read, and the "
                 + $"leg's tests prove nothing for what it names (`{nameof(DotnetTest)}.{nameof(DotnetTest.Unplaced)}`).",
             Prose.Document("docs", "architecture.md"),

@@ -614,6 +614,30 @@ public sealed class DotnetShardsTests : IDisposable
     }
 
     /// <summary>
+    /// Where the projects' applications start in directories of their own (SplitTests.ApplicationStarts), a listing starts
+    /// each where its own project says, never all in one.
+    /// </summary>
+    [Fact]
+    public async Task Each_application_a_listing_asks_starts_where_its_own_project_says()
+    {
+        var (t, u) = (Path.Combine(_temp.Path, "t"), Path.Combine(_temp.Path, "u"));
+        var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"));
+        var tests = PlatformTests(answers, ["--no-build"]) with
+        {
+            ApplicationsStart = null,
+            ApplicationStarts = new Dictionary<string, string>
+            {
+                [@"C:\work\build\leg\bin\T\release\T.dll"] = t,
+                [@"C:\work\build\leg\bin\U\release\U.dll"] = u,
+            },
+        };
+
+        _ = await new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal([t, u], answers.Asked.Where(asked => asked.Arguments.Contains("json")).Select(asked => asked.WorkingDirectory).Distinct());
+    }
+
+    /// <summary>
     /// A report's one name over several applications is refused whatever spelling of its option the platform reads, and
     /// wherever each application reads it: a word of a line of a response file after the command's --.
     /// </summary>

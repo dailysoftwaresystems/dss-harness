@@ -138,11 +138,12 @@ public sealed class TestingPlatformShards : ITestShardStrategy
 
     /// <summary>
     /// How an application is started by itself: an assembly by the program that runs <c>dotnet test</c>, anything else as it
-    /// is; where <c>dotnet test</c> starts it (<see cref="SplitTests.ApplicationsStart"/>), or else where the leg's tests start.
+    /// is; where <c>dotnet test</c> starts it - where its own project says (<see cref="SplitTests.StartOf"/>) - or else where
+    /// the leg's tests start.
     /// </summary>
     private static TestCommand Starting(SplitTests tests, string application)
     {
-        var command = tests.Command with { WorkingDirectory = tests.ApplicationsStart ?? tests.Start };
+        var command = tests.Command with { WorkingDirectory = tests.StartOf(application) ?? tests.Start };
 
         return application.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
             ? command with { Arguments = [application] }
