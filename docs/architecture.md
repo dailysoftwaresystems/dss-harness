@@ -11604,9 +11604,13 @@ Microsoft.Testing.Platform, with the .NET SDKs 10.0.115 and 11.0.100:
   once however many name it; one being read already - marked by a directory named by its digest, made before what the
   file names is looked at, so a file that names itself is one - is a cycle, which the platform refuses, and is not read
   again: the project never calls itself as it runs, and where the mark cannot be made nothing the file names is read. A
-  line's names are split as every split of the targets file is, from what the pattern returns unescaped. The harness finds each file by its digest among the files of the tree, which
-  it walks once, through no link, the first time one is asked (`MSBuildWitness.FileOf`); a file outside the tree is not
-  read. Each option is then counted by the one rule a `testconfig.json`'s options are, the files read as a run settings
+  line's names are split as every split of the targets file is, from what the pattern returns unescaped. A value given
+  at run time may hold a secret and is said by its digest alone; the path of a file that is itself the repository's or
+  a package's content is not one: each file a value or a project names that MSBuild hashed is shown on the record's
+  `shown` line beside its digest - by its path from the tree's root where it is in the tree (`DssHarnessTreeRoot`, which
+  the harness gives), as it is where it is below `$(NuGetPackageRoot)` - and the harness reads it there by one lookup
+  of its digest (`MSBuildWitness.ShownOf`), never walking the tree; one in neither is not read, and the property is
+  unread, saying why (`MSBuildWitness.Unshown`). Each option is then counted by the one rule a `testconfig.json`'s options are, the files read as a run settings
   file is, from where the application starts: where `dotnet test` starts it (RunWorkingDirectory, or where it was
   started), or the project's directory where the platform's own task does, as MSBuild starts each task there, which is
   read from MSBuild's source and not measured; and a response file for the arguments it holds, read by its lines as the

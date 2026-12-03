@@ -46,6 +46,10 @@ internal static class MSBuildWords
     /// <paramref name="start"/> says them; <see langword="null"/> for a record that has no such line, as one an older harness
     /// wrote, whose digests are then not believed.
     /// </param>
+    /// <param name="shown">
+    /// Each file a value names that the record shows by its path, as a digest, then '=' and the path, each after a '|', as
+    /// the line after <paramref name="calibration"/> says them; <see langword="null"/> for a record that has no such line.
+    /// </param>
     public static void Say(
         string directory,
         string project,
@@ -71,7 +75,8 @@ internal static class MSBuildWords
         string cli = "",
         string reports = "",
         string? start = "",
-        string? calibration = null)
+        string? calibration = null,
+        string? shown = null)
     {
         Directory.CreateDirectory(directory);
         File.WriteAllText(
@@ -81,7 +86,8 @@ internal static class MSBuildWords
             + $"platform {platform}\r\nsettings {settings}\r\nhash {hash}\r\nconfig {config}\r\nvariables {variables}\r\n"
             + $"options {options}\r\nstarts {starts}\r\nruns {runs}\r\nbase {@base}\r\nnamed {named}\r\ncli {cli}\r\nreports {reports}\r\n"
             + (start is null ? string.Empty : $"start {start}\r\n")
-            + (calibration is null ? string.Empty : $"calibration {calibration}\r\n"));
+            + (calibration is null ? string.Empty : $"calibration {calibration}\r\n")
+            + (shown is null ? string.Empty : $"shown {shown}\r\n"));
     }
 
     /// <summary>Says <c>dotnet test</c> entered the target that runs a project's tests, as the targets file has it say so.</summary>

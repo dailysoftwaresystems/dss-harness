@@ -285,10 +285,16 @@ internal sealed partial class MSBuildWitness
                     {
                         unread.Add(property);
 
-                        // A file it names that MSBuild said no digest of that is believed: why it is not known.
+                        // A file it names that MSBuild said no digest of that is believed, or one in neither the tree nor
+                        // the package root, which is said by its digest alone: why it is not known.
                         if (said.Undigested is { } why && UnsaidFile.IsMatch(ArgumentsOf(said, property)))
                         {
                             undigested.Add(why);
+                        }
+
+                        if (NamesUnshown(said, ArgumentsOf(said, property)))
+                        {
+                            undigested.Add(Unshown);
                         }
                     }
                 }
@@ -318,6 +324,11 @@ internal sealed partial class MSBuildWitness
                     if (said.Undigested is { } why && said.Settings == Unsaid)
                     {
                         undigested.Add(why);
+                    }
+
+                    if (SettingsUnshown(said))
+                    {
+                        undigested.Add(Unshown);
                     }
                 }
             }
@@ -697,14 +708,14 @@ internal sealed partial class MSBuildWitness
         }
 
         // From where the application starts, as the targets file says it wherever it runs on Microsoft.Testing.Platform: a
-        // digest the targets file said in place of a path, the file of the tree it was made of (FileOf).
+        // digest the targets file said in place of a path, the file the record shows by it (ShownOf).
         string? Whole(string spelt)
-            => ReportDigest.Of(spelt) is not null ? FileOf(spelt, comparison)
+            => ReportDigest.Of(spelt) is not null ? ShownOf(said, spelt, comparison)
                 : Path.IsPathFullyQualified(spelt) || said.Base.Length > 0 ? SpeltPath.Whole(spelt, said.Base.Length > 0 ? said.Base : Path.GetDirectoryName(said.Project))
                 : null;
 
         // What the file held as the tests began, where MSBuild hashed it: by the digest it said of its path, the same digest
-        // the targets file said of a word, or of a path a file names, whole.
+        // the targets file said of a word, or of a path a file names, whole - each digest by the file the record shows by it.
         byte[]? Held(string spelt)
             => Whole(spelt) is { } whole && said.Hashed.FirstOrDefault(one => Hashes(one.File, spelt, whole)) is { Hash.Length: > 0 } hashed
                 ? AsItWas(whole, hashed.Hash, comparison)
@@ -712,8 +723,8 @@ internal sealed partial class MSBuildWitness
 
         bool Hashes(string named, string spelt, string whole)
             => named == spelt
-                || (ReportDigest.Of(named) is { } digest
-                    ? digest.Names(_key, whole, comparison == StringComparison.OrdinalIgnoreCase)
+                || (ReportDigest.Of(named) is not null
+                    ? ShownOf(said, named, comparison) is { } shown && string.Equals(shown, whole, comparison)
                     : string.Equals(named, whole, comparison));
 
         IReadOnlyList<string>? FileLeavingOut(byte[] held, string option, string whole)
@@ -811,7 +822,7 @@ internal sealed partial class MSBuildWitness
             return [$"{property} (MSTest/ForcedLegacyMode)"];
         }
 
-        var file = digest is null ? SpeltPath.Whole(said.Settings, Path.GetDirectoryName(said.Project)) : FileOf(said.Settings, comparison);
+        var file = digest is null ? SpeltPath.Whole(said.Settings, Path.GetDirectoryName(said.Project)) : ShownOf(said, said.Settings, comparison);
 
         if (file is null || AsItWas(file, said.SettingsHash, comparison) is not { } held)
         {
@@ -858,45 +869,64 @@ internal sealed partial class MSBuildWitness
     }
 
     /// <summary>
-    /// The file of the tree the digest <paramref name="said"/> was made of (<see cref="ReportDigest"/>): each file below the
-    /// tree's root, through no link, by the digest of its path under this witness's key - the tree walked once, the first
-    /// time one is asked, so what it costs grows with the tree alone. <see langword="null"/> where none is: a file outside the
-    /// tree, or one a link leads to, is never read, and what it held is then not known.
+    /// The file the digest <paramref name="digest"/> a value of <paramref name="said"/> is said by names, as the record shows
+    /// it (<see cref="Said.Shown"/>): one in the tree by its path from the tree's root, whole, and never one that path leads
+    /// out of; one below the NuGet package root as it is. One lookup, whatever the tree holds. <see langword="null"/> where
+    /// the record shows none: a file in neither place, which the targets file says by its digest alone, as every value given
+    /// at run time - what it held is then not known (<see cref="Unshown"/>).
     /// </summary>
-    /// <param name="said">A digest, as the record says it.</param>
+    /// <param name="said">What the project said as the tests were about to run.</param>
+    /// <param name="digest">A digest, as the record says it.</param>
     /// <param name="comparison">How paths compare where the build directory is.</param>
-    private string? FileOf(string said, StringComparison comparison)
+    private string? ShownOf(Said said, string digest, StringComparison comparison)
     {
-        if (ReportDigest.Of(said) is not { } digest)
+        if (ReportDigest.Of(digest) is not { } named || !said.Shown.TryGetValue(named.Exact, out var shown))
         {
             return null;
         }
 
-        var anyCase = comparison == StringComparison.OrdinalIgnoreCase;
-
-        lock (_gate)
+        if (Path.IsPathFullyQualified(shown))
         {
-            _files ??= Walked();
-
-            return _files.TryGetValue((anyCase, anyCase ? digest.Upper : digest.Exact), out var file) ? file : null;
+            return Path.GetFullPath(shown);
         }
 
-        // Each file by the digest of its path as it is, and in upper case: one walk, whichever is asked.
-        Dictionary<(bool, string), string> Walked()
-        {
-            var files = new Dictionary<(bool, string), string>();
+        var tree = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_treeRoot));
 
-            foreach (var found in _fileSystem.EnumerateReachableFiles(_treeRoot, (_, _) => { }))
-            {
-                var whole = Path.GetFullPath(found);
-
-                files.TryAdd((false, ReportDigest.Hash(_key, whole)), whole);
-                files.TryAdd((true, ReportDigest.Hash(_key, whole.ToUpperInvariant())), whole);
-            }
-
-            return files;
-        }
+        return SpeltPath.Whole(shown, tree) is { } whole && SpeltPath.Holds(tree, whole, comparison) ? whole : null;
     }
+
+    /// <summary>
+    /// Why a file a value names is not read where the record says it by its digest alone, as it was there as the tests began:
+    /// it is in neither the tree nor the NuGet package root (<see cref="ShownOf"/>).
+    /// </summary>
+    internal const string Unshown =
+        "a file it names is in neither the tree nor the NuGet package root, and the targets file says such a file by a digest "
+        + "of its path alone, as every value given at run time";
+
+    /// <summary>
+    /// Whether <paramref name="words"/> of <paramref name="said"/> name, by a digest, a file MSBuild hashed as the tests began
+    /// that the record does not show (<see cref="ShownOf"/>): one in neither the tree nor the NuGet package root.
+    /// </summary>
+    private static bool NamesUnshown(Said said, string words)
+    {
+        var hashed = said.Hashed.Select(one => ReportDigest.Of(one.File)?.Exact).OfType<string>().ToHashSet(StringComparer.Ordinal);
+
+        return words.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Select(word => FileWord.Match(word))
+            .Where(match => match.Success)
+            .Select(match => ReportDigest.Of(match.Groups["digest"].Value))
+            .Any(digest => digest is not null && !said.Shown.ContainsKey(digest.Exact) && hashed.Contains(digest.Exact));
+    }
+
+    /// <summary>
+    /// Whether the run settings file <paramref name="said"/> says VSTest is given is one MSBuild hashed as the tests began
+    /// that the record says by its digest alone, and does not show (<see cref="ShownOf"/>).
+    /// </summary>
+    private static bool SettingsUnshown(Said said)
+        => said.SettingsHash.Length > 0 && ReportDigest.Of(said.Settings) is { } digest && !said.Shown.ContainsKey(digest.Exact);
+
+    /// <summary>A word that names a configuration, run settings or response file by a digest (<see cref="ReportDigest.Pattern"/>).</summary>
+    private static readonly Regex FileWord = LinearRegex.Compile($@"(?i)^(?:--?(?:config-file|settings)[=:]|@)(?<digest>{ReportDigest.Pattern})$");
 
     /// <summary>
     /// What <paramref name="file"/> holds, where that is what MSBuild hashed to <paramref name="hash"/>; <see langword="null"/>

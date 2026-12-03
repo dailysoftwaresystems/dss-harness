@@ -494,8 +494,13 @@ configuration file or run settings the args hand the applications, each reads fr
 starts it - its project's `RunWorkingDirectory`, as the build said it - and the harness reads it
 there; where the projects of the leg's build said different ones, it is not read, and the tests prove
 nothing. So too where the run's own records say they started elsewhere than the build said, as a
-property only the tests are given can move them. An MSBuild older than 17.10 - the .NET SDKs 8.0.1xx and 8.0.2xx; one older than 17.8 says
-nothing at all - says no path a project hands the applications, so the run settings file a project
+property only the tests are given can move them. The targets file says a value given at run time - an
+option's, a results directory, a report's name, whatever the args, a variable or a response file give -
+by a keyed digest alone, as it may hold a secret; a file such a value or a project names that is in the
+tree is said by its path from the tree's root, and one below the NuGet package root as it is, as the
+repository's or a package's own content, and the harness reads each there; one in neither is not read,
+and the tests prove nothing where it counts, saying so. An MSBuild older than 17.10 - the .NET SDKs
+8.0.1xx and 8.0.2xx; one older than 17.8 says nothing at all - says no path a project hands the applications, so the run settings file a project
 gives VSTest, a response, configuration or run settings file a project hands the applications, and a
 report's file name a property after `-p:` gives are not known, and the tests prove nothing where they
 count; so too where a newer MSBuild's digest of the harness's calibration text is not the harness's

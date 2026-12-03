@@ -320,6 +320,29 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// The config topic and the README each say that every value given at run time is said by a digest alone, and that a
+    /// file a value or a project names is said by its path where it is the tree's or a package's content - read there - and
+    /// read nowhere else; the architecture names the owners of the lookup and of why one is not read.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysAFileOfTheTreeOrAPackageIsShown_AndEveryOtherValueIsADigest()
+    {
+        const string Said = "The targets file says a value given at run time - an option's, a results directory, a report's name, "
+            + "whatever the args, a variable or a response file give - by a keyed digest alone, as it may hold a secret; a file "
+            + "such a value or a project names that is in the tree is said by its path from the tree's root, and one below the "
+            + "NuGet package root as it is, as the repository's or a package's own content, and the harness reads each there; "
+            + "one in neither is not read, and the tests prove nothing where it counts, saying so.";
+
+        Assert.Contains(Said, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains(Said, Prose.Document("README.md"), StringComparison.Ordinal);
+        Assert.Contains(
+            "and the harness reads it there by one lookup of its digest (`MSBuildWitness.ShownOf`), never walking the tree; one "
+                + $"in neither is not read, and the property is unread, saying why (`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.Unshown)}`).",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The config topic, the README and the architecture each say that a report given one file's name - an option that ends
     /// -filename, a VSTest logger's LogFileName - is written over by each application: refused where the results read it,
     /// said on the leg's line where they do not; and the architecture says why VSTest's TRX logger, given no name, loses none.

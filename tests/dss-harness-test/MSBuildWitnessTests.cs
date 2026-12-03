@@ -317,6 +317,7 @@ public sealed class MSBuildWitnessTests
                 "reports $(_DssHarnessReports)",
                 "start $([MSBuild]::Escape($(RunWorkingDirectory)))",
                 "calibration $(MSBuildVersion) $(_DssHarnessCalibration)",
+                "shown $([MSBuild]::Escape($(_DssHarnessShownSaid)))",
             ],
             says.Descendants("_DssHarnessSaid").Select(line => (string?)line.Attribute("Include")));
         Assert.Equal(
@@ -1573,13 +1574,13 @@ public sealed class MSBuildWitnessTests
 
     /// <summary>
     /// A file what a test application is started with names - a response file, one that names in turn, a configuration
-    /// file - is said by the targets file by a digest of its path beside what it held, never by its path: the witness finds
-    /// it among the tree's files by that digest and reads it as it was, a response file one names in turn read from where
-    /// the application starts, and a cycle read once and no more. What asks for xUnit v3's report two files deep is said,
-    /// naming the file it is in.
+    /// file - is said by the targets file by a digest of its path beside what it held, and shown by its path from the
+    /// tree's root, as the tree's content: the witness reads it there as it was, a response file one names in turn read
+    /// from where the application starts, and a cycle read once and no more. What asks for xUnit v3's report two files deep
+    /// is said, naming the file it is in.
     /// </summary>
     [Fact]
-    public void AFileTheArgumentsName_IsFoundByTheDigestOfItsPath_AndOneItNamesInTurnIsRead()
+    public void AFileTheArgumentsName_IsReadWhereTheRecordShowsIt_AndOneItNamesInTurnIsRead()
     {
         using var leg = new Leg();
         var run = leg.Whole("run");
@@ -1595,6 +1596,9 @@ public sealed class MSBuildWitnessTests
         string Digest(string file)
             => $"{ReportDigest.Mark}{ReportDigest.WholeKind}{ReportDigest.Hash(key, file)}{ReportDigest.Apart}{ReportDigest.Hash(key, file.ToUpperInvariant())}";
 
+        // Each by its path from the tree's root, as the targets file shows a file of the tree.
+        string Shown(params string[] files) => string.Join('|', files.Select(file => $"{Digest(file)}={Path.GetRelativePath(leg.Whole("."), file)}"));
+
         // MSBuild's digest of the calibration text, which is the harness's: each digest of the record is believed.
         var calibration = $"18.0.37 {Digest(ReportDigest.Calibration)}";
 
@@ -1609,8 +1613,9 @@ public sealed class MSBuildWitnessTests
             options: $"@{Digest(outer)} --config-file={Digest(config)}",
             @base: run,
             named: string.Join('|', Hashed(outer) + Digest(outer), Hashed(inner) + Digest(inner), Hashed(config) + Digest(config)),
-            calibration: calibration);
-        leg.Says("U", "U.dll", leg.TestedIn, platform: "true", options: $"@{Digest(cycle)}", @base: run, named: Hashed(cycle) + Digest(cycle), calibration: calibration);
+            calibration: calibration,
+            shown: Shown(outer, inner, config));
+        leg.Says("U", "U.dll", leg.TestedIn, platform: "true", options: $"@{Digest(cycle)}", @base: run, named: Hashed(cycle) + Digest(cycle), calibration: calibration, shown: Shown(cycle));
 
         Assert.Equal(
             [
@@ -1676,7 +1681,8 @@ public sealed class MSBuildWitnessTests
             options: $"--config-file={Digest(key, config, config.ToUpperInvariant())}",
             @base: run,
             named: Hashed(config) + Digest(key, config, config.ToUpperInvariant()),
-            calibration: said);
+            calibration: said,
+            shown: $"{Digest(key, config, config.ToUpperInvariant())}=run/cfg/x.json");
 
         var reason = why switch
         {
@@ -1698,9 +1704,76 @@ public sealed class MSBuildWitnessTests
             sets: "RunSettingsFilePath",
             settings: Digest(key, settings, settings.ToUpperInvariant()),
             hash: Hashed(settings),
-            calibration: said);
+            calibration: said,
+            shown: $"{Digest(key, settings, settings.ToUpperInvariant())}=run/a.runsettings");
 
         Assert.Equal(reason is null ? null : NotRead("RunSettingsFilePath", reason), leg.Unproved("test"));
+    }
+
+    /// <summary>
+    /// A file a value or a project names is read where the record shows it: in the tree by its path from the tree's root,
+    /// below the NuGet package root as it is. One the record says by its digest alone - in neither place, as a value given at
+    /// run time is - is not read, and the tests prove nothing, saying why; so too where a path from the root leads out of the
+    /// tree. A configuration file the arguments name, and the run settings file VSTest is given, alike.
+    /// </summary>
+    /// <param name="shows">How the record shows the file: <c>tree</c>, <c>package</c>, <c>neither</c> or <c>out</c>.</param>
+    [Theory]
+    [InlineData("tree")]
+    [InlineData("package")]
+    [InlineData("neither")]
+    [InlineData("out")]
+    public void AFileTheRecordShows_IsReadThere_AndOneItDoesNot_IsUnreadSayingWhy(string shows)
+    {
+        using var leg = new Leg();
+        using var packages = new TempDirectory();
+        var key = leg.Witness.Saying(new Dictionary<string, string?>(), [])[MSBuildWitness.DigestKey]!;
+        var calibration = $"18.0.37 {Digest(ReportDigest.Calibration)}";
+        var (config, settings) = shows is "package" or "out"
+            ? (packages.WriteFile("pkg/1.0.0/build/x.json", "{ }"), packages.WriteFile("pkg/1.0.0/build/a.runsettings", "<RunSettings />"))
+            : (leg.Write("cfg/x.json", "{ }"), leg.Write("a.runsettings", "<RunSettings />"));
+
+        string Digest(string file)
+            => $"{ReportDigest.Mark}{ReportDigest.WholeKind}{ReportDigest.Hash(key, file)}{ReportDigest.Apart}{ReportDigest.Hash(key, file.ToUpperInvariant())}";
+
+        // "out": a path from the tree's root that leads out of it, to the file outside.
+        string? Shown(string file) => shows switch
+        {
+            "tree" or "out" => $"{Digest(file)}={Path.GetRelativePath(leg.Whole("."), file)}",
+            "package" => $"{Digest(file)}={file}",
+            _ => null,
+        };
+
+        var why = shows == "neither" ? MSBuildWitness.Unshown : null;
+
+        leg.Lists(("T", true));
+        leg.Built(("T", "T.dll", true));
+        leg.Witness.BeginTests("test");
+        leg.Says(
+            "T",
+            "T.dll",
+            leg.TestedIn,
+            sets: "TestingPlatformCommandLineArguments",
+            platform: "true",
+            options: $"--config-file={Digest(config)}",
+            @base: leg.Whole("."),
+            named: Hashed(config) + Digest(config),
+            calibration: calibration,
+            shown: Shown(config));
+
+        Assert.Equal(shows is "tree" or "package" ? null : NotRead("TestingPlatformCommandLineArguments", why), leg.Unproved("test"));
+
+        leg.Witness.BeginTests("test");
+        leg.Says(
+            "T",
+            "T.dll",
+            leg.TestedIn,
+            sets: "RunSettingsFilePath",
+            settings: Digest(settings),
+            hash: Hashed(settings),
+            calibration: calibration,
+            shown: Shown(settings));
+
+        Assert.Equal(shows is "tree" or "package" ? null : NotRead("RunSettingsFilePath", why), leg.Unproved("test"));
     }
 
     /// <summary>
@@ -2360,6 +2433,38 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
+    /// The targets file shows each file a value or a project names that MSBuild hashed - each named one, and the run settings
+    /// file VSTest is given where it was there to hash - by its path from the tree's root the harness gives where it is in
+    /// the tree, else as it is where it is below the NuGet package root, and by its digest alone anywhere else: the tree's
+    /// rule last, so a package root inside the tree shows its files from the root; never a results directory or a report's
+    /// name, which no hashed file is.
+    /// </summary>
+    [Fact]
+    public void TheTargetsFile_ShowsAFileOfTheTreeByItsPathFromTheRoot_AndAPackagesAsItIs()
+    {
+        using var leg = new Leg();
+        var says = TargetNamed("_DssHarnessChooses");
+        var shown = says.Elements("ItemGroup").Single(group => group.Elements("_DssHarnessShown").Any()).Elements().ToList();
+        string? Value(XElement element, string name) => element.Element(name)?.Value;
+
+        Assert.Equal(Path.GetFullPath(leg.Whole(".")), leg.Witness.Saying(new Dictionary<string, string?>(), [])[MSBuildWitness.TreeRootIn]);
+        Assert.Equal(
+            $"$([MSBuild]::NormalizeDirectory('$({MSBuildWitness.TreeRootIn})'))",
+            says.Descendants("_DssHarnessTree").Single().Value);
+        Assert.Equal("$([MSBuild]::NormalizeDirectory('$(NuGetPackageRoot)'))", says.Descendants("_DssHarnessPackages").Single().Value);
+        Assert.Equal(
+            ["@(_DssHarnessNamedHashed)", "$([MSBuild]::Escape($(_DssHarnessSettingsPath)))"],
+            shown.Where(item => item.Name == "_DssHarnessShown" && item.Attribute("Include") is not null).Select(item => (string?)item.Attribute("Include")));
+        Assert.Equal("'$(_DssHarnessSettingsHash)' != ''", (string?)shown.Single(item => (string?)item.Attribute("Include") == "$([MSBuild]::Escape($(_DssHarnessSettingsPath)))").Attribute("Condition"));
+        Assert.Equal(
+            ["%(_DssHarnessShown.Identity)", "%(_DssHarnessShown.Tree)"],
+            shown.Select(item => Value(item, "Shown")).OfType<string>());
+        Assert.Equal(
+            "@(_DssHarnessShownThere->'%(Said)=%(Shown)', '|')",
+            says.Descendants("_DssHarnessShownSaid").Single().Value);
+    }
+
+    /// <summary>
     /// A process is started with the targets file in the variable MSBuild reads, over what it was started with before:
     /// what that variable named is imported still, but for another leg's file of this one, which this process can be below,
     /// and not for one that only has its name, or is only in a directory of that name; and what the legs build is each
@@ -2778,7 +2883,8 @@ public sealed class MSBuildWitnessTests
             string cli = "",
             string reports = "",
             string? start = "",
-            string? calibration = null)
+            string? calibration = null,
+            string? shown = null)
             => MSBuildWords.Say(
                 directory ?? MadeIn,
                 Project(project),
@@ -2804,7 +2910,8 @@ public sealed class MSBuildWitnessTests
                 cli,
                 reports,
                 start,
-                calibration);
+                calibration,
+                shown);
 
         /// <summary>Has dotnet test say it entered the target that runs a project's tests, for <paramref name="framework"/>.</summary>
         public void Enters(string project, string framework) => MSBuildWords.Enter(TestedIn, Project(project), framework);
