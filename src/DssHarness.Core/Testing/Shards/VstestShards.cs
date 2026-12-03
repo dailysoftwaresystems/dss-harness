@@ -6,6 +6,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Projects;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -54,6 +55,13 @@ public sealed class VstestShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => "dotnet test on VSTest";
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => DotnetClasses.Frameworks;
+
+    /// <inheritdoc/>
+    /// <remarks>The class that runs it, by the name its listing gives a class (<see cref="DotnetClasses.Holding"/>).</remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => DotnetClasses.Holding(listing, test);
 
     /// <inheritdoc/>
     public string Reports => "*.trx";
@@ -157,7 +165,7 @@ public sealed class VstestShards : ITestShardStrategy
                 $"A command line does not hold '{tooLong}' beside the filter the leg's tests are chosen by, so dotnet test cannot be given "
                 + "it. No test was run. Choose them by a shorter filter.");
 
-        return [.. runs.Select(run => Reported(next(), begins + string.Join('|', run) + ends))];
+        return [.. runs.Select(run => Reported(tests, next(), begins + string.Join('|', run) + ends))];
     }
 
     /// <inheritdoc/>
@@ -207,7 +215,7 @@ public sealed class VstestShards : ITestShardStrategy
     /// </summary>
     private static async Task<(IReadOnlyList<VstestAssembly> Assemblies, int Shown)> AssembliesAsync(SplitTests tests, CancellationToken cancellationToken)
     {
-        var listing = DotnetOptions.InEnglish(tests.Command with { Arguments = DotnetOptions.Added(tests.Command.Arguments, List) });
+        var listing = DotnetOptions.InEnglish(tests.Command with { Arguments = DotnetTest.Added(tests.Command.Arguments, tests.Files, tests.Start, List) });
         var answer = await tests.Ask(VstestAssembly.Asking(tests, listing), cancellationToken).ConfigureAwait(false);
 
         if (answer.ExitCode != 0)
@@ -296,8 +304,11 @@ public sealed class VstestShards : ITestShardStrategy
 
     private static HarnessException Unlisted(string why) => new(HarnessExit.CommandFailed, $"{why}. No test was run.");
 
-    /// <summary><paramref name="run"/> with its filter, reporting each test into its own results directory.</summary>
-    private static ShardRun Reported(ShardRun run, string filter)
+    /// <summary>
+    /// <paramref name="run"/> with its filter, reporting each test into its own results directory: last of dotnet's own
+    /// arguments, as it reads them (<see cref="DotnetTest.Added"/>).
+    /// </summary>
+    private static ShardRun Reported(SplitTests tests, ShardRun run, string filter)
     {
         var (own, _) = DotnetOptions.Parts(run.Command.Arguments);
         List<string> added = [Filter, filter];
@@ -314,7 +325,7 @@ public sealed class VstestShards : ITestShardStrategy
 
         IReadOnlyList<string> kept = [.. DotnetOptions.Without(own, Filter), .. run.Command.Arguments.Skip(own.Count)];
 
-        return run with { Command = run.Command with { Arguments = DotnetOptions.Added(kept, added) } };
+        return run with { Command = run.Command with { Arguments = DotnetTest.Added(kept, tests.Files, tests.Start, added) } };
     }
 
     /// <summary>Whether a logger is the one that writes a TRX.</summary>

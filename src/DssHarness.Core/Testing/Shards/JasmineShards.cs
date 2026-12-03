@@ -76,6 +76,9 @@ public sealed class JasmineShards : ITestShardStrategy
     public string Runner => "jasmine";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Jasmine];
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

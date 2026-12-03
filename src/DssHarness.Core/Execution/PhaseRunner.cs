@@ -228,6 +228,13 @@ public sealed class PhaseRunner(
     /// </summary>
     private readonly TimeProvider _wallClock = wallClock ?? TimeProvider.System;
 
+    /// <summary>
+    /// The variables a phase started with <paramref name="environment"/> has, all of them: what the process runner gives
+    /// every program it starts beneath it (<see cref="IProcessRunner.Sees"/>).
+    /// </summary>
+    /// <param name="environment">What the phase is started with; a variable without a value is one it is started without.</param>
+    public IReadOnlyDictionary<string, string?> Sees(IReadOnlyDictionary<string, string?> environment) => _processRunner.Sees(environment);
+
     /// <summary>Runs <paramref name="request"/> to completion, or until it stalls.</summary>
     /// <param name="request">The phase.</param>
     /// <param name="cancellationToken">Stops the child and its descendants.</param>

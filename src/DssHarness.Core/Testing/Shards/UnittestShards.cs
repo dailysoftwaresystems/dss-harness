@@ -76,6 +76,9 @@ public sealed class UnittestShards : ITestShardStrategy
     public string Runner => "unittest";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Unittest];
+
+    /// <inheritdoc/>
     public int? NoTests => 5;
 
     /// <inheritdoc/>

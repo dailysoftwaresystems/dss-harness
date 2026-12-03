@@ -154,6 +154,9 @@ public sealed class DoctestShards : ITestShardStrategy
     public string Runner => "doctest";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Doctest];
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

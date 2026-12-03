@@ -291,6 +291,12 @@ public static partial class HelpTopics
         builder.AppendLine("whose units fill fewer shards than were asked for runs one shard for each, and its");
         builder.AppendLine("line says so.");
         builder.AppendLine();
+        builder.AppendLine("Where a work item's changes choose a leg's tests, the units dealt are those chosen:");
+        builder.AppendLine("listed whole on the leg's build, those its excludes and labels leave out left out, with");
+        builder.AppendLine("the units its runner lists for each unit named for the item. The listing's fingerprint");
+        builder.AppendLine("is of every unit listed, so the jobs of one matrix compare. A leg the changes leave");
+        builder.AppendLine("whole is dealt every unit; one they choose none of is skipped-not-selected.");
+        builder.AppendLine();
         builder.AppendLine($"With {ShardSplit.ShardOption} the units are dealt by those names alone, whatever was timed: so each job");
         builder.AppendLine("of a CI matrix, each with its own number, deals the same tests alike. Its line, and");
         builder.AppendLine("listing in --json, say a fingerprint of the units and tests it dealt: the jobs of one");

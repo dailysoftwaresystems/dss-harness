@@ -97,6 +97,9 @@ public sealed class BoostTestShards : ITestShardStrategy
     public string Runner => "Boost.Test";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Boost];
+
+    /// <inheritdoc/>
     public int? NoTests => 200;
 
     /// <inheritdoc/>

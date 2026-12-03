@@ -109,6 +109,9 @@ public sealed class MochaShards : ITestShardStrategy
     public string Runner => "mocha";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Mocha];
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -215,7 +218,7 @@ public sealed class MochaShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(path);
 
-        var there = listing.Units.Where(unit => unit.Sources.Any(source => SourceFiles.Holds(source, path)));
+        var there = ListingIndex.OfFile(listing, path);
 
         return name is not null && (groups ?? []).All(group => group is not null)
             ? there.Where(unit => unit.Name == string.Join(' ', (groups ?? []).Select(group => group!).Append(name)))

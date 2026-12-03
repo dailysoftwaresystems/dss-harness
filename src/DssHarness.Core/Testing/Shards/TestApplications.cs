@@ -60,6 +60,9 @@ internal static class TestApplications
     /// <summary>The option that chooses tests by their path in the platform's tree of them, which goes with none that gives their ids.</summary>
     private const string ByTree = "--treenode-filter";
 
+    /// <summary>The name of xUnit v3's option on the platform that says which explicit tests it runs, without its dashes.</summary>
+    private const string ExplicitName = "explicit";
+
     /// <summary>xUnit v3's filters that go with none of those that name a class or a method.</summary>
     private static readonly string[] OtherFilters = ["--filter", "--filter-query"];
 
@@ -78,27 +81,49 @@ internal static class TestApplications
     /// </summary>
     private static readonly string[] Deciding = [IgnoredCodes, DotnetOptions.MinimumExpected, ByTree, .. OtherFilters, .. ReportNames];
 
-    /// <summary>Why the applications cannot be run in shards as <paramref name="arguments"/> give them, to end a sentence; null where they can.</summary>
+    /// <summary>
+    /// Why the applications cannot be run in shards as they are given their arguments, to end a sentence; null where they
+    /// can. What each application reads is read as the platform reads an option (<see cref="Asks"/>); what the program that
+    /// starts them keeps of its own - <c>dotnet test</c>'s, which it hands each application itself - by its own spelling.
+    /// </summary>
     /// <param name="tests">The leg's tests.</param>
-    /// <param name="arguments">Their command's arguments, all of them.</param>
-    public static string? Problem(SplitTests tests, IReadOnlyList<string> arguments)
+    /// <param name="own">What the program that starts the applications keeps of its arguments; none where each is started by itself.</param>
+    /// <param name="handed">What each application reads, each word as it reads it (<see cref="DotnetTest.ApplicationGiven"/>).</param>
+    public static string? Problem(SplitTests tests, IReadOnlyList<string> own, IReadOnlyList<string> handed)
     {
         ArgumentNullException.ThrowIfNull(tests);
+        ArgumentNullException.ThrowIfNull(own);
 
-        var directories = DotnetOptions.Values(arguments, DotnetOptions.ResultsDirectory);
+        IReadOnlyList<string> directories = [.. DotnetOptions.Values(own, DotnetOptions.ResultsDirectory), .. DotnetTest.OptionValues(handed, DotnetOptions.ResultsDirectoryName)];
 
-        return arguments.Any(argument => DotnetOptions.Is(argument, ById)) ? $"its args give '{ById}', which is how each shard is given its tests"
-            : arguments.Any(argument => DotnetOptions.Is(argument, ByTree)) ? $"its args give '{ByTree}', beside which the platform takes no test by its id, as a shard may be given its tests"
-            : arguments.Any(argument => DotnetOptions.Is(argument, DotnetOptions.MinimumExpected))
+        return Asks(handed, ById) ? $"its args give '{ById}', which is how each shard is given its tests"
+            : Asks(handed, ByTree) ? $"its args give '{ByTree}', beside which the platform takes no test by its id, as a shard may be given its tests"
+            : own.Any(argument => DotnetOptions.Is(argument, DotnetOptions.MinimumExpected)) || Asks(handed, DotnetOptions.MinimumExpected)
                 ? $"its args give '{DotnetOptions.MinimumExpected}', a count of all the tests, of which each shard runs some"
                 : directories.Select(directory => ShardReports.Apart(tests, directory))
-                    .Concat(DotnetOptions.Values(arguments, ReportNames).Select(name => ShardReports.Apart(tests, name, directories.LastOrDefault() ?? tests.Results)))
+                    .Concat(ReportNamesIn(handed).Select(name => ShardReports.Apart(tests, name, directories.LastOrDefault() ?? tests.Results)))
                     .FirstOrDefault(problem => problem is not null);
     }
 
     /// <summary>
+    /// Whether <paramref name="handed"/>, what an application reads, gives it <paramref name="option"/>, in every spelling the
+    /// platform reads one by: one dash or two, in any case, alone or with its value after a <c>=</c> or <c>:</c>
+    /// (<see cref="DotnetTest.IsOption"/>).
+    /// </summary>
+    private static bool Asks(IReadOnlyList<string> handed, string option)
+        => handed.Any(word => DotnetTest.IsOption(word, option.TrimStart('-')));
+
+    /// <summary>
+    /// What <paramref name="arguments"/> name a report's file by, of either of <see cref="ReportNames"/>, in every spelling
+    /// the platform reads an option by (<see cref="DotnetTest.OptionValues"/>).
+    /// </summary>
+    private static IEnumerable<string> ReportNamesIn(IReadOnlyList<string> arguments)
+        => ReportNames.SelectMany(name => DotnetTest.OptionValues(arguments, name.TrimStart('-')));
+
+    /// <summary>
     /// <paramref name="arguments"/> as a listing is given them: without the options that have an application write a report,
-    /// and their values. A listing has nothing to report, and the platform's TRX extension refuses the two together.
+    /// in every spelling the platform reads one by (<see cref="DotnetTest.OptionName"/>), and their values. A listing has
+    /// nothing to report, and the platform's TRX extension refuses the two together.
     /// </summary>
     /// <param name="arguments">A run's arguments.</param>
     public static IReadOnlyList<string> Listing(IReadOnlyList<string> arguments)
@@ -112,7 +137,7 @@ internal static class TestApplications
         {
             if (argument.StartsWith('-'))
             {
-                reports = argument.StartsWith("--report-", StringComparison.Ordinal);
+                reports = DotnetTest.OptionName(argument) is { } name && name.StartsWith(DotnetTest.ReportOptionsName, StringComparison.OrdinalIgnoreCase);
             }
 
             if (!reports)
@@ -141,11 +166,16 @@ internal static class TestApplications
         ArgumentNullException.ThrowIfNull(tests);
         ArgumentNullException.ThrowIfNull(applications);
 
-        // Wherever its name is asked: by the arguments, or a response file they name. A configuration file that names it is
-        // refused for any number of applications (RefuseConfigured).
+        // Each argument as each application reads it: a response file it names by its words. Its options are read of that,
+        // in every spelling the platform reads one by; the arguments themselves are what it is given.
+        var read = DotnetTest.ApplicationGiven(arguments, tests.Files, tests.Start);
+        IReadOnlyList<string> handed = [.. read.Select(word => word.Text)];
+
+        // Wherever its name is asked: by the arguments, or a response file they name, as each application reads it. A
+        // configuration file that names it is refused for any number of applications (RefuseConfigured).
         DotnetOptions.RefuseOneReportOf(
-            DotnetTest.OneFileReports(DotnetTest.Given(arguments, tests.Files, tests.Start))
-                .Where(report => ReportNames.Contains(report.Option.Text, StringComparer.Ordinal))
+            DotnetTest.OneFileReports(read)
+                .Where(report => ReportNames.Any(name => DotnetTest.IsOption(report.Option.Text, name.TrimStart('-'))))
                 .Select(report => ((string Name, string Said)?)(report.Name, report.Said))
                 .LastOrDefault(),
             applications.Count);
@@ -155,9 +185,9 @@ internal static class TestApplications
 
         foreach (var application in applications)
         {
-            RefuseConfigured(tests, application, arguments);
+            RefuseConfigured(tests, application, handed);
 
-            var found = await FindAsync(tests, application, arguments, cancellationToken).ConfigureAwait(false);
+            var found = await FindAsync(tests, application, arguments, handed, cancellationToken).ConfigureAwait(false);
 
             if (application.Shown is { } shown && shown != found.Count)
             {
@@ -174,17 +204,17 @@ internal static class TestApplications
             offered.Add(LineEnds.Lines(said.Output).Select(line => line.TrimStart().Split(' ')[0]).ToHashSet(StringComparer.Ordinal));
         }
 
-        var given = GivenBy(arguments, offered, listed.SelectMany(application => application.Tests));
+        var given = GivenBy(handed, offered, listed.SelectMany(application => application.Tests));
 
         if (given == ById)
         {
             foreach (var (application, found) in listed)
             {
-                RefuseOtherIds(application, found, await FindAsync(tests, application, arguments, cancellationToken).ConfigureAwait(false));
+                RefuseOtherIds(application, found, await FindAsync(tests, application, arguments, handed, cancellationToken).ConfigureAwait(false));
             }
         }
 
-        IReadOnlyList<string> report = ReportOf(arguments, offered) is { } asked ? [asked] : [];
+        IReadOnlyList<string> report = ReportOf(handed, offered) is { } asked ? [asked] : [];
 
         return new TestListing(UnitsOf(listed.SelectMany(application => application.Tests), given), [given, .. report])
         {
@@ -207,6 +237,20 @@ internal static class TestApplications
         return (listed is { } tests ? Classed(tests, named) : null, unread);
     }
 
+    /// <summary>
+    /// The tests <paramref name="json"/> lists as Microsoft.Testing.Platform lists them (<c>--list-tests json</c>), or null
+    /// where it is no such listing, with why (<see cref="Unread"/>); <see langword="null"/> where it lists none.
+    /// </summary>
+    /// <param name="json">What it wrote.</param>
+    /// <param name="named">The application, as a refusal names it.</param>
+    /// <exception cref="HarnessException">A test of it is of no class.</exception>
+    public static (IReadOnlyList<ApplicationTest>? Listed, string? Unread) ReadPlatform(string json, string named)
+    {
+        var (listed, unread) = Read(json, OfPlatform);
+
+        return (listed is { } tests ? Classed(tests, named) : null, unread);
+    }
+
     /// <summary>The units of <paramref name="tests"/>: a class each, over every application it is in.</summary>
     /// <param name="tests">The tests of every application, each of a class.</param>
     /// <param name="given">The option they are given by: their classes, their methods, or any other by their ids.</param>
@@ -223,7 +267,8 @@ internal static class TestApplications
     /// <param name="units">The units.</param>
     /// <param name="run">The run.</param>
     /// <param name="arguments">What the run is given before them.</param>
-    public static ShardRun Given(SplitTests tests, TestListing listing, IEnumerable<TestUnit> units, ShardRun run, IReadOnlyList<string> arguments)
+    /// <param name="handed">What each application reads of them, each word as it reads it (<see cref="DotnetTest.ApplicationGiven"/>).</param>
+    public static ShardRun Given(SplitTests tests, TestListing listing, IEnumerable<TestUnit> units, ShardRun run, IReadOnlyList<string> arguments, IReadOnlyList<string> handed)
     {
         ArgumentNullException.ThrowIfNull(tests);
         ArgumentNullException.ThrowIfNull(listing);
@@ -238,20 +283,21 @@ internal static class TestApplications
             Command = run.Command with
             {
                 Arguments = [.. arguments, "@" + run.Given, .. listing.About.Skip(1)],
-                Environment = new Dictionary<string, string>(run.Command.Environment) { [IgnoredVariable] = Ignoring(tests) },
+                Environment = new Dictionary<string, string>(run.Command.Environment) { [IgnoredVariable] = Ignoring(tests, handed) },
             },
         };
     }
 
     /// <summary>
-    /// The codes the applications pass over: those of the variable where it is set and not empty, else of the command's
-    /// options, and the one an application that runs none of its tests exits with.
+    /// The codes the applications pass over: those of the variable where it is set and not empty, else of the option, in
+    /// every spelling an application reads it by (<see cref="DotnetTest.OptionValues"/>), and the one an application that
+    /// runs none of its tests exits with.
     /// </summary>
-    private static string Ignoring(SplitTests tests)
+    private static string Ignoring(SplitTests tests, IReadOnlyList<string> handed)
     {
         IEnumerable<string> given = tests.Variable(IgnoredVariable) is { Length: > 0 } variable
             ? [variable]
-            : DotnetOptions.Values(tests.Command.Arguments, IgnoredCodes);
+            : DotnetTest.OptionValues(handed, IgnoredCodes.TrimStart('-'));
 
         return string.Join(
             ';',
@@ -270,9 +316,9 @@ internal static class TestApplications
     /// platform sets each on the process that runs the tests, and no list of names is kept; the invocation's <c>env</c> is
     /// where a variable goes. A file that cannot be read through no link is refused too, as one that is no JSON object is.
     /// </summary>
-    private static void RefuseConfigured(SplitTests tests, TestApplication application, IReadOnlyList<string> arguments)
+    private static void RefuseConfigured(SplitTests tests, TestApplication application, IReadOnlyList<string> handed)
     {
-        var named = DotnetOptions.Values(arguments, TestingPlatformConfiguration.Option).LastOrDefault() ?? TestingPlatformConfiguration.Beside(application.Path);
+        var named = DotnetTest.OptionValues(handed, TestingPlatformConfiguration.Option.TrimStart('-')).LastOrDefault() ?? TestingPlatformConfiguration.Beside(application.Path);
         var file = Path.GetFullPath(named, tests.Start);
 
         if (!tests.Files.FileExists(file))
@@ -314,30 +360,33 @@ internal static class TestApplications
         }
 
         bool IsGiven(string option)
-            => arguments.Any(argument => DotnetOptions.Is(argument, option))
-                || (option == IgnoredCodes && tests.Variable(IgnoredVariable) is { Length: > 0 });
+            => Asks(handed, option) || (option == IgnoredCodes && tests.Variable(IgnoredVariable) is { Length: > 0 });
     }
 
-    /// <summary>The tests <paramref name="arguments"/> choose of <paramref name="application"/>, none of them run.</summary>
+    /// <summary>
+    /// The tests <paramref name="arguments"/> choose of <paramref name="application"/>, none of them run; what it reads of
+    /// them (<paramref name="handed"/>) says which explicit tests it runs, where its own runner lists them.
+    /// </summary>
     private static async Task<IReadOnlyList<ApplicationTest>> FindAsync(
         SplitTests tests,
         TestApplication application,
         IReadOnlyList<string> arguments,
+        IReadOnlyList<string> handed,
         CancellationToken cancellationToken)
     {
         var listing = Listing(arguments);
         var json = await AskAsync(tests, application, [.. listing, "--list-tests", "json"], cancellationToken).ConfigureAwait(false);
 
         // None chosen is an answer, which it exits 8 over, and a listing of none.
-        if (json.ExitCode is 0 or NoTests && Read(json.Output, OfPlatform).Listed is { } listed)
+        if (json.ExitCode is 0 or NoTests && ReadPlatform(json.Output, application.Path).Listed is { } listed)
         {
-            return Classed(listed, application.Path);
+            return listed;
         }
 
         // An older platform: xUnit's own runner lists every test of the application, and the platform's plain listing
         // says which of them are chosen.
         var own = await AskAsync(tests, application, ["-automated", "-list", "full", "-preEnumerateTheories"], cancellationToken).ConfigureAwait(false);
-        var (all, unread) = ReadXunit(own.Output, application.Path, DotnetOptions.Values(arguments, "--explicit").LastOrDefault());
+        var (all, unread) = ReadXunit(own.Output, application.Path, DotnetTest.OptionValues(handed, ExplicitName).LastOrDefault());
 
         if (own.ExitCode != 0 || all is null)
         {
@@ -368,11 +417,11 @@ internal static class TestApplications
     /// that each of them takes, that the command neither gives itself, which would have it choose more, nor gives a filter
     /// that goes with none by name, and whose every name is read as itself.
     /// </summary>
-    private static string GivenBy(IReadOnlyList<string> arguments, IReadOnlyList<IReadOnlySet<string>> offered, IEnumerable<ApplicationTest> tests)
-        => arguments.Any(argument => DotnetOptions.Is(argument, OtherFilters))
+    private static string GivenBy(IReadOnlyList<string> handed, IReadOnlyList<IReadOnlySet<string>> offered, IEnumerable<ApplicationTest> tests)
+        => OtherFilters.Any(filter => Asks(handed, filter))
             ? ById
             : new[] { ByClass, ByMethod }.FirstOrDefault(option =>
-                !arguments.Any(argument => DotnetOptions.Is(argument, option))
+                !Asks(handed, option)
                     && offered.All(options => options.Contains(option))
                     && tests.All(test => NameBy(test, option).All(IsPlain)))
                 ?? ById;
@@ -405,10 +454,10 @@ internal static class TestApplications
 
     /// <summary>
     /// The first report every application can write of each test, by the options each says it takes - <see langword="null"/>
-    /// where <paramref name="arguments"/> ask for one already.
+    /// where <paramref name="handed"/>, what the applications read, asks for one already, in any spelling the platform reads (<see cref="Asks"/>).
     /// </summary>
-    private static string? ReportOf(IReadOnlyList<string> arguments, IReadOnlyList<IReadOnlySet<string>> offered)
-        => arguments.Any(argument => Reports.Contains(argument, StringComparer.Ordinal))
+    private static string? ReportOf(IReadOnlyList<string> handed, IReadOnlyList<IReadOnlySet<string>> offered)
+        => Reports.Any(report => Asks(handed, report))
             ? null
             : Reports.FirstOrDefault(report => offered.All(options => options.Contains(report)))
                 ?? throw new HarnessException(

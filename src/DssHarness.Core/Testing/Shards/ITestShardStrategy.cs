@@ -131,6 +131,21 @@ public interface ITestShardStrategy
     /// <param name="listing">What the strategy listed of the leg's tests.</param>
     /// <param name="test">A test the codebase graph says a change reaches, with what a runner lists it by.</param>
     IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => [];
+
+    /// <summary>
+    /// The test frameworks its runner runs, as the codebase graph names them (<see cref="Codebase.CodeTestFrameworks"/>): a
+    /// test the graph says is of others alone, which no unit of its listing holds, is another leg's, and no doubt of this
+    /// one's (<see cref="AffectedTests.Units"/>). None where its runner may run a test of any framework - a form of the
+    /// repository's own, a runner of programs - so every test none of its units holds is a doubt.
+    /// </summary>
+    IReadOnlyList<string> Frameworks => [];
+
+    /// <summary>
+    /// Whether its units run programs the codebase graph says are begun at a declaration (<see cref="Codebase.ExtractNode.Entry"/>)
+    /// and nothing says which unit runs which: a program a work item's changes reach then leaves every test of the leg in
+    /// doubt (<see cref="AffectedDoubtKinds.Program"/>). False where its units are tests the graph sees.
+    /// </summary>
+    bool RunsPrograms => false;
 }
 
 /// <summary>What a runner listed of a leg's tests.</summary>
@@ -152,6 +167,14 @@ public sealed record TestListing(IReadOnlyList<TestUnit> Units, params IReadOnly
     /// the projects Playwright's others depend on. One a shard reports is neither a test it was dealt nor one it was not.
     /// </summary>
     public IReadOnlySet<string> Needed { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The folder of the leg's tree its tests start in, from the tree's root with <c>/</c> between - empty where they start
+    /// at its root - that each unit's file is named from (<see cref="TestUnit.Sources"/>): what holds a unit's file to a test's
+    /// file the graph names from the tree's root (<see cref="SourceFiles.Holders"/>). <see langword="null"/> where they start
+    /// outside the tree, or it is not known: a unit's file then holds every file whose path ends with its name.
+    /// </summary>
+    public string? StartsIn { get; init; }
 
     /// <summary>
     /// For each unit that runs a test program another strategy knows, by the unit's name: that strategy, and what it listed

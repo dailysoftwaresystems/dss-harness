@@ -177,6 +177,9 @@ public sealed class PestShards : ITestShardStrategy
     public string Runner => "Pest";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Pest, Codebase.CodeTestFrameworks.PhpUnit];
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -361,12 +364,7 @@ public sealed class PestShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
-    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
-    {
-        ArgumentNullException.ThrowIfNull(test);
-
-        return Holding(listing, test.Path);
-    }
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
 
     /// <summary>The units that hold a test the graph places in the file at <paramref name="path"/>: the unit of that file, whatever its tests.</summary>
     /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
@@ -376,7 +374,7 @@ public sealed class PestShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(path);
 
-        return listing.Units.Where(unit => SourceFiles.Holds(unit.Source, path));
+        return ListingIndex.OfFile(listing, path);
     }
 
     /// <summary>
