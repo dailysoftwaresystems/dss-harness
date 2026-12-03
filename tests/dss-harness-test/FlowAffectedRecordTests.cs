@@ -271,7 +271,8 @@ public sealed class FlowAffectedRecordTests
     /// What the graph missed holds a name a check gave to the units its leg's runner lists for it, and those to what chose
     /// them - never the name to a unit's name, another language for most runners: a name whose units the changes chose is
     /// no miss, though its name is no unit's; one with a unit only the name chose is; one its runner lists nothing for ran
-    /// nowhere and is none; and one named by a plan is none, for only a check's judges the graph.
+    /// nowhere and is none; and one named by a plan is none, for only a check's judges the graph. None is said where a leg
+    /// ran whole, or the newest visit owes a leg a choice: what the graph chose there is not known.
     /// </summary>
     [Fact]
     public void WhatTheGraphMissed_HoldsANameToTheUnitsItsRunnerListsForIt_NeverToAUnitsName()
@@ -309,6 +310,7 @@ public sealed class FlowAffectedRecordTests
 
         Assert.Equal(["pay"], entry.Missed);
         Assert.Empty((entry with { Legs = [leg, Whole("native", "why")] }).Missed);
+        Assert.Empty((entry with { Legs = [leg with { Owed = true }] }).Missed);
     }
 
     /// <summary>
