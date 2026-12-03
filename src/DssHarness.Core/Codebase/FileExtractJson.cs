@@ -131,6 +131,12 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         public bool FolderUnit { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool TestsBelow { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ExtractSettings? Gives { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool PublishesTaken { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -182,6 +188,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                     Prototype = node.Prototype,
                     Test = node.Test,
                     TestByType = node.TestByType,
+                    TestByMacro = node.TestByMacro,
                     TestBase = node.TestBase,
                     Listed = node.Listed is { } listed
                         ? new StoredTest(listed.Frameworks)
@@ -268,6 +275,8 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 KindsApart = extract.KindsApart,
                 WrittenWhole = extract.WrittenWhole,
                 FolderUnit = extract.FolderUnit,
+                TestsBelow = extract.TestsBelow,
+                Gives = extract.Gives,
                 PublishesTaken = extract.PublishesTaken,
                 LayoutRoots = extract.LayoutRoots,
             };
@@ -359,6 +368,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                         Prototype = stored.Prototype,
                         Test = stored.Test,
                         TestByType = stored.TestByType,
+                        TestByMacro = stored.TestByMacro,
                         TestBase = stored.TestBase,
                         Listed = stored.Listed is { } listed
                             ? new ExtractTest(listed.Frameworks)
@@ -477,6 +487,8 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 KindsApart = KindsApart,
                 WrittenWhole = WrittenWhole,
                 FolderUnit = FolderUnit,
+                TestsBelow = TestsBelow,
+                Gives = Gives,
                 PublishesTaken = PublishesTaken,
                 LayoutRoots = LayoutRoots,
             };
@@ -560,6 +572,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool TestByType { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool TestByMacro { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool TestBase { get; init; }

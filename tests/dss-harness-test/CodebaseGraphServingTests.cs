@@ -242,7 +242,8 @@ public sealed partial class CodebaseGraphServingTests
         // answer shows a place in (170 bytes a fixture tree's markdown adds), and 'Items' also by the two limits said in full
         // for a file it does not show (410) and their two names (36); of the other languages the limits each names changed in
         // the same change - Python's grew by 129 bytes of names and lost the README's 105 - and a limit is said in full of the
-        // files shown alone.
+        // files shown alone. Then the limits each language's line names grew again: the scripts' runner-loads, JSON's and
+        // YAML's unread data, Python's bound-tests.
         AssertPinned(
             [
                 ("csharp", "Largest", 27.4),
@@ -252,30 +253,30 @@ public sealed partial class CodebaseGraphServingTests
                 ("c", "area_circle", 27.6),
                 ("dart", "largest", 33.5),
                 ("dart", "describe", 18.9),
-                ("web", "money", 34.2),
-                ("web", "total", 32.7),
-                ("web", ".btn-primary", 50.2),
-                ("web", "\"Your receipt\"", 21.6),
-                ("vue", "total", 55.6),
-                ("vue", "add", 65.9),
-                ("vue", ".btn-primary", 92.2),
-                ("vue", "lineText", 52.0),
-                ("angular", "total", 73.0),
-                ("angular", "app-line", 77.6),
-                ("angular", ".btn-primary", 110.0),
-                ("angular", "lineText", 73.8),
+                ("web", "money", 34.5),
+                ("web", "total", 33.0),
+                ("web", ".btn-primary", 50.7),
+                ("web", "\"Your receipt\"", 21.8),
+                ("vue", "total", 56.2),
+                ("vue", "add", 66.5),
+                ("vue", ".btn-primary", 92.8),
+                ("vue", "lineText", 52.6),
+                ("angular", "total", 74.0),
+                ("angular", "app-line", 78.7),
+                ("angular", ".btn-primary", 111.1),
+                ("angular", "lineText", 74.9),
                 ("razor-blazor", "Total", 97.9),
                 ("razor-blazor", "AddTea", 69.3),
                 ("razor-blazor", "Add", 113.0),
                 ("razor-blazor", ".btn-primary", 87.6),
-                ("config", "TimeoutSeconds", 56.7),
-                ("config", "Retries", 51.0),
+                ("config", "TimeoutSeconds", 57.1),
+                ("config", "Retries", 51.4),
                 ("config", "MaxItems", 43.6),
-                ("config", "freeOverCents", 52.4),
+                ("config", "freeOverCents", 52.8),
                 ("config", "rules", 41.1),
-                ("python", "largest", 38.9),
-                ("python", "describe", 33.9),
-                ("python", "Shape.name", 36.7),
+                ("python", "largest", 39.1),
+                ("python", "describe", 34.2),
+                ("python", "Shape.name", 36.9),
             ],
             ratios);
     }

@@ -299,8 +299,9 @@ public sealed partial class AgentPolicy
     /// The git verbs of the tool's own that read the work tree - a file of it, or an ignore or attributes file git looks
     /// for there - and write neither it nor its index: the questions, which a git of the tool's asks over the mirror of a
     /// tree an isolated agent works over, never over the tree (<see cref="Git.GitMirrors"/>), so git opens no name the work
-    /// could have written. Each with what it opens. With <see cref="GitTreelessVerbs"/> and <see cref="GitTreeWriters"/>
-    /// the one classing of every verb a git of the tool's runs: a verb in none of the three is refused over such a tree.
+    /// could have written. Each with what it opens. With <see cref="GitTreelessReaders"/>, <see cref="GitTreelessVerbs"/>
+    /// and <see cref="GitTreeWriters"/> the one classing of every verb a git of the tool's runs: a verb in none of the four
+    /// is refused over such a tree. Some forms of some of them read no name of the work tree (<see cref="GitReadingForms"/>).
     /// </summary>
     public static IReadOnlyList<string> GitTreeQuestions { get; } =
     [
@@ -316,39 +317,81 @@ public sealed partial class AgentPolicy
         "check-attr", // the attributes files
         "hash-object", // the files named, from where it runs, and the attributes of a filter
         "cat-file", // the attributes, for --filters and --textconv
-        "log", // the attributes a diff's driver is named by, which a rename's detection reads
+        "log", // the attributes a diff's driver is named by, which a rename's detection reads, and the .mailmap it reads by default
     ];
 
     /// <summary>
-    /// The git verbs that open no name of the work tree of their own: the git directory - its objects, refs, configuration,
-    /// remotes, the records of its worktrees - or what their command line names. Run where they are asked, a tree an
-    /// isolated agent works over among it, with its pinned git directories (<see cref="Git.GitDirectoryPins"/>) - but in a
-    /// repository of its own below such a tree, whose git directory the work writes, over its mirror as a writer
-    /// (<see cref="Git.GitMirrors"/>). Each with
-    /// what it opens; every state-writing verb (<see cref="GitStateVerbs"/>) is here or among
-    /// <see cref="GitTreeWriters"/>.
+    /// The forms of a question (<see cref="GitTreeQuestions"/>) that read no name of the work tree, each verb with every
+    /// option such a form is made of - besides what it names, an object, a type or a path of the index: <c>cat-file</c> with
+    /// no filter, no text conversion and no mailmap, and <c>ls-files</c> listing the index alone - never by a format, whose
+    /// <c>%(eolinfo:worktree)</c> opens the work tree's file. A form whose every option is
+    /// among its verb's here is asked as <see cref="GitTreelessReaders"/> are; any other form is a question. An option ending
+    /// in <c>=</c> stands for each that starts with it; one of those named is told by its whole word, a cluster of short
+    /// options among the rest.
     /// </summary>
-    public static IReadOnlyList<string> GitTreelessVerbs { get; } =
+    public static IReadOnlyDictionary<string, IReadOnlyList<string>> GitReadingForms { get; } = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+    {
+        ["cat-file"] =
+        [
+            "-t", "-s", "-e", "-p", "--batch", "--batch=", "--batch-check", "--batch-check=", "--batch-command", "--batch-command=",
+            "--batch-all-objects", "--buffer", "--unordered", "-z", "-Z", "--allow-unknown-type",
+        ],
+        ["ls-files"] = ["-s", "--stage", "-c", "--cached", "-z", "-t", "--full-name", "--abbrev", "--abbrev=", "--deduplicate", "--sparse", "--error-unmatch"],
+    };
+
+    /// <summary>
+    /// The forms of a question (<see cref="GitTreeQuestions"/>) that write objects into the repository's store, each verb
+    /// with the short option that makes it write - <c>hash-object</c>'s <c>-w</c> - given whole or in a cluster of short
+    /// options (where it may be another option's value, which costs only a way back that carries nothing). Over a tree an
+    /// isolated agent works over such a form runs as a writer does, what it wrote carried back (<see cref="Git.GitMirrors"/>);
+    /// one whose objects go to a store of the question's own writes nothing of the repository's, and is a question still.
+    /// </summary>
+    public static IReadOnlyDictionary<string, char> GitWritingForms { get; } = new Dictionary<string, char>(StringComparer.Ordinal)
+    {
+        ["hash-object"] = 'w',
+    };
+
+    /// <summary>
+    /// The git verbs that open no name of the work tree and write nothing: the git directory - its objects, refs,
+    /// configuration and remotes - read alone. Over a tree an isolated agent works over each is asked over the mirror of the
+    /// tree's git directory (<see cref="Git.GitMirrors"/>), synced before it, and nothing is carried back. Each with what it
+    /// opens.
+    /// </summary>
+    public static IReadOnlyList<string> GitTreelessReaders { get; } =
     [
         "version", // nothing
         "rev-parse", // the git directory, its refs
-        "config", // the configuration files
         "ls-tree", // objects
         "merge-base", // objects, refs
         "rev-list", // objects, refs
         "for-each-ref", // refs
+        "count-objects", // the object store
+        "ls-remote", // a remote
+    ];
+
+    /// <summary>
+    /// The git verbs that open no name of the work tree of their own and may write the git directory - its objects, refs,
+    /// configuration, remotes, the records of its worktrees - or what their command line names. Over a tree an isolated
+    /// agent works over each runs over the mirror of the tree and its git directory as a writer does, what it did there
+    /// carried back once it has run (<see cref="Git.GitMirrors"/>) - but a verb of worktrees that writes their records, run
+    /// where it is asked with the tree's pinned git directories, whose records the isolation seals; <c>init</c> runs in the
+    /// mirror with no git directory given, which it would take for the one it makes, the repository it made carried into the
+    /// tree. Each with what it opens;
+    /// every state-writing verb (<see cref="GitStateVerbs"/>) is here or among <see cref="GitTreeWriters"/>.
+    /// </summary>
+    public static IReadOnlyList<string> GitTreelessVerbs { get; } =
+    [
+        "config", // the configuration files
         "symbolic-ref", // refs
         "update-ref", // refs
-        "count-objects", // the object store
         "index-pack", // the object store, the pack it is handed
         "pack-objects", // the object store
         "mktree", // objects, from its input
         "credential", // the configuration's helper, from its input
         "remote", // the configuration
         "fetch", // remotes, refs, objects
-        "ls-remote", // a remote
         "push", // refs, objects, a remote
-        "init", // the git directory it makes
+        "init", // the repository it makes, where it is asked
         "worktree", // the records of the worktrees, and a tree its command line names
         "merge-file", // the three files its command line names
         "unpack-file", // objects, and a file of its own where it runs

@@ -1835,12 +1835,20 @@ not read inside, and Maven's local repository has none, so a Maven build names a
 `-Dmaven.repo.local`. Moving `XDG_CACHE_HOME` moves what the user installed under it too: on Linux
 Playwright's browsers are read where they are (`PLAYWRIGHT_BROWSERS_PATH` at the user's `ms-playwright`, where it is there and the
 variable names none already), so a browser installed inside fails; everything else there - Hugging
-Face's models, pre-commit's environments - is fetched again into the scope's own. Hidden - an
+Face's models, pre-commit's environments - is fetched again into the scope's own. An agent's launch
+runs every git of its commands with a bare repository used only where it is named
+(`safe.bareRepository=explicit`, through `GIT_CONFIG_COUNT`, `AgentIsolation.GitVariables`): a git started in a bare
+repository the work made, by a `-C` or after a `cd`, would run that repository's configuration and hooks, programs no
+rule of the policy reads; a command that sets git's configuration itself is read as `git config`. Hidden - an
 empty place under bubblewrap, refused by macOS's sandbox, denied by MXC's container - are every
 credential slot of the main checkout and every Claude Code directory - `~/.claude`, the tool's own
 and the one the slot names for the `claude-code` client's logins (`ClaudeCodeDirectories`, one list
 for a launch and for the tool's executions alike) - with `~/.claude.json` beside each, the shell
-snapshots Claude Code sources read again, and on Windows a `claude-code` launch's own read, below.
+snapshots Claude Code sources read again, each tree's place for its mirror,
+`dssharness-mirror` in its git directory, made first where it is not there - which holds the mirror of
+the tree, of its git directories and of every repository of its own below it, and the lock every git
+of the tool's over them holds, which a command that could open it could hold for ever - and on Windows
+a `claude-code` launch's own read, below.
 Hidden too, from every isolated command and every execution of the agents' work alike, are the places
 the user keeps credentials in (`UserCredentials.Declared`, listed by `help agent-clients`): `~/.ssh`
 but its `known_hosts` and `config`, which ssh reads itself to reach a host; `~/.aws`, `~/.azure`,
@@ -1880,9 +1888,7 @@ bubblewrap, whose every rule is a mount that holds no path that is not there, le
 with no isolation - and its `worktrees/`; each linked worktree's `config.worktree`, `commondir` and
 `gitdir`; every linked worktree's `.git` file, the agent's own and every other git lists; and every
 git directory's `modules/` whole - the common one's and each linked worktree's - which holds the
-submodules' own git directories, so a submodule's git fails inside; and on Linux and macOS each
-tree's place for its mirror, `dssharness-mirror` in its git directory, which holds the mirror of the
-tree and of every repository of its own below it. Written by nobody too are every configuration file git
+submodules' own git directories, so a submodule's git fails inside. Written by nobody too are every configuration file git
 says it reads there (`git config --show-origin`), every file one includes whether its condition holds
 now or not - an `onbranch:` a later checkout makes true among them - each tree's `.harness-config`,
 the tool's state and the launch's own directory. Each place not there inside a
@@ -1916,27 +1922,71 @@ many refs it lists, told every five minutes while it is waited for
 (`core.fsmonitor=false`), no object replaced (`GIT_NO_REPLACE_OBJECTS=1`) and, in a tree an isolated
 agent or execution works over - a worktree or the main checkout - with the git directories git
 named before it ran (`GIT_DIR`, `GIT_COMMON_DIR`), whatever the tree's own files say later
-(`GitOwnSettings`). On Linux and macOS a question of the tool's over such a tree - a status, a
-listing, a diff, a log - is asked over a mirror of it made in its git directory, which the isolation
-seals (hard links of its regular files, its links as links that lead no further than the mirror,
-no pipe, socket or device), never over the tree, so a pipe the work put where git reads holds
-nothing; in a submodule's or a linked
-worktree's directory over that one's own mirror; in a repository of its own below the tree - an
-orchestrator's agent's below the main checkout, or one the work made - over a mirror of its own that
-holds its git directory too, its configuration made by the tool of the keys that run nothing and
-name no place and of its remotes as data, each address one git reaches by a transport it counts
-safe (http, https, ssh, git), a conditional include and each filter's or driver's key said, a
-write of the configuration refused - every git of the tool's there, a fetch,
-a push and a reading of the configuration among them, its answers naming the tree - so nothing the
-work configured there is read as it stands or run, a program only the user's own, and in a
-submodule's or a linked worktree's of such a repository not at all; and where a `.git` the tool neither made nor
-pinned stands between, not at all. A command of the tool's that writes such a tree runs over the mirror
-too, with the tree's own index, and what it wrote is carried back to the tree through held
-directories - journaled before the first write, so a crash's half is finished at the next start -
-an entry the work changed meanwhile, or the mirror leaves out, left as it is and said; nothing it
-stages is an entry left out. A question there answers no entry the mirror leaves out as gone - git
+(`GitOwnSettings`). On Windows, where no open of the tool's waits on what is no regular file, a git of the
+tool's meets such a tree as it stands - no verb classed or refused by what it opens, but a git that runs hooks, judged
+as below - but where it would read what the work wrote or write through what it made: in a repository of its own,
+whose configuration is the work's, it runs over a mirror of its git directories alone, made and classed as below, the
+tree itself its work tree; at a `.git` the tool neither made nor pinned it is refused; and an init runs in the mirror,
+made anew for it, and is carried into the tree, refused where a repository stands where it would make one. On Linux
+and macOS no git of the tool's opens a name of such a tree or of its
+git directories, which the work could have written: each runs over a mirror made in the tree's git
+directory, which the isolation seals - the tree's files and its git directories' as hard links of
+their regular files, each linked first beside the mirror and told regular there before it is renamed
+in, the tree's links as links that lead no further
+than the mirror, no pipe, socket or device and no link in a git directory - synced before every git,
+so a pipe the work put where git reads, at a `HEAD`, a ref, the packed refs or the index among them,
+holds nothing. A question - a status, a listing, a diff, a log - is asked with a copy of the tree's
+index; a reading of the git directory alone - `rev-parse`, `for-each-ref`, `cat-file -p`, `ls-files
+-s` and the like - over the mirror of the git directories alone; in a submodule's or a linked
+worktree's directory over that one's own mirror. A git directory is sealed only where every launch
+that runs seals it, of every process of the tool's on the machine: each records, before its work
+starts, the git directories it seals and the places its work writes - every place, for work run
+without the isolation - in one file of the isolation's own directory (`git-directories.json`),
+changed and read under the machine's lock, a record read no more once its process has ended; one
+no running launch seals, or a file that cannot be read, is the work's, and a launch whose record
+cannot be kept starts no work. Where the isolation seals the git directory, its
+configuration is the user's own, kept whole - the very file, or, where it includes another or
+includes one on a condition on the git directory (`gitdir:`, `gitdir/i:`), one the tool makes with
+each such condition weighed as git weighs it against the git directory itself, an include it lets in
+kept with no condition and one it keeps out left out, and each include naming the tool's copy of its
+file, made the same way, at every depth git follows - one deeper than git follows (ten) left naming
+the file, so git over the mirror refuses the configuration as git does - and its alternates kept
+where what they name is a pinned repository's objects or a place the work cannot write. In a
+repository whose git directory the work writes - an orchestrator's agent's, a main checkout a
+side-task works over, one the work made below the tree - the mirror's git directory holds a
+configuration made by the tool of the keys that run nothing and name no place and of its remotes
+as data, each address one git reaches by a transport it counts safe (http, https, ssh, git), an
+include of a configuration the isolation seals - the person's own - carried whole as one is kept
+whole, a conditional include and each filter's or driver's key said - every git of the tool's there, a
+fetch, a push and a reading of the configuration among them, its answers naming the tree and its
+git directories - so nothing the work configured there is read as it stands or run, a program only
+the user's own, and in a submodule's or a linked worktree's of such a repository not at all; a
+write of a configuration the tool made is refused; and where a `.git` the tool neither made nor
+pinned stands between, not at all. A command of the tool's that writes such a tree or its git
+directory - a commit, a fetch, a branch - runs over the mirror too, and what it wrote is carried
+back through held directories - journaled before the first write, so a crash's half is finished at
+the next start - the work tree's an entry at a time, the git directory's by git's own lock
+protocol (each file through its `.lock`, so a git of the work's and the tool's way back exclude
+each other; an object linked in once), an entry the work changed meanwhile, a lock held, or what
+the mirror leaves out, left as it is and said; nothing it stages is an entry left out. Each tree's
+mirror is held by one lock, within a process as across processes: alone by a command that writes it,
+from its sync to its sync back, and by a git that reads it beside the others that read, so nothing
+syncs into what a git reads and no process clears a mirror under another's git. A command of
+worktrees that writes their records runs where it is asked with the sealed git directories, and is
+refused where the work writes them. An init runs in the mirror, never in the tree, which the work
+could write, with no git directory given, and the repository it makes is carried into the tree as a
+writer's work is, its git directory's files by git's own lock protocol; it is refused, naming the
+place, where the repository would be made anywhere but below the tree's root - the root itself, a
+place outside the tree, a git directory made elsewhere - or from a template of files.
+A question there answers no entry the mirror leaves out as gone - git
 leaves each unexamined, as the tree's index holds it - and says what is left out, by name. A git of the tool's whose verb it has not classed by what it opens is
-refused over such a tree, said, and no hook runs over a mirror. None of them runs a submodule's own configuration - a repository an agent
+refused over such a tree, said, and no hook runs over a mirror: the one git of the tool's that runs the repository's
+hooks, a run's commit and push, runs over the tree itself, inside the isolation, and only as a commit or a push in the
+root of a tree a launch pinned, on every system - refused, said, anywhere else it meets one. Nor does a git of the tool's name where it works by its own
+options (`--git-dir`, `--work-tree`, `-C`), which outrank the mirror: one that starts in such a tree, or names it or one of
+its git directories, is refused, said, but where it names a submodule's repository the isolation seals alone - inside the
+modules directory of a git directory the launch pinned - which the deletion of a worktree asks for work found nowhere else;
+a blob is unpacked through a repository of the question's own, whose objects are the repository's. None of them runs a submodule's own configuration - a repository an agent
 made in its tree and put in the index is one, its clean filters among it: none recurses into a
 submodule (`submodule.recurse=false` but for a commit's and a push's, which run inside), and every
 status and diff tells a submodule by the commit its entry records against its HEAD
@@ -2923,7 +2973,7 @@ each way to split tests that its workflow's `test` steps need for their `shards`
 of the repository - every file a node, whatever its size - each read by position, never as one
 string of it - each declaration a language's implementation reads with its lines, its whole header and
 the whole first sentence the code writes of itself (C# through the compiler's own parser, MSBuild's projects and solutions,
-C and C++ through a structural scanner that reads every branch of a conditional, with the tests of GoogleTest, Catch2, doctest and Boost.Test, Dart through the same scanner - a library and its parts one scope, its private names its own - and each Dart package's `pubspec.yaml` with the root its `package:` imports resolve through, JavaScript and TypeScript through it too - a module one scope, what it does not export its own, its imports by the forms ESM, CommonJS and TypeScript write, each tried as Node and TypeScript try a path, JSX's components, a Backbone type's and a prototype's members, what an AMD module's factory and a wrapper declare, an Angular component's metadata and a test framework's tests - with each `package.json`, `tsconfig.json` and `jsconfig.json` and the roots their bare imports resolve through, PHP through it too - its code between its tags, each namespace a scope, every name written out by its `use` declarations, the files it includes, PHPUnit's and Pest's tests - with each `composer.json`, Python through it too - its blocks made by indentation, each class a type, each function and each assigned name a member, a bare import tried by the package layout from above the file's package and under its roots - `src/` among them, and those each `pyproject.toml` and `setup.cfg` names - what a module's top imports its importers' too, a `*` import the names a module publishes, each decorator a call of what it names, the tests pytest and unittest collect - a `TestCase` subclass wherever it is declared - and the fixtures as pytest finds them, style sheets through it too - CSS, SCSS, Sass's indented syntax and Less, each selector's parts a rule, a suffix an `&` writes onto a list of selectors one node however deep the lists nest, its variables, mixins, functions, keyframes and font faces, each name looked for nearest first, its imports tried as Sass and Less try a path, and a CSS module's classes its own, bound to the scripts that import it - markup through one reader of AngleSharp's tokenizer - an HTML page's sections, custom elements, local files and inline scripts and styles, an Angular template's bindings, pipes, blocks and references bound to the component that names it its template, a page another template engine writes (Jinja's, Handlebars') marked so its sites are searched by text, a Vue component's template, script and styles, and Razor's views and Blazor's components with their C# - data files of JSON, YAML and XML, each key a node joined to the C# that reads it, Markdown's headings and links; every other file by its name and size), and the edges between them, each saying how sure it is - what reads a file among them, by its path, its folder, a glob or the name it is embedded by, what a project takes in, and what a document or a data file refers to - under the run's
+C and C++ through a structural scanner that reads every branch of a conditional, with the tests of GoogleTest, Catch2, doctest and Boost.Test, Dart through the same scanner - a library and its parts one scope, its private names its own - and each Dart package's `pubspec.yaml` with the root its `package:` imports resolve through, JavaScript and TypeScript through it too - a module one scope, what it does not export its own, its imports by the forms ESM, CommonJS and TypeScript write, each tried as Node and TypeScript try a path, JSX's components, a Backbone type's and a prototype's members, what an AMD module's factory and a wrapper declare, an Angular component's metadata and a test framework's tests - with each `package.json`, `tsconfig.json` and `jsconfig.json` and the roots their bare imports resolve through, PHP through it too - its code between its tags, each namespace a scope, every name written out by its `use` declarations, the files it includes, PHPUnit's and Pest's tests - with each `composer.json`, Python through it too - its blocks made by indentation, each class a type, each function and each assigned name a member, a bare import tried by the package layout from above the file's package and under its roots - `src/` among them, and those each `pyproject.toml`, `setup.cfg` and pytest's own configuration (`pytest.ini`, `tox.ini`, `pytest.toml`) names - what a module's top imports its importers' too, a `*` import the names a module publishes, each decorator a call of what it names, the tests pytest and unittest collect - by the `python_files`, `python_classes` and `python_functions` of every configuration of pytest's above a file a run may take, and a `TestCase` subclass wherever it is declared - and the fixtures as pytest finds them, style sheets through it too - CSS, SCSS, Sass's indented syntax and Less, each selector's parts a rule, a suffix an `&` writes onto a list of selectors one node however deep the lists nest, its variables, mixins, functions, keyframes and font faces, each name looked for nearest first, its imports tried as Sass and Less try a path, and a CSS module's classes its own, bound to the scripts that import it - markup through one reader of AngleSharp's tokenizer - an HTML page's sections, custom elements, local files and inline scripts and styles, an Angular template's bindings, pipes, blocks and references bound to the component that names it its template, a page another template engine writes (Jinja's, Handlebars') marked so its sites are searched by text, a Vue component's template, script and styles, and Razor's views and Blazor's components with their C# - data files of JSON, YAML and XML, each key a node joined to the C# that reads it, Markdown's headings and links; every other file by its name and size), and the edges between them, each saying how sure it is - what reads a file among them, by its path, its folder, a glob or the name it is embedded by, what a project takes in, and what a document or a data file refers to - under the run's
 `graph/` - the credential slots, the tool's own state and the workflows' own files (`.harness-config/workflows`, the
 prompts every step is given already) never in it - reading again only the files whose content, reader, reader's version or languages changed and those it could not read, and starting a run's first
 graph from the newest earlier run's - or, with `in`, the view of that agent's worktree, held against the main checkout's

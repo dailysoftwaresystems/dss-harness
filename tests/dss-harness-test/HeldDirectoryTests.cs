@@ -172,6 +172,41 @@ public sealed class HeldDirectoryTests
         Assert.Equal(refused, Assert.Throws<InvalidOperationException>(() => HeldDirectory.SystemNative.StandingAt(nothing, [0x63, 0x61, 0x66, 0xE9], temp.Combine("caf\uFFFD.txt"))).Message);
     }
 
+    /// <summary>
+    /// On Windows an entry is hard-linked by its handle, opened relative to its directory as itself, into a directory named by
+    /// its own handle: the link is the very file, told by the same identity - its volume's serial and its file id - and what
+    /// is written through either is the other's; a directory is never linked, refused as an I/O failure that says so, and an
+    /// entry that is not there is not found. The identity of an entry is read by it opened relative to its directory, and
+    /// none is told where nothing is there.
+    /// </summary>
+    [Fact]
+    public void OnWindows_AnEntryIsHardLinkedByItsHandle_TheVeryFile_ADirectoryNever()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Linux and macOS link by linkat; the mirror's tests hold it there.");
+
+        using var temp = new TempDirectory();
+        Directory.CreateDirectory(temp.Combine("into"));
+        Directory.CreateDirectory(temp.Combine("d"));
+        File.WriteAllText(temp.Combine("a.txt"), "first");
+
+        using var held = HeldDirectory.Hold(HeldDirectory.SystemNative, temp.Path, temp.Path, make: false);
+        using var into = held.Below("into", make: false);
+
+        held.Link("a.txt", into, "b.txt");
+        File.AppendAllText(temp.Combine("a.txt"), " and more");
+
+        Assert.NotNull(held.IdentityOf("a.txt"));
+        Assert.Equal(held.IdentityOf("a.txt"), into.IdentityOf("b.txt"));
+        Assert.NotEqual(held.IdentityOf("a.txt"), held.IdentityOf("d"));
+        Assert.Equal("first and more", File.ReadAllText(temp.Combine("into", "b.txt")));
+        Assert.Null(held.IdentityOf("absent"));
+        Assert.Equal(
+            $"'{temp.Combine("d")}' is a directory, which is never hard-linked",
+            Assert.Throws<IOException>(() => held.Link("d", into, "e")).Message);
+        Assert.Throws<FileNotFoundException>(() => held.Link("absent", into, "f"));
+        Assert.Equal(["b.txt"], Directory.GetFileSystemEntries(temp.Combine("into")).Select(Path.GetFileName).ToArray());
+    }
+
     private static readonly (string Name, PathKind Kind)[] Files = [("a.txt", PathKind.File), ("d", PathKind.Directory), ("l", PathKind.Link)];
 
     private static readonly (string Name, PathKind Kind)[] FilesWithPipe = [.. Files, ("p", PathKind.File)];
@@ -202,5 +237,49 @@ public sealed class HeldDirectoryTests
             UnixFiles.Listed(temp.Path).Select(entry => (Name: Encoding.UTF8.GetString(entry.Name), entry.Type)).OrderBy(entry => entry.Name, StringComparer.Ordinal).ToArray());
 
         Assert.ThrowsAny<IOException>(() => UnixFiles.Listed(temp.Combine("none")));
+    }
+
+    /// <summary>
+    /// A pipe is refused before anything opens it, by a told name and by one of bytes that are no UTF-8 alike: an open of
+    /// one acts on it even where it waits on nothing - the writer it waits for let through - so a witness of each counts no
+    /// reader, and each refusal names the pipe.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void APipe_IsRefusedBeforeAnythingOpensIt_ByAToldNameAndByOneOfBytes()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), "Only Linux and macOS keep a pipe under a name in a directory.");
+
+        using var temp = new TempDirectory();
+        Directory.CreateDirectory(temp.Combine("into"));
+        byte[] name = [.. "p"u8, 0xFF];
+        var told = TestLinks.Witnessed(temp.Combine("p"));
+        var bytes = TestLinks.Witnessed([.. Encoding.UTF8.GetBytes(temp.Path), (byte)'/', .. name]);
+        Exception? byTold, byBytes = null;
+        int openedTold, openedBytes = 0;
+
+        try
+        {
+            using var held = HeldDirectory.Hold(HeldDirectory.SystemNative, temp.Path, temp.Path, make: false);
+            using var into = held.Below("into", make: false);
+            byTold = Record.Exception(() => held.OpenRead("p").Dispose());
+
+            if (bytes is not null)
+            {
+                var entry = Assert.Single(held.Entries(), one => one.Bytes is { } spelt && spelt.AsSpan().SequenceEqual(name));
+                byBytes = Record.Exception(() => held.CopyInto(entry, into, "copy"));
+            }
+        }
+        finally
+        {
+            openedTold = told.Release();
+            openedBytes = bytes?.Release() ?? 0;
+        }
+
+        Assert.Equal((0, 0), (openedTold, openedBytes));
+        Assert.Equal($"'{temp.Combine("p")}' is a pipe, which is no file to read", Assert.IsType<IOException>(byTold).Message);
+        Assert.SkipWhen(bytes is null, "This file system keeps no name that is no UTF-8, as macOS's keeps none.");
+        Assert.EndsWith(" is a pipe, which is no file to read", Assert.IsType<IOException>(byBytes).Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(temp.Combine("into")));
     }
 }

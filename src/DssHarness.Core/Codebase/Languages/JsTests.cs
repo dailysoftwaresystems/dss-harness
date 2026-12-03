@@ -235,4 +235,7 @@ internal sealed record JsTest(QualifiedName Key, QualifiedName? Around, string M
 
     /// <summary>The tags its options give it.</summary>
     public IReadOnlyList<string> Tags { get; init; } = [];
+
+    /// <summary>Whether it is made in a function its caller calls, and so run in groups the caller's code makes (<see cref="TitledGroup.InCaller"/>).</summary>
+    public bool InCaller { get; init; }
 }

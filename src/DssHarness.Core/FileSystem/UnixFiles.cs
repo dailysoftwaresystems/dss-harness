@@ -37,6 +37,24 @@ internal static class UnixFiles
     /// <summary>FILESTATUS_FLAGS_HAS_BIRTHTIME: System.Native's status holds a time of birth.</summary>
     private const int HasBirthTime = 1;
 
+    /// <summary>AT_EMPTY_PATH, Linux's: a call asks of the descriptor itself, its path empty.</summary>
+    internal const int EmptyPath = 0x1000;
+
+    /// <summary>
+    /// MAX_HANDLE_SZ, Linux's: the room a file system's handle of a file is asked into first (<see cref="HandleOf"/>); one
+    /// that says it needs more is asked again with the room it says.
+    /// </summary>
+    private const int HandleRoom = 128;
+
+    /// <summary>EOVERFLOW, Linux's on every architecture .NET runs on: the handle needs more room than it was given, and says how much.</summary>
+    private const int Overflow = 75;
+
+    /// <summary>
+    /// EOPNOTSUPP, ENOSYS and EPERM, Linux's on every architecture .NET runs on: the file system names its files by no handle,
+    /// the kernel has no such call, or a filter of calls - a container's - refuses it.
+    /// </summary>
+    private const int NoHandles = 95, NoSuchCall = 38, NotPermitted = 1;
+
     /// <summary>The size of macOS's struct stat of 64-bit inodes.</summary>
     private const int MacStatSize = 144;
 
@@ -159,14 +177,40 @@ internal static class UnixFiles
         => FStat(handle, out var status) == 0 ? status.Device : throw UnixHeld.Failed(Marshal.GetLastPInvokeError(), path);
 
     /// <summary>
-    /// What tells what <paramref name="handle"/> is open on from every other file on this machine: the device it is on and
-    /// its inode there (<c>st_dev</c>, <c>st_ino</c>), which no other file holds at once.
+    /// The device what <paramref name="handle"/> is open on is on and its inode there (<c>st_dev</c>, <c>st_ino</c>), which no
+    /// other file holds at once - though a file made after it is gone may be given its inode again, which
+    /// <see cref="HeldIdentity"/> tells.
     /// </summary>
     /// <param name="handle">An open descriptor.</param>
     /// <param name="path">What it is open on, as a fault names it.</param>
     /// <exception cref="IOException">It could not be asked.</exception>
     public static (long Device, long Inode) IdentityOf(SafeFileHandle handle, string path)
         => FStat(handle, out var status) == 0 ? (status.Device, status.Inode) : throw UnixHeld.Failed(Marshal.GetLastPInvokeError(), path);
+
+    /// <summary>What tells what <paramref name="handle"/> is open on from every other file this machine holds or held (<see cref="Identity"/>), read by the handle.</summary>
+    /// <param name="handle">An open descriptor.</param>
+    /// <param name="path">What it is open on, as a fault names it.</param>
+    /// <exception cref="UnauthorizedAccessException">This process may not ask it.</exception>
+    /// <exception cref="IOException">It could not be asked.</exception>
+    public static byte[] HeldIdentity(SafeFileHandle handle, string path)
+    {
+        var (device, inode) = IdentityOf(handle, path);
+
+        return Generational(Identity(device, inode), handle, string.Empty, path) ?? throw UnixHeld.Failed(NoSuchEntry, path);
+    }
+
+    /// <summary>
+    /// What tells the entry <paramref name="name"/> of the directory <paramref name="parent"/> holds from every other file
+    /// this machine holds or held (<see cref="Identity"/>), a link at its end never followed and nothing opened; null where
+    /// nothing is there.
+    /// </summary>
+    /// <param name="parent">A directory's descriptor.</param>
+    /// <param name="name">One name in it.</param>
+    /// <param name="path">The entry, as a fault names it.</param>
+    /// <exception cref="UnauthorizedAccessException">This process may not look it up.</exception>
+    /// <exception cref="IOException">It could not be looked up.</exception>
+    public static byte[]? EntryIdentityAt(SafeFileHandle parent, string name, string path)
+        => EntryAt(parent, name, path) is { } entry ? Generational(entry.Identity, parent, name, path) : null;
 
     /// <summary>
     /// Opens <paramref name="path"/> to read, its links followed, without ever waiting on a pipe: opened not to wait, then
@@ -273,7 +317,8 @@ internal static class UnixFiles
 
     /// <summary>
     /// How the entry <paramref name="name"/> of the directory <paramref name="parent"/> holds stands itself, and what tells it
-    /// from every other file on this machine (its device and inode), a link at its end never followed and nothing opened: on
+    /// from every other file on this machine now (its device and inode; <see cref="EntryIdentityAt"/> tells it from every
+    /// file there was too), a link at its end never followed and nothing opened: on
     /// Linux by the runtime's own lstat of the name below the descriptor's link under <c>/proc</c>, which is the directory
     /// held whatever was put at its path since; on macOS, which has no link of a descriptor, by <c>fstatat</c> with
     /// <c>AT_SYMLINK_NOFOLLOW</c> into macOS's struct stat of 64-bit inodes - <c>fstatat$INODE64</c> on Intel, plain on
@@ -329,7 +374,19 @@ internal static class UnixFiles
     /// <exception cref="UnauthorizedAccessException">This process may not look it up.</exception>
     /// <exception cref="IOException">It could not be looked up.</exception>
     public static HeldStanding? StandingAt(SafeFileHandle parent, byte[] name, string path)
-        => MacStat(parent, name, path) is { } told ? MacStanding(told) : null;
+        => MacStat(parent, Spoken(name), path) is { } told ? MacStanding(told) : null;
+
+    /// <summary>
+    /// The type's bits of the mode of the entry <paramref name="name"/> of the directory <paramref name="parent"/> holds, by
+    /// its bytes, on macOS by <c>fstatat</c>, which opens nothing of it; null where nothing is there.
+    /// </summary>
+    /// <param name="parent">A directory's descriptor.</param>
+    /// <param name="name">The name's bytes.</param>
+    /// <param name="path">The entry, as a fault names it.</param>
+    /// <exception cref="UnauthorizedAccessException">This process may not look it up.</exception>
+    /// <exception cref="IOException">It could not be looked up.</exception>
+    public static int? MacTypeAt(SafeFileHandle parent, byte[] name, string path)
+        => MacStat(parent, Spoken(name), path) is { } told ? BitConverter.ToUInt16(told, 4) & TypeBits : null;
 
     /// <summary>
     /// What tells the entry <paramref name="name"/> of the directory <paramref name="parent"/> from every other file, by the
@@ -342,7 +399,7 @@ internal static class UnixFiles
     /// <param name="path">The entry, as a fault names it.</param>
     /// <exception cref="IOException">It could not be looked up.</exception>
     public static byte[]? IdentityAt(SafeFileHandle parent, byte[] name, string path)
-        => MacStat(parent, name, path) is { } told ? Identity(BitConverter.ToInt32(told, 0), BitConverter.ToInt64(told, 8)) : null;
+        => MacStat(parent, Spoken(name), path) is { } told ? Identity(BitConverter.ToInt32(told, 0), BitConverter.ToInt64(told, 8)) : null;
 
     /// <summary>
     /// A name as the C library takes it, for a call that takes it as bytes (<see cref="MacStat"/>): its bytes ended by a NUL -
@@ -356,7 +413,7 @@ internal static class UnixFiles
     /// <param name="name">The name's bytes, as the listing gave them, holding no NUL.</param>
     internal static byte[] Spoken(byte[] name) => [.. name, 0];
 
-    /// <summary>macOS's struct stat of the entry <paramref name="name"/> of <paramref name="parent"/>, read by fstatat with the name's bytes (<see cref="Spoken(string)"/>); null where nothing is there.</summary>
+    /// <summary>macOS's struct stat of the entry <paramref name="name"/> of <paramref name="parent"/>, read by fstatat with the name's bytes ended by a NUL (<see cref="Spoken(byte[])"/>); null where nothing is there.</summary>
     private static byte[]? MacStat(SafeFileHandle parent, byte[] name, string path)
     {
         var status = new byte[MacStatSize];
@@ -391,7 +448,14 @@ internal static class UnixFiles
         return status;
     }
 
-    /// <summary>A file's device and inode as 16 bytes, the device then the inode, each as the machine writes it (<see cref="UnixHeld.IdentityOf"/>).</summary>
+    /// <summary>
+    /// What tells a file from every other this machine holds or held: its device and inode as 16 bytes, the device then the
+    /// inode, each as the machine writes it - and on Linux after them the handle its file system names it by
+    /// (<see cref="Generational"/>). A file made after another is gone may be given that one's inode again - Linux's ext4
+    /// may give a freed one to the next file made at once - and only the handle, which holds the inode's generation, tells
+    /// the two apart; macOS gives no inode of a volume again (APFS numbers each anew; HFS+ only once its count wrapped).
+    /// Where the file system names its files by no handle, the device and inode alone.
+    /// </summary>
     private static byte[] Identity(long device, long inode)
     {
         var identity = new byte[16];
@@ -399,6 +463,72 @@ internal static class UnixFiles
         BitConverter.TryWriteBytes(identity.AsSpan(0, 8), device);
         BitConverter.TryWriteBytes(identity.AsSpan(8), inode);
         return identity;
+    }
+
+    /// <summary>
+    /// <paramref name="identity"/> - a file's device and inode (<see cref="Identity"/>) - and on Linux after it the handle
+    /// the file system names the file by (<see cref="HandleOf"/>); null where the entry is no longer there.
+    /// </summary>
+    private static byte[]? Generational(byte[] identity, SafeFileHandle at, string name, string path)
+        => !OperatingSystem.IsLinux() ? identity : HandleOf(at, name, path) is { } handle ? [.. identity, .. handle] : null;
+
+    /// <summary>
+    /// The handle the file system names the entry <paramref name="name"/> of <paramref name="at"/> by - the entry itself,
+    /// never what a link at its end leads to, and <paramref name="at"/> itself where the name is empty - by Linux's
+    /// <c>name_to_handle_at</c>: the handle's type, then its bytes, which hold the inode's generation, so a file given an
+    /// inode another had is told from it. Empty where the file system names its files by no handle, the kernel or the C
+    /// library has no such call, or a filter of calls refuses it; null where nothing is there.
+    /// </summary>
+    /// <exception cref="UnauthorizedAccessException">This process may not look it up.</exception>
+    /// <exception cref="IOException">It could not be asked.</exception>
+    private static byte[]? HandleOf(SafeFileHandle at, string name, string path)
+    {
+        var room = HandleRoom;
+
+        while (true)
+        {
+            // struct file_handle: handle_bytes, then handle_type, each 32 bits, then the handle's bytes.
+            var handle = new byte[8 + room];
+            BitConverter.TryWriteBytes(handle.AsSpan(0, 4), room);
+            var added = false;
+            int done;
+
+            try
+            {
+                at.DangerousAddRef(ref added);
+                done = NameToHandleAt(at.DangerousGetHandle().ToInt32(), name, handle, out _, name.Length == 0 ? EmptyPath : 0);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                return [];
+            }
+            finally
+            {
+                if (added)
+                {
+                    at.DangerousRelease();
+                }
+            }
+
+            if (done == 0)
+            {
+                return handle.AsSpan(4, 4 + BitConverter.ToInt32(handle, 0)).ToArray();
+            }
+
+            var error = Marshal.GetLastPInvokeError();
+
+            if (error == Overflow && BitConverter.ToInt32(handle, 0) > room)
+            {
+                room = BitConverter.ToInt32(handle, 0);
+                continue;
+            }
+
+            // EOVERFLOW with no more room asked: the file system could make no handle of this file (an overlay's, where it
+            // is not made to export them, answers so), which is as one that names its files by none.
+            return error == NoSuchEntry ? null
+                : error is NoHandles or NoSuchCall or NotPermitted or Overflow ? []
+                : throw UnixHeld.Failed(error, path);
+        }
     }
 
     /// <summary>
@@ -576,6 +706,10 @@ internal static class UnixFiles
     [DllImport("libc", EntryPoint = "fstatat", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern int FStatAt(int directory, byte[] name, byte[] status, int flags);
+
+    [DllImport("libc", EntryPoint = "name_to_handle_at", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int NameToHandleAt(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, byte[] handle, out int mount, int flags);
 
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_FcntlSetIsNonBlocking", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]

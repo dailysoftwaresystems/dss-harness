@@ -287,6 +287,7 @@ internal sealed class ToyExtractor : ICodeGraphExtractor
         {
             References = references,
             Generated = lines[0].StartsWith("// generated", StringComparison.Ordinal) ? "a generator wrote it" : null,
+            Gives = lines.Contains("gives") ? new ExtractSettings("toy-naming", 0, new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)) : null,
         };
     }
 }

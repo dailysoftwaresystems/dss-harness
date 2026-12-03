@@ -62,6 +62,32 @@ internal static class GitConfigText
     }
 
     /// <summary>
+    /// One key as a configuration file holds it, under a header of its own, as lines ending in a line feed: its value quoted
+    /// (<see cref="Quoted"/>), or its name alone where it has none, which git takes for true - so git reads it back as
+    /// <paramref name="entry"/> says (<see cref="Read"/>).
+    /// </summary>
+    /// <param name="entry">The key, with its section and its subsection.</param>
+    /// <exception cref="ArgumentException">It stands in no section, as a key before any header does, or its subsection holds a line feed.</exception>
+    public static string Entry(GitConfigEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+
+        if (entry.Section.Length == 0)
+        {
+            throw new ArgumentException($"'{entry.Key}' stands before any section, and the tool writes no key under no header.", nameof(entry));
+        }
+
+        if (entry.Value is { } value)
+        {
+            return entry.Subsection is { } subsection ? Subsection(entry.Section, subsection, [(entry.Key, value)]) : Section(entry.Section, [(entry.Key, value)]);
+        }
+
+        var header = entry.Subsection is { } named ? Subsection(entry.Section, named, []) : Section(entry.Section, []);
+
+        return $"{header}\t{entry.Key}\n";
+    }
+
+    /// <summary>
     /// Whether <paramref name="text"/>, a git configuration file's, may hold a header opening the section
     /// <paramref name="name"/> or one of its subsections - <c>[name]</c>, <c>[name "sub"]</c>, <c>[name.sub]</c> - as git's
     /// parser reads a header: <c>[</c> followed at once by the name, in any case, and by no character a section's name goes

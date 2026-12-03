@@ -147,10 +147,17 @@ public sealed class AffectedStrategyTests
 
     /// <summary>
     /// The units a fixture says hold <paramref name="test"/>: those declared where it is; every unit of its file where one
-    /// there is held by its file, for code makes its name; none where each there is unheld.
+    /// there is held by its file, for code makes its name; none where each there is unheld. A test no type runs that a helper
+    /// of another file makes runs in the files that call the helper (<see cref="GraphAffectedTest.Files"/>): every unit that
+    /// is one of those files holds it.
     /// </summary>
     private static IEnumerable<string> Expected(IReadOnlyList<Declaration> declared, GraphAffectedTest test)
     {
+        if (test.RunBy is null && test.Files.Any(file => file != test.Path))
+        {
+            return declared.Where(unit => test.Files.Contains(unit.File, StringComparer.Ordinal) && unit.Line is null && unit.Unheld is null).Select(unit => unit.Unit);
+        }
+
         var there = declared.Where(unit => unit.At(test)).ToList();
 
         if (there.Any(unit => unit.ByFile))

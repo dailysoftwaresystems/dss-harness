@@ -179,6 +179,23 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     public bool FolderUnit { get; init; }
 
     /// <summary>
+    /// Whether every test below the file's directory runs with what the file says, though no test names it and it is no project:
+    /// a test runner's configuration the runner finds by where the tests are - pytest's own, whose directory is the root pytest
+    /// runs the tests under it from. A change of the file's text, or of a file it loads, is then a change of each test below its
+    /// directory, whatever project holds them, or none.
+    /// </summary>
+    public bool TestsBelow { get; init; }
+
+    /// <summary>
+    /// The settings the file gives the reading of every file below its directory, as a tool's configuration does - pytest's,
+    /// which says what names it collects tests by - where it is such a configuration: a file of an implementation that takes
+    /// their kind (<see cref="ICodeGraphExtractor.Takes"/>) below it is read with them, beside those of every other
+    /// configuration above it a run may take (<see cref="CodeGraphSettings"/>). <see langword="null"/> where it gives none.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ExtractSettings? Gives { get; init; }
+
+    /// <summary>
     /// What is wrong with this extract of a file of <paramref name="lineCount"/> lines made by
     /// <paramref name="language"/>; <see langword="null"/> where nothing is. The shape alone: a node's digest is checked
     /// against the file's lines where the lines are at hand.
@@ -301,6 +318,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             ?? (PublishesTaken && Published is null ? "it publishes what its imports take, and publishes nothing of its own: only a file it publishes names of does" : null)
             ?? (LayoutRoots is { } layoutRoots && (layoutRoots.Count == 0 || layoutRoots.Any(string.IsNullOrWhiteSpace)) ? "a root of its layout it names is empty, or it names none" : null)
             ?? (Generated is { } generated && string.IsNullOrWhiteSpace(generated) ? "it says it is generated and not why" : null)
+            ?? Gives?.Problem()
             ?? (Dynamic ?? []).Select(dynamic => dynamic is null || string.IsNullOrWhiteSpace(dynamic.Why) ? "it marks a line dynamic and not why"
                 : dynamic.Kind is null ? $"it marks line {dynamic.Line.ToString(CultureInfo.InvariantCulture)} dynamic and names no kind of what it saw"
                 : string.IsNullOrWhiteSpace(dynamic.Kind) ? $"it marks line {dynamic.Line.ToString(CultureInfo.InvariantCulture)} dynamic with a kind that is empty"
@@ -403,7 +421,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
                 return $"{named} links its qualifier and names '{qualifier.Name}' too: a linked chain's names are its links'";
             }
 
-            if (references[link]?.Qualifier is not ({ Link: not null } or { Name: not null }))
+            if (references[link]?.Qualifier is not { WritesNames: true })
             {
                 return $"{named} links its qualifier to the reference to '{references[link]?.Name}', whose qualifier writes no name";
             }
@@ -812,6 +830,18 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
     public bool TestByType { get; init; }
 
     /// <summary>
+    /// Whether it is a test where the macro it is written by makes one, which its own file cannot tell - a use of a macro
+    /// another file defines, given arguments and a body where a declaration stands (<c>MY_TEST(Cart, adds) { ... }</c>), that
+    /// calls the macro: a test, listed as it says (<see cref="Listed"/>), where the linker finds the macro it calls is one whose
+    /// text writes a framework's test - a macro its own file marks a test (<see cref="Test"/>), or one whose text calls such a
+    /// macro, any number of macros up - and else the code it is, its
+    /// listing passed over (<see cref="CodeGraphLinker.TestsByMacro"/>). The linker gives each such test its <c>tests</c>
+    /// edges as it gives a marked one.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TestByMacro { get; init; }
+
+    /// <summary>
     /// Whether it is a type tests are built on: a type every type built on it, any number of levels down, is a test type by -
     /// a Python <c>TestCase</c> subclass, which unittest runs by its type wherever it is declared - where that type says it
     /// may be one (<see cref="TestByType"/>). The types the linker walks from to the tests by their type. Only a type says it.
@@ -1033,7 +1063,8 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
             : MembersByReceiver && Kind != CodeNodeKinds.Type && (Kind != CodeNodeKinds.Member || Extends is null) ? $"its members are reached by a receiver alone, and a node of kind '{Kind}' is no type, nor a member that extends one"
             : Selectors is { } selectors && (selectors.Count == 0 || !selectors.All(IsSelector)) ? "a selector it declares names no element with a dash and no pipe after a bar, or it declares none"
             : Templates is { } templates && (templates.Count == 0 || templates.Any(string.IsNullOrWhiteSpace)) ? "a template it names is empty, or it names none"
-            : Listed is { } test && (Kind != CodeNodeKinds.Member || (test.ByType ? Parent is null : !Test && !TestByType)) ? "it says what a runner lists it by, and it is no member that is a test, nor one a test type runs"
+            : TestByMacro && (Kind != CodeNodeKinds.Member || Listed is null) ? "it is a test by the macro it is written by, and it is no member a runner lists"
+            : Listed is { } test && (Kind != CodeNodeKinds.Member || (test.ByType ? Parent is null : !Test && !TestByType && !TestByMacro)) ? "it says what a runner lists it by, and it is no member that is a test, nor one a test type or its macro makes one"
             : Listed?.Problem() is { } listed ? listed
             : RunsNone && Kind != CodeNodeKinds.Type ? $"a runner runs no test of it but of the types built on it, and a node of kind '{Kind}' is no type"
             : Unmade && Kind != CodeNodeKinds.Type ? $"no value is made of it itself, and a node of kind '{Kind}' is no type"
@@ -1377,6 +1408,13 @@ public sealed record ExtractQualifier(string Kind, QualifiedName? Name = null)
     /// qualifier writes its names itself.
     /// </summary>
     public int? Link { get; init; }
+
+    /// <summary>
+    /// Whether it writes names - a name of its own, or a link to a reference whose qualifier writes them in turn - so a chain
+    /// may go on as a link to the reference it qualifies: the one rule the extract holds every link to, and every reader asks
+    /// before it writes one, so no reader writes a link the extract refuses.
+    /// </summary>
+    internal bool WritesNames => Link is not null || Name is not null;
 }
 
 /// <summary>The kinds of qualifier.</summary>
@@ -1404,7 +1442,8 @@ public static class CodeQualifierKinds
 
     /// <summary>
     /// A type, by its name as the code writes it where the code says it is a type's - a variable's declared type, a type
-    /// made or cast, a type named in a declaration: looked for as a type or a scope alone, never as a value; where the file
+    /// made or cast, a type named in a declaration, a name C++ writes before <c>::</c>: looked for as a type or a scope alone,
+    /// never as a value; where the file
     /// writes its names whole (<see cref="FileExtract.WrittenWhole"/>), the type or scope of that whole qualified name alone.
     /// </summary>
     public const string Type = "type";
@@ -1520,6 +1559,37 @@ public static class CodeQualifierKinds
     public static IReadOnlyList<string> All { get; } = [This, Base, Named, Type, Prefix, Value, Scope, Selector, Key, StyleVariable, StyleMixin, StyleFunction, Keyframes, FontFace, Own, Module, Fixture, Anonymous];
 }
 
+/// <summary>
+/// The settings of one kind a configuration file gives the reading of every file below its directory (<see cref="FileExtract.Gives"/>):
+/// a file of an implementation that takes the kind (<see cref="ICodeGraphExtractor.Takes"/>) is read with those of each directory
+/// above it, its own first, that holds a file giving the kind - of the files there, the one of the lowest rank alone, as a tool
+/// takes one configuration of a directory and no other - each whole, for a run takes the first it finds from where it starts; a
+/// setting one of them does not set is the tool's default where a run takes it (<see cref="CodeGraphSettings"/>).
+/// </summary>
+/// <param name="Kind">The kind, which what reads them names: lower-case letters, digits and dashes.</param>
+/// <param name="Rank">Its place among the files of one directory that give the kind, the lowest the one taken: zero or more.</param>
+/// <param name="Values">
+/// Each setting it sets, by its name, with its words in the order the file writes them - none where it sets an empty list; one it
+/// does not set is absent.
+/// </param>
+public sealed record ExtractSettings(string Kind, int Rank, IReadOnlyDictionary<string, IReadOnlyList<string>> Values)
+{
+    /// <summary>
+    /// Whether <paramref name="kind"/> is a kind's name: lower-case letters, digits and dashes - what an extract gives and what an
+    /// implementation says it takes or gives (<see cref="ICodeGraphExtractor.Takes"/>, <see cref="ICodeGraphExtractor.Gives"/>).
+    /// </summary>
+    /// <param name="kind">The name.</param>
+    public static bool IsKind(string? kind)
+        => !string.IsNullOrEmpty(kind) && kind.All(character => char.IsAsciiLetterLower(character) || char.IsAsciiDigit(character) || character == '-');
+
+    /// <summary>What is wrong with these settings; <see langword="null"/> where nothing is.</summary>
+    public string? Problem()
+        => !IsKind(Kind) ? $"it gives settings of the kind '{Kind}', which is no kind's name"
+            : Rank < 0 ? $"it gives settings of '{Kind}' at the rank {Rank.ToString(CultureInfo.InvariantCulture)}, below zero"
+            : Values is null || Values.Any(value => string.IsNullOrWhiteSpace(value.Key) || value.Value is null || value.Value.Any(word => word is null)) ? $"it gives a setting of '{Kind}' with no name, or with no words"
+            : null;
+}
+
 /// <summary>A place an implementation saw something it cannot bind, or stopped reading, and the kind of thing it saw there.</summary>
 /// <param name="Line">The line.</param>
 /// <param name="Why">What it saw: a call a macro writes, a member named by a string to reflection, a call through a pointer, a file that stops parsing there.</param>
@@ -1544,6 +1614,15 @@ public sealed record ExtractDynamic(int Line, string Why, string Kind)
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Unread { get; init; }
+
+    /// <summary>
+    /// Whether what the code there loads or runs, by a value its implementation does not read, may be any file of the projects
+    /// its file is built with - a runner's set-up file a variable names, a test bound to a value no name says: a change of any
+    /// file below the folder of one of those projects - the tree's root, where the file is built with none - may be of it, and
+    /// is in doubt for their tests.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ProjectWide { get; init; }
 }
 
 /// <summary>

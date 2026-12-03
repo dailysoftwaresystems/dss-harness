@@ -208,6 +208,61 @@ public sealed class ScanPathsTests
         string Code(int count) => head + Times(before, count) + middle + Times(after, count) + tail;
     }
 
+    /// <summary>
+    /// Each name a rule looks at is a step the chain it is given counts - by its index or as the chain is gone through,
+    /// however the rule is written - wherever the chain is asked: one a text is joined to, one a call ends, and one a
+    /// template's hole holds. So a count of the reading holds what its rules look at, and a rule that came to look at more
+    /// would show in it.
+    /// </summary>
+    /// <param name="code">The code, whose every chain is <c>one.two.three</c>.</param>
+    [Theory]
+    [InlineData("x = 'a' + one.two.three;")]
+    [InlineData("x = 'a' + one.two.three('b');")]
+    [InlineData("x = `a${one.two.three}b`;")]
+    public void EachNameARuleLooksAt_IsAStep_WhereverItsChainIsAsked(string code)
+    {
+        var scanned = JsLexer.Scan(new CodeFileInput("src/a.js", code).Text, markup: false);
+        var looked = 0;
+        var looking = Rules(names =>
+        {
+            for (var at = 0; at < names.Count; at++)
+            {
+                looked += names[at].Length > 0 ? 1 : 0;
+            }
+        }, names =>
+        {
+            foreach (var name in names)
+            {
+                looked += name.Length > 0 ? 1 : 0;
+            }
+        });
+        var steps = DssHarness.Core.Work.Counted(() => Read(looking)) - DssHarness.Core.Work.Counted(() => Read(Rules(_ => { }, _ => { })));
+
+        Assert.NotEqual(0, looked);
+        Assert.Equal(looked, steps);
+
+        void Read(ScanPathRules rules)
+        {
+            var paths = new ScanPaths(new ScanExtract(), "src/a.js", rules);
+
+            for (var at = 0; at < scanned.Scan.Count; at++)
+            {
+                if (scanned.Scan.IsString(scanned.Scan[at]))
+                {
+                    _ = paths.Joins(scanned.Scan, at, null, scanned.Interpolations);
+                }
+            }
+        }
+
+        // Rules that make no path of anything, and look at the names of each chain they are asked of as given.
+        static ScanPathRules Rules(Action<IReadOnlyList<string>> value, Action<IReadOnlyList<string>> call)
+            => new(names => { value(names); return null; }, names => { call(names); return null; }, (_, _) => null)
+            {
+                Parts = new HashSet<string>(StringComparer.Ordinal) { "." },
+                Concatenates = new HashSet<string>(StringComparer.Ordinal) { "+" },
+            };
+    }
+
     /// <summary>A word an expression may begin with is no function's name, so a parenthesis after it is a group of the expression around it.</summary>
     [Fact]
     public void AWordAnExpressionBeginsWith_CallsNothing()
