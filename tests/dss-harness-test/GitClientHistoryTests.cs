@@ -75,6 +75,64 @@ public sealed class GitClientHistoryTests
     }
 
     /// <summary>
+    /// A process that launches nothing - <c>harness_read</c>'s child, composed as it is: its pins read from the records every
+    /// process of the tool's shares, its gits running no filter - meets a tree another process's live launch pinned over the
+    /// tree's mirror, over the real git: a pipe the work planted where git would read - the attributes, a tracked file made
+    /// one - is never opened, and its status and its comparison with the work tree answer as the tree holds them.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task AProcessThatLaunchesNothing_MeetsATreeAnotherProcessesLaunchPinned_OverItsMirror_NeverOpeningAPipe()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), "An open of a pipe waits for ever on Linux and macOS alone.");
+
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeGitRepositoryAsync(temp.Path, Token);
+        var tree = (await harness.GitClient.GetMainWorktreeAsync(temp.Path, Token))!.Path;
+        File.WriteAllText(Path.Combine(tree, "a.txt"), "one\n");
+        File.WriteAllText(Path.Combine(tree, "p.txt"), "piped\n");
+        await harness.CommitAllAsync(tree, "first", Token);
+        var head = await harness.GitClient.ResolveCommitAsync(tree, "HEAD", Token);
+        File.WriteAllText(Path.Combine(tree, "a.txt"), "two\n");
+        File.Delete(Path.Combine(tree, "p.txt"));
+        var attributes = TestLinks.Witnessed(Path.Combine(tree, ".gitattributes"));
+        var piped = TestLinks.Witnessed(Path.Combine(tree, "p.txt"));
+        var git = Path.Combine(tree, ".git");
+        var file = Path.Combine(temp.Path, "isolation", GitWorkRecords.FileName);
+        var running = new HashSet<int> { 101, 202 };
+        IReadOnlyList<string> written = [tree];
+        new GitWorkRecords(harness.FileSystem, new GitMirrorTests.Launching(101, running), file).Record([], written, [new GitWorkPin(tree, git, git, WritesGit: true, [], written)]);
+        var pins = new GitDirectoryPins(new GitWorkRecords(harness.FileSystem, new GitMirrorTests.Launching(202, running), file));
+        var child = new GitClient(
+            harness.ProcessRunner,
+            Substitute.For<IHarnessOutput>(),
+            localVariables: harness.LocalVariables,
+            pins: pins,
+            mirrors: new GitMirrors(harness.FileSystem),
+            filtersRun: false);
+        IReadOnlyList<GitStatusEntry> status;
+        List<string> worked;
+        int opened;
+
+        Assert.True(pins.Of(tree) is { GitMirrored: true });
+
+        try
+        {
+            status = await child.ReadStatusAsync(tree, Token);
+            worked = await DiffAsync(child, tree, head!, null, _ => true);
+        }
+        finally
+        {
+            opened = attributes.Release() + piped.Release();
+        }
+
+        Assert.Equal(0, opened);
+        Assert.Contains(status, entry => (entry.WorkTree, entry.Path.Text) == ('M', "a.txt"));
+        Assert.Equal(["-one", "+two"], Changed(worked));
+    }
+
+    /// <summary>
     /// Every command of the tool's that would run a program the configuration names to show a change - an external diff, a
     /// text conversion - is told not to, right after its subcommand, an option it holds already not given twice; one that
     /// runs no such program is run as it was asked.

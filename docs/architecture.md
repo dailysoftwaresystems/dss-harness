@@ -3720,7 +3720,11 @@ this tool's own reading verbs through `harness_read` (`HarnessReadVerbs`: the ve
 it takes - written from each command's own options, `HarnessReadVerbsTests` holding the two equal - the verbs left
 out and the options withheld, each with why), each run as a child of this tool started as it starts itself
 (`AgentToolHost.Self`, `DetachedProcessLauncher.Self`) through `PhaseRunner` as a contained phase, with `--json`
-where the verb answers in a document and the environment every child of an agent has, its answer what the verb writes
+where the verb answers in a document and the environment every child of an agent has - so its process, which launches
+nothing, reads the pins of the live launch it works under from the records every process of the tool's shares
+(`GitWorkRecords.Pinned`, `GitDirectoryPins`) and meets that launch's trees over their mirrors as the launching
+process's gits do, and its gits run no filter (`GitClient`'s `filtersRun`, false under the agent's mark) - its answer
+what the verb writes
 on its standard output, a line at a time, and its log - both streams - beside it (`AgentCallRecords.PhaseLogFile`),
 its every text refused where the verb's parser would read it as an option or a file of words; edits through `EditedText` over `EncodedText` (the encoding rule the graph's `CodeFileText` reads
 by too, its lines cut by `CodeFileText.Spans`), a command through `PhaseRunner` as a contained

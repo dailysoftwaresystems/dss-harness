@@ -125,8 +125,10 @@ and every member of its input.
   is: contained and ended whole, stopped where it prints nothing for as long as the step's stall bound, where the step
   sets one. Its environment loses every secret-shaped name but those `agentPolicy.keepEnvironment` gives back, and
   carries the agent's mark, under which `validate-workflow` reads the workflow cache alone and fetches nothing, and no
-  git it runs runs a filter the configuration names, whatever the tree's attributes ask of it. A file it reads is opened
-  never waiting on a pipe, and one is refused.
+  git it runs runs a filter the configuration names, whatever the tree's attributes ask of it. Every git it runs meets
+  a tree an isolated agent works over as the launching process's gits do - through the tree's mirror, by the pins the
+  launch recorded where every process of this tool's reads them - so nothing the work planted there, a pipe or a
+  configuration, is opened or run. A file it reads is opened never waiting on a pipe, and one is refused.
 - **Touches:** whatever the verb reads; writes the verb's log - its command line, both its streams and how it ended -
   beside the answer in the step's `tool-results/`.
 - **Refuses:** a verb it does not serve, saying why:

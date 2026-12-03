@@ -2116,6 +2116,26 @@ public sealed partial class GitClient(
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
+        // Without these, an operation that decides to ask for credentials - git's own prompt, or a credential manager's
+        // window - blocks forever with no output. A hang is the one failure this tool cannot report, so git is told up
+        // front that nobody is watching.
+        var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
+        UnattendedCommands.Apply(environment);
+
+        // What a stop of git could not reach or end is said under git, by the command line asked for: the settings the tool
+        // adds of its own below name nothing the caller asked.
+        var asked = $"'{GitExecutable} {string.Join(' ', arguments)}'";
+        Action<string> say = line => _output.Warn(GitExecutable, line);
+
+        // No git of the tool's starts in, or names, a repository of the work's own: a place a launch's work writes that no
+        // pinned tree covers (GitMirrors.InTheWorks) - before every other rule, hooked or not, over a mirror or not.
+        if (GitMirrors.InTheWorks(pins, directory, arguments) is { } theWorks)
+        {
+            say(theWorks);
+
+            return new GitCommandResult(Refused, string.Empty, theWorks, TimedOut: false);
+        }
+
         // A client that runs no filter gives every git it runs - but the question that reads which drivers the configuration
         // names - the settings that keep each from running (GitOwnSettings.NoFilters), read of the same repository just
         // before, so no driver the attributes name runs, whoever wrote them: where they could not be read, what git answered
@@ -2140,26 +2160,6 @@ public sealed partial class GitClient(
             }
 
             settings = [.. settings ?? [], .. GitOwnSettings.NoFilters(GitOwnSettings.FilterDrivers(configured.StandardOutput))];
-        }
-
-        // Without these, an operation that decides to ask for credentials - git's own prompt, or a credential manager's
-        // window - blocks forever with no output. A hang is the one failure this tool cannot report, so git is told up
-        // front that nobody is watching.
-        var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
-        UnattendedCommands.Apply(environment);
-
-        // What a stop of git could not reach or end is said under git, by the command line asked for: the settings the tool
-        // adds of its own below name nothing the caller asked.
-        var asked = $"'{GitExecutable} {string.Join(' ', arguments)}'";
-        Action<string> say = line => _output.Warn(GitExecutable, line);
-
-        // No git of the tool's starts in, or names, a repository of the work's own: a place a launch's work writes that no
-        // pinned tree covers (GitMirrors.InTheWorks) - before every other rule, hooked or not, over a mirror or not.
-        if (GitMirrors.InTheWorks(pins, directory, arguments) is { } theWorks)
-        {
-            say(theWorks);
-
-            return new GitCommandResult(Refused, string.Empty, theWorks, TimedOut: false);
         }
 
         // Cleared before every question, not only before every change. Each outranks the repository,

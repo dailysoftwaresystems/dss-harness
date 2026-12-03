@@ -2361,8 +2361,9 @@ attributes ask of it - external diff, text conversion or hook run.
 working directory, run as a phase is, with the environment every child of an agent has, and answers
 with what the verb answers, its JSON document where it has one; each of the verb's options is a
 member of its own, a text that begins with `-` or `@` is refused, and so are every other verb and an
-option that reaches GitHub or a host with the person's own access, each with why; no git the verb
-runs runs a filter the configuration names. In a step
+option that reaches GitHub or a host with the person's own access, each with why; every git the
+verb runs meets a tree an isolated agent works over through its mirror, by the pins the launch
+recorded, and runs no filter the configuration names. In a step
 that has a codebase
 graph the reads answer from it, so the step learns the structure in the calls it makes anyway: each
 hit `search_files` finds inside a declaration of a file the graph parsed is given under that

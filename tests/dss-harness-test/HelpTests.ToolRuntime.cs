@@ -100,7 +100,8 @@ public sealed partial class HelpTests
                 + "list-side-tasks, verify-git, help - as a child of the tool in the agent's working directory, run as a phase is, with the environment every "
                 + "child of an agent has, and answers with what the verb answers, its JSON document where it has one; each of the verb's options is a member "
                 + "of its own, a text that begins with '-' or '@' is refused, and so are every other verb and an option that reaches GitHub or a host with the "
-                + "person's own access, each with why; no git the verb runs runs a filter the configuration names.",
+                + "person's own access, each with why; every git the verb runs meets a tree an isolated agent works over through its mirror, by the "
+                + "pins the launch recorded, and runs no filter the configuration names.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
