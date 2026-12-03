@@ -27,9 +27,6 @@ public sealed class NpmExtractor : ICodeGraphExtractor
     /// <summary>The files a package's entry is where none of its fields names one, as Node and the bundlers try them.</summary>
     private static readonly string[] Indexes = ["index.ts", "index.tsx", "index.js", "index.mjs", "index.cjs", "src/index.ts", "src/index.tsx", "src/index.js"];
 
-    /// <summary>The directory Jest's own configuration names its files from, as it writes it.</summary>
-    private const string RootDirectory = "<rootDir>/";
-
     /// <summary>The keys of a tool's section that choose files rather than load them: where the tool looks for tests and code, and which it takes (<see cref="Chooses"/>).</summary>
     private static readonly HashSet<string> Choices = new(StringComparer.Ordinal)
     {
@@ -53,7 +50,7 @@ public sealed class NpmExtractor : ICodeGraphExtractor
         "Node packages (package.json): a project node for each, named by its name, its summary from its description, a projectReference to each package it depends on that the repository holds - a workspace's - and its address roots: <name> its entry (its exports' ., source, module, main, types, typings, else an index file, each tried as TypeScript and Node try a path, the first the repository holds), each subpath its exports name, and <name>/ its directory where it has no exports. What a package is built and tested with it imports: what its tools look for by names of their own - the package managers' lock files, workspaces and settings, Node's version, the task runners' (lerna, nx, turbo), and the configuration of Jest, Vitest, Playwright, Cypress, Mocha, Jasmine, Karma, Vite, Babel, SWC, PostCSS and Browserslist in its directory and each above it; Babel's .babelrc, the TypeScript configurations frameworks make, the configuration of the bundlers and the frameworks that bundle, the environment files and what Cypress and Mocha load in its own - the paths its babel, jest and mocha sections name, and the file a script gives one of those programs by an option (--config, --project, --require and the like), or the tsconfig.json in the directory of a project it gives tsc or vue-tsc. What its files list it packs, which is what it takes in",
         [
             ("own-entries", "the package's own code - main, exports, types, bin, browser, directories - as something it is built or tested with or takes in: a test that uses it is found by what it names"),
-            ("other-configurations", "a configuration under a name no tool looks for, unless the package's own babel, jest or mocha section or a script's option names it as a path with no space, and what a configuration names in turn - a jest.config.js's setupFiles, a file it extends - unless its own language links it; Jest's __mocks__ directories, which it looks for by the names of modules; and what only checks, formats or measures code, such as ESLint's, Prettier's and nyc's configurations"),
+            ("other-configurations", "a configuration under a name no tool looks for, unless the package's own babel, jest or mocha section or a script's option names it as a path with no space, and what a configuration names in turn - a file it extends, a preset - unless its own language links it, as JavaScript's and JSON's do the files a runner's configuration loads (setupFiles, globalSetup, require and the like); Jest's __mocks__ directories, which it looks for by the names of modules; and what only checks, formats or measures code, such as ESLint's, Prettier's and nyc's configurations"),
             ("pack-ignores", "what an .npmignore leaves out of a package, an exclusion in files before a later entry, and what npm packs whatever files lists"),
             ("registry-packages", "a dependency from a registry, from git or from a URL: no project of the repository, unless one of the repository's packages has its name"),
             ("export-conditions", "an export's conditions (import, require, node, browser, types and the rest): each is tried in the order the file writes them, the first file the repository holds taken"),
@@ -82,28 +79,9 @@ public sealed class NpmExtractor : ICodeGraphExtractor
 
             foreach (var said in (section.Properties ?? []).Where(property => !Chooses(property.Name)).SelectMany(property => PackageManifest.Strings(property.Value)))
             {
-                var text = said.Text!;
-                var rooted = text.StartsWith(RootDirectory, StringComparison.Ordinal);
-                var path = rooted ? text[RootDirectory.Length..] : text;
-
-                if (!PackageManifest.IsPath(path))
+                if (NpmTools.Loaded(said.Text!, from) is { Count: > 0 } tried)
                 {
-                    continue;
-                }
-
-                if (ProjectFiles.Join(from, path) is not { } file)
-                {
-                    continue;
-                }
-
-                // Any other name is a package's: jsdom, ts-jest/presets/default.
-                if (rooted || path.StartsWith("./", StringComparison.Ordinal) || path.StartsWith("../", StringComparison.Ordinal))
-                {
-                    files.Import(PackageManifest.Module(file), said.Line);
-                }
-                else if (CodeGraphIds.FileName(path).Contains('.', StringComparison.Ordinal))
-                {
-                    files.Import([file], said.Line);
+                    files.Import(tried, said.Line);
                 }
             }
         }

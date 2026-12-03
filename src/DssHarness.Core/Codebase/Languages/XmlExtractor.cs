@@ -45,20 +45,27 @@ public sealed class XmlExtractor : ICodeGraphExtractor
     /// <inheritdoc/>
     public int Version => 4;
 
+    /// <summary>
+    /// The names PHPUnit looks for its configuration by, in the order it looks: what it loads before any test - its
+    /// <c>bootstrap</c> (<see cref="XmlReferences"/>) - is what the package that looks for it is tested with.
+    /// </summary>
+    internal static IReadOnlyList<string> PhpUnitConfigurations { get; } = ["phpunit.xml", "phpunit.dist.xml", "phpunit.xml.dist"];
+
     /// <inheritdoc/>
-    public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(
-        ".xml", ".config", ".props", ".targets", ".resx", ".xaml", ".axaml", ".manifest", ".nuspec", ".xsd", ".xsl", ".xslt", ".rng", ".wsdl", ".wxs", ".wxi");
+    public CodeGraphClaims Claims { get; } = new(
+        [new("phpunit.xml.dist")],
+        CodeGraphClaims.OfExtensions(".xml", ".config", ".props", ".targets", ".resx", ".xaml", ".axaml", ".manifest", ".nuspec", ".xsd", ".xsl", ".xslt", ".rng", ".wsdl", ".wxs", ".wxi").Extensions);
 
     /// <inheritdoc/>
     public bool Outlines => true;
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "XML data files (.xml, .config, .props, .targets, .resx, .xaml, .axaml, .manifest, .nuspec, .xsd, .xsl, .xslt, .rng, .wsdl, .wxs, .wxi), every element however deep: the root element as a section, each element with a name, key, id or x:Name attribute as an element node named by its path and that attribute, a .resx's data name=, a .props or .targets's PropertyGroup children and a .config's appSettings <add key> and connectionStrings <add name> as keys named by the key they are (appSettings.Timeout, connectionStrings.Main, a key holding a dot quoted in brackets: appSettings[\"Serilog.MinimumLevel\"]), their value or connection string as the summary, a .xaml or .axaml root's x:Class as a part of that C# type, and each element the view names by x:Name as a field of that type, of the element's type, which its code-behind reaches by the field's name; and each reference its format defines as an import of the file it names: an xi:include's href, a schema's include, import, redefine and override, a WSDL's import and include, an XSLT's import, include and import-schema, a RELAX NG include and externalRef, a phpunit element's bootstrap, the schemas xsi:schemaLocation and xsi:noNamespaceSchemaLocation give, an xml-stylesheet instruction's href, the files a DTD names itself and its entities by, a .config's configSource and appSettings file=, and the file a .resx keeps a resource in (ResXFileRef); a .props or .targets's Import Project= and what its items take in, as a project's, of what it names from its own directory; what each source a .nuspec's file src= lists matches; and as paths looked for anywhere, since only a build knows where they begin, a .nuspec source past a $...$ it begins with, what begins with a / and has an extension, a view's Source, ImageSource, UriSource, StartupUri, NavigateUri and Icon (pack:, ms-appx: and avares: addresses among them, one in an assembly it names also below a folder of that name), and a .wxs or .wxi's Source, SourceFile and <?include ?>, what a $(...), a !(...) or a nuspec's $...$ writes any text",
+        "XML data files (.xml, .config, .props, .targets, .resx, .xaml, .axaml, .manifest, .nuspec, .xsd, .xsl, .xslt, .rng, .wsdl, .wxs, .wxi, and PHPUnit's phpunit.xml.dist), every element however deep: the root element as a section, each element with a name, key, id or x:Name attribute as an element node named by its path and that attribute, a .resx's data name=, a .props or .targets's PropertyGroup children and a .config's appSettings <add key> and connectionStrings <add name> as keys named by the key they are (appSettings.Timeout, connectionStrings.Main, a key holding a dot quoted in brackets: appSettings[\"Serilog.MinimumLevel\"]), their value or connection string as the summary, a .xaml or .axaml root's x:Class as a part of that C# type, and each element the view names by x:Name as a field of that type, of the element's type, which its code-behind reaches by the field's name; and each reference its format defines as an import of the file it names: an xi:include's href, a schema's include, import, redefine and override, a WSDL's import and include, an XSLT's import, include and import-schema, a RELAX NG include and externalRef, a phpunit element's bootstrap, the schemas xsi:schemaLocation and xsi:noNamespaceSchemaLocation give, an xml-stylesheet instruction's href, the files a DTD names itself and its entities by, a .config's configSource and appSettings file=, and the file a .resx keeps a resource in (ResXFileRef); a .props or .targets's Import Project= and what its items take in, as a project's, of what it names from its own directory; what each source a .nuspec's file src= lists matches; and as paths looked for anywhere, since only a build knows where they begin, a .nuspec source past a $...$ it begins with, what begins with a / and has an extension, a view's Source, ImageSource, UriSource, StartupUri, NavigateUri and Icon (pack:, ms-appx: and avares: addresses among them, one in an assembly it names also below a folder of that name), and a .wxs or .wxi's Source, SourceFile and <?include ?>, what a $(...), a !(...) or a nuspec's $...$ writes any text",
         [
             ("msbuild-files", "MSBuild projects and solutions (.csproj, .slnx), which the msbuild extractor reads"),
             new CodeGraphLimit("dtd", "a file with a DTD: refused, nothing in it read but the files the DTD names, which are never opened, the line of the DTD marked dynamic") { Signs = [RefusedDtd] },
-            new CodeGraphLimit("broken-xml", "what follows the point a file stops reading as XML, a line its extract marks dynamic with the reader's reason") { Signs = [DataNodes.Stop] },
+            new CodeGraphLimit("broken-xml", "what follows the point a file stops reading as XML, a line its extract marks dynamic with the reader's reason - in PHPUnit's configuration (phpunit.xml, phpunit.dist.xml, phpunit.xml.dist) a doubt of every change below its project, for what it has PHPUnit load first may be among it") { Signs = [DataNodes.Stop] },
             ("unnamed-elements", "an attribute named otherwise than name, key, id or x:Name, and an element with none of them: no node of its own, its lines its parent's"),
             ("other-keys", "a key that is no .resx's data, .props's property or .config's appSettings or connectionStrings entry - an <add key> of a custom configuration section among them: an element node, which the keys' join does not reach"),
             ("xaml-names", "an element a XAML view names by Name alone, without the x: prefix, and an x:Name of a view with no x:Class: an element node, which no code reaches"),
@@ -177,7 +184,8 @@ public sealed class XmlExtractor : ICodeGraphExtractor
             var stopped = Stopped(ex, lines, refusesDtd: true);
             var declared = stopped.Kind == RefusedDtd ? Declared(lines) : null;
 
-            nodes.Stopped(declared?.Line ?? ex.LineNumber, stopped.Why, stopped.Kind);
+            // What PHPUnit's configuration has it load past that - its bootstrap among it - may be any file of its project.
+            nodes.Stopped(declared?.Line ?? ex.LineNumber, stopped.Why, stopped.Kind, projectWide: PhpUnitConfigurations.Contains(name, StringComparer.OrdinalIgnoreCase));
 
             if (declared is { } at)
             {

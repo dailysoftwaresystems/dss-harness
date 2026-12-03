@@ -691,24 +691,59 @@ public sealed class MSBuildWitnessTests
             chooses.Element("PropertyGroup")!.Elements("_DssHarnessBase").Skip(1)
                 .Select(said => ((string?)said.Attribute("Condition"), said.Value)).Single());
         Assert.Equal(
-            ((string?)null, "$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessOptions) $(_DssHarnessStarts) $(_DssHarnessRunsWith) $(_DssHarnessCliOptions)', '$(_DssHarnessFiles)', ';$1'))"),
+            ((string?)null, "$(_DssHarnessOptions) $(_DssHarnessStarts) $(_DssHarnessRunsWith) $(_DssHarnessCliOptions)"),
             Said("_DssHarnessNamedIn"));
         Assert.Equal(
             [("_DssHarnessCliItem", "$(VSTestCLIRunSettings)", "'$(VSTestCLIRunSettings)' != ''")],
             chooses.Elements("ItemGroup").First().Elements().Select(item => (item.Name.LocalName, (string?)item.Attribute("Include"), (string?)item.Attribute("Condition"))));
         Assert.Equal(
             [
-                ("_DssHarnessNamedPart", "$([MSBuild]::Unescape($(_DssHarnessNamedIn)))", (string?)null),
-                ("_DssHarnessNamed", "$([MSBuild]::NormalizePath('$(_DssHarnessBase)', '%(_DssHarnessNamedPart.Identity)'))", "'%(_DssHarnessNamedPart.Identity)' != ''"),
-                ("_DssHarnessNamedThere", "@(_DssHarnessNamed)", "$([System.IO.File]::Exists('%(_DssHarnessNamed.Identity)'))"),
+                ("_DssHarnessNamedPart", "-@(_DssHarnessNamedPart)"),
+                ("_DssHarnessNamedPart", MSBuildWitness.EachMatch("$(_DssHarnessNamedIn)", "$(_DssHarnessFiles)")),
+                ("_DssHarnessResponsePart", "-@(_DssHarnessResponsePart)"),
+                ("_DssHarnessResponsePart", MSBuildWitness.EachMatch("$(_DssHarnessNamedIn)", @"(?<=(?:^|\s)@)\S+")),
+                ("_DssHarnessHashedLine", "-@(_DssHarnessHashedLine)"),
+                ("_DssHarnessShownLine", "-@(_DssHarnessShownLine)"),
             ],
             chooses.Elements("ItemGroup").Single(group => group.Elements().First().Name.LocalName == "_DssHarnessNamedPart").Elements()
-                .Select(item => (item.Name.LocalName, (string?)item.Attribute("Include"), (string?)item.Attribute("Condition"))));
+                .Select(item => (item.Name.LocalName, (string?)item.Attribute("Include") ?? $"-{(string?)item.Attribute("Remove")}")));
+        Assert.Equal(
+            ["@(_DssHarnessNamedPart, ' ')", "@(_DssHarnessResponsePart, ' ')", "$(MSBuildThisFileDirectory)$(DssHarnessTested)/$(_DssHarnessProject)-$(TargetFramework).held/"],
+            chooses.Elements("PropertyGroup").SelectMany(group => group.Elements())
+                .Where(said => said.Name.LocalName is "_DssHarnessNamedNames" or "_DssHarnessResponseNames" or "_DssHarnessMarks").Select(said => said.Value));
+
+        // Each response file first, each other file a value names after, by the project beside the targets file; the lines
+        // it wrote read back, and the directory they and the marks are in made anew before and gone after.
+        const string Given = "Base=$([MSBuild]::Escape($(_DssHarnessBase)));Marks=$([MSBuild]::Escape($(_DssHarnessMarks)));Tree=$([MSBuild]::Escape($(_DssHarnessTree)));Packages=$([MSBuild]::Escape($(_DssHarnessPackages)))";
+        var steps = chooses.Elements().Where(step => step.Name.LocalName is "RemoveDir" or "MakeDir" or "MSBuild" or "ReadLinesFromFile").Where(step => (string?)step.Attribute("Targets") != "Words").ToList();
+
+        Assert.Equal(
+            [
+                ("RemoveDir", "$(_DssHarnessMarks)", "'$(_DssHarnessDigests)' == 'true'"),
+                ("MakeDir", "$(_DssHarnessMarks)", "'$(_DssHarnessDigests)' == 'true'"),
+                ("MSBuild", "Each Names=$([MSBuild]::Escape($(_DssHarnessResponseNames)));Read=true;" + Given, "'$(_DssHarnessResponseNames)' != '' and '$(_DssHarnessDigests)' == 'true'"),
+                ("MSBuild", "Each Names=$([MSBuild]::Escape($(_DssHarnessNamedNames)));Read=false;" + Given, "'$(_DssHarnessNamedNames)' != '' and '$(_DssHarnessDigests)' == 'true'"),
+                ("ReadLinesFromFile", $"$(_DssHarnessMarks){MSBuildWitness.HashedLines} _DssHarnessHashedLine", $"'$(_DssHarnessDigests)' == 'true' and Exists('$(_DssHarnessMarks){MSBuildWitness.HashedLines}')"),
+                ("ReadLinesFromFile", $"$(_DssHarnessMarks){MSBuildWitness.ShownLines} _DssHarnessShownLine", $"'$(_DssHarnessDigests)' == 'true' and Exists('$(_DssHarnessMarks){MSBuildWitness.ShownLines}')"),
+                ("RemoveDir", "$(_DssHarnessMarks)", "'$(_DssHarnessDigests)' == 'true'"),
+            ],
+            steps.Select(step => (
+                step.Name.LocalName,
+                step.Name.LocalName switch
+                {
+                    "RemoveDir" or "MakeDir" => (string?)step.Attribute("Directories"),
+                    "MSBuild" => $"{(string?)step.Attribute("Targets")} {(string?)step.Attribute("Properties")}",
+                    _ => $"{(string?)step.Attribute("File")} {(string?)step.Element("Output")!.Attribute("ItemName")}",
+                },
+                (string?)step.Attribute("Condition"))));
+        Assert.All(steps, step => Assert.Equal("true", (string?)step.Attribute("ContinueOnError")));
+        Assert.All(
+            steps.Where(step => step.Name.LocalName == "MSBuild"),
+            call => Assert.Equal("$(MSBuildThisFileDirectory)witness.responses.proj", (string?)call.Attribute("Projects")));
         Assert.Equal(
             [
                 ("$([MSBuild]::Escape($(_DssHarnessSettingsPath)))", "'$(_DssHarnessSettingsPath)' != '' and $([System.IO.File]::Exists('$(_DssHarnessSettingsPath)'))", "Hash", "_DssHarnessSettingsHash"),
                 ("$([MSBuild]::Escape($(_DssHarnessConfig)))", "'$(_DssHarnessConfig)' != '' and $([System.IO.File]::Exists('$(_DssHarnessConfig)'))", "Hash", "_DssHarnessConfigHash"),
-                ("@(_DssHarnessNamedThere)", "'@(_DssHarnessNamedThere)' != ''", "Items", "_DssHarnessNamedHashed"),
             ],
             chooses.Elements("GetFileHash").Select(hash => (
                 (string?)hash.Attribute("Files"),
@@ -717,7 +752,7 @@ public sealed class MSBuildWitnessTests
                 (string?)hash.Element("Output")!.Attribute("PropertyName") ?? (string?)hash.Element("Output")!.Attribute("ItemName"))));
         Assert.All(chooses.Elements("GetFileHash"), hash => Assert.Equal("true", (string?)hash.Attribute("ContinueOnError")));
         Assert.Equal(
-            "@(_DssHarnessNamedHashed->'%(FileHash)%(Said)', '|')",
+            "@(_DssHarnessHashedLine, '|')",
             chooses.Elements("PropertyGroup").Single(group => group.Element("_DssHarnessNamedSaid") is not null).Element("_DssHarnessNamedSaid")!.Value);
         Assert.Equal("'$(_DssHarnessOnPlatform)' != 'true' and '$(VSTestSetting)' != ''", GroupHolding(chooses, "VSTestSetting"));
         Assert.Equal("'$(_DssHarnessOnPlatform)' != 'true' and '$(VSTestSetting)' == '' and '$(RunSettingsFilePath)' != ''", GroupHolding(chooses, "RunSettingsFilePath"));
@@ -1553,7 +1588,7 @@ public sealed class MSBuildWitnessTests
             : "!";
 
         Assert.Equal(said, words);
-        Assert.Equal(named, Regex.Replace(words, Of("_DssHarnessFiles"), ";$1").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        Assert.Equal(named, Regex.Matches(words, Of("_DssHarnessFiles")).Select(match => match.Value));
 
         // The words a digest is made of in place of their values: each option of where a report goes, or of a file the
         // application reads, with its value joined, and each response file.
@@ -1568,7 +1603,7 @@ public sealed class MSBuildWitnessTests
                         || name.Equals("settings", StringComparison.OrdinalIgnoreCase)
                         || (name.StartsWith("report-", StringComparison.OrdinalIgnoreCase) && name.EndsWith("-filename", StringComparison.OrdinalIgnoreCase))));
 
-            Assert.True(kept == Regex.IsMatch(word, Of("_DssHarnessKept")), word);
+            Assert.True(kept == Regex.IsMatch(word, Responses().Element("PropertyGroup")!.Element("_DssHarnessKept")!.Value), word);
         }
     }
 
@@ -1815,6 +1850,107 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
+    /// What MSBuild hashed of the files a record shows is asked by one lookup each, of an index of them made once: reading a
+    /// chain of response files, each naming the next, takes steps linear in how many there are - each hashed file the index
+    /// looks at, each lookup of where the record shows one, each file read - never a look at every file for each name.
+    /// </summary>
+    [Fact]
+    public void AChainOfResponseFiles_IsReadInStepsLinearInItsFiles()
+    {
+        var legs = new List<Leg>();
+
+        try
+        {
+            LinearWork.Holds(
+                count =>
+                {
+                    var leg = new Leg();
+
+                    legs.Add(leg);
+
+                    return Named(
+                        leg,
+                        [.. Enumerable.Range(0, count).Select(at => ($"c{at}.rsp", at + 1 < count ? $"@c{at + 1}.rsp\n" : "--no-progress\n"))]);
+                },
+                20,
+                "the steps of reading a chain of response files");
+        }
+        finally
+        {
+            legs.ForEach(leg => leg.Dispose());
+        }
+    }
+
+    /// <summary>
+    /// Each response file a record's arguments name in turn is read once, however many name it: reading files that each name
+    /// two that name the same takes steps linear in how deep they go - each file read and each word placed a step - never a
+    /// file again for each name that reaches it.
+    /// </summary>
+    [Fact]
+    public void ResponseFilesThatEachNameTwoThatNameTheSame_AreEachReadOnce()
+    {
+        var legs = new List<Leg>();
+
+        try
+        {
+            LinearWork.Holds(
+                depth =>
+                {
+                    var leg = new Leg();
+
+                    legs.Add(leg);
+
+                    return Named(
+                        leg,
+                        [
+                            ("d.rsp", "@l1a.rsp\n@l1b.rsp\n"),
+                            .. Enumerable.Range(1, depth).SelectMany(layer => new[] { 'a', 'b' }.Select(side =>
+                                ($"l{layer}{side}.rsp", layer < depth ? $"@l{layer + 1}a.rsp\n@l{layer + 1}b.rsp\n" : "--no-progress\n"))),
+                        ]);
+                },
+                3,
+                "the steps of reading files that each name two that name the same");
+        }
+        finally
+        {
+            legs.ForEach(leg => leg.Dispose());
+        }
+    }
+
+    /// <summary>
+    /// A leg whose tests' TestingPlatformCommandLineArguments name the first of <paramref name="files"/>, each written in its
+    /// tree and hashed and shown by the record as the targets file says them; what asks whether its tests leave none out,
+    /// which every file read says they do not.
+    /// </summary>
+    /// <param name="leg">The leg.</param>
+    /// <param name="files">Each file's name and what it holds, the first the one the arguments name.</param>
+    private static Action Named(Leg leg, IReadOnlyList<(string Name, string Text)> files)
+    {
+        var key = leg.Witness.Saying(new Dictionary<string, string?>(), [])[MSBuildWitness.DigestKey]!;
+        var written = files.Select(file => leg.Write(file.Name, file.Text)).ToList();
+
+        string Digest(string file)
+            => $"{ReportDigest.Mark}{ReportDigest.WholeKind}{ReportDigest.Hash(key, file)}{ReportDigest.Apart}{ReportDigest.Hash(key, file.ToUpperInvariant())}";
+
+        leg.Lists(("T", true));
+        leg.Built(("T", "T.dll", true));
+        leg.Witness.BeginTests("test");
+        leg.Says(
+            "T",
+            "T.dll",
+            leg.TestedIn,
+            sets: "TestingPlatformCommandLineArguments",
+            platform: "true",
+            options: $"@{Digest(written[0])}",
+            @base: leg.Whole("."),
+            named: string.Join('|', written.Select(file => Hashed(file) + Digest(file))),
+            calibration: $"18.0.37 {Digest(ReportDigest.Calibration)}",
+            shown: string.Join('|', written.Select(file => $"{Digest(file)}={Path.GetFileName(file)}")));
+
+        return () => Assert.Null(leg.Unproved("test"));
+    }
+
+    /// <summary>
     /// The calibration a record says (<see cref="ReportDigest.Calibration"/>) is made as every digest of it is: where MSBuild
     /// is given the key and is new enough to take the algorithm (<see cref="MSBuildWitness.DigestsSince"/>), and never
     /// otherwise, as an older one fails the build it is asked in; of the calibration text, which the targets file spells
@@ -1860,32 +1996,57 @@ public sealed class MSBuildWitnessTests
     [Fact]
     public void AValueOfWhereAReportGoes_IsSaidAsADigestOfThePathItNames_NeverAsItIs()
     {
-        var steps = TargetNamed("_DssHarnessChooses").Elements("ItemGroup")
-            .SelectMany(group => group.Elements("_DssHarnessWord"))
-            .Where(word => word.Attribute("Include") is null && word.Attribute("Remove") is null)
-            .Select(word => ((string?)word.Attribute("Condition"), string.Join(" | ", word.Elements().Select(element => $"{element.Name.LocalName} {(string?)element.Attribute("Condition")} = {element.Value}"))))
-            .ToList();
+        var word = Responses().Elements("ItemGroup").Single(group => group.Element("_DssHarnessWord") is not null);
+        const string Results = "$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessResultsOption)'))";
+        const string Files = "$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessFileOption)'))";
+        const string Given = "'%(Value)' != '' and '$(Digests)' == 'true' and ";
 
+        Assert.Equal(("'$(Words)' != ''", MSBuildWitness.EachMatch("$(Words)", @"\S+")), ((string?)word.Attribute("Condition"), (string?)word.Element("_DssHarnessWord")!.Attribute("Include")));
         Assert.Equal(
             [
-                ((string?)null, "Said  = %(Identity)"),
                 (
+                    "Option",
                     "$([System.Text.RegularExpressions.Regex]::IsMatch('%(Identity)', '$(_DssHarnessKept)'))",
-                    "Option  = $([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^(@|[^=:]*[=:]).*$', '$1')) | "
-                        + "Value  = $([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^(@|[^=:]*[=:])', ''))"),
-                ("'%(_DssHarnessWord.Option)' != ''", "Said  = %(_DssHarnessWord.Option)_"),
+                    "$([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^(@|[^=:]*[=:]).*$', '$1'))"),
+                ("Value", "'%(Option)' != ''", "$([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^(@|[^=:]*[=:])', ''))"),
+                ("Says", null, "%(Identity)"),
+                ("Says", "'%(Option)' != ''", "%(Option)_"),
+                ("Form", Given + Results, "$([MSBuild]::NormalizeDirectory('$(Base)', '%(Value)'))"),
+                ("Form", Given + Files, "$([MSBuild]::NormalizePath('$(Base)', '%(Value)'))"),
+                ("Form", $"{Given}!{Results} and !{Files}", "$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '%(Value)'))"),
+                ("Kind", "'%(Form)' != ''", "r"),
+                ("Kind", "'%(Form)' != '' and $([System.IO.Path]::IsPathFullyQualified('%(Value)'))", "w"),
                 (
-                    "'%(_DssHarnessWord.Option)' != '' and '%(_DssHarnessWord.Value)' != '' and '$(_DssHarnessDigests)' == 'true'",
-                    "Form $([System.Text.RegularExpressions.Regex]::IsMatch('%(_DssHarnessWord.Option)', '$(_DssHarnessResultsOption)')) = $([MSBuild]::NormalizeDirectory('$(_DssHarnessBase)', '%(_DssHarnessWord.Value)')) | "
-                        + "Form $([System.Text.RegularExpressions.Regex]::IsMatch('%(_DssHarnessWord.Option)', '$(_DssHarnessFileOption)')) = $([MSBuild]::NormalizePath('$(_DssHarnessBase)', '%(_DssHarnessWord.Value)')) | "
-                        + "Form !$([System.Text.RegularExpressions.Regex]::IsMatch('%(_DssHarnessWord.Option)', '$(_DssHarnessResultsOption)')) and !$([System.Text.RegularExpressions.Regex]::IsMatch('%(_DssHarnessWord.Option)', '$(_DssHarnessFileOption)')) = $([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '%(_DssHarnessWord.Value)')) | "
-                        + "Kind $([System.IO.Path]::IsPathFullyQualified('%(_DssHarnessWord.Value)')) = w | "
-                        + "Kind !$([System.IO.Path]::IsPathFullyQualified('%(_DssHarnessWord.Value)')) = r"),
-                (
-                    "'%(_DssHarnessWord.Form)' != ''",
-                    $"Said  = %(_DssHarnessWord.Option)#%(_DssHarnessWord.Kind)$([MSBuild]::StableStringHash('$({MSBuildWitness.DigestKey})%(_DssHarnessWord.Form)', 'Sha256')).$([MSBuild]::StableStringHash('$({MSBuildWitness.DigestKey})$([System.String]::Copy('%(_DssHarnessWord.Form)').ToUpperInvariant())', 'Sha256'))"),
+                    "Says",
+                    "'%(Form)' != ''",
+                    $"%(Option)#%(Kind)$([MSBuild]::StableStringHash('$({MSBuildWitness.DigestKey})%(Form)', 'Sha256')).$([MSBuild]::StableStringHash('$({MSBuildWitness.DigestKey})$([System.String]::Copy('%(Form)').ToUpperInvariant())', 'Sha256'))"),
             ],
-            steps);
+            word.Element("_DssHarnessWord")!.Elements().Select(step => (step.Name.LocalName, (string?)step.Attribute("Condition"), step.Value)));
+
+        // Every word returned, first to last, each as it was said - two alike kept, as MSBuild drops one it returns twice
+        // unless told to keep it - and each list of the targets file said so in its place.
+        var chooses = TargetNamed("_DssHarnessChooses");
+
+        Assert.Equal(("@(_DssHarnessWord->'%(Says)')", "true"), ((string?)ResponsesTarget("Words").Attribute("Returns"), (string?)ResponsesTarget("Words").Attribute("KeepDuplicateOutputs")));
+        Assert.Empty(ResponsesTarget("Words").Elements());
+        Assert.Equal(
+            [
+                .. new[] { "Options", "Starts", "RunsWith", "CliOptions" }.Select(list => (
+                    $"Words=$([MSBuild]::Escape($(_DssHarness{list})));Base=$([MSBuild]::Escape($(_DssHarnessBase)));Digests=$(_DssHarnessDigests)",
+                    $"'$(_DssHarness{list})' != '!' and '$(_DssHarness{list})' != ''",
+                    $"_DssHarness{list}Said",
+                    $"@(_DssHarness{list}Said, ' ')")),
+            ],
+            chooses.Elements("MSBuild").Where(call => (string?)call.Attribute("Targets") == "Words").Select(call =>
+            {
+                var said = (string)call.Element("Output")!.Attribute("ItemName")!;
+
+                return (
+                    (string?)call.Attribute("Properties"),
+                    (string?)call.Attribute("Condition"),
+                    said,
+                    chooses.Elements("PropertyGroup").SelectMany(group => group.Elements(said[..^"Said".Length])).Last().Value);
+            }));
 
         // The run settings file VSTest is given: by its digest, and of the old kinds by its extension, in any case.
         var kinds = TargetNamed("_DssHarnessChooses").Elements("PropertyGroup")
@@ -2439,35 +2600,99 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
-    /// The project beside the targets file that reads a response file and each it names in turn splits a line's names from
-    /// what its pattern returns unescaped, as every split of the targets file is - MSBuild escapes what a function returns,
-    /// so a split of it as it is splits nothing - and marks the file it reads before it looks at what the file names, so one
-    /// that names itself, or any it is reading, is a cycle it never calls itself for; where the mark is not made, nothing is
-    /// called, and the mark is gone when it ends.
+    /// The project beside the targets file that reads a response file and each it names in turn finds the names in what the
+    /// file holds, read whole, each name whole - by the one way the witness splits a text into items, whose every element
+    /// MSBuild keeps escaped, so a quote, a <c>$(</c>, an <c>@(</c>, a <c>%</c> or a <c>;</c> in a name is the name's: a word
+    /// after <c>@</c> on a line that does not start with <c>#</c>, as the platform reads one - and marks the file before it
+    /// looks at what the file names, the mark kept until the targets file has read what each file gave, so one a list names
+    /// that is marked - read already, or being read, a cycle - is never asked for again: each file is read once, however
+    /// many name it, and the project never calls itself as it runs. Where the mark is not made, nothing the file names is.
+    /// Each name is an item of its own, its file and its mark's key made as the project is read, never by a batch.
     /// </summary>
     [Fact]
-    public void TheProjectThatReadsAResponseFile_SplitsItsNamesUnescaped_AndMarksItBeforeWhatItNames()
+    public void TheProjectThatReadsAResponseFile_FindsEachNameWhole_AndMarksItBeforeWhatItNames()
     {
         using var leg = new Leg();
 
         leg.Witness.BeginBuild();
 
         var targets = leg.Witness.Saying(new Dictionary<string, string?>(), [])[MSBuildWitness.Imports]!;
-        var held = XElement.Parse(File.ReadAllText(Path.Combine(Path.GetDirectoryName(targets)!, "witness.responses.proj")))
-            .Elements("Target").Single(target => (string?)target.Attribute("Name") == "Held");
+
+        Assert.Equal(MSBuildWitness.ResponsesProject, File.ReadAllText(Path.Combine(Path.GetDirectoryName(targets)!, "witness.responses.proj")));
+
+        var held = ResponsesTarget("Held");
         var steps = held.Elements().ToList();
 
         int At(Func<XElement, bool> step) => steps.FindIndex(one => step(one));
 
-        var mark = At(step => step.Name == "MakeDir" && (string?)step.Attribute("Directories") == "$(_DssHarnessMark)" && step.Attribute("Condition") is null);
-        var names = At(step => step.Name == "ItemGroup" && step.Element("_DssHarnessName") is not null);
-        var call = At(step => step.Name == "MSBuild");
-        var unmark = At(step => step.Name == "RemoveDir" && (string?)step.Attribute("Directories") == "$(_DssHarnessMark)" && step.Attribute("Condition") is null);
+        const string Marked = "'$(_DssHarnessMark)' != ''";
 
-        Assert.True(mark >= 0 && mark < names && names < call && call < unmark && unmark == steps.Count - 1, string.Join(", ", steps.Select(step => step.Name.LocalName)));
-        Assert.StartsWith("$([MSBuild]::Unescape($([System.Text.RegularExpressions.Regex]::Replace(", (string?)steps[names].Element("_DssHarnessName")!.Attribute("Include"), StringComparison.Ordinal);
-        Assert.StartsWith("Exists('$(_DssHarnessMark)') and ", (string?)steps[names].Element("_DssHarnessNext")!.Attribute("Condition"), StringComparison.Ordinal);
-        Assert.Equal("'@(_DssHarnessNext)' != ''", (string?)steps[call].Attribute("Condition"));
+        var mark = At(step => step.Name == "MakeDir" && (string?)step.Attribute("Directories") == "$(_DssHarnessMark)" && (string?)step.Attribute("Condition") == Marked);
+        var hash = At(step => step.Name == "GetFileHash");
+        var hashed = At(step => step.Name == "WriteLinesToFile" && (string?)step.Attribute("File") == $"$(Marks){MSBuildWitness.HashedLines}");
+        var text = At(step => step.Name == "PropertyGroup" && step.Element("_DssHarnessText") is not null);
+        var names = At(step => step.Name == "ItemGroup" && step.Element("_DssHarnessFound") is not null);
+        var call = At(step => step.Name == "MSBuild");
+        var pattern = @"(?m)(?<!^\s*#[^\n]*)(?<=(?:^|\s)@)\S+";
+
+        Assert.True(mark >= 0 && mark < hash && hash < hashed && hashed < text && text < names && names < call && call == steps.Count - 1, string.Join(", ", steps.Select(step => step.Name.LocalName)));
+        Assert.DoesNotContain(steps, step => step.Name == "RemoveDir");
+        Assert.Equal(("'$(Read)' == 'true'", "$(Marks)$(Key)"), ((string?)held.Element("PropertyGroup")!.Element("_DssHarnessMark")!.Attribute("Condition"), held.Element("PropertyGroup")!.Element("_DssHarnessMark")!.Value));
+        Assert.Equal("'$(_DssHarnessMark)' != '' and Exists('$(_DssHarnessMark)') and '$(_DssHarnessHash)' != ''", (string?)steps[text].Attribute("Condition"));
+        Assert.Equal("$([System.IO.File]::ReadAllText('$(File)'))", steps[text].Element("_DssHarnessText")!.Value);
+        Assert.Equal(MSBuildWitness.EachMatch("$(_DssHarnessText)", pattern), (string?)steps[names].Element("_DssHarnessFound")!.Attribute("Include"));
+        Assert.Equal(
+            ("Each", "'$(_DssHarnessNames)' != ''", "Names=$([MSBuild]::Escape($(_DssHarnessNames)));" + Handed),
+            ((string?)steps[call].Attribute("Targets"), (string?)steps[call].Attribute("Condition"), (string?)steps[call].Attribute("Properties")));
+        Assert.Equal(
+            ("$(_DssHarnessHash)$(_DssHarnessSaid)", "'$(_DssHarnessHash)' != ''"),
+            ((string?)steps[hashed].Attribute("Lines"), (string?)steps[hashed].Attribute("Condition")));
+
+        // A word after @ on a line that is no comment, each whole, as the platform reads one.
+        Assert.Equal(
+            ["a.rsp", "b%3B;$(c)@(d)'e.rsp", "f"],
+            Regex.Matches("# not @x\n--y @a.rsp @b%3B;$(c)@(d)'e.rsp\r\n  # @z\n\t@f\nx@g", pattern).Select(match => match.Value));
+
+        // Each name an item of its own, its file and its mark's key made as the project is read; each file asked for alone,
+        // where it is there and unmarked, with nothing of the list it was named in.
+        var name = Responses().Elements("ItemGroup").Single(group => group.Element("_DssHarnessName") is not null);
+        var each = ResponsesTarget("Each");
+
+        Assert.Equal(("'$(Names)' != ''", MSBuildWitness.EachMatch("$(Names)", @"\S+")), ((string?)name.Attribute("Condition"), (string?)name.Element("_DssHarnessName")!.Attribute("Include")));
+        Assert.Equal(
+            [
+                ("File", null, "$([MSBuild]::NormalizePath('$(Base)', '%(Identity)'))"),
+                ("Key", null, $"$([MSBuild]::StableStringHash('$({MSBuildWitness.DigestKey})%(File)', 'Sha256'))"),
+                ("AdditionalProperties", "$([System.IO.File]::Exists('%(File)')) and !Exists('$(Marks)%(Key)')", "File=%(File);Key=%(Key)"),
+            ],
+            name.Element("_DssHarnessName")!.Elements().Select(step => (step.Name.LocalName, (string?)step.Attribute("Condition"), step.Value)));
+        Assert.Equal("@(_DssHarnessName->HasMetadata('AdditionalProperties'))", (string?)each.Element("ItemGroup")!.Element("_DssHarnessHolding")!.Attribute("Include"));
+        Assert.Equal(
+            ("@(_DssHarnessHolding->'$(MSBuildThisFileFullPath)')", "Held", Handed, "Names", "'@(_DssHarnessHolding)' != ''"),
+            each.Element("MSBuild") is { } holding
+                ? ((string?)holding.Attribute("Projects"), (string?)holding.Attribute("Targets"), (string?)holding.Attribute("Properties"), (string?)holding.Attribute("RemoveProperties"), (string?)holding.Attribute("Condition"))
+                : default);
+    }
+
+    /// <summary>
+    /// Nothing the witness says of a word or a file is ever batched: MSBuild batches items by the values they hold compared
+    /// in any case, so two names that differ only in case - two files where the file system tells them apart - would be one,
+    /// and one of them unread or said as the other. The targets file's own target holds no metadata at all; the project
+    /// beside it makes each word and each name an item of its own as it is read, and in its targets holds none but in the
+    /// transform its words are returned by, which is no batch.
+    /// </summary>
+    [Fact]
+    public void NoWordOrFileTheWitnessSays_IsBatched_AsMSBuildComparesWhatItBatchesInAnyCase()
+    {
+        var responses = Responses();
+
+        Assert.DoesNotContain("%(", TargetNamed("_DssHarnessChooses").ToString(), StringComparison.Ordinal);
+        Assert.Equal(
+            ["@(_DssHarnessWord->'%(Says)')"],
+            responses.Elements("Target").DescendantsAndSelf()
+                .SelectMany(step => step.Attributes().Select(attribute => attribute.Value).Append(step.HasElements ? "" : step.Value))
+                .Where(value => value.Contains("%(", StringComparison.Ordinal)));
+        Assert.Equal(["_DssHarnessWord", "_DssHarnessName"], responses.Elements("ItemGroup").SelectMany(group => group.Elements()).Select(item => item.Name.LocalName));
     }
 
     /// <summary>
@@ -2515,23 +2740,54 @@ public sealed class MSBuildWitnessTests
     {
         using var leg = new Leg();
         var says = TargetNamed("_DssHarnessChooses");
-        var shown = says.Elements("ItemGroup").Single(group => group.Elements("_DssHarnessShown").Any()).Elements().ToList();
-        string? Value(XElement element, string name) => element.Element(name)?.Value;
+        void Shown(IEnumerable<XElement> steps, string of, string file, string tree, string packages)
+        {
+            Assert.Equal(
+                [
+                    ($"_DssHarness{of}InTree", $"'{tree}' != ''", $"$([MSBuild]::MakeRelative('{tree}', '{file}'))"),
+                    ($"_DssHarness{of}InPackages", $"'{packages}' != ''", $"$([MSBuild]::MakeRelative('{packages}', '{file}'))"),
+                    (
+                        $"_DssHarness{of}Shown",
+                        $"'$(_DssHarness{of}InPackages)' != '' and !$([System.IO.Path]::IsPathRooted('$(_DssHarness{of}InPackages)')) and !$(_DssHarness{of}InPackages.StartsWith('..'))",
+                        file),
+                    (
+                        $"_DssHarness{of}Shown",
+                        $"'$(_DssHarness{of}InTree)' != '' and !$([System.IO.Path]::IsPathRooted('$(_DssHarness{of}InTree)')) and !$(_DssHarness{of}InTree.StartsWith('..'))",
+                        $"$(_DssHarness{of}InTree)"),
+                ],
+                steps.Where(step => step.Name.LocalName.StartsWith($"_DssHarness{of}In", StringComparison.Ordinal) || step.Name.LocalName == $"_DssHarness{of}Shown")
+                    .Select(step => (step.Name.LocalName, (string?)step.Attribute("Condition"), step.Value)));
+        }
 
         Assert.Equal(Path.GetFullPath(leg.Whole(".")), leg.Witness.Saying(new Dictionary<string, string?>(), [])[MSBuildWitness.TreeRootIn]);
         Assert.Equal(
             $"$([MSBuild]::NormalizeDirectory('$({MSBuildWitness.TreeRootIn})'))",
             says.Descendants("_DssHarnessTree").Single().Value);
         Assert.Equal("$([MSBuild]::NormalizeDirectory('$(NuGetPackageRoot)'))", says.Descendants("_DssHarnessPackages").Single().Value);
+
+        // Each file the project beside the targets file hashes, where it hashes it, a line each.
+        var held = ResponsesTarget("Held");
+
+        Shown(held.Elements("PropertyGroup").SelectMany(group => group.Elements()), "", "$(File)", "$(Tree)", "$(Packages)");
         Assert.Equal(
-            ["@(_DssHarnessNamedHashed)", "$([MSBuild]::Escape($(_DssHarnessSettingsPath)))"],
-            shown.Where(item => item.Name == "_DssHarnessShown" && item.Attribute("Include") is not null).Select(item => (string?)item.Attribute("Include")));
-        Assert.Equal("'$(_DssHarnessSettingsHash)' != ''", (string?)shown.Single(item => (string?)item.Attribute("Include") == "$([MSBuild]::Escape($(_DssHarnessSettingsPath)))").Attribute("Condition"));
+            ("$(_DssHarnessSaid)=$(_DssHarnessShown)", "'$(_DssHarnessHash)' != '' and '$(_DssHarnessShown)' != ''"),
+            held.Elements("WriteLinesToFile").Single(lines => (string?)lines.Attribute("File") == $"$(Marks){MSBuildWitness.ShownLines}") is { } line
+                ? ((string?)line.Attribute("Lines"), (string?)line.Attribute("Condition"))
+                : default);
+
+        // The run settings file VSTest is given, where it was there to hash, by the same steps, said by its own digest.
+        var settings = says.Elements("PropertyGroup").Single(group => group.Element("_DssHarnessSettingsLine") is not null);
+
+        Assert.Equal("'$(_DssHarnessDigests)' == 'true' and '$(_DssHarnessSettingsHash)' != ''", (string?)settings.Attribute("Condition"));
+        Shown(settings.Elements(), "Settings", "$(_DssHarnessSettingsPath)", "$(_DssHarnessTree)", "$(_DssHarnessPackages)");
         Assert.Equal(
-            ["%(_DssHarnessShown.Identity)", "%(_DssHarnessShown.Tree)"],
-            shown.Select(item => Value(item, "Shown")).OfType<string>());
+            ("'$(_DssHarnessSettingsShown)' != ''", "$(_DssHarnessSettingsSaid)=$(_DssHarnessSettingsShown)"),
+            ((string?)settings.Element("_DssHarnessSettingsLine")!.Attribute("Condition"), settings.Element("_DssHarnessSettingsLine")!.Value));
         Assert.Equal(
-            "@(_DssHarnessShownThere->'%(Said)=%(Shown)', '|')",
+            "$([MSBuild]::Escape($(_DssHarnessSettingsLine)))",
+            (string?)says.Elements("ItemGroup").SelectMany(group => group.Elements("_DssHarnessShownLine")).Single(line => line.Attribute("Include") is not null).Attribute("Include"));
+        Assert.Equal(
+            "@(_DssHarnessShownLine, '|')",
             says.Descendants("_DssHarnessShownSaid").Single().Value);
     }
 
@@ -2987,6 +3243,17 @@ public sealed class MSBuildWitnessTests
         /// <summary>Has dotnet test say it entered the target that runs a project's tests, for <paramref name="framework"/>.</summary>
         public void Enters(string project, string framework) => MSBuildWords.Enter(TestedIn, Project(project), framework);
     }
+
+    /// <summary>What <c>Each</c> and <c>Held</c> of the project beside the targets file give each other.</summary>
+    private const string Handed =
+        "Read=$(Read);Base=$([MSBuild]::Escape($(Base)));Marks=$([MSBuild]::Escape($(Marks)));Tree=$([MSBuild]::Escape($(Tree)));Packages=$([MSBuild]::Escape($(Packages)))";
+
+    /// <summary>The project beside the targets file.</summary>
+    private static XElement Responses() => XElement.Parse(MSBuildWitness.ResponsesProject);
+
+    /// <summary>The target of the project beside the targets file that <paramref name="name"/> names.</summary>
+    private static XElement ResponsesTarget(string name)
+        => Responses().Elements("Target").Single(target => (string?)target.Attribute("Name") == name);
 
     /// <summary>The target of the targets file that <paramref name="name"/> names.</summary>
     private static XElement TargetNamed(string name)

@@ -89,7 +89,10 @@ public sealed class ComposerExtractorTests : CodeGraphExtractorContractTests<Com
         Assert.Empty(unnamed.Dynamic);
     }
 
-    /// <summary>A file that is no JSON object is a project named by its file, nothing in it read, the line it stops at marked dynamic.</summary>
+    /// <summary>
+    /// A file that is no JSON object is a project named by its file, nothing in it read, the line it stops at marked dynamic - a
+    /// doubt of every change below the project, for the files its autoload loads first are not read.
+    /// </summary>
     [Fact]
     public void AFileThatIsNoObject_IsAProjectOfItsFileName_NothingReadAndTheLineItStopsAtMarked()
     {
@@ -101,7 +104,7 @@ public sealed class ComposerExtractorTests : CodeGraphExtractorContractTests<Com
             Assert.Empty(extract.References);
             var mark = Assert.Single(extract.Dynamic);
 
-            Assert.Equal((line, JsonOutline.NotAnObject, true), (mark.Line, mark.Kind, mark.Unread));
+            Assert.Equal((line, JsonOutline.NotAnObject, true, true), (mark.Line, mark.Kind, mark.Unread, mark.ProjectWide));
             Assert.Null(extract.Items);
             CodeGraphContract.Signed(new ComposerExtractor(), extract, "composer.json");
         }

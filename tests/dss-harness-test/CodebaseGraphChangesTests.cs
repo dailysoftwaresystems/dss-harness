@@ -782,6 +782,40 @@ public sealed class CodebaseGraphChangesTests
     }
 
     /// <summary>
+    /// A side of a change is read with the settings the tree's own file was read with - what pytest collects tests by, which its
+    /// configuration says, for a Python file - as this process last linked the tree, or as its records say in one begun again:
+    /// what the changes changed was before them is told by views alike the tree's, so a test only that naming names, which a
+    /// change took out, is one as it was: bound to a value the reader does not read, it was a doubt, and is told as one.
+    /// </summary>
+    [Fact]
+    public async Task ASideOfAChange_IsReadWithTheSettingsTheTreesFileWasReadWith()
+    {
+        using var tree = await CodebaseContextPackTests.TreeAsync(
+            ("pytest.ini", "[pytest]\npython_files = check_*.py\npython_functions = check\n"),
+            ("cart.py", "def total():\n    return 1\n"),
+            ("check_cart.py", "from cart import total\n\n\ndef check_total():\n    assert total()\n\n\ncheck_more = CASES[0]\n"));
+        var blob = (await tree.RunGitAsync("rev-parse", "HEAD:check_cart.py")).Trim();
+        var before = new CodebaseGraphQueries((await tree.CheckAsync(null, null)).Read);
+        tree.Write("check_cart.py", "from cart import total\n\n\ndef check_total():\n    assert total()\n");
+        await tree.SyncAsync();
+        var file = Path.Combine(tree.Tree, "check_cart.py");
+        CodeFileSides[] sides = [new CodeFileSides("check_cart.py", new CodeFileSide.Blob(blob), new CodeFileSide.Bytes(file, DssHarness.Core.FileSystem.FileContentHash.Of(File.ReadAllBytes(file))))];
+
+        var compared = await tree.Service.CompareAsync(tree.Request(), sides, reach: true, _token);
+        var after = new CodebaseGraphQueries((await tree.CheckAsync(null, null)).Read);
+        var again = await tree.Restarted().Service.CompareAsync(tree.Request(), sides, reach: true, _token);
+        List<GraphAffecting> changes = [.. compared.Files.SelectMany(one => one.Nodes.Select(node => new GraphAffecting(node.Path) { Id = node.Id }).Prepend(new GraphAffecting(one.Path)))];
+
+        Assert.Contains(changes, change => change.Id == "python:check_cart.check_more");
+        Assert.True(before.PartsOf("python:check_cart.check_more") is [{ Node.Test: true }]);
+        Assert.Equal([GraphAffectedDoubts.Unlinked], compared.Before!.Changes.SelectMany(was => was.Doubts).Select(doubt => doubt.Kind).Distinct());
+        Assert.Equal(Json(CodebaseAffected.Before(before, after, changes)), Json(compared.Before));
+        Assert.Equal(Json(compared.Before), Json(again.Before));
+
+        static string Json(GraphBefore? made) => System.Text.Json.JsonSerializer.Serialize(made, DssHarness.Core.FileSystem.JsonStateFile.Options);
+    }
+
+    /// <summary>
     /// What changes changed was before them is told between their files as they were compared - as they were and as the
     /// changes made them - whatever the tree holds of those files since: here it holds a method again that the change took
     /// out once its sides were read, and what reached that method is followed all the same. Red where the view after the

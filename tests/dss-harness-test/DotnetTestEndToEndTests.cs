@@ -751,7 +751,9 @@ public sealed class DotnetTestEndToEndTests
     /// listing only where it lists. On Microsoft.Testing.Platform, what a test application is started with is named by each
     /// option of it that can leave tests out, and leaves nothing out where none does, with what a response file and a
     /// configuration file it names hold, and each response file one names in turn, read once however many name it, but for
-    /// one that names itself, a cycle, which is never read; a variable the project gives its tests, or the leg's
+    /// one that names itself, a cycle, which is never read - a name that holds a quote, <c>$(</c>, <c>@(</c>, <c>%</c> or
+    /// <c>;</c> read as it is, and two names that differ only in case, where the file system tells them apart, each read as
+    /// itself; a variable the project gives its tests, or the leg's
     /// environment does, is named where it can leave tests out or pass tests that failed, and the configuration file beside
     /// the test application by what it holds, unless what the application is started with names another. A response file
     /// MSBuild reads by itself is named with the property it gives, and one among the args excuses nothing by itself.
@@ -786,6 +788,9 @@ public sealed class DotnetTestEndToEndTests
             ? ["-p:StartArguments=--filter one", "-p:TestingPlatformCommandLineArguments=--filter two"]
             : ["--filter", "Name=two", "--", "RunConfiguration.MaxCpuCount=2"];
 
+        // Where the file system tells apart two names that differ only in case.
+        var cased = harness.Platform.PathComparison == StringComparison.Ordinal;
+
         var legs = new List<(string Name, string Chooses, string[] More, (string Name, string Value)[] Variables)>
         {
             ("set", "set", [], []),
@@ -812,6 +817,11 @@ public sealed class DotnetTestEndToEndTests
         else
         {
             legs.Add(("cycle", "cycle", [], []));
+
+            if (cased)
+            {
+                legs.Add(("case", "case", [], []));
+            }
         }
 
         foreach (var (name, chooses, more, variables) in legs)
@@ -851,13 +861,27 @@ public sealed class DotnetTestEndToEndTests
         // Read from where dotnet test starts the application: the tree's root, where the leg runs it. Each value given at
         // run time is named s3cret, so that it would show in a record: the targets file says each by a digest alone. A file
         // of the tree is the repository's content, shown by its path from the tree's root, and named otherwise. The
-        // response file names two in turn that each name a third, read once however many name it; and one names itself,
-        // a cycle, which the platform refuses and the project that reads them never calls itself for.
+        // response file names two in turn that each name a third, read once however many name it, which names a fourth by
+        // a name that holds a quote, $(, @(, %, ; and an escape of MSBuild's, each the name's own, after a comment that
+        // holds them too; and one names itself, a cycle, which the platform refuses and the project that reads them never
+        // calls itself for.
         temp.WriteFile("named.rsp", "--no-progress\n@named-a.rsp\n@named-b.rsp\n");
         temp.WriteFile("named-a.rsp", "--timeout 1h\n@named-c.rsp\n");
         temp.WriteFile("named-b.rsp", "@named-c.rsp\n");
-        temp.WriteFile("named-c.rsp", "# nothing\n");
+        temp.WriteFile("named-c.rsp", "# it's $(Odd) @(Odd) 50% a;b %3B @named-a.rsp\n@odd'$(x)@(y)%41;%3B.rsp\n");
+        temp.WriteFile("odd'$(x)@(y)%41;%3B.rsp", "# nothing\n");
         temp.WriteFile("self.rsp", "@self.rsp\n");
+
+        // Two response files, and two each names in turn, that differ only in case, where the file system tells them
+        // apart: each read as itself, so what the second gives is named, and never said as the first.
+        if (cased)
+        {
+            temp.WriteFile("Top.rsp", "@Inner.rsp\n");
+            temp.WriteFile("top.rsp", "@inner.rsp\n");
+            temp.WriteFile("Inner.rsp", "# nothing\n");
+            temp.WriteFile("inner.rsp", "--filter-class s3cret\n");
+        }
+
         temp.WriteFile("named.testconfig.json", """{ "commandLineOptions": { "no-progress": true } }""");
 
         // Read by dotnet itself from where it starts, for the leg whose args name it.
@@ -905,6 +929,9 @@ public sealed class DotnetTestEndToEndTests
               </PropertyGroup>
               <PropertyGroup Condition="'$(CHOOSES)' == 'cycle'">
                 <TestingPlatformCommandLineArguments>@self.rsp</TestingPlatformCommandLineArguments>
+              </PropertyGroup>
+              <PropertyGroup Condition="'$(CHOOSES)' == 'case'">
+                <TestingPlatformCommandLineArguments>@Top.rsp @top.rsp</TestingPlatformCommandLineArguments>
               </PropertyGroup>
               <Target Name="AddArguments" BeforeTargets="ComputeRunArguments">
                 <PropertyGroup>
@@ -1002,6 +1029,11 @@ public sealed class DotnetTestEndToEndTests
                     "what TestingPlatformCommandLineArguments gives its tests could not be read through no link as it was when "
                         + "dotnet test began, so nothing says it leaves no test out; remove it there, or give it with the leg's args",
                     "--no-build");
+
+                if (cased)
+                {
+                    await ExpectAsync("case", Leaving("TestingPlatformCommandLineArguments (--filter-class)"), "--no-build");
+                }
 
                 File.WriteAllText(beside, """{ "commandLineOptions": { "filter-uid": ["s3cret"] } }""");
                 await ExpectAsync("theirs", Leaving($"commandLineOptions/filter-uid in '{beside}'"), "--no-build");

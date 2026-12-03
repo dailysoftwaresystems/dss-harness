@@ -1,0 +1,1 @@
+{"nodes":[],"scopes":[],"imports":[{"form":"relative","target":"site/settings.py","line":2,"show":[]},{"form":0,"target":"site/settings/__init__.py","line":2,"show":0,"fallback":true}],"addressRoots":[],"references":[],"dynamic":[],"testsBelow":true,"gives":{"kind":"pytest","rank":1,"values":{}}}

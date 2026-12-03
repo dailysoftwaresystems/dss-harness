@@ -209,7 +209,7 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
     /// <summary>
     /// A call is qualified by its receiver where the file says what it is: <c>this</c>; the type a parameter or a variable
     /// is declared with - through a pointer, a smart pointer, <c>new</c> or a type's name after <c>auto</c>; else the value
-    /// itself, by its chain of names, or a value of no said type; a scope's or a type's name before <c>::</c> a named one.
+    /// itself, by its chain of names, or a value of no said type; a scope's or a type's name before <c>::</c> a type's or a scope's, never a value's.
     /// </summary>
     [Fact]
     public void ACall_IsQualifiedByWhatItsReceiverIs_WhereTheFileSays()
@@ -241,7 +241,7 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         Assert.Equal(
             [
                 (5, "type", "Engine"), (6, "type", "Engine"), (7, "value", "motor"), (8, "value", "motor"), (10, "type", "Engine"), (12, "type", "Engine"),
-                (14, "type", "Engine"), (15, "value", null), (16, "value", "other.thing"), (17, "named", "Engine"), (18, "named", "app"), (19, "this", null),
+                (14, "type", "Engine"), (15, "value", null), (16, "value", "other.thing"), (17, "type", "Engine"), (18, "type", "app"), (19, "this", null),
             ],
             extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Calls && reference.Name is "start" or "make" or "helper" or "stop")
                 .Select(reference => (reference.Line, reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
@@ -661,7 +661,11 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         Assert.DoesNotContain(extract.Scopes, scope => !scope.Open);
     }
 
-    /// <summary>A macro standing in the place of a declaration - at a namespace's scope, or alone on its line in a class - is marked and declares nothing.</summary>
+    /// <summary>
+    /// A macro standing in the place of a declaration - at a namespace's scope, or alone on its line in a class - is marked and
+    /// declares nothing; one given arguments is a node of its own, the file's alone, a test where the link finds its macro's
+    /// text writes one (<see cref="ExtractNode.TestByMacro"/>).
+    /// </summary>
     [Fact]
     public void AMacroInThePlaceOfADeclaration_IsMarked_AndDeclaresNothing()
     {
@@ -677,11 +681,12 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
             """);
 
         Assert.Equal(
-            [(2, "the macro DECLARE_MODULE stands here in the place of a declaration, which is not seen"), (4, "the macro Q_OBJECT stands here in the place of a declaration, which is not seen")],
+            [(2, "the macro DECLARE_MODULE stands here in the place of a declaration, which is not expanded: a test where its text writes one"), (4, "the macro Q_OBJECT stands here in the place of a declaration, which is not seen")],
             extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why)));
         Assert.Equal(Enumerable.Repeat(CFamilyReading.UnexpandedMacro, 2), extract.Dynamic.Select(dynamic => dynamic.Kind));
         CodeGraphContract.Signed(new CppExtractor(), extract, "m.hpp");
-        Assert.Equal(["cpp:app", "cpp:app.Widget", "cpp:app.Widget.show()"], extract.Nodes.Select(node => node.Id.Whole()).Order(StringComparer.Ordinal));
+        Assert.Equal(["cpp:app", "cpp:app.Widget", "cpp:app.Widget.show()", "cpp:m.hpp:app.DECLARE_MODULE(io)"], extract.Nodes.Select(node => node.Id.Whole()).Order(StringComparer.Ordinal));
+        Assert.Equal(["cpp:m.hpp:app.DECLARE_MODULE(io)"], extract.Nodes.Where(node => node.TestByMacro).Select(node => node.Id.Whole()));
     }
 
     /// <summary>A literal inside a parameter's type's arguments is the type's: such a function is no variable its type makes.</summary>
@@ -1163,9 +1168,9 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
 
         Assert.Equal(
             [
-                .. names.Skip(1).Select((name, at) => (CodeEdgeKinds.Uses, name, (string?)CodeQualifierKinds.Named, at == 0 ? (QualifiedName?)"n0" : null, at == 0 ? null : (int?)(at - 1))),
-                (CodeEdgeKinds.Uses, "Box", CodeQualifierKinds.Named, (QualifiedName?)null, 58),
-                (CodeEdgeKinds.Calls, "go", CodeQualifierKinds.Named, (QualifiedName?)null, 59),
+                .. names.Skip(1).Select((name, at) => (CodeEdgeKinds.Uses, name, (string?)CodeQualifierKinds.Type, at == 0 ? (QualifiedName?)"n0" : null, at == 0 ? null : (int?)(at - 1))),
+                (CodeEdgeKinds.Uses, "Box", CodeQualifierKinds.Type, (QualifiedName?)null, 58),
+                (CodeEdgeKinds.Calls, "go", CodeQualifierKinds.Type, (QualifiedName?)null, 59),
             ],
             extract.References.Select(reference => (reference.Kind, reference.Name, reference.Qualifier?.Kind, reference.Qualifier?.Name, reference.Qualifier?.Link)));
         Assert.Equal($"{string.Join('.', names)}.Box", extract.Written(extract.References[^1].Qualifier));
@@ -1205,11 +1210,11 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         Assert.Equal(
             [
                 (CodeEdgeKinds.References, "VecModel", "", 5), (CodeEdgeKinds.References, "RefModel", "", 6), (CodeEdgeKinds.Calls, "make", "", 6),
-                (CodeEdgeKinds.References, "UniqModel", "", 7), (CodeEdgeKinds.References, "CastModel", "", 8), (CodeEdgeKinds.Calls, "make_shared", "named std", 9),
+                (CodeEdgeKinds.References, "UniqModel", "", 7), (CodeEdgeKinds.References, "CastModel", "", 8), (CodeEdgeKinds.Calls, "make_shared", "type std", 9),
                 (CodeEdgeKinds.References, "MadeModel", "", 9), (CodeEdgeKinds.References, "LambdaModel", "", 10), (CodeEdgeKinds.References, "OldModel", "", 11),
-                (CodeEdgeKinds.Uses, "LIMIT", "", 12), (CodeEdgeKinds.Calls, "connect", "", 13), (CodeEdgeKinds.Uses, "receive", "named Listener", 13),
+                (CodeEdgeKinds.Uses, "LIMIT", "", 12), (CodeEdgeKinds.Calls, "connect", "", 13), (CodeEdgeKinds.Uses, "receive", "type Listener", 13),
                 (CodeEdgeKinds.Instantiates, "Point", "", 14), (CodeEdgeKinds.References, "Entry", "", 15), (CodeEdgeKinds.Uses, "entries", "", 15),
-                (CodeEdgeKinds.References, "Failure", "", 16), (CodeEdgeKinds.References, "Inner", "", 17), (CodeEdgeKinds.Calls, "make", "named Box", 17),
+                (CodeEdgeKinds.References, "Failure", "", 16), (CodeEdgeKinds.References, "Inner", "", 17), (CodeEdgeKinds.Calls, "make", "type Box", 17),
             ],
             extract.References.Select(reference => (reference.Kind, reference.Name, $"{reference.Qualifier?.Kind} {reference.Qualifier?.Name}".Trim(), reference.Line)));
     }
@@ -1226,7 +1231,7 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
             """);
 
         Assert.Equal(
-            [("cpp:Flags.All", "Read", ""), ("cpp:Flags.All", "Write", ""), ("cpp:Flags.Max", "top", "named Limits")],
+            [("cpp:Flags.All", "Read", ""), ("cpp:Flags.All", "Write", ""), ("cpp:Flags.Max", "top", "type Limits")],
             extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses).Select(reference => (reference.From.Whole(), reference.Name, $"{reference.Qualifier?.Kind} {reference.Qualifier?.Name}".Trim())));
     }
 

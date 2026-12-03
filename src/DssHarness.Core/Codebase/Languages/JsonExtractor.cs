@@ -11,7 +11,8 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <c>Logging.LogLevel["Microsoft.AspNetCore"]</c>), its value as its summary - every one, however deep. Each reference a
 /// member of it makes of another file, told by the member's name, is an import of that file (<see cref="DataReferences"/>).
 /// The named manifests - <c>package.json</c>, <c>tsconfig.json</c>, <c>jsconfig.json</c>, <c>composer.json</c> - keep their
-/// own extractors, an exact name winning over an extension; where the file stops reading as JSON, nothing of it is read and
+/// own extractors, an exact name winning over an extension; a runner's configuration written as JSON imports the files it has
+/// the runner load (<see cref="NpmTools.LoadsOf"/>); where the file stops reading as JSON, nothing of it is read and
 /// the line it stops at is marked dynamic, with the reader's reason.
 /// </summary>
 public sealed class JsonExtractor : ICodeGraphExtractor
@@ -20,7 +21,7 @@ public sealed class JsonExtractor : ICodeGraphExtractor
     public string Language => "json";
 
     /// <inheritdoc/>
-    public int Version => 4;
+    public int Version => 5;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".json", ".jsonc", ".json5");
@@ -30,12 +31,13 @@ public sealed class JsonExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "JSON data files (.json, .jsonc, .json5, comments and trailing commas allowed): each scalar key anywhere in the file, however deep, as a key node named by its path (an item by its place, [0]; a name that is empty or white space, holds a control character, a dot or a bracket quoted in brackets, [\"\"], Logging.LogLevel[\"Microsoft.AspNetCore\"]; the key named by its own name, Microsoft.AspNetCore) with its value as its summary, each member that holds others as a section over its lines inside the one that holds it, and each reference to another file as an import of it, whichever string or list of strings it is, its # pointer and its query left out and its percent-escapes read: a $ref, a $dynamicRef, a $schema, an $include, an extends (tried as written, then with .json), an externalValue, an operationRef, and a member of a discriminator's mapping - the file beside this one, a path looked for anywhere where a / begins it and it has an extension, and, where the file's own $id or the reference says an address, the file whose $id it is",
+        "JSON data files (.json, .jsonc, .json5, comments and trailing commas allowed): each scalar key anywhere in the file, however deep, as a key node named by its path (an item by its place, [0]; a name that is empty or white space, holds a control character, a dot or a bracket quoted in brackets, [\"\"], Logging.LogLevel[\"Microsoft.AspNetCore\"]; the key named by its own name, Microsoft.AspNetCore) with its value as its summary, each member that holds others as a section over its lines inside the one that holds it, and each reference to another file as an import of it, whichever string or list of strings it is, its # pointer and its query left out and its percent-escapes read: a $ref, a $dynamicRef, a $schema, an $include, an extends (tried as written, then with .json), an externalValue, an operationRef, and a member of a discriminator's mapping - the file beside this one, a path looked for anywhere where a / begins it and it has an extension, and, where the file's own $id or the reference says an address, the file whose $id it is; and, of a runner's configuration written as JSON (jest.config.json, .mocharc.json, .mocharc.jsonc, cypress.json, vitest.workspace.json), each file the strings of its setupFiles, setupFilesAfterEnv, globalSetup, globalTeardown, require, file, supportFile, testEnvironment, environment, transform, moduleNameMapper, resolver, runner, testRunner, testSequencer and snapshotResolver name, however deep, and however deep in their lists and objects, from its directory or the rootDir it gives, as package.json's sections' are read",
         [
             new CodeGraphLimit("json5", "what JSON5 writes that JSON does not - an unquoted name, a single-quoted string, a hexadecimal number - and any other text that is no JSON: where the reader stops, nothing in it is read, the line it stops at marked dynamic with the reader's reason") { Signs = [DataNodes.Stop] },
             ("external-refs", "a reference that is a pointer into this file, one of an address no file of the tree gives as its $id, and one an $id below the top of a file moves"),
-            ("plain-strings", "a path any other member holds - a file is one only to the code that reads it, whose own join of it is read there: no edge from this file"),
+            ("plain-strings", "a path any other member holds, but those a runner's configuration has it load - a file is one only to the code that reads it, whose own join of it is read there: no edge from this file"),
             ("manifests", "the named manifests - package.json, tsconfig.json, jsconfig.json, composer.json - which their own extractors read"),
+            new CodeGraphLimit("runner-loads", "what a runner's configuration has the runner load in a file the reader stops in: marked dynamic, and it may be any file of the projects the file is built with, so a change of any of them is in doubt for their tests") { Signs = [NpmTools.RunnerLoad] },
         ]);
 
     /// <inheritdoc/>
@@ -49,15 +51,28 @@ public sealed class JsonExtractor : ICodeGraphExtractor
         var links = new FileLinks(input.Path, lines.Count);
         var references = new DataReferences(input.Path, links, root?[DataReferences.Id]?.NonEmpty);
 
+        var runner = NpmTools.IsRunnerConfiguration(CodeGraphIds.FileName(input.Path));
+
         if (root is not null)
         {
             nodes.Walk(new Value(root));
             Refer(root, references);
+
+            if (runner)
+            {
+                NpmTools.LoadsOf(new Value(root), links, nodes);
+            }
         }
 
         if (stop is not null)
         {
             nodes.Stopped(stop.Line, stop.Detail is { } detail ? $"the file stops reading as JSON here ({detail}), and nothing of it is read" : stop.Why);
+
+            // Nothing of a runner's configuration is read: what it has the runner load may be any file of its projects.
+            if (runner)
+            {
+                nodes.Wide(stop.Line, "what the runner loads, in a file that stops reading as JSON", NpmTools.RunnerLoad);
+            }
         }
 
         return new FileExtract([.. nodes.Nodes])
