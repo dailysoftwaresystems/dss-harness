@@ -48,6 +48,17 @@ internal sealed record ReportDigest(string Kind, string Exact, string Upper)
     /// <summary>What stands between the two digests.</summary>
     public const string Apart = ".";
 
+    /// <summary>
+    /// The text MSBuild makes a digest of, under the witness's key and as it makes every other, beside its version in each
+    /// record, for the harness to make one of too and compare (<see cref="MSBuildWitness.DigestsSince"/>): where the two are
+    /// one, as it is and in upper case, MSBuild makes its digests as <see cref="Hash"/> does - SHA-256 of the key and the form
+    /// as UTF-8, in lower-case hexadecimal - and upper-cases as .NET's invariant culture does, so each of its digests is
+    /// believed; where they are not, none is. It holds a character of each length UTF-8 gives one and letters of both cases,
+    /// and nothing MSBuild reads as its own in a property function or an XML file, nor anything one system holds in a form
+    /// another does not, such as a separator of paths but the one every system takes.
+    /// </summary>
+    public const string Calibration = "Calibration/dssharness é ω 中 \U0001F600";
+
     /// <summary>How long each digest is: SHA-256 in hexadecimal.</summary>
     private const int Length = 64;
 
@@ -100,6 +111,10 @@ internal sealed record ReportDigest(string Kind, string Exact, string Upper)
     public bool Names(string key, string form, bool anyCase)
         => anyCase ? Upper == Hash(key, form.ToUpperInvariant()) : Exact == Hash(key, form);
 
+    /// <summary>The digest a path is asked by: of its form in upper case where <paramref name="anyCase"/>, else as it is.</summary>
+    /// <param name="anyCase">Whether names are compared in any case there.</param>
+    public string In(bool anyCase) => anyCase ? Upper : Exact;
+
     /// <summary>Whether this and <paramref name="other"/> name one path, compared as <paramref name="anyCase"/> says.</summary>
     /// <param name="other">Another digest, under the same key.</param>
     /// <param name="anyCase">Whether names are compared in any case there.</param>
@@ -135,6 +150,28 @@ internal sealed record ReportDigest(string Kind, string Exact, string Upper)
 /// <param name="StandIn">The witness's directory, which stands in for where a file's name is written under.</param>
 internal sealed record ReportDigests(string Key, string StandIn)
 {
+    /// <summary>
+    /// What a form is hashed by under <see cref="Key"/>: <see cref="ReportDigest.Hash"/>, which a test that counts the work
+    /// of placing reports wraps.
+    /// </summary>
+    public Func<string, string, string> Hashing { get; init; } = ReportDigest.Hash;
+
+    /// <summary>The digest a results directory said of <paramref name="directory"/> would be (<see cref="ReportDigest.In"/>).</summary>
+    /// <param name="directory">A directory, whole.</param>
+    /// <param name="anyCase">Whether names are compared in any case there.</param>
+    public string OfDirectory(string directory, bool anyCase) => Hashed(ReportDigest.DirectoryForm(directory), anyCase);
+
+    /// <summary>
+    /// The digest a file's name said of <paramref name="file"/> would be (<see cref="ReportDigest.In"/>): a whole name, where
+    /// <paramref name="under"/> is <see langword="null"/>, else its path from <paramref name="under"/>.
+    /// </summary>
+    /// <param name="file">The file, whole.</param>
+    /// <param name="under">The directory it is written under, whole; <see langword="null"/> for a whole name.</param>
+    /// <param name="anyCase">Whether names are compared in any case there.</param>
+    public string OfFile(string file, string? under, bool anyCase) => Hashed(ReportDigest.NameForm(file, under, StandIn), anyCase);
+
+    private string Hashed(string form, bool anyCase) => Hashing(Key, anyCase ? form.ToUpperInvariant() : form);
+
     /// <summary>Whether <paramref name="digest"/> was made of the directory <paramref name="directory"/>.</summary>
     /// <param name="digest">A results directory's digest.</param>
     /// <param name="directory">A directory, whole.</param>
@@ -143,7 +180,7 @@ internal sealed record ReportDigests(string Key, string StandIn)
     {
         ArgumentNullException.ThrowIfNull(digest);
 
-        return digest.Names(Key, ReportDigest.DirectoryForm(directory), anyCase);
+        return digest.In(anyCase) == OfDirectory(directory, anyCase);
     }
 
     /// <summary>
@@ -158,6 +195,6 @@ internal sealed record ReportDigests(string Key, string StandIn)
     {
         ArgumentNullException.ThrowIfNull(digest);
 
-        return digest.Names(Key, ReportDigest.NameForm(file, digest.Whole ? null : under, StandIn), anyCase);
+        return digest.In(anyCase) == OfFile(file, digest.Whole ? null : under, anyCase);
     }
 }

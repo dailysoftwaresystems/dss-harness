@@ -90,20 +90,24 @@ internal static class TestApplications
     /// <param name="tests">The leg's tests.</param>
     /// <param name="own">What the program that starts the applications keeps of its arguments; none where each is started by itself.</param>
     /// <param name="handed">What each application reads, each word as it reads it (<see cref="DotnetTest.ApplicationGiven"/>).</param>
-    public static string? Problem(SplitTests tests, IReadOnlyList<string> own, IReadOnlyList<string> handed)
+    /// <param name="writtenUnder">
+    /// The results directory the applications write under, as it is spelt, with where it is read from - of <c>dotnet test</c>,
+    /// its one owner's (<see cref="DotnetTest.ResultsDirectoryGiven"/>) - where the tests start where that is not known;
+    /// <see langword="null"/> where none is given.
+    /// </param>
+    public static string? Problem(SplitTests tests, IReadOnlyList<string> own, IReadOnlyList<string> handed, (string Spelt, string? From)? writtenUnder)
     {
         ArgumentNullException.ThrowIfNull(tests);
         ArgumentNullException.ThrowIfNull(own);
-
-        IReadOnlyList<string> directories = [.. DotnetOptions.Values(own, DotnetOptions.ResultsDirectory), .. DotnetTest.OptionValues(handed, DotnetOptions.ResultsDirectoryName)];
 
         return Asks(handed, ById) ? $"its args give '{ById}', which is how each shard is given its tests"
             : Asks(handed, ByTree) ? $"its args give '{ByTree}', beside which the platform takes no test by its id, as a shard may be given its tests"
             : own.Any(argument => DotnetOptions.Is(argument, DotnetOptions.MinimumExpected)) || Asks(handed, DotnetOptions.MinimumExpected)
                 ? $"its args give '{DotnetOptions.MinimumExpected}', a count of all the tests, of which each shard runs some"
-                : directories.Select(directory => ShardReports.Apart(tests, directory))
-                    .Concat(ReportNamesIn(handed).Select(name => ShardReports.Apart(tests, name, directories.LastOrDefault() ?? tests.Results)))
-                    .FirstOrDefault(problem => problem is not null);
+                : (writtenUnder is { } directory ? ShardReports.Apart(tests, directory.Spelt, directory.From) : null)
+                    ?? ReportNamesIn(handed)
+                        .Select(name => ShardReports.Apart(tests, name, writtenUnder is { } under ? ShardReports.At(tests, under.Spelt, under.From) : tests.Results))
+                        .FirstOrDefault(problem => problem is not null);
     }
 
     /// <summary>
@@ -125,7 +129,8 @@ internal static class TestApplications
     /// <paramref name="arguments"/> as a listing is given them: without the options that have an application write a report,
     /// in every spelling the platform reads one by (<see cref="DotnetTest.OptionName"/>), and their values - read as they
     /// are read (<see cref="DotnetTest.Words"/>), so one a response file holds is left out too: that file is given as the
-    /// words it holds but those, and one that holds none is given as it is named. A word that names a response file is
+    /// words it holds but those, and one that holds none of them is given as it is named; one that gives no word where it
+    /// is named - it holds none, or it is named again later, where its words stand - is left out there. A word that names a response file is
     /// never an option's value: the platform reads it as the file's words. A listing has nothing to report, and the
     /// platform's TRX extension refuses the two together.
     /// </summary>
@@ -138,7 +143,9 @@ internal static class TestApplications
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
-        var words = DotnetTest.Words(arguments, fileSystem, start, applicationsStart, own);
+        // Each word read a step, by its place or in turn (Work.Looked): so the work below is counted as what it looks at,
+        // however it looks, and is linear in the arguments and their words.
+        var words = Work.Looked(DotnetTest.Words(arguments, fileSystem, start, applicationsStart, own));
         var kept = new bool[words.Count];
         var reports = false;
 
@@ -158,13 +165,29 @@ internal static class TestApplications
             kept[at] = !reports;
         }
 
+        // The words of each argument, by an index of them made in one pass: each argument's are asked once, a step each.
+        var byArgument = new List<int>?[arguments.Count];
+
+        for (var at = 0; at < words.Count; at++)
+        {
+            (byArgument[words[at].From] ??= []).Add(at);
+        }
+
         var listing = new List<string>();
 
         for (var from = 0; from < arguments.Count; from++)
         {
-            var of = Enumerable.Range(0, words.Count).Where(at => words[at].From == from).ToList();
+            Work.Step();
+            IReadOnlyList<int> of = byArgument[from] ?? [];
 
-            if (of.All(at => kept[at]))
+            // One that gives no word is left out: a response file that holds none, or one named again later, whose words
+            // stand there (DotnetTest.Words) - with what of them a listing is given.
+            if (of.Count == 0)
+            {
+                continue;
+            }
+
+            if (Work.Each(of).All(at => kept[at]))
             {
                 listing.Add(arguments[from]);
             }
@@ -348,8 +371,8 @@ internal static class TestApplications
     {
         var named = DotnetTest.OptionValues(handed, TestingPlatformConfiguration.Option.TrimStart('-')).LastOrDefault() ?? TestingPlatformConfiguration.Beside(application.Path);
 
-        // As the application reads it: from where it starts, where that is known (SplitTests.ApplicationsStart).
-        if (SpeltPath.Whole(named, tests.ApplicationsStart ?? (Path.IsPathFullyQualified(named) ? named : null)) is not { } file || !tests.Files.FileExists(file))
+        // As the application reads it: from where it starts, where that is known (SplitTests.StartOf).
+        if (SpeltPath.Whole(named, tests.StartOf(application.Path) ?? (Path.IsPathFullyQualified(named) ? named : null)) is not { } file || !tests.Files.FileExists(file))
         {
             return;
         }
@@ -402,7 +425,7 @@ internal static class TestApplications
         IReadOnlyList<string> handed,
         CancellationToken cancellationToken)
     {
-        var listing = Listing(arguments, tests.Files, null, tests.ApplicationsStart, own: false);
+        var listing = Listing(arguments, tests.Files, null, tests.StartOf(application.Path), own: false);
         var json = await AskAsync(tests, application, [.. listing, "--list-tests", "json"], cancellationToken).ConfigureAwait(false);
 
         // None chosen is an answer, which it exits 8 over, and a listing of none.

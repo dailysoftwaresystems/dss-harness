@@ -145,8 +145,8 @@ public sealed partial class HelpTests
             $"Where they write xUnit v3's own report (--report-xunit-trx, or any option that begins {DotnetTest.XunitReports}, by one "
                 + "dash or two and in any case, as the platform reads an option) - asked by the args, by a response file they name "
                 + "after @, read as dotnet reads one until its own arguments end at a -- (each line an argument, a file a line names "
-                + "read in turn) and as each application reads one after it (the words of each line, a double quote holding white "
-                + "space in one, a file a word names read in turn), by a variable they start with - the leg's, its host's, or one the "
+                + "read in turn, once however many name it, where it is named last) and as each application reads one after it (the words of each line, a "
+                + "double quote holding white space in one, a file a word names read in turn, once however many name it, where it is named last), by a variable they start with - the leg's, its host's, or one the "
                 + "harness was itself started with - which the platform reads as its configuration "
                 + $"({TestingPlatformConfiguration.OptionsSection}__ and the option's name, in any case), or by "
                 + $"an application's configuration file, the one {TestingPlatformConfiguration.Option} names or else the one beside each "
@@ -166,7 +166,7 @@ public sealed partial class HelpTests
         Assert.Contains(
             "- asked by the args, by a response file they name (`@file`, read as `dotnet` reads one until its own arguments end at "
                 + "a `--`, and after it as each application reads one: the words of each line, a double quote holding white space in "
-                + "one; a file a file names read in turn), by a variable they start with (the leg's, its host's, or one the harness "
+                + "one; a file a file names read in turn, once however many name it, where it is named last), by a variable they start with (the leg's, its host's, or one the harness "
                 + "was itself started with), which the platform reads "
                 + $"as its configuration (`{TestingPlatformConfiguration.OptionsSection}__` and the option's name), or by an application's "
                 + "configuration file (the one "
@@ -194,15 +194,16 @@ public sealed partial class HelpTests
                 + $"read; `{nameof(DotnetTest)}.{nameof(DotnetTest.OptionName)}`, which the targets file's pattern is made to agree "
                 + $"with): the command's arguments (`{nameof(DotnetTest)}.{nameof(DotnetTest.Given)}`); in the place of one that names a "
                 + "response file after `@`, until `dotnet`'s own arguments end, the lines that file holds, read as `dotnet`'s own "
-                + "command line reads one (the SDK's `TokenPerLine` of its `Parser`, read of 10.0.115) by "
+                + "command line reads one (the SDK's parser's `TokenPerLine`, read of 10.0.115) by "
                 + $"`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.ResponseFileLines)}` - a line that names "
-                + "another file read in turn, and a `--` among them ending its own there, as System.CommandLine reads what a file gives "
+                + "another file read in turn, once however many name it, what it gives standing where it is named last "
+                + "(`ResponseFileWalk`, so the work is linear in the files and the names of them), and a `--` among them ending its own there, as System.CommandLine reads what a file gives "
                 + "it in its place - and after them the words each application reads of one: each line trimmed, none that is blank or "
                 + "starts with a `#`, parted at white space but where a double quote holds it, each quote left out, a word that names "
-                + "another file read in turn (2.5.1's `ResponseFileHelper`, read) by "
+                + "another file read in turn, once alike (2.5.1's `ResponseFileHelper`, read) by "
                 + $"`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.ResponseFileWords)}`, which the witness "
-                + "reads a response file a project gives its application by too, a file that one names being unread there, as nothing "
-                + "kept what it held; each from where the command starts, one that is not there, cannot be read, holds a quote it does "
+                + "reads a response file a project gives its application by too, a file that one names read there where MSBuild "
+                + "hashed it as the tests began; each from where the command starts, one that is not there, cannot be read, holds a quote it does "
                 + "not close or names one it is read of standing as it is, as each refuses it before any test runs; what a property "
                 + "they give MSBuild hands the "
                 + $"applications, word by word (`{nameof(DotnetTest)}.{nameof(DotnetTest.Handed)}`, below); each option a variable the "
@@ -270,7 +271,9 @@ public sealed partial class HelpTests
     {
         const string Said = "A response file, a results directory, a configuration file or run settings the args hand the applications, "
             + "each reads from where dotnet test starts it - its project's RunWorkingDirectory, as the build said it - and the harness "
-            + "reads it there; where the projects of the leg's build said different ones, it is not read, and the tests prove nothing.";
+            + "reads it there; where the projects of the leg's build said different ones, it is not read, and the tests prove nothing. "
+            + "So too where the run's own records say they started elsewhere than the build said, as a property only the tests are "
+            + "given can move them.";
 
         Assert.Contains(Said, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
         Assert.Contains(
@@ -282,9 +285,62 @@ public sealed partial class HelpTests
             "as the last build's record says it for every test project "
                 + $"(`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.ApplicationsStart)}`, carried by `{nameof(SplitTests)}."
                 + $"{nameof(SplitTests.ApplicationsStart)}`), or where `dotnet test` starts where the project names none; `dotnet test`'s "
-                + "own response files are read from where it starts. A listing starts each application there. Where the records say "
+                + "own response files are read from where it starts. A listing starts each application there - where the records say "
+                + "directories of their own, each in its own project's (`MSBuildWitness.ApplicationStarts`, `SplitTests.StartOf`), and "
+                + "reads what it is handed from there. Where the records say "
                 + "more directories than one, or one does not say it, none of what the applications read from there is read, and the "
                 + $"leg's tests prove nothing for what it names (`{nameof(DotnetTest)}.{nameof(DotnetTest.Unplaced)}`).",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The config topic, the README and the architecture each say what an MSBuild older than the first that makes digests
+    /// leaves unknown - the run settings file a project gives VSTest, a file a project hands the applications, a report's
+    /// name a property after -p: gives - which SDKs those are, and that a newer one whose calibration is not the harness's
+    /// is read so too; by the gate the code holds.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysWhatAnMSBuildOlderThanTheDigestsLeavesUnknown()
+    {
+        var said = $"An MSBuild older than {MSBuildWitness.DigestsSince} - the .NET SDKs 8.0.1xx and 8.0.2xx; one older than 17.8 says "
+            + "nothing at all - says no path a project hands the applications, so the run settings file a project gives VSTest, a "
+            + "response, configuration or run settings file a project hands the applications, and a report's file name a property "
+            + "after -p: gives are not known, and the tests prove nothing where they count; so too where a newer MSBuild's digest "
+            + "of the harness's calibration text is not the harness's own, which the leg says.";
+
+        Assert.Contains(said, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains(said.Replace("-p:", "`-p:`", StringComparison.Ordinal), Prose.Document("README.md"), StringComparison.Ordinal);
+        Assert.Contains(
+            $"says such a value as `_` - the .NET SDKs 8.0.1xx and 8.0.2xx (MSBuild 17.8 and 17.9; an older one says nothing at "
+                + "all): there the run settings file a project gives VSTest, a response, configuration or run settings file a "
+                + "project hands the applications, and a report's file name a property after `-p:` gives are not known, and the "
+                + "tests prove nothing where they count.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The config topic and the README each say that every value given at run time is said by a digest alone, and that a
+    /// file a value or a project names is said by its path where it is the tree's or a package's content - read there - and
+    /// read nowhere else; the architecture names the owners of the lookup and of why one is not read.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysAFileOfTheTreeOrAPackageIsShown_AndEveryOtherValueIsADigest()
+    {
+        const string Said = "The targets file says a value given at run time - an option's, a results directory, a report's name, "
+            + "whatever the args, a variable or a response file give - by a keyed digest alone, as it may hold a secret; a file "
+            + "such a value or a project names that is in the tree is said by its path from the tree's root, and one below the "
+            + "NuGet package root as it is, as the repository's or a package's own content, and the harness reads each there; "
+            + "one in neither is not read, and the tests prove nothing where it counts, saying so.";
+
+        Assert.Contains(Said, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains(Said, Prose.Document("README.md"), StringComparison.Ordinal);
+        Assert.Contains(
+            "and the harness reads it there by one lookup of its digest (`MSBuildWitness.ShownOf`), each file a word names asked "
+                + "by one lookup of an index of the record's files made once, never walking the tree; one "
+                + "in neither - named by a value, or by a response file in turn - is not read, and the property is unread, saying "
+                + $"why by the one owner of which files those are (`MSBuildWitness.UnshownOf`, `{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.Unshown)}`).",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }
@@ -345,8 +401,8 @@ public sealed partial class HelpTests
         // How each option the platform's applications read is read, said wherever it is: each sentence the code holds to.
         foreach (var sentence in new[]
         {
-            "a response file before its `--` read as `dotnet` reads one, its lines in its place, a file a line names in turn, a `--` "
-                + "among them ending what `dotnet` keeps (`DotnetTest.Given`)",
+            "a response file before its `--` read as `dotnet` reads one, its lines in its place, a file a line names in turn, once "
+                + "however many name it, where it is named last, a `--` among them ending what `dotnet` keeps (`DotnetTest.Given`)",
             "What the command gives the applications is read as each reads it (`DotnetTest.ApplicationsRead`): what `dotnet test` "
                 + "hands it, a response file it names by its words, and each option by one dash or two and in any case (`DotnetTest.IsOption`)",
             "what `dotnet test` keeps for itself, by its own spelling, each of them from its one list (`DotnetTest.PropertyOptions`, "
@@ -366,11 +422,24 @@ public sealed partial class HelpTests
             "compared as the directory's file system compares names, by which `Find` finds it there - asked once of the leg, of the "
                 + "nearest directory of the results directory that is made, as a run whole judges it before that one is: `PathCase.Nearest`).",
             "The file is placed under the results directory the applications read, wherever they read it - a property, after `--`, in a "
-                + "response file, in any spelling - else the one `dotnet test`'s own arguments give them (`DotnetTest.WrittenUnder`).",
+                + "response file, in any spelling - else the one `dotnet test`'s own arguments give them (`DotnetTest.WrittenUnder`, over "
+                + "`DotnetTest.ResultsDirectoryGiven`, which the platform's shards read too: a shard is given its own only where that "
+                + "names none, and one it names is held to the shard's place, `TestApplications.Problem`).",
             "read as each reader reads them (`TestApplications.Listing`, over `DotnetTest.Words`): `dotnet test`'s listing and each "
                 + "application's are given a response file that holds one as the words it holds but those, one that holds none as it is "
-                + "named, and a response file after a report's option is never taken for its value.",
-            "Every property is held to it after the run, whoever gave it, and a file a note before the run named is not said again.",
+                + "named, one that gives no word where it is named - named again later, where its words stand - left out there, and a "
+                + "response file after a report's option is never taken for its value.",
+            "Every property is held to it after the run, whoever gave it, and a file a note before the run named is not said again, "
+                + "whether a value names it as it is or by a digest.",
+            $"An MSBuild older than {MSBuildWitness.DigestsSince} (`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.DigestsSince)}`), whose "
+                + "`StableStringHash` takes no algorithm, as its documentation says, makes no digest and says such a value as `_` - the "
+                + ".NET SDKs 8.0.1xx and 8.0.2xx (MSBuild 17.8 and 17.9; an older one says nothing at all)",
+            "each record says MSBuild's version and its digest, under the witness's key, of a fixed calibration text "
+                + $"(`{nameof(ReportDigest)}.{nameof(ReportDigest.Calibration)}`, a character of each length UTF-8 gives one and letters "
+                + "of both cases), which the harness makes too (`MSBuildWitness.Calibrated`, through which every record is read); where "
+                + "the two differ, as it is or in upper case, or MSBuild made none, every digest of the record is read as `_` and each "
+                + "file it hashed under one as a file not hashed, so whatever needs one takes the safe side, and the message says why "
+                + "(`MSBuildWitness.Said.Undigested`).",
         })
         {
             Assert.Contains(sentence, Prose.Document("docs", "architecture.md"), StringComparison.Ordinal);

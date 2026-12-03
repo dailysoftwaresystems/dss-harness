@@ -232,6 +232,60 @@ internal sealed class ToolCaches(string root)
     }
 
     /// <summary>
+    /// Each package a project's lock names that is not one of a public registry's, by its key there: of a
+    /// <c>package-lock.json</c>, every entry below <c>packages</c> but the project's own (the empty key) that has no
+    /// <c>resolved</c> address of npm's registry, or no <c>integrity</c> - a git, a <c>file:</c>, a path or a linked
+    /// dependency, which names a place of the machine the lock was made on, or another registry's; of a
+    /// <c>pubspec.lock</c>, every package whose <c>source</c> is neither <c>hosted</c> at pub.dev nor an SDK's - a path or
+    /// a git one, or another host's. Every entry is read, none left out before it is asked; none where every package is a
+    /// public registry's.
+    /// </summary>
+    /// <param name="lockFile">The lock, whole: a <c>package-lock.json</c> or a <c>pubspec.lock</c>.</param>
+    public static IReadOnlyList<string> NotOfAPublicRegistry(string lockFile)
+    {
+        if (Path.GetFileName(lockFile) == "package-lock.json")
+        {
+            using var read = JsonDocument.Parse(File.ReadAllText(lockFile));
+
+            return
+            [
+                .. read.RootElement.GetProperty("packages").EnumerateObject()
+                    .Where(package => package.Name.Length > 0 && !OfNpmsRegistry(package.Value))
+                    .Select(package => package.Name),
+            ];
+        }
+
+        var yaml = new YamlStream();
+
+        using (var reader = File.OpenText(lockFile))
+        {
+            yaml.Load(reader);
+        }
+
+        return
+        [
+            .. ((YamlMappingNode)((YamlMappingNode)yaml.Documents[0].RootNode)["packages"]).Children
+                .Where(package => !OfPubDev((YamlMappingNode)package.Value))
+                .Select(package => ((YamlScalarNode)package.Key).Value!),
+        ];
+
+        static bool OfNpmsRegistry(JsonElement package)
+            => package.TryGetProperty("resolved", out var resolved) && resolved.ValueKind == JsonValueKind.String
+                && resolved.GetString()!.StartsWith("https://registry.npmjs.org/", StringComparison.Ordinal)
+                && package.TryGetProperty("integrity", out var integrity) && integrity.ValueKind == JsonValueKind.String
+                && integrity.GetString()!.StartsWith("sha", StringComparison.Ordinal) && integrity.GetString()!.Contains('-', StringComparison.Ordinal);
+
+        static bool OfPubDev(YamlMappingNode package)
+            => package.Children.TryGetValue(new YamlScalarNode("source"), out var source) && source is YamlScalarNode { Value: { } kind }
+                && (kind == "sdk"
+                    || (kind == "hosted"
+                        && package.Children.TryGetValue(new YamlScalarNode("description"), out var described)
+                        && described is YamlMappingNode description
+                        && description.Children.TryGetValue(new YamlScalarNode("url"), out var url)
+                        && url is YamlScalarNode { Value: "https://pub.dev" }));
+    }
+
+    /// <summary>
     /// Where npm's cache keeps, below its <c>_cacache</c>, its index's entry of what it fetched from <paramref name="address"/>:
     /// below <c>index-v5</c>, by the SHA-256 of <c>make-fetch-happen:request-cache:</c> and the address, in hexadecimal, in a
     /// directory of its first two characters and one of the next two (cacache's <c>bucketPath</c> and make-fetch-happen's

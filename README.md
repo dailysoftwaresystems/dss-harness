@@ -468,7 +468,8 @@ adds it with the files it writes. Where they write xUnit v3's own report (`--rep
 or any option that begins `--report-xunit-`, by one dash or two and in any case, as the platform
 reads an option) - asked by the args, by a response file they name (`@file`, read as `dotnet`
 reads one until its own arguments end at a `--`, and after it as each application reads one: the
-words of each line, a double quote holding white space in one; a file a file names read in turn),
+words of each line, a double quote holding white space in one; a file a file names read in turn,
+once however many name it, where it is named last),
 by a variable they start with (the leg's, its host's, or one the harness was itself started with),
 which the platform reads as its configuration
 (`commandLineOptions__` and the option's name), or by an application's configuration file (the
@@ -498,7 +499,18 @@ them, and has the applications run one at a time first. A response file, a resul
 configuration file or run settings the args hand the applications, each reads from where `dotnet test`
 starts it - its project's `RunWorkingDirectory`, as the build said it - and the harness reads it
 there; where the projects of the leg's build said different ones, it is not read, and the tests prove
-nothing. All that MSBuild says is heard where the
+nothing. So too where the run's own records say they started elsewhere than the build said, as a
+property only the tests are given can move them. The targets file says a value given at run time - an
+option's, a results directory, a report's name, whatever the args, a variable or a response file give -
+by a keyed digest alone, as it may hold a secret; a file such a value or a project names that is in the
+tree is said by its path from the tree's root, and one below the NuGet package root as it is, as the
+repository's or a package's own content, and the harness reads each there; one in neither is not read,
+and the tests prove nothing where it counts, saying so. An MSBuild older than 17.10 - the .NET SDKs
+8.0.1xx and 8.0.2xx; one older than 17.8 says nothing at all - says no path a project hands the applications, so the run settings file a project
+gives VSTest, a response, configuration or run settings file a project hands the applications, and a
+report's file name a property after `-p:` gives are not known, and the tests prove nothing where they
+count; so too where a newer MSBuild's digest of the harness's calibration text is not the harness's
+own, which the leg says. All that MSBuild says is heard where the
 args name `{buildArgs}` and the leg built its project; elsewhere none of it is judged, before the
 tests or after them - what a project hands its applications, the configuration file beside each
 application, where `dotnet test` starts each application, and in a run whole a report the args name

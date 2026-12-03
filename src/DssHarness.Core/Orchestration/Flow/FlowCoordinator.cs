@@ -2018,7 +2018,7 @@ public sealed class FlowCoordinator
                 && _sessions == 1
                 && !_answeredAtStart
                 && OpenBudgetQuestion is null
-                && _created.FirstOrDefault(instance => instance.WaitingQuestion is not null) is { } waitsOnOne
+                && _created.FirstOrDefault(StandsOnAQuestion) is { } waitsOnOne
                 && NothingGoesOnBesideAQuestion())
             {
                 throw new HarnessException(
@@ -2436,8 +2436,9 @@ public sealed class FlowCoordinator
     /// again as a new attempt, its handoff given - an attempt a crash cut off measured already to where it stopped
     /// (<see cref="CompleteWhatTheSessionBeforeLeftAsync"/>); a failure that ended the run runs again - an always step's
     /// settled, for the session's always phase decides the step anew - and what its stop left is drawn again; the always
-    /// steps are drawn for this session; and what the run owed is made - owed failures,
-    /// endings owed their handlers, endings whose handlers all ended, issues owed their triage, fixes owed the recovery.
+    /// steps are drawn for this session, save one that stands on an open question, its answer's (<see cref="StandsOnAQuestion"/>);
+    /// and what the run owed is made - owed failures, endings owed their handlers save one whose question is open, endings
+    /// whose handlers all ended, issues owed their triage, fixes owed the recovery.
     /// </summary>
     private void GoOnWhereTheRunStood()
     {
@@ -2530,14 +2531,17 @@ public sealed class FlowCoordinator
         // The always steps of a scope that draws its own run once per session, however the run went: those an earlier
         // session ran are drawn again in this one's always phase, as new visits, the visits they had standing as they
         // ended. One in a group's visit that has ended was drawn once in that visit, and is not drawn again here - its
-        // failure that ended the run is decided anew above, where its scope still draws it. One whose failure asks is left
-        // to its answer: it stands paused while its question is open (WaitOn), never an ended visit drawn again beside
-        // that question, and the answer decides it once (AnswerFailure).
+        // failure that ended the run is decided anew above, where its scope still draws it. One that stands on an open
+        // question is left to its answer, whatever the question asks (StandsOnAQuestion): its failure's, where it stands
+        // paused, or its ending's - a handler or the recovery at its bound - where it stands done or failed as it ended.
+        // It is never drawn again beside that question: the answer decides that visit once, and a group it is a member of
+        // stands open over it until then (ScopeEnded), never ended over a visit it no longer holds.
         foreach (var scope in _scopes.Where(scope => ScopeDraws(scope)).ToList())
         {
             foreach (var declaration in DeclarationsOf(scope).Where(declaration => IsAlways(declaration, scope)))
             {
-                if (scope.Members.GetValueOrDefault(declaration.Name) is { State: FlowInstanceState.Done or FlowInstanceState.Failed or FlowInstanceState.Skipped or FlowInstanceState.NotRun } ended)
+                if (scope.Members.GetValueOrDefault(declaration.Name) is { State: FlowInstanceState.Done or FlowInstanceState.Failed or FlowInstanceState.Skipped or FlowInstanceState.NotRun } ended
+                    && !StandsOnAQuestion(ended))
                 {
                     OpenAgain(scope, declaration.Name, ended);
                 }
@@ -2546,7 +2550,9 @@ public sealed class FlowCoordinator
 
         // What a pause left owed, its records say, and it is made now, before anything else runs: each failure
         // recorded while the pause recorded what it left running - its handlers, its policy - and then each ending
-        // that still owes a raise, save one whose question is open, which the answer makes. A raise whose visit is in
+        // that still owes a raise, save one that stands on an open question (StandsOnAQuestion) - a handler at its bound,
+        // whose record says the handlers it owes - which the answer makes. A failure never stands owed beside its own open
+        // question: the replay takes the owed mark back where a crash left it so (Replay). A raise whose visit is in
         // the run was made - an older build's record left it owed beside the visit, which the replay reads raised - and
         // the block of a handler's visit such a record left never begun is begun now, as its raise would have begun it.
         foreach (var owed in Standing(FlowFailure.Owed))
@@ -2562,7 +2568,7 @@ public sealed class FlowCoordinator
             }
         }
 
-        foreach (var owed in _created.Where(instance => instance.WaitingQuestion is null && RaisesOwedBy(instance).Any()).ToList())
+        foreach (var owed in _created.Where(instance => !StandsOnAQuestion(instance) && RaisesOwedBy(instance).Any()).ToList())
         {
             if (owed.State == FlowInstanceState.Failed)
             {
@@ -12290,7 +12296,11 @@ public sealed class FlowCoordinator
         => IsRecovery(instance) && instance.OwnScope?.World is { } declaring ? declaring
             : instance.DeclaredScope ?? instance.ScopeOf?.Parent ?? _top;
 
-    /// <summary>Takes back the owed mark a failure is recorded with as it ends, once it is being decided: what decides it writes the step's record.</summary>
+    /// <summary>
+    /// Takes back the owed mark a failure is recorded with as it ends, once it is being decided: what decides it writes the
+    /// step's record - and where a crash left that record behind the question that decides it, the replay takes it back
+    /// from the question (<see cref="Replay"/>).
+    /// </summary>
     private static void ClearOwed(FlowInstance instance)
     {
         if (instance.Failure is FlowFailure.Owed)
@@ -14208,6 +14218,19 @@ public sealed class FlowCoordinator
             }
         }
     }
+
+    /// <summary>
+    /// Whether <paramref name="instance"/> stands on an open question, whatever state it stands in: paused where its own
+    /// work asked - its failure's question among it - or as it ended where the question asks of that ending
+    /// (<see cref="FlowQuestions.AsksOfAnEnding"/>): a handler or the recovery at its bound, a redirect that would leave an
+    /// agent open (<see cref="WaitOn"/>). Such a visit is its answer's to decide, once: a session's start never draws it
+    /// again beside the question, nor raises what its ending owes there, and a resume that finds nothing else to run
+    /// beside it is refused. The one owner of that rule at a session's start (<see cref="GoOnWhereTheRunStood"/>,
+    /// <see cref="RunAsync"/>).
+    /// </summary>
+    /// <param name="instance">The visit.</param>
+    private static bool StandsOnAQuestion(FlowInstance instance)
+        => instance.WaitingQuestion is not null;
 
     /// <summary>What the run tried about <paramref name="instance"/> before a question of it asked: its attempts, and the answers its questions were already given.</summary>
     private string TriedOf(FlowInstance instance)
@@ -19158,10 +19181,15 @@ public sealed class FlowCoordinator
                 {
                     // A question is written before the record of the step that waits on it: a crash between the two
                     // leaves the question open and the record behind it, which is completed from the question - the
-                    // step waits on it, paused where its own work asked, never run again beside it.
+                    // step waits on it, paused where its own work asked - its failure's question among it, whose record
+                    // behind it says the step failed - never run again beside it. And a failure that record still holds
+                    // owed is the question's to decide: what decides a failure takes its owed mark back before it asks
+                    // (ClearOwed) - its policy asking, a handler at its bound, the recovery at its bound - so no session's
+                    // start decides it again beside its question, asking it twice (StandsOnAQuestion).
                     about.WaitingQuestion = asked.Id;
+                    ClearOwed(about);
 
-                    if (!FlowQuestions.AsksOfAnEnding(asked.Kind) && about.State is FlowInstanceState.NotStarted or FlowInstanceState.Running or FlowInstanceState.Stopped)
+                    if (!FlowQuestions.AsksOfAnEnding(asked.Kind) && about.State is FlowInstanceState.NotStarted or FlowInstanceState.Running or FlowInstanceState.Stopped or FlowInstanceState.Failed)
                     {
                         about.State = FlowInstanceState.Paused;
                     }
