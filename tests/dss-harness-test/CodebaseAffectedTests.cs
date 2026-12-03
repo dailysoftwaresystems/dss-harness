@@ -816,56 +816,152 @@ public sealed class CodebaseAffectedTests
 
     /// <summary>
     /// What the generated files a view keeps out of its links read is read against the join its link made, where the view
-    /// keeps it: the first asking costs the kept-out files alone, which the view lists as it is indexed, the same for a
-    /// tree of five hundred files as for one of fifty (each step counted, by <c>Work.Counted</c>) - never the tree joined
-    /// again, nor gone through for its kept-out files. A view read back from the store, which keeps no join, joins the
-    /// tree once for them, and answers the same.
+    /// keeps it: the first asking costs the kept-out files and what they read alone - the same for a tree of five hundred
+    /// files, each reading a glob of its own, as for one of fifty (each step counted, by <c>Work.Counted</c>), of the join's
+    /// sets only those the generated file reads indexed - never the tree joined again. And the view lists its kept-out files
+    /// as it is indexed with no pass over its files of their own: from the view's making to the first answer, its files
+    /// are looked up by path and never gone through. A view read back from the store, which keeps no join, joins the tree
+    /// once for them, and answers the same.
     /// </summary>
     [Fact]
     public void WhatGeneratedCodeReads_IsReadAgainstTheLinksOwnJoin_NeverTheTreeJoinedAgain()
     {
-        const string Blob = "0000000000000000000000000000000000000000";
         const string Generated = "src/Generated.cs";
+        string[] read = [CodeGraphIds.FileId("docs/a.md"), CodeFileSet.Under("docs", "*.md").Id];
 
-        static CodebaseAffectedIndex View(int many, bool kept)
+        static (CodebaseAffectedIndex View, long Steps, int GoneThrough) Asked(int many, bool kept)
         {
-            List<CodeGraphFile> files =
+            // Each file of the code reads a folder of data of its own; the generated one reads a file and a glob of docs.
+            var (view, entries, linked) = Viewed(
             [
-                .. Enumerable.Range(0, many).Select(at => new CodeGraphFile($"src/F{at}.cs", "csharp", new FileExtract([]))),
-                new(Generated, "csharp", new FileExtract([]) { Literals = [new ExtractLiteral("docs/a.md", [new ExtractLiteralPlace(1)])] }),
+                .. Enumerable.Range(0, many).Select(at => new CodeGraphFile($"src/F{at}.cs", "csharp", new FileExtract([]) { Paths = [new ExtractPath($"data{at}", 1) { Within = "*.json" }] })),
+                .. Enumerable.Range(0, many).Select(at => new CodeGraphFile($"data{at}/a.json", "json", new FileExtract([]))),
+                new(Generated, "csharp", new FileExtract([]) { Literals = [new ExtractLiteral("docs/a.md", [new ExtractLiteralPlace(1)])], Paths = [new ExtractPath("docs", 1) { Within = "*.md" }] }),
                 new("docs/a.md", "markdown", new FileExtract([])),
-            ];
-            var linked = CodeGraphLinker.Link(files);
-            var handles = CodeGraphIds.Handles(linked.Symbols.Select(symbol => symbol.Id));
-            var symbols = new CodeGraphSymbolsFile(
-                CodeGraphManifest.CurrentSchema,
-                Blob,
-                CodeGraphLinker.Revision,
-                [.. linked.Symbols.Select(symbol => new CodeGraphSymbolEntry(symbol.Id, handles[symbol.Id], symbol.Kind, symbol.Paths) { Names = symbol.Names, Set = symbol.Set })],
-                linked.Edges,
-                linked.External)
-            {
-                Signs = linked.Signs,
-            };
-            var entries = files.ToDictionary(
-                file => file.Path,
-                file => new CodeGraphFileEntry(Blob, file.Path == Generated ? CodeFileStates.Generated : CodeFileStates.Parsed, 1) { Language = file.Language, Lines = 1, Extract = CodeGraphIds.ExtractName(Blob, file.Path, file.Language!, 1) },
-                StringComparer.Ordinal);
-            var read = new CodebaseGraphRead("base", "tree", null, entries, null, files.ToDictionary(file => file.Path, file => file.Extract!, StringComparer.Ordinal), () => symbols, (_, _) => null, kept ? linked.Join : null);
+            ], Generated, kept);
+            Assert.Equal(many, linked.Join!.Joined.Sets.Count);
 
-            return new CodebaseGraphQueries(read).Affecting;
+            var affecting = new CodebaseGraphQueries(view).Affecting;
+            var steps = DssHarness.Core.Work.Counted(() => affecting.ReadInGenerated("docs/a.md").ToList());
+
+            return (affecting, steps, entries.GoneThrough);
         }
 
-        var small = View(50, kept: true);
-        var large = View(500, kept: true);
-        var steps = new[] { small, large }.Select(view => DssHarness.Core.Work.Counted(() => view.ReadInGenerated("docs/a.md").ToList())).ToArray();
+        var small = Asked(50, kept: true);
+        var large = Asked(500, kept: true);
 
-        Assert.Equal([CodeGraphIds.FileId("docs/a.md")], small.ReadInGenerated("docs/a.md"));
-        Assert.Equal([CodeGraphIds.FileId("docs/a.md")], large.ReadInGenerated("docs/a.md"));
-        Assert.Equal(steps[0], steps[1]);
+        Assert.Equal(read, small.View.ReadInGenerated("docs/a.md"));
+        Assert.Equal(read, large.View.ReadInGenerated("docs/a.md"));
+        Assert.Equal(small.Steps, large.Steps);
+        Assert.Equal((0, 0), (small.GoneThrough, large.GoneThrough));
 
         // A view read back from the store keeps no join: the tree is joined once for the generated files, and answers the same.
-        Assert.Equal([CodeGraphIds.FileId("docs/a.md")], View(50, kept: false).ReadInGenerated("docs/a.md"));
+        Assert.Equal(read, Asked(50, kept: false).View.ReadInGenerated("docs/a.md"));
+    }
+
+    /// <summary>
+    /// Where a view's code finds declarations as it runs is found going through each file's marks a counted step each: a
+    /// file whose one mark that finds them is its last costs two steps more for each mark more before it - one in asking
+    /// whether any of its marks does, one in gathering those that do - so the pass over the marks is in what the first
+    /// asking counts, and a regression of it would show.
+    /// </summary>
+    [Fact]
+    public void WhereCodeFindsDeclarations_IsFoundInAStepOfEachMark()
+    {
+        Assert.Equal(2L * (500 - 50), Steps(500) - Steps(50));
+
+        static long Steps(int marks)
+        {
+            var extract = new FileExtract([])
+            {
+                Dynamic = [.. Enumerable.Range(0, marks).Select(_ => new ExtractDynamic(1, "a call through a pointer", "pointer-call")), new ExtractDynamic(1, "a type found by its name", "reflection") { Reflects = true }],
+            };
+            var affecting = new CodebaseGraphQueries(Viewed([new CodeGraphFile("src/R.cs", "csharp", extract)], generated: null, kept: true).Read).Affecting;
+
+            return DssHarness.Core.Work.Counted(() => Assert.True(affecting.Finds(CodeGraphIds.FileId("src/R.cs"))));
+        }
+    }
+
+    /// <summary>
+    /// A view of <paramref name="files"/> as a sync of this run leaves it: linked - a generated file listed and its
+    /// declarations left out, its extract kept - with the link's join where <paramref name="kept"/>, as a view read back
+    /// from the store has none; its entries count each time they are gone through.
+    /// </summary>
+    /// <param name="files">The files, each with its extract.</param>
+    /// <param name="generated">The one that is generated code; none where none is.</param>
+    /// <param name="kept">Whether the view keeps the join its link made.</param>
+    private static (CodebaseGraphRead Read, CountedEntries Entries, CodeGraphLinked Linked) Viewed(IReadOnlyList<CodeGraphFile> files, string? generated, bool kept)
+    {
+        const string Blob = "0000000000000000000000000000000000000000";
+
+        var linked = CodeGraphLinker.Link([.. files.Select(file => file.Path == generated ? file with { Extract = null } : file)]);
+        var handles = CodeGraphIds.Handles(linked.Symbols.Select(symbol => symbol.Id));
+        var symbols = new CodeGraphSymbolsFile(
+            CodeGraphManifest.CurrentSchema,
+            Blob,
+            CodeGraphLinker.Revision,
+            [.. linked.Symbols.Select(symbol => new CodeGraphSymbolEntry(symbol.Id, handles[symbol.Id], symbol.Kind, symbol.Paths) { Names = symbol.Names, Set = symbol.Set })],
+            linked.Edges,
+            linked.External)
+        {
+            Signs = linked.Signs,
+        };
+        var entries = new CountedEntries(files.ToDictionary(
+            file => file.Path,
+            file => new CodeGraphFileEntry(Blob, file.Path == generated ? CodeFileStates.Generated : CodeFileStates.Parsed, 1) { Language = file.Language, Lines = 1, Extract = CodeGraphIds.ExtractName(Blob, file.Path, file.Language!, 1) },
+            StringComparer.Ordinal));
+
+        return (new CodebaseGraphRead("base", "tree", null, entries, null, files.ToDictionary(file => file.Path, file => file.Extract!, StringComparer.Ordinal), () => symbols, (_, _) => null, kept ? linked.Join : null), entries, linked);
+    }
+
+    /// <summary>A view's entries that count each time they are gone through - whole, by their keys or by their values - and are looked up by path as they are.</summary>
+    /// <param name="entries">The entries.</param>
+    private sealed class CountedEntries(IReadOnlyDictionary<string, CodeGraphFileEntry> entries) : IReadOnlyDictionary<string, CodeGraphFileEntry>
+    {
+        /// <summary>How many times they were gone through.</summary>
+        public int GoneThrough { get; private set; }
+
+        /// <inheritdoc/>
+        public int Count => entries.Count;
+
+        /// <inheritdoc/>
+        public IEnumerable<string> Keys
+        {
+            get
+            {
+                GoneThrough++;
+                return entries.Keys;
+            }
+        }
+
+        /// <inheritdoc/>
+        public IEnumerable<CodeGraphFileEntry> Values
+        {
+            get
+            {
+                GoneThrough++;
+                return entries.Values;
+            }
+        }
+
+        /// <inheritdoc/>
+        public CodeGraphFileEntry this[string key] => entries[key];
+
+        /// <inheritdoc/>
+        public bool ContainsKey(string key) => entries.ContainsKey(key);
+
+        /// <inheritdoc/>
+        public bool TryGetValue(string key, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out CodeGraphFileEntry value) => entries.TryGetValue(key, out value);
+
+        /// <inheritdoc/>
+        public IEnumerator<KeyValuePair<string, CodeGraphFileEntry>> GetEnumerator()
+        {
+            GoneThrough++;
+            return entries.GetEnumerator();
+        }
+
+        /// <inheritdoc/>
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     /// <summary>
@@ -1143,6 +1239,373 @@ public sealed class CodebaseAffectedTests
 
         Assert.Equal("cpp:tests/size_main.cpp:main()", program);
         Assert.Equal(["size changed", "check calls size", "main calls check"], AffectedTree.Said(affected.PathOf(program)));
+    }
+
+    /// <summary>
+    /// A program's own beginning that runs a test framework's tests runs every test it is built with, as the framework's
+    /// own main would: a change that reaches only it reaches them. One that runs none of them reaches none.
+    /// </summary>
+    [Fact]
+    public void AMainThatRunsATestFramework_ReachesTheTestsItRuns()
+    {
+        var tree = AffectedTree.Of(
+            ("tests/cart_test.cpp", "#include <gtest/gtest.h>\nTEST(Cart, Adds) { }\n"),
+            ("tests/main.cpp", "#include <gtest/gtest.h>\nint main(int argc, char** argv)\n{\n    testing::InitGoogleTest(&argc, argv);\n    return RUN_ALL_TESTS();\n}\n"),
+            ("tools/main.cpp", "int main(int argc, char** argv) { return argc; }\n"));
+
+        Assert.Equal(["cpp:tests/cart_test.cpp:Cart.Adds"], AffectedTree.Named(tree.Affected("tests/main.cpp", "cpp:tests/main.cpp:main(int,char**)").Tests));
+        Assert.Empty(tree.Affected("tools/main.cpp", "cpp:tools/main.cpp:main(int,char**)").Tests);
+    }
+
+    /// <summary>
+    /// What a runner's configuration has the runner load before every test - a set-up file, one joined to the configuration's
+    /// own directory and named as a module, with no extension, whatever root the runner names the rest from, a global set-up, Mocha's first
+    /// file, a test environment, a transformer's options however deep its value holds them - is a change of
+    /// its project, as package.json's own sections' are: a change of one reaches every test the project runs, whether the
+    /// configuration is code, JSON or YAML - a YAML alias read as the value its anchor names. One the configuration names by
+    /// a value the reader does not read may be any file below the project's folder, so a change of any of them is in doubt
+    /// for the project's tests.
+    /// </summary>
+    [Fact]
+    public void WhatARunnersConfigurationLoads_IsAChangeOfItsProject()
+    {
+        var tree = AffectedTree.Of(
+            ("web/package.json", "{ \"name\": \"web\" }\n"),
+            ("web/jest.config.js", "module.exports = {\n  rootDir: 'test',\n  setupFiles: ['<rootDir>/setup.js', 'jest-canvas-mock'],\n  setupFilesAfterEnv: [path.join(__dirname, 'test/after')],\n  globalSetup: require.resolve('./test/global.js'),\n  testEnvironment: '<rootDir>/env.js',\n  transform: { js: ['babel-jest', { configFile: './babel.js', cache: false, workers: 2 }] },\n};\n"),
+            ("web/test/setup.js", "global.ready = true;\n"),
+            ("web/test/after.js", "global.after = true;\n"),
+            ("web/test/global.js", "module.exports = async () => {};\n"),
+            ("web/test/env.js", "module.exports = class Env {};\n"),
+            ("web/test/babel.js", "module.exports = {};\n"),
+            ("web/test/cart.test.js", "test('adds', () => {});\n"),
+            ("api/package.json", "{ \"name\": \"api\" }\n"),
+            ("api/.mocharc.json", "{ \"require\": [\"ts-node/register\", \"./test/setup.js\"], \"file\": \"./test/first.js\" }\n"),
+            ("api/test/setup.js", "global.ready = true;\n"),
+            ("api/test/first.js", "global.first = true;\n"),
+            ("api/test/order.spec.js", "it('ships', () => {});\n"),
+            ("jobs/package.json", "{ \"name\": \"jobs\" }\n"),
+            ("jobs/.mocharc.yml", "x-hooks: &hooks ./test/hooks.js\nrequire:\n  - *hooks\n  - ./test/more.js\n"),
+            ("jobs/test/hooks.js", "global.ready = true;\n"),
+            ("jobs/test/more.js", "global.more = true;\n"),
+            ("jobs/test/run.spec.js", "it('runs', () => {});\n"));
+
+        (string Setup, string Test)[] loaded =
+        [
+            ("web/test/setup.js", "web/test/cart.test.js"), ("web/test/after.js", "web/test/cart.test.js"), ("web/test/global.js", "web/test/cart.test.js"),
+            ("web/test/env.js", "web/test/cart.test.js"), ("web/test/babel.js", "web/test/cart.test.js"),
+            ("api/test/setup.js", "api/test/order.spec.js"), ("api/test/first.js", "api/test/order.spec.js"),
+            ("jobs/test/hooks.js", "jobs/test/run.spec.js"), ("jobs/test/more.js", "jobs/test/run.spec.js"),
+        ];
+
+        foreach (var (setup, test) in loaded)
+        {
+            var affected = tree.Affected(setup);
+
+            Assert.Equal([test], affected.Tests.Select(one => one.Path));
+            Assert.Empty(affected.Doubts);
+        }
+
+        // Named by a value the reader does not read: any file below the project's folder may be what it loads.
+        var computed = tree.With(("web/jest.config.js", "const setups = ['./test/setup.js'];\nmodule.exports = { setupFiles: setups };\n"));
+        var doubted = computed.Affected("web/test/after.js");
+        var doubt = Assert.Single(doubted.Doubts);
+
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "web/jest.config.js", "npm:web/package.json"), (doubt.Kind, doubt.Path, Assert.Single(doubt.Projects)));
+        Assert.Equal(["web/test/cart.test.js"], doubted.DoubtTests.Select(one => one.Path));
+        Assert.Empty(computed.Affected("api/test/setup.js").Doubts);
+
+        // So may what an alias whose anchor the file does not hold stands for - as what it loads, or merged anywhere in the
+        // file - and what follows the place a file stops reading at, in YAML as in JSON.
+        (string Path, string Text, string Changed, string Test)[] unread =
+        [
+            ("jobs/.mocharc.yml", "require:\n  - *hooks\n  - ./test/more.js\n", "jobs/test/hooks.js", "jobs/test/run.spec.js"),
+            ("jobs/.mocharc.yml", "<<: *defaults\nrequire: ./test/more.js\n", "jobs/test/hooks.js", "jobs/test/run.spec.js"),
+            ("jobs/.mocharc.yml", "require: ./test/more.js\nfile: @{{ hooks }}\n", "jobs/test/hooks.js", "jobs/test/run.spec.js"),
+            ("api/.mocharc.json", "{ \"require\": [\"./test/setup.js\" }\n", "api/test/first.js", "api/test/order.spec.js"),
+        ];
+
+        foreach (var (path, text, changed, test) in unread)
+        {
+            var reached = tree.With((path, text)).Affected(changed);
+            var wide = Assert.Single(reached.Doubts);
+
+            Assert.Equal((GraphAffectedDoubts.Unlinked, path), (wide.Kind, wide.Path));
+            Assert.Equal([test], reached.DoubtTests.Select(one => one.Path));
+        }
+    }
+
+    /// <summary>
+    /// What pytest's options have it load before any test - a plugin <c>-p</c> names, pytest-django's settings module - is a
+    /// change of the project whose configuration names it, found as Python finds a module, from the configuration's directory
+    /// or under a root of its layout, whether a pyproject.toml - its native <c>[tool.pytest]</c> too - a setup.cfg, or pytest's
+    /// own pytest.ini, tox.ini or pytest.toml says it; one <c>-p no:</c> turns off names none.
+    /// </summary>
+    [Fact]
+    public void WhatPytestsOptionsLoad_IsAChangeOfItsProject()
+    {
+        var tree = AffectedTree.Of(
+            ("shop/pyproject.toml", "[project]\nname = \"shop\"\n\n[tool.pytest.ini_options]\naddopts = \"-p tests.plugin -p no:cacheprovider\"\nDJANGO_SETTINGS_MODULE = \"shop.settings\"\npythonpath = [\"src\"]\n"),
+            ("shop/tests/plugin.py", "READY = True\n"),
+            ("shop/src/shop/__init__.py", ""),
+            ("shop/src/shop/settings.py", "DEBUG = True\n"),
+            ("shop/tests/test_cart.py", "def test_adds():\n    assert True\n"),
+            ("jobs/setup.cfg", "[metadata]\nname = jobs\n\n[tool:pytest]\naddopts =\n    -pfixtures.hooks\n"),
+            ("jobs/fixtures/hooks/__init__.py", "READY = True\n"),
+            ("jobs/tests/test_run.py", "def test_runs():\n    assert True\n"),
+            ("jobs/tox.ini", "[tox]\nenvlist = py3\n\n[pytest]\naddopts = -p fixtures.extra\n"),
+            ("jobs/fixtures/extra.py", "EXTRA = True\n"),
+            ("api/pyproject.toml", "[project]\nname = \"api\"\n"),
+            ("api/pytest.ini", "[pytest]\naddopts = -p api_hooks\npythonpath = support\n"),
+            ("api/support/api_hooks.py", "READY = True\n"),
+            ("api/support/util.py", "def helper():\n    return 1\n"),
+            ("api/tests/test_api.py", "import util\n\ndef test_api():\n    assert util.helper()\n"),
+            ("lab/pyproject.toml", "[project]\nname = \"lab\"\n\n[tool.pytest]\naddopts = [\"-p\", \"lab_plugin\"]\n"),
+            ("lab/lab_plugin.py", "READY = True\n"),
+            ("lab/tests/test_lab.py", "def test_lab():\n    assert True\n"),
+            ("tools/pyproject.toml", "[project]\nname = \"tools\"\n"),
+            ("tools/pytest.toml", "[pytest]\nDJANGO_SETTINGS_MODULE = \"conf.settings\"\n"),
+            ("tools/conf/settings.py", "DEBUG = True\n"),
+            ("tools/tests/test_tools.py", "def test_tools():\n    assert True\n"));
+
+        // pytest's own configuration - pytest.ini, tox.ini, pytest.toml - is read as a project file is, and reaches the
+        // project that looks for it; a pytest.ini's pythonpath is a root a test's bare import is looked for under.
+        (string Loaded, string Test)[] loaded =
+        [
+            ("shop/tests/plugin.py", "shop/tests/test_cart.py"), ("shop/src/shop/settings.py", "shop/tests/test_cart.py"), ("jobs/fixtures/hooks/__init__.py", "jobs/tests/test_run.py"),
+            ("jobs/fixtures/extra.py", "jobs/tests/test_run.py"), ("api/support/api_hooks.py", "api/tests/test_api.py"), ("api/support/util.py", "api/tests/test_api.py"),
+            ("lab/lab_plugin.py", "lab/tests/test_lab.py"), ("tools/conf/settings.py", "tools/tests/test_tools.py"),
+        ];
+
+        foreach (var (file, test) in loaded)
+        {
+            Assert.Equal([test], tree.Affected(file).Tests.Select(one => one.Path));
+        }
+    }
+
+    /// <summary>
+    /// pytest's own configuration is given to every test below its directory, the root pytest runs them from, whether a
+    /// project holds it or none does: a change of it, of a module its options load or of a conftest.py there is a change of
+    /// each of those tests, and of no test outside it - a pytest.ini below a project's folder, which the project does not
+    /// look for, among them. A testpaths entry outside the directory collects tests the file's place does not tell, so a change
+    /// of what the file loads is in doubt for every test.
+    /// </summary>
+    [Fact]
+    public void APytestConfigurationWithNoProject_IsAChangeOfTheTestsBelowIt()
+    {
+        var tree = AffectedTree.Of(
+            ("ci/pytest.ini", "[pytest]\naddopts = -p ci_hooks\n"),
+            ("ci/ci_hooks.py", "READY = True\n"),
+            ("ci/conftest.py", "def helper():\n    return 1\n"),
+            ("ci/tests/test_ci.py", "def test_ci():\n    assert True\n"),
+            ("web/tox.ini", "[tox]\nenvlist = py3\n\n[pytest]\nDJANGO_SETTINGS_MODULE = site.settings\n"),
+            ("web/site/__init__.py", ""),
+            ("web/site/settings.py", "DEBUG = True\n"),
+            ("web/tests/test_web.py", "def test_web():\n    assert True\n"),
+            ("lib/pyproject.toml", "[project]\nname = \"lib\"\n"),
+            ("lib/pkg/pytest.toml", "[pytest]\naddopts = [\"-p\", \"pkg_hooks\"]\n"),
+            ("lib/pkg/pkg_hooks.py", "READY = True\n"),
+            ("lib/pkg/tests/test_pkg.py", "def test_pkg():\n    assert True\n"),
+            ("lib/tests/test_lib.py", "def test_lib():\n    assert True\n"),
+            ("other/tests/test_other.py", "def test_other():\n    assert True\n"));
+
+        (string Changed, string Test)[] reached =
+        [
+            ("ci/pytest.ini", "ci/tests/test_ci.py"), ("ci/ci_hooks.py", "ci/tests/test_ci.py"), ("ci/conftest.py", "ci/tests/test_ci.py"),
+            ("web/tox.ini", "web/tests/test_web.py"), ("web/site/settings.py", "web/tests/test_web.py"),
+            ("lib/pkg/pytest.toml", "lib/pkg/tests/test_pkg.py"), ("lib/pkg/pkg_hooks.py", "lib/pkg/tests/test_pkg.py"),
+        ];
+
+        foreach (var (changed, test) in reached)
+        {
+            var affected = tree.Affected(changed);
+
+            Assert.Equal([test], affected.Tests.Select(one => one.Path));
+            Assert.Empty(affected.Unbounded);
+        }
+
+        var outside = AffectedTree.Of(
+            ("e2e/pytest.ini", "[pytest]\ntestpaths = tests ../suites\naddopts = -p e2e_hooks\n"),
+            ("e2e/e2e_hooks.py", "READY = True\n"),
+            ("e2e/tests/test_e2e.py", "def test_e2e():\n    assert True\n"),
+            ("suites/test_flow.py", "def test_flow():\n    assert True\n"));
+        var doubted = outside.Affected("e2e/e2e_hooks.py");
+        var doubt = Assert.Single(doubted.Doubts);
+
+        Assert.Equal(["e2e/tests/test_e2e.py"], doubted.Tests.Select(one => one.Path));
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "e2e/pytest.ini"), (doubt.Kind, doubt.Path));
+        Assert.Equal([doubt], doubted.Unbounded);
+        Assert.Empty(outside.With(("e2e/pytest.ini", "[pytest]\ntestpaths = tests\naddopts = -p e2e_hooks\n")).Affected("e2e/e2e_hooks.py").Doubts);
+    }
+
+    /// <summary>
+    /// The Python files below a configuration of pytest's are read with what it says pytest collects tests by - python_files,
+    /// python_classes, python_functions - so a change of what such a test calls reaches it, and a test only pytest's defaults
+    /// name in a module only the configuration collects is none. pytest takes the first configuration it finds from where a run
+    /// starts, which nothing says: a file is read with every configuration above it a run may take, each whole - one that sets
+    /// nothing pytest's defaults - and with pytest's defaults where none stands at the tree's root, so what one run collects is a
+    /// test; a configuration at the root leaves no run to the defaults. A change of the configuration's naming reads the files
+    /// below it again. A pattern the reader cannot apply is a doubt of every change below the configuration's projects - of every
+    /// test where it is in none.
+    /// </summary>
+    [Fact]
+    public void WhatPytestsNamingNames_IsATestOfTheFilesBelowItsConfiguration()
+    {
+        const string Naming = "[pytest]\npython_files = check_*.py\npython_classes = Check\npython_functions = check\n";
+        var tree = AffectedTree.Of(
+            ("shop/pytest.ini", Naming),
+            ("shop/cart.py", "def total():\n    return 1\n"),
+            ("shop/tests/check_cart.py", "from cart import total\n\n\nclass CheckCart:\n    def check_total(self):\n        assert total()\n\n\ndef check_free():\n    assert total()\n\n\ndef test_old():\n    assert total()\n"),
+            ("shop/tests/test_more.py", "from cart import total\n\n\ndef test_more():\n    assert total()\n"),
+            ("shop/legacy/pytest.ini", "[pytest]\n"),
+            ("shop/legacy/check_old.py", "from cart import total\n\n\ndef check_old():\n    assert total()\n"),
+            ("shop/legacy/test_kept.py", "from cart import total\n\n\ndef test_kept():\n    assert total()\n"),
+            ("web/tests/check_page.py", "def check_page():\n    assert True\n"),
+            ("web/tests/test_page.py", "def test_page():\n    assert True\n"),
+            ("api/pyproject.toml", "[project]\nname = \"api\"\n\n[tool.pytest.ini_options]\npython_files = [\"check_*.py\"]\n"),
+            ("api/pytest.ini", "[pytest]\n"),
+            ("api/check_api.py", "def check_api():\n    assert True\n"));
+
+        // shop's run collects check_cart.py by check, and legacy's check_old.py too, a run started in shop/ taking shop's
+        // configuration; a run that finds none - none stands at the root - and legacy's, which sets nothing, collect
+        // test_more.py and test_kept.py by pytest's defaults. test_old, a test of no run, is none.
+        Assert.Equal(
+            ["python:shop.legacy.check_old.check_old", "python:shop.legacy.test_kept.test_kept", "python:shop.tests.check_cart.CheckCart.check_total", "python:shop.tests.check_cart.check_free", "python:shop.tests.test_more.test_more"],
+            AffectedTree.Named(tree.Affected("shop/cart.py").Tests));
+        Assert.Empty(tree.Affected("web/tests/check_page.py").Tests);
+        Assert.Equal(["python:web.tests.test_page.test_page"], AffectedTree.Named(tree.Affected("web/tests/test_page.py").Tests));
+
+        // Of two configurations of one directory, the one pytest takes first - a pytest.ini before a pyproject.toml - alone.
+        Assert.Empty(tree.Affected("api/check_api.py").Tests);
+
+        // pytest's defaults again: the files below the configuration are read again, and what only its naming named is no test -
+        // check_cart.py no module pytest collects, so its test_old none either.
+        var defaults = tree.With(("shop/pytest.ini", "[pytest]\n"));
+        Assert.Equal(["python:shop.legacy.test_kept.test_kept", "python:shop.tests.test_more.test_more"], AffectedTree.Named(defaults.Affected("shop/cart.py").Tests));
+
+        // A configuration at the root is taken by every run below it: none is left to pytest's defaults.
+        var closed = AffectedTree.Of(
+            ("pytest.ini", "[pytest]\npython_files = check_*.py\n"),
+            ("lib/cart.py", "def total():\n    return 1\n"),
+            ("lib/test_lib.py", "from cart import total\n\n\ndef test_lib():\n    assert total()\n"),
+            ("lib/check_lib.py", "from cart import total\n\n\ndef test_checked():\n    assert total()\n"));
+        Assert.Equal(["python:lib.check_lib.test_checked"], AffectedTree.Named(closed.Affected("lib/cart.py").Tests));
+
+        var unread = AffectedTree.Of(
+            ("lab/pytest.ini", "[pytest]\npython_files = /srv/check_*.py\n"),
+            ("lab/util.py", "def helper():\n    return 1\n"),
+            ("lab/tests/test_lab.py", "def test_lab():\n    assert True\n"));
+        var doubted = unread.Affected("lab/util.py");
+        var doubt = Assert.Single(doubted.Doubts);
+
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "lab/pytest.ini"), (doubt.Kind, doubt.Path));
+        Assert.Equal([doubt], doubted.Unbounded);
+    }
+
+    /// <summary>
+    /// What PHPUnit's configuration has it load before any test - its bootstrap - is a change of the package that looks for
+    /// it, under each name PHPUnit looks for it by, phpunit.xml.dist among them; where the file stops reading as XML, what it
+    /// loads may be any file below the package's folder, so a change of any of them is in doubt for its tests.
+    /// </summary>
+    [Fact]
+    public void WhatPhpUnitsConfigurationLoads_IsAChangeOfItsPackage()
+    {
+        var tree = AffectedTree.Of(
+            ("shop/composer.json", "{ \"name\": \"acme/shop\" }\n"),
+            ("shop/phpunit.xml.dist", "<phpunit bootstrap=\"tests/bootstrap.php\">\n</phpunit>\n"),
+            ("shop/tests/bootstrap.php", "<?php\n\ndefine('READY', true);\n"),
+            ("shop/src/money.php", "<?php\n\nfunction money() { return 1; }\n"),
+            ("shop/tests/CartTest.php", "<?php\n\nuse PHPUnit\\Framework\\TestCase;\n\nclass CartTest extends TestCase { public function testAdds(): void { } }\n"));
+
+        Assert.Equal(["shop/tests/CartTest.php"], tree.Affected("shop/tests/bootstrap.php").Tests.Select(test => test.Path));
+
+        var broken = tree.With(("shop/phpunit.xml.dist", "<phpunit bootstrap=\"tests/bootstrap.php\">\n  <testsuites>\n</phpunit>\n")).Affected("shop/src/money.php");
+        var doubt = Assert.Single(broken.Doubts);
+
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "shop/phpunit.xml.dist"), (doubt.Kind, doubt.Path));
+        Assert.Equal(["shop/tests/CartTest.php"], broken.DoubtTests.Select(test => test.Path));
+    }
+
+    /// <summary>
+    /// A test a helper of another file makes runs in the file whose code calls the helper - through each function that calls
+    /// it in turn - so that file is what it is listed by, never the helper's; and a change of the group that calls the helper
+    /// reaches it, for it runs there. One a helper nothing linked calls makes is no test listed but a doubt: which file runs
+    /// it is not known.
+    /// </summary>
+    [Fact]
+    public void ATestAHelperOfAnotherFileMakes_RunsInTheFileThatCallsIt()
+    {
+        var tree = AffectedTree.Of(
+            ("package.json", "{ \"name\": \"shop\" }\n"),
+            ("test/shared.js", "export function behavesLikeACart(make) {\n  it('adds', () => { make().add(1); });\n}\nexport function viaAnother(make) {\n  behavesLikeACart(make);\n}\nexport function unused() {\n  it('never', () => {});\n}\n"),
+            ("test/cart.test.js", "import { behavesLikeACart } from './shared.js';\ndescribe('Cart', () => {\n  behavesLikeACart(() => ({ add() {} }));\n});\n"),
+            ("test/order.test.js", "import { viaAnother } from './shared.js';\ndescribe('Order', () => {\n  viaAnother(() => ({ add() {} }));\n});\n"));
+
+        var affected = tree.Affected("test/shared.js");
+        var made = Assert.Single(affected.Tests);
+
+        Assert.Equal("test/shared.js", made.Path);
+        Assert.Equal(["test/cart.test.js", "test/order.test.js"], made.Files);
+
+        var doubt = Assert.Single(affected.Doubts);
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "test/shared.js"), (doubt.Kind, doubt.Path));
+        Assert.EndsWith(".unused.'never'", doubt.Id, StringComparison.Ordinal);
+
+        // A change of the group that calls the helper - itself, or through a function - runs what the helper makes in it.
+        Assert.Contains(tree.Affected("test/cart.test.js").Tests, test => test.Path == "test/shared.js");
+        Assert.Contains(tree.Affected("test/order.test.js").Tests, test => test.Path == "test/shared.js");
+    }
+
+    /// <summary>
+    /// A test* name a pytest file binds to a value - <c>test_one = make(1)</c> - is a test that runs what the value is: a
+    /// change of make reaches it. One bound to a value that says nothing of what it runs may run any code of its project, so
+    /// a change of any file below the project's folder is in doubt for its tests.
+    /// </summary>
+    [Fact]
+    public void ATestBoundToAValue_IsReachedByWhatTheValueCalls()
+    {
+        var tree = AffectedTree.Of(
+            ("pyproject.toml", "[project]\nname = \"shop\"\n"),
+            ("tests/helpers.py", "def make(n):\n    def check():\n        assert n\n    return check\n"),
+            ("tests/test_bound.py", "from helpers import make\n\ntest_one = make(1)\ntest_other = CASES[0]\n"));
+
+        var affected = tree.Affected("tests/helpers.py", "python:tests.helpers.make");
+        var doubt = Assert.Single(affected.Doubts);
+
+        Assert.Contains(affected.Tests, test => test.Id.EndsWith(".test_one", StringComparison.Ordinal));
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "tests/test_bound.py"), (doubt.Kind, doubt.Path));
+        Assert.Contains(affected.DoubtTests, test => test.Id.EndsWith(".test_other", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A use of a macro of the project's own that writes a framework's test - another file's, given arguments and a body
+    /// where a declaration stands - is a test where it is used, reached by a change of the macro's file through what it
+    /// includes as by what its body calls, and the macro no test of its own: so the file that uses it is what the test is
+    /// listed by; a use of a macro whose text writes such a macro of another file is one as well. A use of a macro no file
+    /// of the tree defines is no test but a doubt of whether it is one.
+    /// </summary>
+    [Fact]
+    public void AUseOfAMacroThatWritesATest_IsATestWhereItIsUsed()
+    {
+        var tree = AffectedTree.Of(
+            ("tests/cart_test.h", "#pragma once\n#include <gtest/gtest.h>\n#define CART_TEST(name) TEST(Cart, name)\n"),
+            ("tests/cart.h", "void add();\n"),
+            ("tests/cart_test.cpp", "#include \"cart_test.h\"\n#include \"cart.h\"\nCART_TEST(Adds)\n{\n    add();\n}\nBENCH_CASE(Speed)\n{\n    add();\n}\n"),
+            ("tests/base_test.h", "#pragma once\n#include <gtest/gtest.h>\n#define BASE_TEST(name) TEST(Base, name)\n"),
+            ("tests/shop_test.h", "#pragma once\n#include \"base_test.h\"\n#define SHOP_TEST(name) BASE_TEST(name)\n"),
+            ("tests/shop_test.cpp", "#include \"shop_test.h\"\n#include \"cart.h\"\nSHOP_TEST(Pays)\n{\n    add();\n}\n"));
+
+        Assert.Equal("tests/cart_test.cpp", Assert.Single(tree.Affected("tests/cart_test.h").Tests).Path);
+
+        // A macro whose text writes another file's that writes a test writes one too, and that one is what its uses are made of.
+        Assert.Equal("tests/shop_test.cpp", Assert.Single(tree.Affected("tests/base_test.h").Tests).Path);
+        Assert.Equal("tests/shop_test.cpp", Assert.Single(tree.Affected("tests/shop_test.h").Tests).Path);
+
+        var called = tree.Affected("tests/cart.h");
+        var doubt = Assert.Single(called.Doubts);
+
+        Assert.Equal(["tests/cart_test.cpp", "tests/shop_test.cpp"], called.Tests.Select(test => test.Path).Order(StringComparer.Ordinal));
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "tests/cart_test.cpp"), (doubt.Kind, doubt.Path));
+        Assert.Contains("BENCH_CASE", doubt.Id, StringComparison.Ordinal);
     }
 
     // ---- Any size ----

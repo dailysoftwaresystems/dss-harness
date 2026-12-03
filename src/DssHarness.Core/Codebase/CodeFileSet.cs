@@ -384,6 +384,8 @@ internal sealed class CodeFileSets
 
         foreach (var set in sets)
         {
+            Work.Step();
+
             if (set.Embedded)
             {
                 if (set.Pattern[0] == '*')

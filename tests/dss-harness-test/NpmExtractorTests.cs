@@ -146,7 +146,8 @@ public sealed class NpmExtractorTests : CodeGraphExtractorContractTests<NpmExtra
 
     /// <summary>
     /// A file that is no JSON object - one that does not parse, an array, nothing - is a project named by its file,
-    /// nothing in it read, the line it stops at marked dynamic; one with no name declares no address root and marks
+    /// nothing in it read, the line it stops at marked dynamic - a doubt of every change below the project, for what its
+    /// sections have its tools load first is not read; one with no name declares no address root and marks
     /// nothing. However deep it nests, it is read - a file nested a hundred arrays deep is an object like any other.
     /// </summary>
     [Fact]
@@ -164,7 +165,7 @@ public sealed class NpmExtractorTests : CodeGraphExtractorContractTests<NpmExtra
             Assert.Empty(extract.AddressRoots);
             var mark = Assert.Single(extract.Dynamic);
 
-            Assert.Equal((line, JsonOutline.NotAnObject, true), (mark.Line, mark.Kind, mark.Unread));
+            Assert.Equal((line, JsonOutline.NotAnObject, true, true), (mark.Line, mark.Kind, mark.Unread, mark.ProjectWide));
             Assert.Null(extract.Items);
             CodeGraphContract.Signed(new NpmExtractor(), extract, "package.json");
         }

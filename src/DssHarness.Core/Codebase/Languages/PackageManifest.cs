@@ -12,7 +12,8 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <c>description</c>; a <c>projectReference</c> to each package its sections of dependencies name, by that package's
 /// name, which links where the repository holds a package of that name; an import of each file the package is built or
 /// tested with (<see cref="ProjectFiles"/>): what its tools look for by names of their own, and what a script gives one
-/// of them by an option; and, where the file is no JSON object, the line it stops at marked dynamic. What can be no name
+/// of them by an option; and, where the file is no JSON object, the line it stops at marked dynamic - a doubt of every change
+/// below its project (<see cref="ExtractDynamic.ProjectWide"/>), for what its tools load first is not read. What can be no name
 /// (<see cref="ProjectFiles.Name"/>) is none: a package called so is named by its file, and a dependency is no reference.
 /// </summary>
 internal static class PackageManifest
@@ -98,7 +99,9 @@ internal static class PackageManifest
             References = references,
             Imports = files.Imports,
             AddressRoots = name is not null && roots is not null ? roots(name, root!) : [],
-            Dynamic = stop is null ? [] : [new ExtractDynamic(FileExtract.LineWithin(stop.Line, lines.Count), stop.Why, JsonOutline.NotAnObject) { Unread = true }],
+            // Nothing of it read, what its sections have its tools load first - a runner's set-up files, an autoload's files - may be
+            // any file of the project: a doubt of every change below it.
+            Dynamic = stop is null ? [] : [new ExtractDynamic(FileExtract.LineWithin(stop.Line, lines.Count), stop.Why, JsonOutline.NotAnObject) { Unread = true, ProjectWide = true }],
             Items = files.Items,
         };
     }

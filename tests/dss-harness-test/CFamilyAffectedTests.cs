@@ -526,7 +526,7 @@ public sealed class CFamilyAffectedTests
         Assert.Equal(("cpp:tests/cart_test.cc:shop.Basket.Adds", "shop.CartTest", "cpp:shop"), (test.Id.Whole(), test.Scope?.Whole(), test.Parent?.Whole()));
         Assert.Equal(
             [
-                "instantiates Basket 16", "instantiates CartTest 16", "calls add 17 (1)", "uses total 17", "calls add 18 (1) named CartTest", "calls add 19 (1) this",
+                "instantiates Basket 16", "instantiates CartTest 16", "calls add 17 (1)", "uses total 17", "calls add 18 (1) type CartTest", "calls add 19 (1) this",
             ],
             Made(extract, test.Id.Whole()));
         Assert.Equal(
@@ -578,8 +578,8 @@ public sealed class CFamilyAffectedTests
             ],
             extract.Nodes.Where(node => node.SubKind == CodeSubKinds.Fixture).Select(node => (node.Id.Whole(), node.Name)));
         Assert.Equal(5, extract.Nodes.Count);
-        Assert.Equal(["calls Values 2 (2) named testing", "calls lowest 2 (0)", "uses name_of 2"], Made(extract, "cpp:tests/cases.cc:Low/PriceTest.*"));
-        Assert.Equal(["calls Range 3 (2) named testing"], Made(extract, "cpp:tests/cases.cc:PriceTest.*"));
+        Assert.Equal(["calls Values 2 (2) type testing", "calls lowest 2 (0)", "uses name_of 2"], Made(extract, "cpp:tests/cases.cc:Low/PriceTest.*"));
+        Assert.Equal(["calls Range 3 (2) type testing"], Made(extract, "cpp:tests/cases.cc:PriceTest.*"));
         Assert.Equal(["references Types 4 type testing", "references Array 4", "references Chain 4"], Made(extract, "cpp:tests/cases.cc:ListTest.*"));
         Assert.Empty(Made(extract, "cpp:tests/cases.cc:SetTest.*"));
         Assert.Equal(["uses Kinds 7"], Made(extract, "cpp:tests/cases.cc:Mine/SetTest.*"));
@@ -746,16 +746,16 @@ public sealed class CFamilyAffectedTests
         var extract = Read("tests/math_test.cpp", DoctestTests);
 
         Assert.Equal(
-            ["uses TEST_SUITE(\"math\") 3 own cpp:tests/math_test.cpp:\"math\"", "calls timeout 3 (1) named doctest", "calls limit 3 (0)", "calls add 3 (1)"],
+            ["uses TEST_SUITE(\"math\") 3 own cpp:tests/math_test.cpp:\"math\"", "calls timeout 3 (1) type doctest", "calls limit 3 (0)", "calls add 3 (1)"],
             Made(extract, "cpp:tests/math_test.cpp:\"math\"/\"adds\""));
         Assert.Equal(
-            ["instantiates Cart 4", "uses TEST_SUITE(\"math\") 4 own cpp:tests/math_test.cpp:\"math\"", "calls test_suite 4 (1) named doctest", "calls hold 4 (0)"],
+            ["instantiates Cart 4", "uses TEST_SUITE(\"math\") 4 own cpp:tests/math_test.cpp:\"math\"", "calls test_suite 4 (1) type doctest", "calls hold 4 (0)"],
             Made(extract, "cpp:tests/math_test.cpp:\"math\"/\"holds\""));
         Assert.Equal(["uses Item 8", "calls grow 8 (1)"], Made(extract, "cpp:tests/math_test.cpp:\"sizes\""));
         Assert.Equal(["uses shapes_of.* 9 fixture cpp ?", "calls draw 9 (1)"], Made(extract, "cpp:tests/math_test.cpp:\"shapes\""));
         Assert.Equal(["uses Circle 10", "uses Square 10"], Made(extract, "cpp:tests/math_test.cpp:shapes_of.*"));
         Assert.Equal(["references Oval 11"], Made(extract, "cpp:tests/math_test.cpp:shapes_of.*~2"));
-        Assert.Equal(["calls skip 12 (0) named doctest"], Made(extract, "cpp:tests/math_test.cpp:\"last\""));
+        Assert.Equal(["calls skip 12 (0) type doctest"], Made(extract, "cpp:tests/math_test.cpp:\"last\""));
     }
 
     /// <summary>
@@ -794,21 +794,21 @@ public sealed class CFamilyAffectedTests
     {
         var extract = Read("tests/shop_test.cpp", BoostTests);
 
-        Assert.Equal(["calls label 3 (1) named utf"], Of("shop"));
+        Assert.Equal(["calls label 3 (1) type utf"], Of("shop"));
         Assert.Equal(["uses BOOST_AUTO_TEST_SUITE(shop) 4 own cpp:tests/shop_test.cpp:shop", "calls add 4 (1)"], Of("shop/adds"));
         Assert.Equal([.. Fixture("Cart", 5), "uses BOOST_AUTO_TEST_SUITE(shop) 5 own cpp:tests/shop_test.cpp:shop"], Of("shop/cart"));
         Assert.Equal(
-            [.. Fixture("Cart", 7), "uses BOOST_FIXTURE_TEST_SUITE(cart) 7 own cpp:tests/shop_test.cpp:shop/cart", "calls depends_on 6 (1) named utf", "calls first 6 (0)", "calls hold 7 (0)"],
+            [.. Fixture("Cart", 7), "uses BOOST_FIXTURE_TEST_SUITE(cart) 7 own cpp:tests/shop_test.cpp:shop/cart", "calls depends_on 6 (1) type utf", "calls first 6 (0)", "calls hold 7 (0)"],
             Of("shop/cart/holds"));
         Assert.Equal(
-            [.. Fixture("Shop", 8), "uses BOOST_FIXTURE_TEST_SUITE(cart) 8 own cpp:tests/shop_test.cpp:shop/cart", "calls disabled 8 (0) named utf", "calls sell 8 (0)"],
+            [.. Fixture("Shop", 8), "uses BOOST_FIXTURE_TEST_SUITE(cart) 8 own cpp:tests/shop_test.cpp:shop/cart", "calls disabled 8 (0) type utf", "calls sell 8 (0)"],
             Of("shop/cart/sells"));
         Assert.Equal(["uses BOOST_AUTO_TEST_SUITE(shop) 10 own cpp:tests/shop_test.cpp:shop", "uses Kinds 10", "calls grow 10 (1)"], Of("shop/sizes"));
         Assert.Equal(
-            ["uses BOOST_AUTO_TEST_SUITE(shop) 11 own cpp:tests/shop_test.cpp:shop", "calls xrange 11 (1) named data", "calls amounts 11 (0)", "calls check 11 (2)"],
+            ["uses BOOST_AUTO_TEST_SUITE(shop) 11 own cpp:tests/shop_test.cpp:shop", "calls xrange 11 (1) type data", "calls amounts 11 (0)", "calls check 11 (2)"],
             Of("shop/prices"));
         Assert.Equal(
-            [.. Fixture("Cart", 12), "uses BOOST_AUTO_TEST_SUITE(shop) 12 own cpp:tests/shop_test.cpp:shop", "calls make 12 (1) named data", "calls all 12 (0)", "calls check 12 (2)"],
+            [.. Fixture("Cart", 12), "uses BOOST_AUTO_TEST_SUITE(shop) 12 own cpp:tests/shop_test.cpp:shop", "calls make 12 (1) type data", "calls all 12 (0)", "calls check 12 (2)"],
             Of("shop/totals"));
         Assert.Equal([.. Fixture("Cart", 14), "uses Kinds 14"], Of("fills"));
         Assert.Equal(Fixture("Database", 15), Of("BOOST_TEST_GLOBAL_FIXTURE(Database)"));
@@ -882,6 +882,115 @@ public sealed class CFamilyAffectedTests
         Assert.Contains(
             Link(("tests/list_test.cpp", BoostTemplates)).Edges,
             edge => edge is { From: "cpp:tests/list_test.cpp:suites/grows", Kind: CodeEdgeKinds.Calls, To: "cpp:tests/list_test.cpp:grows" });
+    }
+
+    /// <summary>
+    /// A chain of two scopes or more reaches the repository's declaration through each scope it writes as a link: a
+    /// templated scope between two <c>::</c> is a use of its type, as an untemplated one is, and the call after it the
+    /// type's member; a type a brace initializes behind two scopes is made; and a chain written from inside a namespace is
+    /// looked for from there - each edge as sure as a chain of one scope is. A name before <c>::</c> is a type's or a scope's,
+    /// never a value's, as C++ looks it up: a field of that name, nearer than the scope, is passed over.
+    /// </summary>
+    [Fact]
+    public void AChainOfScopes_ReachesTheRepositorysDeclarations_ThroughEachScope()
+    {
+        var linked = Link(
+            ("include/app/util.hpp", """
+                #pragma once
+                namespace app::util {
+                template <class T> struct Box { static int make(); };
+                struct Point { int x, y; };
+                struct Plain { static int make(); };
+                }
+                """),
+            ("src/use.cpp", """
+                #include "app/util.hpp"
+                int made()
+                {
+                    return app::util::Box<int>::make() + app::util::Plain::make();
+                }
+                void point()
+                {
+                    take(app::util::Point{1, 2});
+                }
+                namespace app {
+                int relative()
+                {
+                    return util::Box<int>::make();
+                }
+                struct Maker
+                {
+                    int util = 0;
+                    int make()
+                    {
+                        take(util::Point{1, 2});
+                        return util::Plain::make() + util;
+                    }
+                };
+                }
+                """));
+        string[] declared = ["cpp:app.util.Box", "cpp:app.util.Box.make()", "cpp:app.util.Point", "cpp:app.util.Plain", "cpp:app.util.Plain.make()"];
+
+        Assert.Equal(
+            [
+                "cpp:app.Maker.make() calls cpp:app.util.Plain.make() 21 exact",
+                "cpp:app.Maker.make() instantiates cpp:app.util.Point 20 exact",
+                "cpp:app.Maker.make() uses cpp:app.util.Plain 21 exact",
+                "cpp:app.relative() calls cpp:app.util.Box.make() 13 exact",
+                "cpp:app.relative() uses cpp:app.util.Box 13 exact",
+                "cpp:made() calls cpp:app.util.Box.make() 4 exact",
+                "cpp:made() calls cpp:app.util.Plain.make() 4 exact",
+                "cpp:made() uses cpp:app.util.Box 4 exact",
+                "cpp:made() uses cpp:app.util.Plain 4 exact",
+                "cpp:point() instantiates cpp:app.util.Point 8 exact",
+            ],
+            linked.Edges.Where(edge => declared.Contains(edge.To) && edge.From.StartsWith("cpp:", StringComparison.Ordinal) && !edge.From.StartsWith("cpp:app.util", StringComparison.Ordinal))
+                .Select(edge => $"{edge.From} {edge.Kind} {edge.To} {edge.Line} {edge.Confidence}").Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A macro of the file's own whose text writes a framework's test is a test itself, in a suite and by a name what it is
+    /// given makes - none a text says - where the link finds no use of it; each use of it where a declaration stands, with a
+    /// body or without, is a test by its macro, listed so (<see cref="ExtractNode.TestByMacro"/>), and so is a macro whose
+    /// text writes one of those, and a use of it. One whose text writes none is no test, nor is a use of it. Linked with
+    /// another file's such macro, a use of it tests what its body calls.
+    /// </summary>
+    [Fact]
+    public void AMacroThatWritesATest_IsATestOfNamesCodeMakes()
+    {
+        var extract = Read("tests/stack_test.cpp", """
+            #include <gtest/gtest.h>
+            #define STACK_TESTS(Fixture) \
+                TEST_F(Fixture, Pushes) { push(); } \
+                TEST_F(Fixture, Pops) { pop(); }
+            #define PLAIN(x) (x + 1)
+            #define MORE_TESTS(Fixture) STACK_TESTS(Fixture)
+            STACK_TESTS(VectorTest)
+            PLAIN(seven);
+            MORE_TESTS(ListTest)
+            """);
+
+        Assert.Equal(
+            [
+                new RunnerTestRow("cpp:tests/stack_test.cpp:STACK_TESTS", CodeTestFrameworks.GoogleTest, null, "?"),
+                new RunnerTestRow("cpp:tests/stack_test.cpp:MORE_TESTS", CodeTestFrameworks.GoogleTest, null, "?"),
+                new RunnerTestRow("cpp:tests/stack_test.cpp:STACK_TESTS(VectorTest)", "googletest,catch2,doctest,boost", null, "?"),
+                new RunnerTestRow("cpp:tests/stack_test.cpp:MORE_TESTS(ListTest)", "googletest,catch2,doctest,boost", null, "?"),
+            ],
+            RunnerTestRow.Of(extract));
+        Assert.Equal(["cpp:tests/stack_test.cpp:STACK_TESTS", "cpp:tests/stack_test.cpp:MORE_TESTS"], Ids(extract, node => node.Test));
+        Assert.Equal(["cpp:tests/stack_test.cpp:STACK_TESTS(VectorTest)", "cpp:tests/stack_test.cpp:MORE_TESTS(ListTest)"], Ids(extract, node => node.TestByMacro));
+
+        // Linked with the header that defines its macro, a use of it is a test of what its body calls; a use of a macro no
+        // file defines tests nothing.
+        var linked = Link(
+            ("tests/cart_test.h", "#pragma once\n#include <gtest/gtest.h>\n#define CART_TEST(name) TEST(Cart, name)\n"),
+            ("tests/cart.h", "void add();\n"),
+            ("tests/cart_test.cpp", "#include \"cart_test.h\"\n#include \"cart.h\"\nCART_TEST(Adds)\n{\n    add();\n}\nBENCH_CASE(Speed)\n{\n    add();\n}\n"));
+        var tests = linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Tests).ToList();
+
+        Assert.Contains(tests, edge => edge is { From: "cpp:tests/cart_test.cpp:CART_TEST(Adds)", To: "cpp:add()" });
+        Assert.DoesNotContain(tests, edge => edge.From.Contains("BENCH_CASE", StringComparison.Ordinal));
     }
 
     /// <summary>An enumerator ends where its value does, and so holds a test its value registers.</summary>
@@ -1298,6 +1407,32 @@ public sealed class CFamilyAffectedTests
 
         Assert.Equal(["cpp:src/main.cpp:main(int,char**)", "cpp:src/main.cpp:wmain(int,wchar_t**)", "cpp:src/main.cpp:WinMain(HINSTANCE)"], Ids(extract, node => node.Entry));
         Assert.Equal(["c:src/main.c:main"], Ids(Read("src/main.c", "int main(void) { return 0; }\n"), node => node.Entry));
+    }
+
+    /// <summary>
+    /// A program's own beginning that runs a test framework's tests is run with its project, as an environment is: one
+    /// that calls what runs them - GoogleTest's, GoogleMock's, Boost.Test's - or makes the runner that does by its scope -
+    /// doctest's context, Catch2's session; not one that runs none, nor a C program's, nor a function of another name.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    /// <param name="code">Its code.</param>
+    /// <param name="runs">Whether its beginning runs a framework's tests.</param>
+    [Theory]
+    [InlineData("tests/main.cpp", "int main(int argc, char** argv) {\n    testing::InitGoogleTest(&argc, argv);\n    testing::UnitTest::GetInstance()->listeners().Append(new Printer);\n    return RUN_ALL_TESTS();\n}\n", true)]
+    [InlineData("tests/main.cpp", "int main(int argc, char** argv) { ::testing::InitGoogleMock(&argc, argv); return run(); }\n", true)]
+    [InlineData("tests/main.cpp", "int main(int argc, char** argv) {\n    doctest::Context context;\n    context.applyCommandLine(argc, argv);\n    return context.run();\n}\n", true)]
+    [InlineData("tests/main.cpp", "int main(int argc, char** argv) { return Catch::Session().run(argc, argv); }\n", true)]
+    [InlineData("tests/main.cpp", "int main(int argc, char** argv) { return boost::unit_test::unit_test_main(&init, argc, argv); }\n", true)]
+    [InlineData("tests/main.cpp", "int main(int argc, char** argv) { Context context; return context.run(); }\n", false)]
+    [InlineData("tests/main.cpp", "int main(int argc, char** argv) { return run(argc); }\n", false)]
+    [InlineData("tests/main.cpp", "int start(int argc, char** argv) { return RUN_ALL_TESTS(); }\n", false)]
+    [InlineData("tests/main.c", "int main(int argc, char** argv) { return RUN_ALL_TESTS(); }\n", false)]
+    public void AMainThatRunsATestFramework_IsRunWithItsProject(string path, string code, bool runs)
+    {
+        var extract = Read(path, code);
+        var main = Assert.Single(extract.Nodes, node => node.Name is "main" or "start");
+
+        Assert.Equal((main.Name == "main", runs), (main.Entry, main.WithProject));
     }
 
     // ---- What is not read, and what is a variable ----

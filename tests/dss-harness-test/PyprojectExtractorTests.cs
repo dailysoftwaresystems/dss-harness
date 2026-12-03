@@ -86,7 +86,151 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
         new("pyproject.toml", Setuptools) { Nodes = [new("pyproject:pyproject.toml", CodeNodeKinds.Project, (1, 17))] },
         new("pkg/pyproject.toml", Tools) { Nodes = [new("pyproject:pkg/pyproject.toml", CodeNodeKinds.Project, (1, 12))] },
         new("setup.cfg", Cfg) { Nodes = [new("pyproject:setup.cfg", CodeNodeKinds.Project, (1, 13))] },
+        new("ci/pytest.ini", "[pytest]\naddopts = -p ci_hooks\npythonpath = helpers\n"),
+        new("ci/.pytest.ini", "[pytest]\nDJANGO_SETTINGS_MODULE = site.settings\n"),
+        new("ci/tox.ini", "[tox]\nenvlist = py3\n\n[pytest]\naddopts =\n    -p plugins.db\n"),
+        new("ci/pytest.toml", "[pytest]\naddopts = [\"-p\", \"ci_hooks\"]\npythonpath = [\"helpers\"]\n"),
+        new("ci/.pytest.toml", "[pytest]\nDJANGO_SETTINGS_MODULE = \"site.settings\"\n"),
     ];
+
+    /// <summary>
+    /// pytest's own configuration - pytest.ini, .pytest.ini, tox.ini, pytest.toml, .pytest.toml - is no project and makes no node,
+    /// and its options are read as a project file's are: its <c>pythonpath</c> its roots, and each module its options load - a
+    /// plugin <c>-p</c> names, pytest-django's settings module - imported as Python finds one, from its directory and under those
+    /// roots; a pytest.ini's and a tox.ini's <c>[pytest]</c> or <c>[tool:pytest]</c>, a pytest.toml's <c>[pytest]</c>, and a
+    /// pyproject.toml's native <c>[tool.pytest]</c> as its <c>[tool.pytest.ini_options]</c>. Another section says nothing.
+    /// </summary>
+    [Fact]
+    public void PytestsOwnConfiguration_IsNoProject_AndWhatItsOptionsLoadIsImported()
+    {
+        const string Hooks = "ci_hooks.py ci_hooks/__init__.py helpers/ci_hooks.py helpers/ci_hooks/__init__.py";
+        const string Settings = "site/settings.py site/settings/__init__.py";
+        (string Path, string Text, string Roots, string Imports)[] read =
+        [
+            ("pytest.ini", "[pytest]\naddopts = -p ci_hooks\npythonpath = helpers\n", "helpers", Hooks),
+            (".pytest.ini", "[tool:pytest]\nDJANGO_SETTINGS_MODULE = site.settings\n", "", Settings),
+            ("tox.ini", "[tox]\nenvlist = py3\n\n[testenv]\naddopts = -p nothing\n\n[pytest]\naddopts =\n    -pplugins.db\n", "", "plugins/db.py plugins/db/__init__.py"),
+            ("pytest.toml", "[pytest]\naddopts = [\"-p\", \"ci_hooks\"]\npythonpath = [\"helpers\"]\n", "helpers", Hooks),
+            (".pytest.toml", "[pytest]\nDJANGO_SETTINGS_MODULE = \"site.settings\"\n", "", Settings),
+        ];
+
+        foreach (var (path, text, roots, imports) in read)
+        {
+            var extract = Read(path, text);
+
+            Assert.Empty(extract.Nodes);
+            Assert.Equal(roots, string.Join(' ', extract.LayoutRoots ?? []));
+            Assert.Equal(imports, string.Join(' ', extract.Imports.Select(import => import.Target)));
+            Assert.True(extract.TestsBelow);
+        }
+
+        var native = Read("pyproject.toml", "[project]\nname = \"lab\"\n\n[tool.pytest]\naddopts = [\"-p\", \"lab_plugin\"]\n");
+
+        Assert.Equal("lab", Assert.Single(native.Nodes).Name);
+        Assert.Contains(native.Imports, import => import.Target == "lab_plugin.py");
+
+        // pytest takes a pytest.ini or a pytest.toml that sets nothing, and a tox.ini only where it holds pytest's section; a
+        // project's file is its project's, whose tests are those below it.
+        (string Path, string Text)[] files =
+        [
+            ("pytest.ini", "# pytest's\n"), ("pytest.toml", string.Empty), ("tox.ini", "[tox]\nenvlist = py3\n"),
+            ("pyproject.toml", "[tool.pytest.ini_options]\naddopts = \"-q\"\n"), ("setup.cfg", "[tool:pytest]\naddopts = -q\n"),
+        ];
+
+        Assert.Equal([true, true, false, false, false], files.Select(file => Read(file.Path, file.Text).TestsBelow));
+    }
+
+    /// <summary>
+    /// A configuration of pytest's gives the Python files below it what pytest collects tests by - its python_files, python_classes
+    /// and python_functions, each word as pytest reads it - with its rank among pytest's files of one directory, the first pytest
+    /// takes the lowest, a file of another name a workflow's claims give the reader after them all; one that sets none gives none
+    /// of them, and a file that is no configuration of pytest's gives nothing. A table or section of pytest's a file heads makes it
+    /// pytest's though it sets nothing in it, as a key there does that sets no string - but a pyproject.toml's bare
+    /// <c>[tool.pytest]</c>, which pytest takes only where something is set in it - and a naming option set to an empty list sets
+    /// no pattern, not pytest's default. A
+    /// value the reader cannot read or apply - a quote that never closes, a python_files pattern written from a disk's root or
+    /// holding a backslash - is marked a doubt of every change below the file's projects.
+    /// </summary>
+    [Fact]
+    public void APytestConfiguration_GivesWhatPytestCollectsTestsBy()
+    {
+        (string Path, string Text, int? Rank, string Values)[] read =
+        [
+            ("pytest.ini", "[pytest]\npython_files = check_*.py tests.py\npython_classes = Check\npython_functions = check *_spec\n", 2, "python_classes:Check python_files:check_*.py,tests.py python_functions:check,*_spec"),
+            ("pytest.toml", "[pytest]\npython_files = [\"check_*.py\", \"tests.py\"]\n", 0, "python_files:check_*.py,tests.py"),
+            (".pytest.toml", string.Empty, 1, string.Empty),
+            (".pytest.ini", "[pytest]\naddopts = -q\n", 3, string.Empty),
+            ("pyproject.toml", "[project]\nname = \"shop\"\n\n[tool.pytest.ini_options]\npython_functions = \"check\"\n", 4, "python_functions:check"),
+            ("tox.ini", "[pytest]\npython_classes = Check\n", 5, "python_classes:Check"),
+            ("setup.cfg", "[tool:pytest]\npython_files =\n    check_*.py\n", 6, "python_files:check_*.py"),
+            ("ci/pytest-ci.toml", "[pytest]\npython_classes = [\"Check\"]\n", 7, "python_classes:Check"),
+            ("pyproject.toml", "[project]\nname = \"shop\"\n\n[tool.pytest.ini_options]\npython_files = []\n", 4, "python_files:"),
+            ("pytest.toml", "[pytest]\npython_classes = []\npython_functions = []\n", 0, "python_classes: python_functions:"),
+            ("pytest.ini", "[pytest]\npython_functions =\n", 2, "python_functions:"),
+            ("pyproject.toml", "[project]\nname = \"shop\"\n\n[tool.pytest.ini_options]\n", 4, string.Empty),
+            ("pyproject.toml", "[tool.pytest]\nminversion = 9\n", 4, string.Empty),
+            ("pyproject.toml", "[project]\nname = \"shop\"\n\n[tool.pytest]\n", null, string.Empty),
+            ("tox.ini", "[pytest]\n", 5, string.Empty),
+            ("setup.cfg", "[metadata]\nname = shop\n\n[tool:pytest]\n", 6, string.Empty),
+            ("tox.ini", "[tox]\nenvlist = py3\n", null, string.Empty),
+            ("pyproject.toml", "[project]\nname = \"shop\"\n", null, string.Empty),
+        ];
+
+        foreach (var (path, text, rank, values) in read)
+        {
+            var gives = Read(path, text).Gives;
+
+            Assert.Equal((rank, rank is null ? null : PytestNaming.Kind), (gives?.Rank, gives?.Kind));
+            Assert.Equal(values, string.Join(' ', (gives?.Values ?? new Dictionary<string, IReadOnlyList<string>>()).OrderBy(value => value.Key, StringComparer.Ordinal).Select(value => $"{value.Key}:{string.Join(',', value.Value)}")));
+        }
+
+        (string Path, string Text)[] unread =
+        [
+            ("pytest.ini", "[pytest]\npython_files = 'check_*.py\n"),
+            ("pytest.ini", "[pytest]\npython_files = /srv/check_*.py\n"),
+            ("pytest.toml", "[pytest]\npython_files = [\"tests\\\\check_*.py\"]\n"),
+        ];
+
+        foreach (var (path, text) in unread)
+        {
+            var mark = Assert.Single(Read(path, text).Dynamic);
+            Assert.Equal((2, PyprojectExtractor.UnreadNaming, true), (mark.Line, mark.Kind, mark.ProjectWide));
+        }
+
+        Assert.Empty(Read("pytest.ini", "[pytest]\npython_files = suites/*/check_*.py\npython_functions = 'check'\n").Dynamic);
+
+        // A value never closed sets nothing pytest reads: its setting is pytest's default where a run takes the file, not none.
+        Assert.False(Read("pytest.ini", "[pytest]\npython_files = 'check_*.py\n").Gives!.Values.ContainsKey(PytestNaming.Files));
+        Assert.False(Read("pytest.toml", "[pytest]\npython_files = [\n").Gives!.Values.ContainsKey(PytestNaming.Files));
+
+        // A tox.ini that heads pytest's section is pytest's configuration, which every test below it runs with.
+        Assert.True(Read("tox.ini", "[pytest]\n").TestsBelow);
+    }
+
+    /// <summary>
+    /// A testpaths entry outside the configuration's directory - one whose <c>..</c> climbs above it, or one written from a
+    /// disk's root - is marked a doubt of every change below the file's projects, for pytest collects tests there that run
+    /// with what the file loads; an entry inside it, a pattern's among them, is marked nothing.
+    /// </summary>
+    [Fact]
+    public void ATestpathsEntryOutsideTheDirectory_IsMarkedProjectWide()
+    {
+        (string Path, string Text, int[] Lines)[] read =
+        [
+            ("pytest.ini", "[pytest]\ntestpaths = tests ../suites\n", [2]),
+            ("tox.ini", "[pytest]\ntestpaths =\n    tests\n    /srv/suites\n", [2]),
+            ("pytest.toml", "[pytest]\ntestpaths = [\"tests\", \"C:/suites\"]\n", [2]),
+            ("pyproject.toml", "[project]\nname = \"shop\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests/*/unit\", \"a/../b\", \".\"]\n", []),
+        ];
+
+        foreach (var (path, text, lines) in read)
+        {
+            var marks = Read(path, text).Dynamic;
+
+            Assert.Equal(lines, marks.Select(mark => mark.Line));
+            Assert.All(marks, mark => Assert.Equal((PyprojectExtractor.Outside, true), (mark.Kind, mark.ProjectWide)));
+        }
+    }
 
     /// <summary>
     /// A project is named by its name - <c>[project]</c>'s, <c>[tool.poetry]</c>'s, <c>[metadata]</c>'s - its header the line that names
@@ -425,13 +569,20 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
         Assert.Null(Read("setup.cfg", Computed).Items);
     }
 
-    /// <summary>Each mark of a value that never closes says that what follows it is not read: a string's of one line, one's of several, and a bracket's.</summary>
+    /// <summary>
+    /// Each mark of a value that never closes says that what follows it is not read: a string's of one line, one's of several, and a
+    /// bracket's; one that hides the rest of the file - pytest's options among it, which may load any file of the project - is a
+    /// doubt of every change below the file's projects, in a pytest.toml as in a pyproject.toml.
+    /// </summary>
     [Fact]
     public void AValueThatNeverCloses_IsMarkedAsNotRead()
     {
-        foreach (var text in new[] { "a = \"b\n", "a = \"\"\"b\n", "a = [\n" })
+        foreach (var path in new[] { "pyproject.toml", "pytest.toml" })
         {
-            Assert.Equal([(1, PyprojectExtractor.Unclosed, true)], Read("pyproject.toml", text).Dynamic.Select(mark => (mark.Line, mark.Kind, mark.Unread)));
+            foreach (var (text, wide) in new[] { ("a = \"b\n", false), ("a = \"\"\"b\n", true), ("a = [\n", true) })
+            {
+                Assert.Equal([(1, PyprojectExtractor.Unclosed, true, wide)], Read(path, text).Dynamic.Select(mark => (mark.Line, mark.Kind, mark.Unread, mark.ProjectWide)));
+            }
         }
     }
 

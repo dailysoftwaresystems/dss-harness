@@ -236,7 +236,8 @@ public static class CodeGraphContract
     /// Each fixture's extract leaves every digest to the core and, digested, is a sound model: every span inside the file,
     /// every parent present and holding its child, ids unique and of its implementation, kinds of the model's vocabulary,
     /// every reference made from a node of it, text whole, every dynamic mark of a kind a limit of its help names
-    /// (<see cref="Signed"/>), every test one a runner lists (<see cref="Listed"/>) - and it holds the nodes the fixture names.
+    /// (<see cref="Signed"/>), any settings it gives of a kind its implementation says it gives (<see cref="Given"/>), every
+    /// test one a runner lists (<see cref="Listed"/>) - and it holds the nodes the fixture names.
     /// </summary>
     public static void Sound(ICodeGraphExtractor extractor, IReadOnlyList<CodeGraphFixture> fixtures)
     {
@@ -251,6 +252,7 @@ public static class CodeGraphContract
             var extract = answered.WithDigests(input.Text);
             Assert.Null(extract.Problem(extractor.Language, lines.Count));
             Signed(extractor, extract, fixture.Path);
+            Given(extractor, extract, fixture.Path);
             Listed(extractor, extract, fixture.Path);
 
             foreach (var expected in fixture.Nodes)
@@ -269,7 +271,8 @@ public static class CodeGraphContract
     /// <summary>
     /// Every cut of each fixture's first <see cref="EveryCut"/> characters - and one in <see cref="CutStride"/> past them -
     /// an empty file and text that is no code at all each give a sound extract, every mark of it of a kind a limit of the
-    /// implementation's help names (<see cref="Signed"/>), and never an exception.
+    /// implementation's help names (<see cref="Signed"/>), any settings of a kind it says it gives (<see cref="Given"/>), and never
+    /// an exception.
     /// </summary>
     public static void Tolerant(ICodeGraphExtractor extractor, IReadOnlyList<CodeGraphFixture> fixtures)
     {
@@ -281,8 +284,19 @@ public static class CodeGraphContract
             Assert.NotNull(extract);
             Assert.Null(extract.WithDigests(input.Text).Problem(extractor.Language, input.Lines.Count));
             Signed(extractor, extract, path);
+            Given(extractor, extract, path);
         }
     }
+
+    /// <summary>
+    /// The settings <paramref name="extract"/>, <paramref name="extractor"/>'s of the file at <paramref name="path"/>, gives, where
+    /// it gives any, are of a kind the implementation says it gives (<see cref="ICodeGraphExtractor.Gives"/>): those alone a graph
+    /// read from its records looks at, and a sync refuses an extract that gives another.
+    /// </summary>
+    public static void Given(ICodeGraphExtractor extractor, FileExtract extract, string path)
+        => Assert.True(
+            extract.Gives is null || extractor.Gives.Contains(extract.Gives.Kind, StringComparer.Ordinal),
+            $"'{extractor.Language}' gives settings of '{extract.Gives?.Kind}' of {path}, which it does not say it gives");
 
     /// <summary>
     /// Each dynamic mark of <paramref name="extract"/>, <paramref name="extractor"/>'s of the file at <paramref name="path"/>, is of a

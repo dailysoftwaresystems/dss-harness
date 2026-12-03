@@ -36,7 +36,9 @@ public sealed class CodeGraphExtractors
     /// Two implementations share a <see cref="ICodeGraphExtractor.Language"/>, or claim one exact name or one extension of
     /// which either lacks a content test; there is no fallback, or more than one; a version is below 1; a name is not one
     /// a node id and a file name can carry; a limit's short name is none, or two limits of one implementation share one
-    /// (<see cref="CodeGraphLimit.Name"/>) (<see cref="HarnessExit.InternalError"/>: a defect of this build).
+    /// (<see cref="CodeGraphLimit.Name"/>); a kind of settings it takes or gives is no kind's name
+    /// (<see cref="ExtractSettings.IsKind"/>), or one implementation both takes settings and gives them
+    /// (<see cref="HarnessExit.InternalError"/>: a defect of this build).
     /// </exception>
     public CodeGraphExtractors(IEnumerable<ICodeGraphExtractor> extractors)
     {
@@ -56,6 +58,10 @@ public sealed class CodeGraphExtractors
                 ? $"'{extractor.Language}' names a limit '{unnamed.Name}', which is no short name: lower-case letters, digits and dashes, beginning with a letter and ending with no dash - the name the help lists it under and an answer names it by"
                 : extractor.Help.DoesNotSee.GroupBy(limit => limit.Name, StringComparer.Ordinal).FirstOrDefault(named => named.Count() > 1) is { } shared
                 ? $"'{extractor.Language}' names {shared.Count().ToString(CultureInfo.InvariantCulture)} of its limits '{shared.Key}': each is named once, so the name an answer says finds one in the help"
+                : extractor.Takes.Concat(extractor.Gives).FirstOrDefault(kind => !ExtractSettings.IsKind(kind)) is { } kind
+                ? $"'{extractor.Language}' names the kind of settings '{kind}', which is no kind's name: lower-case letters, digits and dashes"
+                : extractor.Takes.Count > 0 && extractor.Gives.Count > 0
+                ? $"'{extractor.Language}' both takes settings and gives them: the settings a tree's files are read with are known once every file that gives them is read, so one that gives them is read by its path and text alone"
                 : null);
         }
 
