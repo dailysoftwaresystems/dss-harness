@@ -369,8 +369,10 @@ public sealed class TreeMirrorTests
     /// conditions weighed from its own directory - an exact git directory lets one in, its own directory with a slash keeps
     /// one out - at every depth git follows: ten. The eleventh deep, where it is there, is left naming the file, so git over
     /// the mirror refuses the configuration as git does where it stands, the tool having read nothing of it; where it is not
-    /// there, left out. Nothing said; the file in the git directory held by its inode; a copy a later sync does not make
-    /// removed.
+    /// there, left out. Nothing said; the file in the git directory held as a copy of its bytes, never its inode, as every
+    /// file of a git directory is but the object store's and those git writes only through its lock and a rename - a file
+    /// of the person's own, which git names nowhere, among those a git may write in place; a copy a later sync does not
+    /// make removed.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -436,7 +438,8 @@ public sealed class TreeMirrorTests
         Assert.Equal(Numbered(15), Listed(copies));
         Assert.Equal(new KeyValuePair<string, string>($"{copies}/0", Path.Combine(named, "more.inc")), mirror.Included[0]);
         Assert.Equal(30, mirror.Included.Count);
-        Assert.Equal(Identity(real, "more.inc"), Identity(Path.Combine(place, "git"), "more.inc"));
+        Assert.Equal("[user]\n\tname = N\n", File.ReadAllText(Path.Combine(place, "git", "more.inc")));
+        Assert.NotEqual(Identity(real, "more.inc"), Identity(Path.Combine(place, "git"), "more.inc"));
         Assert.True(mirror.ConfigurationMade);
         Assert.Empty(mirror.LeftOut);
 
