@@ -2224,7 +2224,7 @@ public sealed class GitMirrorTests
         /// <summary>Where each git ran, and the git directory and work tree it was given: null where none.</summary>
         public (string? Directory, string? GitDirectory, string? WorkTree)[] Asked => [.. _asked];
 
-        /// <summary>Each git's arguments, and whether it was given an object store of its own (<c>GIT_OBJECT_DIRECTORY</c>).</summary>
+        /// <summary>Each git's arguments, and whether it was given an object store of its own (<c>GIT_OBJECT_DIRECTORY</c> set, not cleared).</summary>
         public (string[] Arguments, bool OwnObjects)[] Commands => [.. _commands];
 
         private readonly System.Collections.Concurrent.ConcurrentQueue<(string?, string?, string?)> _asked = new();
@@ -2237,7 +2237,7 @@ public sealed class GitMirrorTests
             var asked = at >= 0 && at < request.Arguments.Count ? request.Arguments[at] : string.Empty;
             _verbs.Enqueue(asked);
             _asked.Enqueue((request.WorkingDirectory, request.Environment.GetValueOrDefault("GIT_DIR"), request.Environment.GetValueOrDefault("GIT_WORK_TREE")));
-            _commands.Enqueue(([.. request.Arguments], request.Environment.ContainsKey("GIT_OBJECT_DIRECTORY")));
+            _commands.Enqueue(([.. request.Arguments], request.Environment.GetValueOrDefault("GIT_OBJECT_DIRECTORY") is not null));
 
             if (asked == verb)
             {
