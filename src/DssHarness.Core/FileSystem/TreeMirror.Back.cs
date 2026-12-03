@@ -135,7 +135,7 @@ internal sealed partial class TreeMirror
     {
         var (entries, made) = tree
             ? ListedOf(Path, _known, (relative, entry) => !(relative.Length == 0 && Names.Equals(entry.Name, GitFile.Name)), cancellationToken)
-            : (Entries: new Dictionary<string, MirrorEntry>(Names), Made: new Dictionary<string, byte[]?>(Names));
+            : (Entries: new Dictionary<string, MirrorEntry>(StringComparer.Ordinal), Made: new Dictionary<string, byte[]?>(StringComparer.Ordinal));
         var (git, gitMade) = ListedOf(GitPath, _knownGit, GitListed, cancellationToken);
 
         return new MirrorListing(entries) { Made = made, Git = git, GitMade = gitMade, HasTree = tree };
@@ -164,8 +164,11 @@ internal sealed partial class TreeMirror
     /// </summary>
     private (Dictionary<string, MirrorEntry> Entries, Dictionary<string, byte[]?> Made) ListedOf(string root, Known known, Func<string, HeldName, bool> held, CancellationToken cancellationToken)
     {
-        var entries = new Dictionary<string, MirrorEntry>(Names);
-        var made = new Dictionary<string, byte[]?>(Names);
+        // Keyed as spelt, whatever the system takes for one: an entry git renamed to another letter case is a name gone and one
+        // made, carried as a removal and a making - on a file system that takes one case for another, as macOS's and
+        // Windows' do, the very file under its new spelling - never one entry that stood.
+        var entries = new Dictionary<string, MirrorEntry>(StringComparer.Ordinal);
+        var made = new Dictionary<string, byte[]?>(StringComparer.Ordinal);
         var top = HeldDirectory.Hold(_native, root, root, make: false);
 
         // Each directory entered, by the bytes of its path, and whether every name on the way to it is told.

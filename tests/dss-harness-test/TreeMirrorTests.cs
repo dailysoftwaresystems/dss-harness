@@ -2259,14 +2259,12 @@ public sealed class TreeMirrorTests
     /// An entry renamed to another letter case is held under its new spelling, as the very file: on a file system that takes
     /// one letter case for another, as macOS's does, the mirror finds the file it holds under the new name and keeps it,
     /// renamed to the tree's spelling - never removed for a name the tree no longer spells, which would have git see it gone.
-    /// On Linux the two names are two entries, and the rename one like any.
+    /// On Linux the two names are two entries, and the rename one like any. So on every system: Windows takes one case for
+    /// another too.
     /// </summary>
     [Fact]
-    [UnsupportedOSPlatform("windows")]
     public void AnEntryRenamedToAnotherLetterCase_IsHeldUnderItsNewSpelling_AsTheVeryFile()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
-
         using var temp = new TempDirectory();
         var (tree, place) = Scene(temp);
         Write(temp, "Readme.md", "read me");
@@ -2282,6 +2280,30 @@ public sealed class TreeMirrorTests
         Assert.Equal(["readme.md"], Mirror(place));
         Assert.Equal(Identity(tree, "readme.md"), Identity(mirror.Path, "readme.md"));
         Assert.Empty(mirror.LeftOut);
+    }
+
+    /// <summary>
+    /// An entry git renamed to another letter case in the mirror is carried back under its new spelling, as the very file: on
+    /// a file system that takes one case for another, as Windows' and macOS's do, the two spellings are one entry, and a
+    /// listing that took them for one would carry nothing - the tree keeping the old spelling git no longer has. On Linux the
+    /// two names are two entries, and the rename one like any.
+    /// </summary>
+    [Fact]
+    public void AnEntryGitRenamedToAnotherLetterCase_IsCarriedBackUnderItsNewSpelling_AsTheVeryFile()
+    {
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, Path.Combine("d", "Readme.md"), "read me");
+
+        using var mirror = Hold(tree, place);
+        mirror.Sync(Token);
+        var baseline = mirror.Listed(Token);
+        File.Move(Path.Combine(mirror.Path, "d", "Readme.md"), Path.Combine(mirror.Path, "d", "readme.md"));
+
+        Assert.Empty(mirror.SyncBack(baseline));
+        Assert.Equal(["readme.md"], Directory.GetFileSystemEntries(Path.Combine(tree, "d")).Select(Path.GetFileName).ToArray());
+        Assert.Equal("read me", File.ReadAllText(Path.Combine(tree, "d", "readme.md")));
+        Assert.Equal(Identity(Path.Combine(mirror.Path, "d"), "readme.md"), Identity(Path.Combine(tree, "d"), "readme.md"));
     }
 
     /// <summary>
