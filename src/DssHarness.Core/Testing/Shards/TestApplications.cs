@@ -145,9 +145,12 @@ internal static class TestApplications
     /// in every spelling the platform reads one by (<see cref="DotnetTest.OptionName"/>), and their values - read as they
     /// are read (<see cref="DotnetTest.Words"/>), so one a response file holds is left out too: that file is given as the
     /// words it holds but those, and one that holds none of them is given as it is named; one that gives no word where it
-    /// is named - it holds none, or it is named again later, where its words stand - is left out there. A word that names a response file is
-    /// never an option's value: the platform reads it as the file's words. A listing has nothing to report, and the
-    /// platform's TRX extension refuses the two together.
+    /// is named - it holds none, or it is named again later, where its words stand - is left out there. But one whose files
+    /// reach a file named again later is never given as it is named, though it holds none: read so, it gives that file's
+    /// words again where they do not stand - a report's option among them, where they hold one - so it is given as the
+    /// words that stand under it but those. A word that names a response file is never an option's value: the platform
+    /// reads it as the file's words. A listing has nothing to report, and the platform's TRX extension refuses the two
+    /// together.
     /// </summary>
     /// <param name="arguments">A run's arguments.</param>
     /// <param name="fileSystem">What a response file is read through.</param>
@@ -160,7 +163,8 @@ internal static class TestApplications
 
         // Each word read a step, by its place or in turn (Work.Looked): so the work below is counted as what it looks at,
         // however it looks, and is linear in the arguments and their words.
-        var words = Work.Looked(DotnetTest.Words(arguments, fileSystem, start, applicationsStart, own));
+        var read = DotnetTest.Words(arguments, fileSystem, start, applicationsStart, own);
+        var words = Work.Looked(read.Each);
         var kept = new bool[words.Count];
         var reports = false;
 
@@ -202,7 +206,9 @@ internal static class TestApplications
                 continue;
             }
 
-            if (Work.Each(of).All(at => kept[at]))
+            // As it is named only where all it gives so stands under it: one whose files reach a file named again later,
+            // whose words stand there, would give them here again, a report's option they hold among them.
+            if (read.Whole[from] && Work.Each(of).All(at => kept[at]))
             {
                 listing.Add(arguments[from]);
             }

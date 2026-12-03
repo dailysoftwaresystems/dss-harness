@@ -663,9 +663,12 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
         var indexFile = await _gitClient.GetIndexFileAsync(root, cancellationToken).ConfigureAwait(false);
         string copy;
 
+        // Copied through its directory held, a pipe the work put there refused (GitDirectoryFiles), never waited on.
         try
         {
-            copy = _fileSystem.CopyToTemporaryFile(indexFile);
+            using var held = GitDirectoryFiles.Held(_fileSystem, root, indexFile);
+            using var read = held.OpenRead(Path.GetFileName(indexFile));
+            copy = _fileSystem.CopyToTemporaryFile(read);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

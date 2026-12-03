@@ -441,10 +441,16 @@ internal sealed class UnixHeld : IHeldNative
     }
 
     /// <inheritdoc/>
-    /// <remarks>By <c>fsync</c> of its descriptor, which on Linux and macOS a directory opened to read takes as a file does.</remarks>
+    /// <remarks>
+    /// By <c>fsync</c> of its descriptor, which on Linux and macOS a directory opened to read takes as a file does - on macOS
+    /// by <c>fcntl(F_FULLFSYNC)</c> first, which Apple's <c>fsync(2)</c> documents as what asks the drive to write its own
+    /// cache to its medium, where <c>fsync</c> leaves what it wrote in that cache; and by <c>fsync</c> where the file system
+    /// takes no <c>F_FULLFSYNC</c>, as a network one may not. Not proved: no macOS machine has run it, and no test can tell
+    /// a drive's cache written.
+    /// </remarks>
     public void Synced(SafeFileHandle handle, string path)
     {
-        if (Kept(handle, Fsync) != 0)
+        if (Kept(handle, descriptor => OperatingSystem.IsMacOS() && Control(descriptor, FullSync) == 0 ? 0 : Fsync(descriptor)) != 0)
         {
             throw Failed(Marshal.GetLastPInvokeError(), path);
         }
@@ -1148,6 +1154,17 @@ internal sealed class UnixHeld : IHeldNative
     [DllImport("libc", EntryPoint = "fsync", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern int Fsync(int descriptor);
+
+    /// <summary>macOS's <c>F_FULLFSYNC</c> command of <c>fcntl</c> (<c>sys/fcntl.h</c>): what the descriptor's file wrote, written past the drive's own cache.</summary>
+    private const int FullSync = 51;
+
+    /// <summary>
+    /// <c>fcntl(int fd, int cmd, ...)</c> with a command that takes no argument (<see cref="FullSync"/>): no variadic
+    /// argument passed, so its fixed two are where every calling convention puts them.
+    /// </summary>
+    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int Control(int descriptor, int command);
 
     /// <summary><c>flock(int fd, int operation)</c>: a lock of the open file the descriptor holds, its own however many others the file has.</summary>
     [DllImport("libc", EntryPoint = "flock", SetLastError = true)]

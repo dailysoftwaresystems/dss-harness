@@ -1403,6 +1403,9 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     /// <summary>Runs before each listing of a whole index, with the directory it asks about and the repository in it whose index it is.</summary>
     public Action<string, NestedRepository?>? BeforeListIndex { get; init; }
 
+    /// <summary>Runs before each question of where a repository's index is, with the directory it asks about.</summary>
+    public Action<string>? BeforeGetIndexFile { get; init; }
+
     /// <summary>
     /// Runs before each question asked of a repository by a directory of it or its git directory - whether it is one, where
     /// it is, its root, its status, what a reference names, its commits or its stash - with that directory.
@@ -1716,7 +1719,11 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     }
 
     public Task<string> GetIndexFileAsync(string directory, CancellationToken cancellationToken = default)
-        => Call(() => inner.GetIndexFileAsync(directory, Token(cancellationToken)));
+    {
+        BeforeGetIndexFile?.Invoke(directory);
+
+        return Call(() => inner.GetIndexFileAsync(directory, Token(cancellationToken)));
+    }
 
     public Task<IReadOnlyList<string>> FindEditedFilesAsync(
         string directory,

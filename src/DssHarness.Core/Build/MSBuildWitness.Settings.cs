@@ -603,7 +603,7 @@ internal sealed partial class MSBuildWitness
         // the application, and each of xUnit v3's own reports, in order.
         var walk = new ResponseFileWalk<string, (AskedArgument? Asked, string? Report)>(StringComparer.FromComparison(comparison));
 
-        foreach (var (given, _, _) in walk.Ordered(Told(words, heldIn: null)))
+        foreach (var (given, _, _) in walk.Ordered(Told(words, heldIn: null)).Items)
         {
             if (given.Asked is { } argument)
             {
