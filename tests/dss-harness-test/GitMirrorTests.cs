@@ -1388,6 +1388,8 @@ public sealed class GitMirrorTests
     /// launch's isolation hides, never in the place - where the work of a launch whose ground does not hold the tree could
     /// open it - and a git of the tool's that finds it held waits for it, said through the running operation's teller as the
     /// tool's other waits on a holder are: here held by an open of the file alone, as any program's would hold it, and let go.
+    /// The question meets the place once (<see cref="GitMirrors.Between"/>, a counted step): a second round, where its hold
+    /// read a stamp not its own though no other holder wrote the place, stops it at once, never going round for ever.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -1404,7 +1406,22 @@ public sealed class GitMirrorTests
         var pins = new GitDirectoryPins();
         pins.Pin(tree, git, git);
         var blocking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var asker = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem) { Native = new LockWaitReached(blocking) });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var rounds = 0;
+        var mirrors = new GitMirrors(harness.FileSystem)
+        {
+            Native = new LockWaitReached(blocking),
+            Between = _ =>
+            {
+                if (Interlocked.Increment(ref rounds) > 1)
+                {
+                    stop.Cancel();
+                }
+
+                return Task.CompletedTask;
+            },
+        };
+        var asker = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: pins, mirrors: mirrors);
         var file = MirrorLock.PathOf(pins.Locks, place);
         Directory.CreateDirectory(pins.Locks);
         File.WriteAllBytes(file, []);
@@ -1417,7 +1434,7 @@ public sealed class GitMirrorTests
 
             using (DssHarness.Core.Waiting.Waits.TellingTo(told => said.Enqueue(told.Line())))
             {
-                asked = asker.RunAsync(tree, ["status", "--porcelain"], cancellationToken: token);
+                asked = asker.RunAsync(tree, ["status", "--porcelain"], cancellationToken: stop.Token);
             }
 
             Assert.Same(blocking.Task, await Task.WhenAny(blocking.Task, asked));
@@ -1428,6 +1445,7 @@ public sealed class GitMirrorTests
 
         Assert.True(answered.Succeeded, answered.StandardError);
         Assert.Empty(answered.OutputLines);
+        Assert.Equal(1, rounds);
         Assert.DoesNotContain("lock", Directory.GetFileSystemEntries(place).Select(Path.GetFileName));
     }
 
@@ -1704,7 +1722,7 @@ public sealed class GitMirrorTests
     /// directories, never the pinned git directory itself: a blob unpacked as git stores it - by a git apart, in the
     /// question's scratch with a repository of its own - is read with the mirror's objects its alternate, the mirror held
     /// until it has run, and answers the blob's bytes; and a git whose store would read objects of a pinned tree no mirror
-    /// stands in for is refused, said, nothing run.
+    /// stands in for is refused, said, nothing run - whether it starts in the tree or apart from every pinned tree.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -1740,18 +1758,23 @@ public sealed class GitMirrorTests
             Assert.True(HeldDirectory.SystemNative.Lock(held, shared: false, wait: false, place));
         }
 
-        var outside = temp.Combine("outside");
-        Directory.CreateDirectory(outside);
+        // Whether the git starts in the tree or apart from every pinned tree, as a question's scratch is.
+        var within = temp.Combine("within");
+        Directory.CreateDirectory(within);
+        using var apart = new TempDirectory();
         var named = Path.Combine(tree, "objects");
 
-        var met = await mirrors.MeetAsync(pins, outside, ["cat-file", "blob", blob], nested: null, index: null, named, token, _ => Task.CompletedTask, (_, _, marked) => Task.FromResult(marked), _ => { });
+        foreach (var startedIn in new[] { within, apart.Path })
+        {
+            var met = await mirrors.MeetAsync(pins, startedIn, ["cat-file", "blob", blob], nested: null, index: null, named, token, _ => Task.CompletedTask, (_, _, marked) => Task.FromResult(marked), _ => { });
 
-        Assert.Null(met.Over);
-        Assert.Equal(
-            $"'git cat-file blob {blob}' is refused in '{outside}': the objects its store of the question's own would read beside its own are "
-            + $"'{named}', a place of a tree an isolated agent works over that no mirror of the repository it is met for stands in for, which "
-            + "git would open as the work left it",
-            met.Refused);
+            Assert.Null(met.Over);
+            Assert.Equal(
+                $"'git cat-file blob {blob}' is refused in '{startedIn}': the objects its store of the question's own would read beside its own are "
+                + $"'{named}', a place of a tree an isolated agent works over that no mirror of the repository it is met for stands in for, which "
+                + "git would open as the work left it",
+                met.Refused);
+        }
     }
 
     /// <summary>
