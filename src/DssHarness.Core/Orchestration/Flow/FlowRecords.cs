@@ -1195,6 +1195,18 @@ public sealed record FlowAffectedTests(
     public string Said => Item is { } item ? Name is { Length: > 0 } name ? $"work item '{name}' ({item})" : $"work item '{item}'" : $"'{Key}'";
 
     /// <summary>
+    /// The units a check named for the work item that no leg chose for its changes or a doubt, each once in the order
+    /// named - what the codebase graph missed, as the check that named them judged: each runs, named, and nothing the graph
+    /// reached held it. None where no leg chose yet, and none a leg ran whole, for what the graph chose there is not known.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> Missed
+        => Legs is not [_, ..] legs || legs.Any(leg => leg.Whole)
+            ? []
+            : [.. Named.Where(named => named.By == Testing.Affected.AffectedNamers.Check).Select(named => named.Unit).Distinct(StringComparer.Ordinal)
+                .Where(unit => !legs.Any(leg => leg.Units.Any(chosen => chosen.Name == unit && chosen.Source != Testing.Affected.AffectedSources.Named)))];
+
+    /// <summary>
     /// What it says, whole, for a reader of the run - a review of its work item, the self-audit: the units it gives every
     /// leg, and those named for its item with who named each; what each leg chose (<see cref="Testing.Affected.AffectedLeg.Describe"/>)
     /// with each doubt that added tests and why, or that its item owes a choice there or none at all; each change the graph

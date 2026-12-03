@@ -91,6 +91,8 @@ public sealed record FlowReportThresholds(
 /// analysis read it as they read the records; none for the report a session's end writes, for that session is leaving
 /// the run - and none where it is left out.
 /// </param>
+/// <param name="Affected">The run's record of affected tests, <c>affected-tests.json</c>; null where the run keeps none, or it does not read.</param>
+/// <param name="AffectedWhy">Why the record of affected tests could not be read, where the file is there and does not read; null where it reads or is not there.</param>
 public sealed record FlowRunReportSource(
     OrchestratorLayout Layout,
     FlowFile Flow,
@@ -105,7 +107,9 @@ public sealed record FlowRunReportSource(
     IReadOnlySet<string>? Steps = null,
     FlowNextRoundFile? NextRound = null,
     string? DefinitionWhy = null,
-    FlowEngineState? Engine = null)
+    FlowEngineState? Engine = null,
+    FlowAffectedTestsFile? Affected = null,
+    string? AffectedWhy = null)
 {
     /// <summary>What the run's engine is doing, none where the source names none.</summary>
     public FlowEngineState EngineOrNone => Engine ?? FlowEngineState.NoEngine;
@@ -156,6 +160,11 @@ public static partial class FlowRunReport
                 : $"'{source.Layout.DefinitionFile}' is not there, so the report names no critical path: the steps' dependencies are the definition's");
         }
 
+        if (source.AffectedWhy is { } unread)
+        {
+            notes.Add($"'{source.Layout.AffectedTestsFile}' does not read: {unread} - so the report says nothing of the tests the run's work items affected");
+        }
+
         return new JsonObject
         {
             ["schema"] = Schema,
@@ -172,6 +181,7 @@ public static partial class FlowRunReport
             ["errors"] = new JsonArray([.. ErrorsOf(source)]),
             ["people"] = new JsonArray([.. PeopleOf(source, at)]),
             ["convergence"] = ConvergenceOf(source),
+            ["affectedTests"] = AffectedOf(source.Affected),
             ["signals"] = new JsonArray([.. Numbered(SignalsOf(source, steps, thresholds, at)).Select(signal => new JsonObject
             {
                 ["id"] = signal.Id,
@@ -334,6 +344,24 @@ public static partial class FlowRunReport
             yield return new("convergence", converged);
         }
 
+        if (report["affectedTests"] is JsonObject affected)
+        {
+            var told = new List<string>();
+
+            foreach (var entry in affected["entries"]!.AsArray())
+            {
+                told.Add(entry!["said"]!.GetValue<string>());
+                told.AddRange(entry["missed"]!.AsArray().Select(unit => $"the graph missed '{unit!.GetValue<string>()}' of '{entry["id"]!.GetValue<string>()}': a check named it, and no leg chose it for the changes or a doubt"));
+            }
+
+            var all = affected["totals"]!;
+            told.Add(
+                $"in all, {Said(all["entries"])} entr(ies): unit(s) chosen for the changes {Said(all["changes"])}, for a doubt {Said(all["doubt"])}, "
+                + $"named {Said(all["named"])}; leg(s) run whole {Said(all["wholeLegs"])}; change(s) that reach no test {Said(all["untested"])}; "
+                + $"unit(s) named and run nowhere {Said(all["nowhere"])}; unit(s) the graph missed {Said(all["missed"])}");
+            yield return new("affected tests", told);
+        }
+
         if (report["signals"] is JsonArray { Count: > 0 } signals)
         {
             yield return new("signals", [.. signals.Select(signal => $"{signal!["id"]!.GetValue<string>()}: {signal["said"]!.GetValue<string>()}")]);
@@ -353,6 +381,57 @@ public static partial class FlowRunReport
         {
             yield return new("what is left for a person", [.. left.Select(line => line!.GetValue<string>())]);
         }
+    }
+
+    /// <summary>
+    /// What the run's record of affected tests holds (<see cref="FlowAffectedTestsFile"/>): each entry as it reads
+    /// (<see cref="FlowAffectedTests.Told"/>), each of its legs' choice counted by what chose each unit, the units named and
+    /// run nowhere and what the graph missed (<see cref="FlowAffectedTests.Missed"/>); and the run's totals of each. None
+    /// where the run keeps no record, or one of no entry.
+    /// </summary>
+    /// <param name="affected">The run's record of affected tests; null where it keeps none.</param>
+    private static JsonObject? AffectedOf(FlowAffectedTestsFile? affected)
+    {
+        if (affected is not { Entries: [_, ..] entries })
+        {
+            return null;
+        }
+
+        static int Chosen(Testing.Affected.AffectedLeg leg, string source) => leg.Units.Count(unit => unit.Source == source);
+
+        var legs = entries.SelectMany(entry => entry.Legs ?? []).ToList();
+
+        return new JsonObject
+        {
+            ["entries"] = new JsonArray([.. entries.Select(entry => (JsonNode)new JsonObject
+            {
+                ["id"] = entry.Key,
+                ["said"] = entry.Told(),
+                ["legs"] = new JsonArray([.. (entry.Legs ?? []).Select(leg => (JsonNode)new JsonObject
+                {
+                    ["id"] = leg.Leg,
+                    ["listed"] = leg.Listed,
+                    ["changes"] = Chosen(leg, Testing.Affected.AffectedSources.Changes),
+                    ["doubt"] = Chosen(leg, Testing.Affected.AffectedSources.Doubt),
+                    ["named"] = Chosen(leg, Testing.Affected.AffectedSources.Named),
+                    ["whole"] = leg.WholeBecause,
+                })]),
+                ["untested"] = entry.Untested.Count,
+                ["nowhere"] = new JsonArray([.. entry.Nowhere.Select(unit => JsonValue.Create(unit))]),
+                ["missed"] = new JsonArray([.. entry.Missed.Select(unit => JsonValue.Create(unit))]),
+            })]),
+            ["totals"] = new JsonObject
+            {
+                ["entries"] = entries.Count,
+                ["changes"] = legs.Sum(leg => Chosen(leg, Testing.Affected.AffectedSources.Changes)),
+                ["doubt"] = legs.Sum(leg => Chosen(leg, Testing.Affected.AffectedSources.Doubt)),
+                ["named"] = legs.Sum(leg => Chosen(leg, Testing.Affected.AffectedSources.Named)),
+                ["wholeLegs"] = legs.Count(leg => leg.Whole),
+                ["untested"] = entries.Sum(entry => entry.Untested.Count),
+                ["nowhere"] = entries.Sum(entry => entry.Nowhere.Count),
+                ["missed"] = entries.Sum(entry => entry.Missed.Count),
+            },
+        };
     }
 
     /// <summary>One aligned table over <paramref name="head"/> and <paramref name="rows"/>, its columns padded to their widest.</summary>

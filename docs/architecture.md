@@ -5122,7 +5122,12 @@ faster run must shorten), the failed attempts (each with its cause, the exceptio
 its digest's first error and the question its ending raised - each the attempt's own, read from its measure entry,
 never the last attempt's), the questions people answered with their waits and recommendations, the convergence
 (classes closed, each item's counts, classes reopened, hotspots, the issues carried to a later round, fixed there or
-left, what loops left) and the signals a reader starts from - the slowest and most
+left, what loops left), the affected tests (each entry of the run's record of affected tests as it reads,
+`FlowAffectedTests.Told`, each of its legs' choice counted by what chose each unit, the units named for an item that
+no leg's runner listed - named, and run nowhere - and what the graph missed, `FlowAffectedTests.Missed`: each unit a
+check named that no leg chose for the changes or a doubt, said only where every leg of the entry chose; and the run's
+totals of each - a record that does not read is a note, `OrchestrationStore.ReadAffectedTestsOrWhy`) and the signals a
+reader starts from - the slowest and most
 expensive steps, the most retried, every fallback, the longest wait for a person, queue waits past a share of a step's
 own time, a cache share under its bound on an attempt whose input reaches past it, a step that read past the depth of
 one graph answer (`graphPageDepth`, which says a query was too wide), output a digest held that no
