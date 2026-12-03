@@ -65,6 +65,9 @@ public sealed class CodebaseAffected
     /// <summary>The doubts that reach each test of their projects.</summary>
     private readonly Lazy<IReadOnlyDictionary<string, IReadOnlyList<GraphAffectedDoubt>>> _doubtsOf;
 
+    /// <summary><see cref="Known"/>, walked once, where it is asked of.</summary>
+    private readonly Lazy<IReadOnlyList<GraphAffectedTest>> _known;
+
     /// <summary>The records given that were made by another build of the graph: kept as none, and said of each change they told (<see cref="Unheld"/>).</summary>
     private readonly IReadOnlyList<GraphBefore> _theirs;
 
@@ -131,6 +134,15 @@ public sealed class CodebaseAffected
         _programs = Programs.ToHashSet(StringComparer.Ordinal);
         _changesOf = new(() => _walk.SourcesOf(ends, Changes));
         _doubtsOf = new(() => _doubted.SourcesOf(added, Doubts));
+
+        // Every test the tree holds is below its root: one walk from there, each place once, so it is linear in the tests,
+        // the folders and the types that run them.
+        _known = new(() =>
+        [
+            .. new CodebaseAffectedWalk(_places, [[CodebaseAffectedPlaces.OfEveryTest()]]).Reached
+                .Where(place => IsListed(place) && !_runs.ContainsKey(_places.RunOf(OfPlace(place))))
+                .Select(TestAt),
+        ]);
     }
 
     /// <summary>What was asked of, in its order.</summary>
@@ -144,6 +156,14 @@ public sealed class CodebaseAffected
 
     /// <summary>Each test the doubts add to <see cref="Tests"/>: the others of the projects they name, and of those built on them.</summary>
     public IReadOnlyList<GraphAffectedTest> DoubtTests { get; }
+
+    /// <summary>
+    /// Each other test the view holds - one neither a change reaches nor a doubt adds - once for each type that runs it: with
+    /// <see cref="Tests"/> and <see cref="DoubtTests"/>, every test the graph knows, which a runner's listing is read against,
+    /// for a unit of it none of them is held by is one the graph does not know, so whether the changes reach it is not
+    /// known. A test made in a function nothing linked calls is none of them: the file it runs in is not known.
+    /// </summary>
+    public IReadOnlyList<GraphAffectedTest> Known => _known.Value;
 
     /// <summary>
     /// The doubts no test of a project answers - each that names no project, and each whose projects' tests are none the

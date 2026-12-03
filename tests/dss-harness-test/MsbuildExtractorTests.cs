@@ -399,9 +399,11 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
     }
 
     /// <summary>
-    /// What a project builds where it is built with no target named, as MSBuild takes it: its own DefaultTargets; an SDK's,
-    /// which build, said by nothing; its first target where it imports nothing; and none where its file cannot tell - a
-    /// value MSBuild computes, or an import's - and nothing for a file that is no project.
+    /// What a project builds where it is built with no target named, as MSBuild takes it, where that gives no path of what
+    /// it builds: its own DefaultTargets; its first target where it imports nothing; and none where its file cannot tell - a
+    /// value MSBuild computes, or an import's. Nothing where what it builds by default gives its path - an SDK's targets,
+    /// which build, or targets of its own that build or give its path - and for a file that is no project: what reads the
+    /// extract asks no rule of MSBuild's.
     /// </summary>
     [Fact]
     public void WhatAProjectBuildsByDefault_IsWhatItsFileSays_AndNoneWhereItCannotTell()
@@ -409,6 +411,8 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
         IReadOnlyList<string>? Defaults(string text) => Extractor.Extract(new CodeFileInput("A.csproj", text)).DefaultTargets;
 
         Assert.Equal(["Pack", "Test"], Defaults("<Project Sdk=\"Microsoft.NET.Sdk\" DefaultTargets=\" Pack ; Test \" />\n"));
+        Assert.Null(Defaults("<Project Sdk=\"Microsoft.NET.Sdk\" DefaultTargets=\"Pack;build\" />\n"));
+        Assert.Null(Defaults("<Project><Target Name=\"GetTargetPath\" /><Target Name=\"Other\" /></Project>\n"));
         Assert.Null(Defaults("<Project Sdk=\"Microsoft.NET.Sdk\" />\n"));
         Assert.Null(Defaults("<Project><Sdk Name=\"Microsoft.NET.Sdk\" /></Project>\n"));
         Assert.Null(Defaults("<Project><Import Project=\"Sdk.props\" Sdk=\"Microsoft.NET.Sdk\" /></Project>\n"));

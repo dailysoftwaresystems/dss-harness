@@ -99,8 +99,9 @@ public sealed class CodebaseAffectedProgramTests
 
     /// <summary>
     /// An MSBuild task that names no target builds what the program's project builds by default, as MSBuild takes it: an
-    /// SDK's targets build it, so the key it gives the path under reaches as one of GetTargetPath does; default targets of
-    /// the project's own that give no path, and ones its file cannot tell, leave the project's tests in doubt, saying why -
+    /// SDK's targets build it, and so do default targets of the project's own that build, so the key it gives the path under
+    /// reaches as one of GetTargetPath does; default targets of the project's own that give no path, and ones its file
+    /// cannot tell, leave the project's tests in doubt, saying why -
     /// never nothing. The key is still a way to what the task built, so the test that calls the code naming it is reached,
     /// and the doubt adds the project's other tests.
     /// </summary>
@@ -111,11 +112,14 @@ public sealed class CodebaseAffectedProgramTests
             => AffectedTree.Of([("src/App/App.csproj", program), .. Program.Skip(1), (Runner, Keyed(targets: null, reference: false, "AppPath")), Reading("AppPath")]).Affected(Run);
 
         var sdk = Of(Program[0].Text);
+        var built = Of("<Project Sdk=\"Microsoft.NET.Sdk\" DefaultTargets=\"Restore;Build\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>\n");
         var pack = Of("<Project Sdk=\"Microsoft.NET.Sdk\" DefaultTargets=\"Pack\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>\n");
         var imported = Of("<Project><Import Project=\"../build.targets\" /><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>\n");
 
         Assert.Equal(["csharp:RunsTests.Runs()"], AffectedTree.Named(sdk.Tests));
         Assert.Empty(sdk.Doubts);
+        Assert.Equal(["csharp:RunsTests.Runs()"], AffectedTree.Named(built.Tests));
+        Assert.Empty(built.Doubts);
         Assert.Equal(
             [$"program {Runner}: it builds what src/App/App.csproj builds to run it, and its task names no target, and the program's project builds Pack by default, which gives no path of what it builds, so which of its tests run it is not known; msbuild:{Runner}"],
             Doubts(pack));

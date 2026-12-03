@@ -120,10 +120,23 @@ public static class WorkflowExpressions
     /// The run's texts after <c>run</c>, written by the engine from its step records for a template - what it checked,
     /// what it has not yet, what it knows to be red, what its loops left, what its agents assumed, the pre-existing
     /// issues it took, each item's class record as its closure check judged it, each class's closing claim alone, the
-    /// hotspots of those checks, the classes its reviews reopened with how many rounds, and each item's counts - never
-    /// values for an expression. What each says of the classes is gathered by one owner (<see cref="FlowClosureRecords"/>).
+    /// hotspots of those checks, the classes its reviews reopened with how many rounds, each item's counts, and what its
+    /// record of affected tests holds, of every entry and of the work item the read is made in - never values for an
+    /// expression. What each says of the classes is gathered by one owner (<see cref="FlowClosureRecords"/>), and what an
+    /// entry of affected tests says by another (<see cref="FlowAffectedTests.Told"/>).
     /// </summary>
-    public static IReadOnlyList<string> RunTexts { get; } = ["ran", "notRun", "red", "leftover", "assumptions", "preExisting", RunClosure, RunClaims, RunHotspots, RunReopened, RunCounts];
+    public static IReadOnlyList<string> RunTexts { get; } = ["ran", "notRun", "red", "leftover", "assumptions", "preExisting", RunClosure, RunClaims, RunHotspots, RunReopened, RunCounts, RunAffected, RunItemAffected];
+
+    /// <summary>The run's text of every entry of its record of affected tests, each as it reads (<see cref="FlowAffectedTests.Told"/>), one to a line - for the self-audit.</summary>
+    public const string RunAffected = "affected";
+
+    /// <summary>
+    /// The run's text of the entries of its record of affected tests that are the work item's the read is made in - what
+    /// its test steps chose and kept, under the item or under the key a step that names its units filled - each as it reads,
+    /// one to a line: for a review of the item, whatever its test steps ran or skipped. Read outside every work item, a
+    /// sentence that says so.
+    /// </summary>
+    public const string RunItemAffected = "itemAffected";
 
     /// <summary>The run's text of each item's class record, whole, as the newest closure check of the item judged it - for the self-audit's instance-closure lens.</summary>
     public const string RunClosure = "closure";

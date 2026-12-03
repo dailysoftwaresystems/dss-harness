@@ -258,10 +258,12 @@ internal sealed class MsbuildRuns
     }
 
     /// <summary>
-    /// The targets the project builds where it is built with no target named, as its own file says them: those its
-    /// <c>DefaultTargets</c> names; <see langword="null"/> where it is built with an SDK and names none, whose targets build
-    /// by default (<c>Build</c>), and where the file is no project; its first target where it imports nothing and names
-    /// none; and none - not to be told here - where its default is a value MSBuild computes, an import's, or nothing at all.
+    /// The targets the project builds where it is built with no target named, as its own file says them, where they give
+    /// no path of what it builds: those its <c>DefaultTargets</c> names, or its first target where it imports nothing and
+    /// names none; none - not to be told here - where its default is a value MSBuild computes, an import's, or nothing at
+    /// all. <see langword="null"/> where what it builds by default gives its path (<see cref="BuildsItsPath"/>) - an SDK's
+    /// targets where it names none, which build, or targets of its own that do - and where the file is no project: so what
+    /// reads it asks no rule of MSBuild's.
     /// </summary>
     public IReadOnlyList<string>? DefaultTargets()
     {
@@ -270,14 +272,20 @@ internal sealed class MsbuildRuns
             return null;
         }
 
+        IReadOnlyList<string>? targets;
+
         if (_defaults is { } written)
         {
             IReadOnlyList<string> named = [.. written.Split(';').Select(target => target.Trim()).Where(target => target.Length > 0)];
 
-            return named.Count == 0 || named.Any(IsComputed) ? [] : named;
+            targets = named.Count == 0 || named.Any(IsComputed) ? [] : named;
+        }
+        else
+        {
+            targets = _sdk ? null : !_imports && _first is { Length: > 0 } first && !IsComputed(first) ? [first] : [];
         }
 
-        return _sdk ? null : !_imports && _first is { Length: > 0 } first && !IsComputed(first) ? [first] : [];
+        return targets is { Count: > 0 } && BuildsItsPath(targets) ? null : targets;
     }
 
     /// <summary>

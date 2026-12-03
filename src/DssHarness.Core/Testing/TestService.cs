@@ -931,7 +931,9 @@ public sealed class TestService(
             unnamed = refused.Message;
         }
 
-        var whole = AffectedTests.WholeBy(ask, strategy) is not null || unnamed is not null;
+        // What the leg's command has its runner collect by that the graph does not read, as the strategy read it.
+        var collectsBy = strategy.CollectsBy(tests);
+        var whole = AffectedTests.WholeBy(ask, strategy, collectsBy) is not null || unnamed is not null;
 
         try
         {
@@ -958,7 +960,7 @@ public sealed class TestService(
                 : await sharding.ListAsync(leg, namedAs, "for the units named for its work item", cancellationToken).ConfigureAwait(false);
             var readOf = together is not null ? program : listed;
             var narrowed = request.Excludes.Count > 0 || request.Labels.Count > 0 || (request.InCopy && tests.Invocation.RemoteExcludes is { Count: > 0 });
-            var affected = AffectedTests.Units(request.Leg, ask, strategy, listing, listed, listed is null ? null : name => strategy.Named(namedAs!, readOf!, name), unnamed, narrowed);
+            var affected = AffectedTests.Units(request.Leg, ask, strategy, listing, listed, listed is null ? null : name => strategy.Named(namedAs!, readOf!, name), unnamed, narrowed, collectsBy);
 
             if (affected.Whole)
             {

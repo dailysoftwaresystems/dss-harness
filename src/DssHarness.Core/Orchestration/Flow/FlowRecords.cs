@@ -1195,6 +1195,56 @@ public sealed record FlowAffectedTests(
     public string Said => Item is { } item ? Name is { Length: > 0 } name ? $"work item '{name}' ({item})" : $"work item '{item}'" : $"'{Key}'";
 
     /// <summary>
+    /// What it says, whole, for a reader of the run - a review of its work item, the self-audit: the units it gives every
+    /// leg, and those named for its item with who named each; what each leg chose (<see cref="Testing.Affected.AffectedLeg.Describe"/>)
+    /// with each doubt that added tests and why, or that its item owes a choice there or none at all; each change the graph
+    /// read in full that reaches no test, with what it reached; and each unit named for the item that no leg's runner listed
+    /// anything for. The one owner of how an entry reads as text.
+    /// </summary>
+    public string Told()
+    {
+        var said = new List<string>();
+
+        if (Units.Count > 0)
+        {
+            said.Add($"given every leg: {string.Join(", ", Units)}");
+        }
+
+        if (Named.Count > 0)
+        {
+            said.Add($"named for it: {string.Join(", ", Named.Select(named => $"{named.Unit} (by {named.By})"))}");
+        }
+
+        if (Item is not null)
+        {
+            if (Legs is null)
+            {
+                said.Add("no leg owes it a choice: its changes reach no test and leave none in doubt");
+            }
+            else if (Legs.Count == 0)
+            {
+                said.Add("no leg's choice is kept yet, so what it needs on each is not known and each runs whole at the gate");
+            }
+
+            foreach (var leg in Legs ?? [])
+            {
+                said.Add($"leg '{leg.Leg}': {leg.Describe()}");
+                said.AddRange(leg.Doubts.Where(doubt => !doubt.Unbounded).Select(doubt => $"leg '{leg.Leg}' runs more for a doubt, {doubt.Said}"));
+            }
+        }
+
+        said.AddRange(Untested.Select(untested
+            => $"{untested.Change.Path}{(untested.Change.Id is { } id ? $" ({id})" : string.Empty)} reaches no test: it reached {(untested.Reached.Count == 0 ? "nothing" : string.Join(", ", untested.Reached.Select(step => step.Name)))}"));
+
+        if (Nowhere.Count > 0)
+        {
+            said.Add($"named for it and run nowhere: {string.Join(", ", Nowhere)}");
+        }
+
+        return $"{Said}: {(said.Count == 0 ? "nothing kept" : string.Join("; ", said))}";
+    }
+
+    /// <summary>
     /// It with <paramref name="later"/>, a later visit's of the same entry, joined in: never smaller. Every unit and every
     /// name stays, each once in the order first kept; each leg's choice is joined to the newest one's
     /// (<see cref="Joined(Testing.Affected.AffectedLeg, Testing.Affected.AffectedLeg)"/>), a leg only one chose kept as
@@ -1222,10 +1272,31 @@ public sealed record FlowAffectedTests(
             Units = [.. Units.Concat(later.Units).Distinct(StringComparer.Ordinal)],
             Item = later.Item ?? Item,
             Name = later.Name ?? Name,
-            Named = [.. Named.Concat(later.Named).DistinctBy(named => named.Unit, StringComparer.Ordinal)],
+            Named = NamedWith(later.Named),
             Legs = legs,
         };
     }
+
+    /// <summary>
+    /// It with <paramref name="named"/> - units a check named for its work item - joined to the units named for it, each once
+    /// in the order first named, and nothing else of it changed: a check chooses no leg's units and says nothing of what the
+    /// item's changes reach, so what each leg chose, what is owed, what is untested and what ran nowhere stay as they are.
+    /// Who kept it and when, the check's.
+    /// </summary>
+    /// <param name="named">The units the check named.</param>
+    /// <param name="by">The instance that named them.</param>
+    /// <param name="at">When.</param>
+    public FlowAffectedTests Naming(IReadOnlyList<Testing.Affected.AffectedNamed> named, string by, DateTimeOffset at)
+    {
+        ArgumentNullException.ThrowIfNull(named);
+        ArgumentException.ThrowIfNullOrWhiteSpace(by);
+
+        return this with { Named = NamedWith(named), By = by, At = at };
+    }
+
+    /// <summary>The units named for its item with <paramref name="later"/> joined in: each once, in the order first named.</summary>
+    private IReadOnlyList<Testing.Affected.AffectedNamed> NamedWith(IReadOnlyList<Testing.Affected.AffectedNamed> later)
+        => [.. Named.Concat(later).DistinctBy(named => named.Unit, StringComparer.Ordinal)];
 
     /// <summary>
     /// One leg's choice of an earlier visit joined to a later one's, never smaller: whole where either ran it whole - why

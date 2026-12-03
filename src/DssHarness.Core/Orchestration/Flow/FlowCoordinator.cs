@@ -10153,6 +10153,13 @@ public sealed class FlowCoordinator
             KeepChosen(instance, chosen);
         }
 
+        // What a check named for the item - a review's findings' tests - is the item's too, however the step then ends: each
+        // runs in the item's next test step that chooses by its changes, and at the gate.
+        if (result.Named is [_, ..] checkNamed)
+        {
+            KeepNamed(instance, checkNamed);
+        }
+
         if (BeingEndedAround(instance) is { EndingFor: { } ending }
             && (result.Asked is not null || result.Pauses is not null || result.DryRun is not null || result.Limit is not null || result.Checks is not null || !Ends(instance.Step, result).Passed))
         {
@@ -16337,6 +16344,8 @@ public sealed class FlowCoordinator
             [WorkflowExpressions.RunHotspots] = hotspots.Count > 0 ? string.Join("; ", hotspots) : FlowChecks.None,
             [WorkflowExpressions.RunReopened] = reopened.Count > 0 ? string.Join("; ", reopened) : FlowChecks.None,
             [WorkflowExpressions.RunCounts] = counts.Count > 0 ? string.Join("; ", counts) : FlowChecks.None,
+            [WorkflowExpressions.RunAffected] = _affected.Count > 0 ? string.Join("\n", _affected.Select(entry => entry.Told())) : FlowChecks.None,
+            [WorkflowExpressions.RunItemAffected] = ItemAffectedText(scope, items),
         };
 
         // A later iteration's work is given by a check of the one before it - a self-audit's items - whose tests are in no
@@ -16356,6 +16365,30 @@ public sealed class FlowCoordinator
         }
 
         return values;
+    }
+
+    /// <summary>
+    /// What the run's record of affected tests holds of the work item a read in <paramref name="scope"/> is made in
+    /// (<see cref="WorkflowExpressions.RunItemAffected"/>): each entry under the item, and each a step of the item kept under
+    /// the key it filled, as each reads (<see cref="FlowAffectedTests.Told"/>), one to a line - the item read as a test step
+    /// of it reads it (<see cref="FlowItems.ItemOf"/>). A sentence where the read is made in no work item, and where the
+    /// record holds nothing of it.
+    /// </summary>
+    /// <param name="scope">The scope the read is made in; null where it is made of the run as a whole.</param>
+    /// <param name="items">The run's work items.</param>
+    private string ItemAffectedText(Scope? scope, FlowItems items)
+    {
+        if (scope is not { Id: { Length: > 0 } id } || items.ItemOf(id) is not { } item)
+        {
+            return "this is read in no work item, so no work item's tests are said";
+        }
+
+        var held = _affected
+            .Where(entry => string.Equals(entry.Item ?? items.ItemOf(entry.By), item, StringComparison.Ordinal))
+            .Select(entry => entry.Told())
+            .ToList();
+
+        return held.Count > 0 ? string.Join("\n", held) : "the run's record of affected tests holds nothing of this work item yet";
     }
 
     /// <summary>
@@ -17182,6 +17215,34 @@ public sealed class FlowCoordinator
         else
         {
             _affected.Add(entry);
+        }
+
+        WriteAffected();
+    }
+
+    /// <summary>
+    /// Keeps <paramref name="named"/>, units a check of <paramref name="by"/> named, in the run's record of affected tests
+    /// under the work item <paramref name="by"/> is a step of (<see cref="FlowItems.ItemOf"/>), as a test step of it reads
+    /// its item: joined to the item's entry, all else of it left as it is (<see cref="FlowAffectedTests.Naming"/>), or added
+    /// after the others as an entry that gives them every leg; a step of no work item keeps them under itself, given every
+    /// leg the same way. Writes the record whole. Its keeper and time are the engine's.
+    /// </summary>
+    /// <param name="by">The step whose check named them.</param>
+    /// <param name="named">The units, each once.</param>
+    private void KeepNamed(FlowInstance by, IReadOnlyList<Testing.Affected.AffectedNamed> named)
+    {
+        var item = FlowItems.Among([.. _created.Where(made => made.Step.IsGroup).Select(ItemStepOf)]).ItemOf(by.Id);
+        var key = item ?? by.Id;
+        var now = _clock.GetUtcNow();
+        var at = _affected.FindIndex(held => string.Equals(held.Key, key, StringComparison.Ordinal));
+
+        if (at >= 0)
+        {
+            _affected[at] = _affected[at].Naming(named, by.Id, now);
+        }
+        else
+        {
+            _affected.Add(new FlowAffectedTests(key, [], by.Id, now) { Item = item, Named = [.. named.DistinctBy(one => one.Unit, StringComparer.Ordinal)] });
         }
 
         WriteAffected();

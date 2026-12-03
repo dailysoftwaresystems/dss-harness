@@ -263,9 +263,9 @@ internal sealed class CodebaseAffectedIndex
     /// The projects that build what the project <paramref name="id"/> names builds to run it, rather than to call its code
     /// (<see cref="FileExtract.Runs"/>), each once by id, with each key of its own a path to that is given under, by id:
     /// none where it gives none, so what finds the program is not seen; and why it cannot be told that a task of it that names
-    /// no target builds the program, each once - its project's default targets as that project's file says them
-    /// (<see cref="FileExtract.DefaultTargets"/>) build no path of it, or are not to be told - none where every task that
-    /// builds it does.
+    /// no target builds the program, each once - its project's default targets as that project's file says them build no
+    /// path of it, or are not to be told (<see cref="FileExtract.DefaultTargets"/>, which its implementation gives only
+    /// then) - none where every task that builds it does.
     /// </summary>
     /// <param name="id">A project's id, the view's.</param>
     public IEnumerable<(string Runner, IReadOnlyList<string> Keys, IReadOnlyList<string> Untold)> ProgramRunnersOf(string id) => _programRunners.Value[id];
@@ -304,7 +304,7 @@ internal sealed class CodebaseAffectedIndex
 
                         // A task that names no target builds what the program's project builds by default, as its own file says:
                         // an SDK's, or targets that give its path, build it; anything else cannot be told to, and is in doubt.
-                        if (run.ByDefault && _queries.ExtractOf(file!)?.DefaultTargets is { } defaults && !Languages.MsbuildRuns.BuildsItsPath(defaults))
+                        if (run.ByDefault && _queries.ExtractOf(file!)?.DefaultTargets is { } defaults)
                         {
                             var why = defaults.Count == 0
                                 ? "its task names no target, and what the program's project builds by default is not to be told from its file"

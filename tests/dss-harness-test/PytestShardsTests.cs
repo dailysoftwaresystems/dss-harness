@@ -167,6 +167,21 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
         => Assert.Equal(problem, _strategy.Problem(Tests(command)));
 
     /// <summary>
+    /// What has pytest collect its tests by what the codebase graph does not read is reported as the command gives it: another
+    /// configuration or root, a plugin in either spelling, and an override of the options that name its tests - never an
+    /// override of anything else, nor an option that chooses among what it collects.
+    /// </summary>
+    [Theory]
+    [InlineData("pytest|-c|other.ini|tests", "-c other.ini")]
+    [InlineData("pytest|--config-file=other.toml|tests", "--config-file=other.toml")]
+    [InlineData("pytest|--rootdir|sub|tests", "--rootdir sub")]
+    [InlineData("pytest|-p|xdist.plugin|-pcustom|tests", "-p xdist.plugin,-pcustom")]
+    [InlineData("python|-m|pytest|-o|python_files=check_*.py|--override-ini=python_classes=Check|-o|python_functions = check_*|tests", "-o python_files=check_*.py,--override-ini=python_classes=Check,-o python_functions = check_*")]
+    [InlineData("pytest|-o|junit_family=xunit2|-k|adds|-m|slow|tests", "")]
+    public void What_has_pytest_collect_by_what_the_graph_does_not_read_is_reported_as_given(string command, string collects)
+        => Assert.Equal(collects.Length == 0 ? [] : collects.Split(','), _strategy.CollectsBy(Tests(command)));
+
+    /// <summary>
     /// A test was listed by the name pytest's report gives it, which its listing made of its node id as pytest does
     /// (<c>mangle_test_address</c>): the file's path dotted and without <c>.py</c>, each class, and its name with what its
     /// brackets hold, a dot or a <c>::</c> there kept; never by the file a report may name, which is where its function is

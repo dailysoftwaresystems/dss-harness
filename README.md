@@ -1158,7 +1158,10 @@ plan's and each work item's `done`. `issues-before.md` is what a step does with 
 there before the run - report it, never fix it, and the courses a triage gives it - read by the
 prompt of every step that reports one, its agent's file saying it no more. `baseline.md` is what the
 baseline can say of a red test - where to look for its cause, never a reason to leave it red - read by
-the prompts of a builder's repair, the diagnosis and the self-audit. The builders' prompts hold the
+the prompts of a builder's repair, the diagnosis and the self-audit. `affected.md` is how the engine
+chooses the tests a work item runs - what its changes affect under `affectedFrom: changes`, the units
+named for it under `named`, the two under `both`, and what the gate runs - read by every prompt that
+names an item's tests or judges them. The builders' prompts hold the
 class-closure paragraph - close the class, at its one home, over the universe it names, nothing
 folded without the record of each class -
 and every prompt that goes on with an item (mend, rework, reconcile, anchors, unblock, redo and
@@ -1378,14 +1381,17 @@ before anything of the step runs, so a pause, a stop or a crash keeps them for t
 step under the same key replaces the entry, a step that runs for a work item a plan update takes
 back removes it, and so does one its `when` skips. `run.affectedTests` reads every unit the record
 holds, each once, and `union(a, b, ...)` joins lists, each value once and a null read as none. The
-shipped implementation workflow tests each work item on its own units alone - those its plan names
-(`tests`) and those its builder's answer adds, `union(input.item.tests, implement.latest.tests)` -
-each item naming its tests or saying in `noTests` why its change affects none, which the plan check
-holds it to (P-C9): such an item runs no test, and its review judges the reason. Those of its tests
-an item has still to write it names in `newTests` too, and the baseline runs every other. The gate of each
-round runs `run.affectedTests`, the units of every item built in the run, where the run's input
-`finalTests` is `affected`, its default, and every test where it is `all`
-(`--input finalTests=all`).
+shipped implementation workflow tests each work item as its input `affectedFrom` says: `changes`,
+its default, what the item's own changes affect, found from the run's codebase graph, with every test
+a review's finding names for it in its `tests`; `named`, the units its plan names (`tests`) and those
+its builder's answer adds, `union(input.item.tests, implement.latest.tests)`, alone; `both`, the two
+together - and a later round's items, a remedy's and a way to split tests' always `both`, for no
+baseline ran their tests (`--input affectedFrom=named`). Each item names its tests or says in
+`noTests` why its change affects none, which the plan check holds it to (P-C9); its review judges the
+reason, and each change that reaches no test. Those of its tests an item has still to write it names
+in `newTests` too, and the baseline runs every other. The gate of each round runs what every item
+built in the run kept (`filterFrom: items`) where the run's input `finalTests` is `affected`, its
+default, and every test where it is `all` (`--input finalTests=all`).
 
 A test step's `filterFrom` says where its units come from: `named`, the default, its filter;
 `changes`, what its work item's own changes affect, found from the run's codebase graph and chosen

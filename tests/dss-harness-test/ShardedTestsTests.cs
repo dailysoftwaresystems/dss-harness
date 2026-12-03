@@ -1754,6 +1754,44 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// A leg whose command its strategy reports has its runner collect by what the graph does not read runs whole before
+    /// anything of it is listed, its line naming each option: what the graph says holds a test cannot be matched to it.
+    /// </summary>
+    [Fact]
+    public async Task ALegWhoseRunnerCollectsByWhatTheGraphDoesNotRead_RunsWholeUnlisted_NamingEachOption()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1))) { Affected = Ask(Reached("A")) };
+
+        kit.Strategy.Collects = ["-c other.ini"];
+
+        var result = await kit.RunAsync(split: null);
+
+        Assert.Equal(["test: A.1 B.1"], kit.Ran);
+        Assert.Empty(kit.Listings);
+        Assert.Equal(
+            "runner: a runner of the test's own is given '-c other.ini', which change what it collects as a test in a way the codebase graph does not read, so which of its units hold the tests the changes reach is not known",
+            result.Entry.Affected!.WholeBecause);
+    }
+
+    /// <summary>
+    /// A unit the leg lists that no test the graph knows is held by runs beside what the changes choose, its line counting it
+    /// and its record naming it under the leg's match doubt; a unit the graph knows a test of runs only where that test is
+    /// reached.
+    /// </summary>
+    [Fact]
+    public async Task AUnitNoTestTheGraphKnowsIsHeldBy_RunsBesideTheChoice_ItsLineCountingIt()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1))) { Affected = Ask(Reached("A")), Unknown = ["C"] };
+
+        var result = await kit.RunAsync(split: null);
+
+        Assert.Equal(["s1of1: A.1 C.1"], kit.Ran);
+        Assert.Equal(["A", "C"], result.Entry.Affected!.Names);
+        Assert.Equal("its changes chose 2 of its 3 unit(s), 1 of them holding no test the codebase graph knows", result.Entry.Affected.Describe());
+        Assert.Equal(["C"], Assert.Single(result.Entry.Affected.Doubts).Units);
+    }
+
+    /// <summary>
     /// The units named for the item are listed once, together, given as the step's filter is: the units its runner lists for
     /// them join the choice and run once with it. What each of several chose is read in process, as the strategy reads its
     /// runner's filter, so a name that chose nothing is said to be one its runner lists nothing for - as is a name alone that
@@ -2071,8 +2109,37 @@ public sealed class ShardedTestsTests
         public Kit(IReadOnlyList<TestUnit> units)
         {
             Strategy = new Splitting(units);
+            Lists = units;
             _temp.WriteFile(Fixture, "fixture");
         }
+
+        /// <summary>The units its runner lists.</summary>
+        public IReadOnlyList<TestUnit> Lists { get; }
+
+        /// <summary>
+        /// The units the graph the kit plays knows no test of: where an ask is given, it knows a test of each other unit the
+        /// runner lists that no test the ask reaches names (<see cref="Reached"/>), so such a unit runs only for what holds
+        /// it; each of these runs for a doubt.
+        /// </summary>
+        public IReadOnlyList<string> Unknown { get; set; } = [];
+
+        /// <summary><see cref="Affected"/> as the run is given it, with what the graph the kit plays knows besides.</summary>
+        private AffectedAsk? KnowingAsk
+            => Affected is { } ask
+                ? ask with
+                {
+                    Answer = ask.Answer with
+                    {
+                        Known =
+                        [
+                            .. ask.Answer.Known,
+                            .. Lists.Select(unit => unit.Name).Distinct(StringComparer.Ordinal)
+                                .Where(name => !Unknown.Contains(name, StringComparer.Ordinal) && !ask.Answer.Tests.Concat(ask.Answer.DoubtTests).Any(reach => reach.Test.Name == name))
+                                .Select(name => Reached(name).Test),
+                        ],
+                    },
+                }
+                : null;
 
         public Splitting Strategy { get; }
 
@@ -2440,7 +2507,7 @@ public sealed class ShardedTestsTests
             Inputs = [Fixture],
             HostEnvironment = new Dictionary<string, string> { ["FROM"] = "from the host", ["OF_THE_HOST"] = "the host" },
             Split = split,
-            Affected = Affected,
+            Affected = KnowingAsk,
             Filters = Filters,
             Excludes = Excludes,
             InCopy = InCopy,
@@ -2495,6 +2562,11 @@ public sealed class ShardedTestsTests
         public string? MergedReports { get; set; }
 
         public string? Cannot { get; set; }
+
+        /// <summary>What it reports the leg's command has its runner collect by that the graph does not read.</summary>
+        public IReadOnlyList<string> Collects { get; set; } = [];
+
+        public IReadOnlyList<string> CollectsBy(SplitTests tests) => Collects;
 
         /// <summary>How many units one process is given at most.</summary>
         public int Most { get; set; } = int.MaxValue;

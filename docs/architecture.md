@@ -3017,7 +3017,17 @@ ended before it chose, ran every test, or was never one of its legs - its line s
 its own units as its filter). Past the first iteration of the nearest loop a read is made in, as `iteration` reads it,
 `run.laterFilterFrom` is `both`, and it is absent elsewhere (`WorkflowExpressions.LaterFilterFrom`), so a later round's
 work, given by a check of the round before, reads `run.laterFilterFrom ?? input.affectedFrom`: a missing member of `run`
-reads as missing, which `??` takes. The runner gives the units to
+reads as missing, which `??` takes. A review's finding names, in its `tests`, the tests the item should run
+(`FindingRoutes.TestsMember`, held at the reviewer's answer to units that are text); the route keeps every one, whatever
+the finding is routed to (`FindingRoutes.TestsOf`, `FlowStepResult.Named`), under the item it works in - joined to the
+item's entry with all else of it as it was (`FlowCoordinator.KeepNamed`, `FlowAffectedTests.Naming`) - so the item's next
+test step that chooses by its changes runs them and the gate gives them every leg. What the record holds is text a
+template reads (`FlowAffectedTests.Told`, the one owner of how an entry reads): `{run.affected}` every entry, for the
+self-audit, and `{run.itemAffected}` the work item's the template is filled in, for its review, whatever its test steps
+ran or skipped. The shipped flow's verify steps take their `filterFrom` from the input `affectedFrom` - `changes` its
+default, the approved plan's items as it says, a later round's items, a remedy's and a way to split tests' `both`, for
+no baseline ran their tests - and its gate says `filterFrom: items`; each prompt that names an item's tests or judges
+them reads how they are chosen as one text, `affected.md` (`{text.affected}`). The runner gives the units to
 `TestService` as a list (`TestRequest.Filters`), and `TestInvocationResolver.CommandFor` joins them into one value
 after `filterArg` by the join `FilterUnits.JoinOf` says and gives each its own `filterArg` where nothing joins them.
 `FilterUnits` owns what the runners `init` seeds make of several units: none of ctest, `dotnet test` and `dart test`
@@ -7335,9 +7345,10 @@ of what it builds (its `GetTargetPath` or `Build` target, or - where it names no
 builds by default, `ExtractRun.ByDefault`), with the key the assembly's metadata gives that path under
 (`ExtractRun.Key`) - an `AssemblyMetadata` item, or an `AssemblyAttribute` of `AssemblyMetadataAttribute`, whose value
 names the item list or the property the task's output is put in. What a project builds by default is read as MSBuild
-takes it, from its own file (`FileExtract.DefaultTargets`): its `DefaultTargets`; an SDK's, whose targets build, where
-it names none; its first target where it imports nothing; and not to be told where that is a value MSBuild computes or
-an import's. Each key the metadata gives by a name the file writes
+takes it, from its own file: its `DefaultTargets`; an SDK's, whose targets build, where it names none; its first target
+where it imports nothing; and not to be told where that is a value MSBuild computes or an import's. The extract keeps
+it only where it gives no path of what the project builds (`FileExtract.DefaultTargets`, null where it does, by the one
+rule of a task's targets, `MsbuildRuns.BuildsItsPath`), so the walk that reads it asks no rule of MSBuild's. Each key the metadata gives by a name the file writes
 is a key of the project's in no scope, so the keys' join links it to the strings that name it, as code reading the
 metadata names it. A project, a key or a value written through a property, an item list or an item's metadata is not
 seen, and a program found by a path its code makes, an environment variable or its own assembly's place gives no key
@@ -13004,9 +13015,18 @@ listing is ever chosen. Units of one name are one choice, holding each one's tes
 unit by its name, and the runner is given the name, which runs every unit of it - so a choice never names a unit twice,
 which `AffectedLeg.Problem` refuses; Jasmine's specs of one full name are one unit as listed. A test no unit holds is
 another leg's only where the graph names its frameworks and none of them is one the runner runs; otherwise the leg runs
-whole (`match`). So does a leg under a doubt no project bounds, one whose
+whole (`match`). The other way round, a unit of the listing that no test the graph knows is held by - the ask carries
+every other test the graph knows (`AffectedAnswer.Known`, from `CodebaseAffected.Known`: one walk from the tree's root,
+linear in its tests), each asked of the leg's strategy as a reached one is, none of another framework's - is one whose
+tests the graph does not read (a language or framework it does not read, a test code makes as it runs): unless it runs
+already, it runs, under one `match` doubt of the leg that names each such unit (`AffectedDoubt.Units`), which bound it,
+and the leg's line counts them. So does a leg under a doubt no project bounds, one whose
 units run programs where the changes reach a program (`program`) - both known before anything of the leg is listed
-(`AffectedTests.WholeBy`) - one no single strategy serves (`runner`), and every leg of a run with no graph (`noGraph`).
+(`AffectedTests.WholeBy`) - one no single strategy serves (`runner`), one whose command has its runner collect by what
+the graph does not read - another configuration or root, a plugin, a naming rule of its own, as the strategy reports it
+read them (`ITestShardStrategy.CollectsBy`: pytest's `-c`, `--config-file`, `--rootdir`, `-p`, and `-o` of
+`python_files`, `python_classes` or `python_functions`), each named (`runner`, also known before listing) - and every
+leg of a run with no graph (`noGraph`).
 An answer reaches nothing only where it reaches no test and no program, adds none and holds no doubt no project bounds
 (`AffectedAnswer.ReachesNothing`), and a step's ask selects nothing only where its answer reaches nothing and no unit
 is named for its item, which always runs (`AffectedAsk.SelectsNothing`, the one rule a work item's test step that asks is

@@ -16,7 +16,7 @@
     },
     "tests": {
       "type": "boolean",
-      "description": "Whether the change adds or alters a test, or behaviour a test should hold."
+      "description": "Whether the change adds or alters a test, or behaviour a test should hold; true where the engine found a change of it reaches no test."
     },
     "types": {
       "type": "boolean",

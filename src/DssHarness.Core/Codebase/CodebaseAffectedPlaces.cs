@@ -275,6 +275,9 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <param name="id">A project's id, the view's.</param>
     public static GraphStep OfDoubt(string id) => Step(Key(Project, id), Holds);
 
+    /// <summary>The step to every test the tree holds: those below its root (<see cref="Under"/>), as each test's that is in no project.</summary>
+    public static GraphStep OfEveryTest() => Step(Key(Under, string.Empty), Holds);
+
     /// <summary>
     /// What a change begins at. A declaration changed or added is it - a type with all it declares, for its own lines say
     /// what that is; a value's field or property as what it holds. A change that names none is one of what loading the

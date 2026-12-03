@@ -29,6 +29,7 @@ texts:
   done: done.md
   issuesBefore: issues-before.md
   baseline: baseline.md
+  affected: affected.md
 advisor:
   agent: advisor
   tier: high

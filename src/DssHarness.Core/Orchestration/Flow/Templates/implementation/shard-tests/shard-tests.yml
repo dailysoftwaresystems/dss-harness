@@ -86,6 +86,8 @@ steps:
           baselineRed: 'null'
           planSummary: 'find.latest.summary'
           testsKey: 'shards of {input.leg}, attempt {iteration}, {item.name}'
+          # Its items' tests are the shard builder's, in no baseline: they run beside what their changes affect.
+          affectedFrom: "'both'"
       # A copy of the tree as the items left it, which holds the form alone and no agent's work.
       - name: form-agent
         type: create-agent

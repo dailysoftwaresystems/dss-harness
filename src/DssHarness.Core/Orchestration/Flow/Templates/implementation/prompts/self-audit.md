@@ -132,15 +132,25 @@ never of the baseline, whose failing to run is no part of what was asked: it is 
 
 Each item names the tests its change affects in tests, one unit to an entry - the test classes that test what it
 changes, the tests it writes among them - each written in what every leg's test runner takes after its filter option;
-or, where its change affects no test, leaves tests empty and says why in noTests. The engine tests an item on its
-units alone, with any its builder adds, and on none where it names none. The legs this run tests on, each with its
-runner, the option a filter is given through, and what the leg leaves out:
+or, where its change affects no test, leaves tests empty and says why in noTests. The items you give are a later
+round's: they run what their changes affect and the units they name, together. This run's affectedFrom, for the
+plan's items, is `{input.affectedFrom}`:
+
+{text.affected}
+
+The legs this run tests on, each with its runner, the option a filter is given through, and what the leg leaves out:
 
 {orient.tests}
 
-A unit may name only tests that are there or that the item writes, and none a leg leaves out. An item whose change
-reaches code a test reads names that test: a noTests whose reason does not hold is a finding, and the work item
-that repairs it names the tests.
+What this run's record of affected tests kept, item by item - what each leg chose, each doubt, and each change the
+read in full that reached no test, with what it reached:
+
+{run.affected}
+
+A unit may name only tests that are there or that the item writes, and none a leg leaves out. Judge each change that
+reached no test, beside changes that reached one: where it reaches code a test reads, or adds a behaviour no test
+pins, that is a finding, and the work item that repairs it names the tests. A noTests whose reason does not hold is a
+finding too.
 
 ## What to return
 

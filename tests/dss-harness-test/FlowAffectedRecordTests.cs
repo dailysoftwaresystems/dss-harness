@@ -2,6 +2,7 @@ using System.Text.Json;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Testing.Affected;
+using ChangeAsked = DssHarness.Core.Testing.Affected.AffectedChange;
 
 namespace DssHarness.Tests;
 
@@ -22,6 +23,64 @@ public sealed class FlowAffectedRecordTests
 
     private static FlowAffectedTests Item(string item, string? name, IReadOnlyList<AffectedLeg>? legs)
         => new(item, [], $"{item}.verify", At) { Item = item, Name = name, Legs = legs };
+
+    /// <summary>
+    /// Units a check named join a work item's entry and nothing else of it: a leg it owes a choice on stays owed, so the gate
+    /// still runs it whole; what its changes reached no test of, and what ran nowhere, stay; each unit is named once, the
+    /// first namer kept; and the check is who kept it last. With a later visit's choice the named units join the same way.
+    /// </summary>
+    [Fact]
+    public void UnitsACheckNamed_JoinAnItemsEntry_LeavingWhatItsLegsOweAndItsUntestedChangesAsTheyWere()
+    {
+        var untested = new AffectedUntested(new ChangeAsked("README.md"), [new AffectedStep("readme:README.md", "README.md", "was changed")]);
+        var owed = Item("items[0]", "a", []) with { Named = [new AffectedNamed("PlanTests", AffectedNamers.Plan)], Untested = [untested], Nowhere = ["PlanTests"] };
+
+        var named = owed.Naming([new AffectedNamed("CheckTests", AffectedNamers.Check), new AffectedNamed("PlanTests", AffectedNamers.Check)], "items[0].fix#1.route", At.AddMinutes(1));
+
+        Assert.Equal([new AffectedNamed("PlanTests", AffectedNamers.Plan), new AffectedNamed("CheckTests", AffectedNamers.Check)], named.Named);
+        // Owed on every leg still: a check chooses no leg's units.
+        Assert.NotNull(named.Legs);
+        Assert.Empty(named.Legs);
+        Assert.Equal([untested], named.Untested);
+        Assert.Equal(["PlanTests"], named.Nowhere);
+        Assert.Equal(("items[0].fix#1.route", At.AddMinutes(1)), (named.By, named.At));
+        Assert.Equal(
+            "work item 'a' (items[0]) kept no choice of units on it, so what it needs there is not known",
+            FlowAffectedTestsFile.Together([named]).Of("native").WholeBecause);
+        Assert.Equal(["PlanTests", "CheckTests"], FlowAffectedTestsFile.UnitsOf([named]));
+    }
+
+    /// <summary>
+    /// An entry reads as one text for a review of its item and the self-audit: the units named for the item and by whom,
+    /// what each leg chose or why it ran whole, each doubt that added tests, each change that reaches no test with what it
+    /// reached, and what ran nowhere; an item whose changes reach nothing says no leg owes it a choice, one that chose on no
+    /// leg yet says so, and a step's names under a key read as the names every leg is given.
+    /// </summary>
+    [Fact]
+    public void AnEntry_ReadsAsOneTextOfWhatEachLegChose_ItsDoubts_AndItsChangesThatReachNoTest()
+    {
+        var doubt = new AffectedDoubt(AffectedDoubtKinds.Match, "src/a.cs", "no unit holds it") { Tests = ["csharp:A.T()"] };
+        var chose = Chose("wsl", "A.1") with { Doubts = [doubt] };
+        var untested = new AffectedUntested(new ChangeAsked("docs/a.md") { Id = "md:docs/a.md#Use" }, [new AffectedStep("md:docs/a.md#Use", "Use", "was changed"), new AffectedStep("md:docs/b.md", "b.md", "links Use")]);
+        var entry = Item("items[0]", "a", [Whole("native", "the run graphs no codebase"), chose]) with
+        {
+            Named = [new AffectedNamed("CheckTests", AffectedNamers.Check)],
+            Untested = [untested],
+            Nowhere = ["CheckTests"],
+        };
+
+        Assert.Equal(
+            "work item 'a' (items[0]): named for it: CheckTests (by check); leg 'native': ran whole for its changes: the run graphs no codebase; "
+                + "leg 'wsl': its changes chose 1 of its 3 unit(s); leg 'wsl' runs more for a doubt, match at 'src/a.cs': no unit holds it; "
+                + "docs/a.md (md:docs/a.md#Use) reaches no test: it reached Use, b.md; named for it and run nowhere: CheckTests",
+            entry.Told());
+        Assert.Equal("work item 'b' (items[1]): no leg owes it a choice: its changes reach no test and leave none in doubt", Item("items[1]", "b", null).Told());
+        Assert.Equal(
+            "work item 'items[2]': no leg's choice is kept yet, so what it needs on each is not known and each runs whole at the gate",
+            Item("items[2]", null, []).Told());
+        Assert.Equal("'kept': given every leg: Named.1, Named.2", new FlowAffectedTests("kept", ["Named.1", "Named.2"], "named", At).Told());
+        Assert.Equal("'none': nothing kept", new FlowAffectedTests("none", [], "named", At).Told());
+    }
 
     /// <summary>
     /// A leg one work item ran whole runs whole where the items run together, though another item and a step's names give

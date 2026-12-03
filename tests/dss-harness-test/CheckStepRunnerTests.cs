@@ -8,6 +8,7 @@ using DssHarness.Core.Pages;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
 using DssHarness.Core.Schemas;
+using DssHarness.Core.Testing.Affected;
 using NSubstitute;
 
 namespace DssHarness.Tests;
@@ -1798,6 +1799,61 @@ public sealed class CheckStepRunnerTests : IDisposable
     }
 
     /// <summary>
+    /// Each test a finding names is the item's, whatever the finding is routed to and whatever its aspect: the route answers
+    /// every one, each once in the order named, as named by a check, for the engine to keep under the item - so a finding
+    /// sent back, one that goes to a home audit and one of another aspect all have theirs run - and a routing whose findings
+    /// name none answers none.
+    /// </summary>
+    [Fact]
+    public async Task TheTestsTheFindingsName_AreAnsweredForTheItem_AsACheckNamedThem_WhereverEachIsRouted()
+    {
+        var temp = new TempDirectory();
+        _made.Add(temp);
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateAgentAsync("builder");
+
+        var routed = await Route(kit).RunAsync(RouteRun(kit, "rounds#1.items[0].fix#1.route",
+            Routed(text: "the frame is not pinned", tests: ["FrameTests", "ReportTests"]),
+            Routed(text: "the rate is decided again", @class: "reopened", reopens: "c-rate", tests: ["RateTests", "FrameTests"]),
+            Routed(text: "nothing to run")), Token);
+
+        Assert.True(routed.Passed);
+        Assert.Equal(
+            [new AffectedNamed("FrameTests", AffectedNamers.Check), new AffectedNamed("ReportTests", AffectedNamers.Check), new AffectedNamed("RateTests", AffectedNamers.Check)],
+            routed.Named);
+
+        var none = await Route(kit).RunAsync(RouteRun(kit, "rounds#1.items[0].fix#2.route", Routed(text: "nothing to run")), Token);
+
+        Assert.Empty(none.Named);
+    }
+
+    /// <summary>
+    /// A finding's tests that are no list, or hold what is no unit - no text, or nothing but spaces, which a runner would
+    /// read as no filter at all - cannot be routed: the step fails naming each, as a reviewer's answer is held to it.
+    /// </summary>
+    [Fact]
+    public async Task AFindingsTestsThatAreNoUnits_FailTheRoute_NamingEach()
+    {
+        var temp = new TempDirectory();
+        _made.Add(temp);
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateAgentAsync("builder");
+
+        var wrong = Routed();
+        wrong["tests"] = "FrameTests";
+        var refused = await Route(kit).RunAsync(RouteRun(kit, "rounds#1.items[0].fix#1.route", Routed(tests: ["FrameTests", " "]), wrong, Routed(tests: ["FrameTests"])), Token);
+
+        Assert.Equal(HarnessExit.ConfigInvalid, refused.Exit);
+        Assert.Equal(
+            "'rounds#1.items[0].fix#1.route' cannot route the review's findings: "
+            + "[0].tests: holds what is no test unit: each is one unit, as every leg's runner takes it after its filter option; "
+            + "[1].tests: holds what is no test unit: each is one unit, as every leg's runner takes it after its filter option. "
+            + "Nothing was routed and the item's ledger was not changed",
+            refused.Error);
+        Assert.Empty(refused.Named);
+    }
+
+    /// <summary>
     /// A routing run again - the same instance, after a crash between the ledger's write and the step's own record, a stop
     /// or a resume - counts its round once: its class is still reopened once, sent back once and never to a home audit,
     /// and the ledger is left as the first run wrote it.
@@ -1977,7 +2033,7 @@ public sealed class CheckStepRunnerTests : IDisposable
             run: OrchestrationKit.Orchestrator);
 
     /// <summary>One finding of a review, as the review's schema holds it: classed introduced or reopened, the reopened naming its class.</summary>
-    private static JsonObject Routed(string text = "wrong", string severity = "medium", string @class = "introduced", string reopens = "")
+    private static JsonObject Routed(string text = "wrong", string severity = "medium", string @class = "introduced", string reopens = "", string[]? tests = null)
         => new()
         {
             ["aspect"] = "closure",
@@ -1987,6 +2043,7 @@ public sealed class CheckStepRunnerTests : IDisposable
             ["production"] = true,
             ["class"] = @class,
             ["reopens"] = reopens,
+            ["tests"] = new JsonArray([.. (tests ?? []).Select(unit => (JsonNode?)unit)]),
         };
 
     /// <summary>One planned class of the item's plan, as the plan's own check reads it.</summary>

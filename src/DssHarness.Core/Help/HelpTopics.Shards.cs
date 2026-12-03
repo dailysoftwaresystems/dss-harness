@@ -317,7 +317,10 @@ public static partial class HelpTopics
         builder.AppendLine("ran nowhere there. The listing's fingerprint is of every unit listed, so the jobs of one");
         builder.AppendLine("matrix compare. A leg the changes leave whole is dealt every unit its command runs; one");
         builder.AppendLine("they choose none of is skipped-not-selected, and so is the one shard");
-        builder.AppendLine($"{ShardSplit.ShardOption} asks for that the units chosen, dealt, do not reach.");
+        builder.AppendLine($"{ShardSplit.ShardOption} asks for that the units chosen, dealt, do not reach. A leg whose command");
+        builder.AppendLine("has its runner collect its tests by what the codebase graph does not read - pytest given");
+        builder.AppendLine("-c, --config-file, --rootdir, -p, or -o of python_files, python_classes or python_functions -");
+        builder.AppendLine("runs whole, its line naming each.");
         builder.AppendLine("Where the leg's runner reads its own filter here - doctest, Catch2, Boost.Test, GoogleTest");
         builder.AppendLine("and xUnit v3's own runner - what the names choose together is read of the program's whole");
         builder.AppendLine("listing, listed once with no name, and no listing of the names is made. Of several names,");

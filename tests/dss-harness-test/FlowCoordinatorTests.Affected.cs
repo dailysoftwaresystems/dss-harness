@@ -208,6 +208,109 @@ public sealed partial class FlowCoordinatorTests
     }
 
     /// <summary>
+    /// Units a check of a work item names are kept under the item, all else of its entry as it was: the item's next test
+    /// step that chooses by its changes is handed them as named by a check, and the gate gives them every leg beside each
+    /// leg's choice. A template filled in the item reads its entry as text (run.itemAffected); one filled in no work item
+    /// says so, and every entry reads as text anywhere (run.affected).
+    /// </summary>
+    [Fact]
+    public async Task UnitsACheckNamed_AreKeptUnderTheItem_RunByItsNextTestStep_AndGivenEveryLegAtTheGate()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: plan
+                type: orient
+              - name: items
+                forEach: plan.list
+                dependsOn: [plan]
+                steps:
+                  - name: verify
+                    type: test
+                    filterFrom: changes
+                  - name: route
+                    type: orient
+                    dependsOn: [verify]
+                  - name: again
+                    type: test
+                    dependsOn: [route]
+                    filterFrom: changes
+                  - name: look
+                    type: test
+                    dependsOn: [again]
+                    exclude: ['{run.itemAffected}']
+              - name: outside
+                type: test
+                dependsOn: [items]
+                exclude: ['{run.itemAffected}', '{run.affected}']
+              - name: gate
+                type: test
+                dependsOn: [outside]
+                filterFrom: items
+            """);
+        var records = new Snapshots();
+        var runner = new FakeRunner()
+            .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"list": ["a"]}""")))
+            .On("verify", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Affected = ChosenFor("items[0]", "a", [ChoseOn("wsl", "A.1")]) })
+            .On("route", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Check)] });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
+
+        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+
+        // The check's unit joined the item's entry, the leg's choice as it was; the route kept it last.
+        var entry = Assert.Single(records.Affected[^1]);
+        Assert.Equal("items[0]: wsl A.1 (by items[0].again)", Kept(entry));
+        Assert.Equal([new AffectedNamed("Check.1", AffectedNamers.Check)], entry.Named);
+        Assert.Equal([new AffectedNamed("Check.1", AffectedNamers.Check)], runner.Runs.Single(run => run.Instance == "items[0].again").Named);
+        Assert.Empty(runner.Runs.Single(run => run.Instance == "items[0].verify").Named);
+
+        Assert.Equal(
+            ["work item 'a' (items[0]): named for it: Check.1 (by check); leg 'wsl': its changes chose 1 of its 3 unit(s)"],
+            runner.Runs.Single(run => run.Instance == "items[0].look").Step.Exclude);
+        Assert.Equal(
+            ["this is read in no work item, so no work item's tests are said", "work item 'a' (items[0]): named for it: Check.1 (by check); leg 'wsl': its changes chose 1 of its 3 unit(s)"],
+            runner.Runs.Single(run => run.Instance == "outside").Step.Exclude);
+
+        var gate = runner.Runs.Single(run => run.Instance == "gate").Together!;
+
+        Assert.Equal(["Check.1", "A.1"], gate.Of("wsl").Units);
+        Assert.Equal("work item 'a' (items[0]) kept no choice of units on it, so what it needs there is not known", gate.Of("native").WholeBecause);
+    }
+
+    /// <summary>
+    /// Units a check names in a step of no work item are kept under that step, every leg given them at the gate: there is no
+    /// item to run them in, and every test a check names runs.
+    /// </summary>
+    [Fact]
+    public async Task UnitsACheckOfNoWorkItemNamed_AreKeptUnderItsStep_AndGivenEveryLegAtTheGate()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: route
+                type: orient
+              - name: gate
+                type: test
+                dependsOn: [route]
+                filterFrom: items
+            """);
+        var records = new Snapshots();
+        var runner = new FakeRunner()
+            .On("route", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Check), new AffectedNamed("Check.1", AffectedNamers.Check)] });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
+
+        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+        var entry = Assert.Single(records.Affected[^1]);
+        Assert.Equal(("route", null, "route"), (entry.Key, entry.Item, entry.By));
+        Assert.Equal([new AffectedNamed("Check.1", AffectedNamers.Check)], entry.Named);
+        Assert.Equal(["Check.1"], runner.Runs.Single(run => run.Instance == "gate").Together!.Of("native").Units);
+    }
+
+    /// <summary>
     /// run.laterFilterFrom is both where it is read past the first iteration of the nearest loop the read is in, and absent
     /// - missing, which ?? passes over - in a first iteration and outside every loop.
     /// </summary>

@@ -364,14 +364,17 @@ public static partial class HelpTopics
         builder.AppendLine("finalTests is all. Its affected keeps the units it runs in the run's affected-tests.json");
         builder.AppendLine("under the key it fills, before the step runs: a later step under that key replaces them, and");
         builder.AppendLine("one for a work item a plan update takes back, or one its when skips, removes them.");
-        builder.AppendLine("run.affectedTests reads every unit kept, each once: the shipped verify steps test each item");
-        builder.AppendLine("on its own units alone, and the gate on run.affectedTests.");
+        builder.AppendLine("run.affectedTests reads every unit kept, each once. The shipped verify steps take their");
+        builder.AppendLine("filterFrom from the implementation workflow's input affectedFrom - changes, its default, named");
+        builder.AppendLine("or both; a later round's items, a remedy's and a way to split tests' always both - and its");
+        builder.AppendLine("gate says filterFrom items.");
         builder.AppendLine();
         AppendWrapped(
             builder,
             $"A test step's filterFrom says where its units come from - {string.Join(", ", WorkflowStep.FilterFromWords)}, or a "
             + "template that fills to one: named, the default, its filter; changes, what its work item's own changes affect, "
-            + "found from the run's codebase graph and chosen by each leg's runner after its own build, more tests and never "
+            + "found from the run's codebase graph and chosen by each leg's runner after its own build - with each unit no test the "
+            + "graph knows is held by, for a doubt that names it - more tests and never "
             + "fewer; both, those and its filter's units together, named for the item; items, what the run's work items kept, "
             + "leg by leg. changes and both work in an agent some step of the flow writes the tree of, in a flow that graphs "
             + "the codebase, and changes gives no filter. Such a step asks before any of its legs runs, keeping the ask in its "
@@ -920,7 +923,11 @@ public static partial class HelpTopics
             + "the rounds of review that routed it, each routing that ended done one round, its home audits, and of each class of "
             + "that record the sites consolidated into its home (reads-home) and those deleted, the cells its pin covers "
             + "(cellsPinned), the neighbours measured and those not, and how many rounds a review sent it back - a step known by "
-            + "its type, so no other step's closure member is read as an item's record, and an item no check judged has none.");
+            + "its type, so no other step's closure member is read as an item's record, and an item no check judged has none. "
+            + "{run.affected} says every entry of the run's record of affected tests, one to a line, 'none' where it holds none, "
+            + "and {run.itemAffected} the entries of the work item the template is filled in - what each leg chose, each doubt "
+            + "that added tests, each change the graph read in full that reaches no test with what it reached, the units named "
+            + "for the item by whom, and those that ran nowhere - or says it is read in no work item.");
         builder.AppendLine();
         AppendWrapped(
             builder,

@@ -16,7 +16,8 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// resume, where no reviewer could carry it: reviewers are fresh each round. A round is counted once, by the instance
 /// that routed it, however often that instance runs. Its answer is an output - <c>{rework, homeAudit, reopened}</c> -
 /// never a failure but for findings it cannot route (<see cref="FindingRoutes.Problems"/>), which the reviewers' own
-/// answers were held to before (<see cref="FindingRoutes.HeldTo"/>).
+/// answers were held to before (<see cref="FindingRoutes.HeldTo"/>). Each test a finding names is kept for the item it
+/// works in, named by a check (<see cref="FlowStepResult.Named"/>), whatever the finding is routed to.
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
 /// <param name="platform">This machine.</param>
@@ -110,6 +111,8 @@ public sealed class RouteFindingsStepRunner(IHarnessContextLoader contextLoader,
             }
         }
 
+        // Each test a finding names is the item's, whatever the finding is routed to: kept for it, run in its next test step
+        // that chooses by its changes and at the gate.
         return FlowStepResult.Ended(
             passed: true,
             HarnessExit.Success,
@@ -122,7 +125,7 @@ public sealed class RouteFindingsStepRunner(IHarnessContextLoader contextLoader,
                     [FindingRoutes.ClassMember] = entry.Class,
                     [FindingRoutes.RoundsMember] = entry.Reopens,
                 })]),
-            });
+            }) with { Named = [.. FindingRoutes.TestsOf(findings).Select(unit => new Testing.Affected.AffectedNamed(unit, Testing.Affected.AffectedNamers.Check))] };
     }
 
     /// <summary>What the engine read for <paramref name="key"/> where the step started; null where it read nothing.</summary>
@@ -229,9 +232,37 @@ public static class FindingRoutes
             {
                 problems.Add($"{place}.severity: '{TextOf(finding["severity"]) ?? "none"}' is not on the scale a finding is graded on: {string.Join(", ", Severities)}");
             }
+
+            // Each test it names is run for the item, as every leg's runner takes it after its filter option: a unit that is
+            // no text, or empty, would be given to the runner as no filter at all, which runs every test or none.
+            if (finding[TestsMember] is { } tests
+                && (tests is not JsonArray units || units.Any(unit => TextOf(unit) is not { } text || string.IsNullOrWhiteSpace(text))))
+            {
+                problems.Add($"{place}.{TestsMember}: holds what is no test unit: each is one unit, as every leg's runner takes it after its filter option");
+            }
         }
 
         return problems;
+    }
+
+    /// <summary>The member of a finding that names the tests the item should run: each a unit, as every leg's runner takes it after its filter option.</summary>
+    public const string TestsMember = "tests";
+
+    /// <summary>
+    /// The tests <paramref name="findings"/> name for the item, each once in the order named, whatever each finding's aspect:
+    /// every test a check names runs, for the item and at the gate - more tests, never fewer. Findings
+    /// <see cref="Problems"/> refuses are never routed, so each unit here is one.
+    /// </summary>
+    /// <param name="findings">The findings, as the review gave them.</param>
+    public static IReadOnlyList<string> TestsOf(JsonArray findings)
+    {
+        ArgumentNullException.ThrowIfNull(findings);
+
+        return [.. findings.OfType<JsonObject>()
+            .SelectMany(finding => finding[TestsMember] as JsonArray ?? [])
+            .Select(TextOf)
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal)];
     }
 
     /// <summary>

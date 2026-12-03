@@ -55,7 +55,8 @@ public sealed record AffectedLeg(
 
     /// <summary>
     /// The choice as the leg's line says it: that it ran whole, and why; or how many of its listed units were chosen - those
-    /// named for the item among them; and each name its runner lists nothing for, and those of which that is not known.
+    /// named for the item among them, and those that hold no test the codebase graph knows (<see cref="AffectedDoubt.Units"/>);
+    /// and each name its runner lists nothing for, and those of which that is not known.
     /// </summary>
     public string Describe()
     {
@@ -66,6 +67,11 @@ public sealed record AffectedLeg(
         if (!Whole && Units.Count(unit => unit.Source == AffectedSources.Named) is > 0 and var named)
         {
             said += $", {Number(named)} of them named for it";
+        }
+
+        if (!Whole && Doubts.SelectMany(doubt => doubt.Units).Distinct(StringComparer.Ordinal).Count() is > 0 and var unknown)
+        {
+            said += $", {Number(unknown)} of them holding no test the codebase graph knows";
         }
 
         if (Unlisted.Count > 0)

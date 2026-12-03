@@ -718,6 +718,14 @@ public sealed record FlowStepResult
     public FlowAffectedTests? Affected { get; init; }
 
     /// <summary>
+    /// The units a check named for the work item the step is of - each test a review's finding names - kept in the run's
+    /// record of affected tests under the item, whatever the step then ends with: each runs in the item's next test step
+    /// that chooses by its changes, and at the run's gate, every leg given it (<see cref="FlowAffectedTests.Naming"/>). A
+    /// step of no work item keeps them under itself, given every leg at the gate. Empty for every other result.
+    /// </summary>
+    public IReadOnlyList<Testing.Affected.AffectedNamed> Named { get; init; } = [];
+
+    /// <summary>
     /// The step's dry run stood short of applying: it lacks a consent, or it stands refused for conflicting merges
     /// alone, and the coordinator raises the question for it. Never set together with an ending.
     /// </summary>

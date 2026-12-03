@@ -27,6 +27,14 @@ public sealed record AffectedAnswer(
     /// <summary>An answer of nothing: no change, no test, no doubt.</summary>
     public static AffectedAnswer None { get; } = new([], [], [], [], [], []);
 
+    /// <summary>
+    /// Each other test the graph knows - one neither a change reaches nor a doubt adds - once for each type that runs it
+    /// (<see cref="Codebase.CodebaseAffected.Known"/>): what a leg's listing is read against with <see cref="Tests"/> and
+    /// <see cref="DoubtTests"/>, for a unit of it none of them is held by is one the graph does not know, so it runs for a
+    /// doubt (<see cref="AffectedTests.Units"/>). It selects nothing of its own.
+    /// </summary>
+    public IReadOnlyList<AffectedTest> Known { get; init; } = [];
+
     /// <summary>The doubts no project bounds, each of which leaves every test of a leg in doubt.</summary>
     [JsonIgnore]
     public IEnumerable<AffectedDoubt> Unbounded => Doubts.Where(doubt => doubt.Unbounded);
@@ -41,7 +49,8 @@ public sealed record AffectedAnswer(
 
     /// <summary>What is wrong with it; <see langword="null"/> where nothing is.</summary>
     public string? Problem()
-        => Tests.Concat(DoubtTests).Select(reach => reach.Test.Problem()).FirstOrDefault(problem => problem is not null) is { } test ? test
+        => Known is null ? "it says not which other tests the graph knows"
+            : Tests.Concat(DoubtTests).Select(reach => reach.Test).Concat(Known).Select(test => test.Problem()).FirstOrDefault(problem => problem is not null) is { } test ? test
             : Doubts.Select(one => one.Problem()).FirstOrDefault(problem => problem is not null) is { } doubt ? doubt
             : Tests.Concat(DoubtTests).GroupBy(reach => (reach.Test.Id, reach.Test.RunBy)).FirstOrDefault(twice => twice.Count() > 1) is { } same
                 ? $"it holds the test '{same.Key.Id}'{(same.Key.RunBy is { } type ? $" run by '{type}'" : string.Empty)} twice"

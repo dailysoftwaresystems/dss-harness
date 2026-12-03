@@ -103,10 +103,11 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
 
     /// <summary>
     /// The targets a project file says its project builds where it is built with none named - what a task of another
-    /// project that names no target builds of it (<see cref="ExtractRun.ByDefault"/>): those its <c>DefaultTargets</c>
-    /// names, or its first target where it imports nothing; none where that is not to be told here - a value MSBuild
-    /// computes, an import's. <see langword="null"/> where it is built with an SDK and names none, whose targets build by
-    /// default, and for every file that is no project.
+    /// project that names no target builds of it (<see cref="ExtractRun.ByDefault"/>) - where they give no path of what it
+    /// builds, as its implementation reads them: those its <c>DefaultTargets</c> names, or its first target where it imports
+    /// nothing; none where that is not to be told here - a value MSBuild computes, an import's. <see langword="null"/> where
+    /// what it builds by default gives its path - an SDK's targets where it names none, or targets of its own that do - and
+    /// for every file that is no project.
     /// </summary>
     public IReadOnlyList<string>? DefaultTargets { get; init; }
 

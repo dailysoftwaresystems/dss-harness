@@ -1,4 +1,5 @@
 using DssHarness.Core.Codebase;
+using DssHarness.Core.Output;
 using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Core.Testing.Affected;
@@ -34,7 +35,8 @@ public static class AffectedTests
 
     /// <summary>
     /// The graph's answer in the selection's words: its tests, those its doubts add, its doubts with the tests each adds,
-    /// each change read in full that reaches no test with all it reached, the programs reached, and every change asked of.
+    /// each change read in full that reaches no test with all it reached, the programs reached, every change asked of, and
+    /// every other test the graph knows.
     /// </summary>
     /// <param name="affected">What the graph says the changes affect, the doubts given of what could not be told among them.</param>
     public static AffectedAnswer Of(CodebaseAffected affected)
@@ -63,7 +65,10 @@ public static class AffectedTests
             [.. affected.Doubts.Select(doubt => AffectedDoubt.Of(doubt, added.TryGetValue(doubt, out var tests) ? [.. tests.Distinct(StringComparer.Ordinal)] : [], unbounded.Contains(doubt)))],
             [.. affected.Untested.Select(change => new AffectedUntested(AffectedChange.Of(change), [.. affected.ReachedBy(change).Select(AffectedStep.Of)]))],
             [.. affected.Programs.Select(program => new AffectedProgram(program, [.. affected.PathOf(program).Select(AffectedStep.Of)]))],
-            [.. affected.Changes.Distinct().Select(AffectedChange.Of)]);
+            [.. affected.Changes.Distinct().Select(AffectedChange.Of)])
+        {
+            Known = [.. affected.Known.Select(AffectedTest.Of)],
+        };
     }
 
     /// <summary>
@@ -74,12 +79,16 @@ public static class AffectedTests
     /// </summary>
     /// <param name="ask">The item's ask.</param>
     /// <param name="strategy">The strategy that serves the leg's runner.</param>
-    public static AffectedDoubt? WholeBy(AffectedAsk ask, ITestShardStrategy strategy)
+    /// <param name="collectsBy">
+    /// The options of the leg's command that change what its runner collects in a way the graph does not read, as the
+    /// strategy read them (<see cref="ITestShardStrategy.CollectsBy"/>): any leaves the leg whole, naming them.
+    /// </param>
+    public static AffectedDoubt? WholeBy(AffectedAsk ask, ITestShardStrategy strategy, IReadOnlyList<string>? collectsBy = null)
     {
         ArgumentNullException.ThrowIfNull(ask);
         ArgumentNullException.ThrowIfNull(strategy);
 
-        return DoubtsOf(ask, strategy).FirstOrDefault(doubt => doubt.Unbounded);
+        return DoubtsOf(ask, strategy, collectsBy ?? []).FirstOrDefault(doubt => doubt.Unbounded);
     }
 
     /// <summary>
@@ -91,8 +100,11 @@ public static class AffectedTests
     /// for the names, and dealt from there (<see cref="Dealt"/>) - or, on a leg run whole, said to have run nowhere. A
     /// test held by none is passed over where it is of a framework the leg's runner does not run - another leg's - and
     /// otherwise leaves the leg in doubt; so does what leaves it whole before it is listed (<see cref="WholeBy"/>). A leg in
-    /// doubt runs whole, saying why. The work is a step for each unit indexed, each test asked of, each unit that holds it,
-    /// each change that reaches it there and each unit of a group chosen (<see cref="Work.Step"/>): linear in what is given.
+    /// doubt runs whole, saying why. A unit no test the graph knows is held by - those reached and added, and every other
+    /// (<see cref="AffectedAnswer.Known"/>), asked of as a reached one is - runs unless it runs already, under one match
+    /// doubt that names each (<see cref="AffectedDoubt.Units"/>). The work is a step for each unit indexed, each test asked
+    /// of, each unit that holds it, each change that reaches it there and each unit of a group chosen
+    /// (<see cref="Work.Step"/>): linear in what is given.
     /// </summary>
     /// <param name="leg">The leg, as the configuration names it.</param>
     /// <param name="ask">The item's ask.</param>
@@ -119,6 +131,10 @@ public static class AffectedTests
     /// Whether the leg's settings leave tests out of what its command runs - its excludes, its labels, a host's own - so a
     /// test no unit of <paramref name="listing"/> holds may be one they leave out, which its doubt says.
     /// </param>
+    /// <param name="collectsBy">
+    /// The options of the leg's command that change what its runner collects in a way the graph does not read
+    /// (<see cref="ITestShardStrategy.CollectsBy"/>): any leaves the leg whole, naming them (<see cref="WholeBy"/>).
+    /// </param>
     /// <exception cref="ArgumentException">
     /// <paramref name="listing"/> is not given, and the ask alone does not leave the leg whole; or <paramref name="named"/> is
     /// given without <paramref name="namedBy"/>.
@@ -131,7 +147,8 @@ public static class AffectedTests
         TestListing? named = null,
         Func<string, NamedChoice>? namedBy = null,
         string? unnamed = null,
-        bool narrowed = false)
+        bool narrowed = false,
+        IReadOnlyList<string>? collectsBy = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(leg);
         ArgumentNullException.ThrowIfNull(ask);
@@ -142,7 +159,7 @@ public static class AffectedTests
             throw new ArgumentException($"Leg '{leg}' is given what its runner listed of the units named for the item, and not what each chose of it.", nameof(namedBy));
         }
 
-        var doubts = DoubtsOf(ask, strategy);
+        var doubts = DoubtsOf(ask, strategy, collectsBy ?? []);
         var (unlisted, untold) = NamesOf(ask, named, namedBy, unnamed);
 
         // The units its runner lists for the names given for the item that the leg's own listing does not hold: units its
@@ -193,6 +210,9 @@ public static class AffectedTests
         var chosen = new Choosing?[units.Count];
         var elsewhere = new List<string>();
 
+        // The units some test the graph knows is held by: those of the tests reached and added, then of every other one.
+        var placed = new HashSet<TestUnit>(ReferenceEqualityComparer.Instance);
+
         // Units of one name are one choice: the leg's line names a unit by its name, and the runner's filter is given the
         // name, which runs every unit of it - so their tests and changes are one unit's (AffectedLeg.Problem holds it).
         var byName = new Dictionary<string, Choosing>(StringComparer.Ordinal);
@@ -225,6 +245,7 @@ public static class AffectedTests
             Work.Step();
 
             var held = strategy.Holding(listing, reach.Test).Where(place.ContainsKey).ToHashSet<TestUnit>(ReferenceEqualityComparer.Instance);
+            placed.UnionWith(held);
 
             if (held.Count == 0)
             {
@@ -263,6 +284,37 @@ public static class AffectedTests
             {
                 Work.Step();
                 Choose(place[own], AffectedSources.Named, []);
+            }
+        }
+
+        // A unit of the listing no test the graph knows is held by - one of a language or a framework it does not read, one
+        // code makes as it runs - may hold a test the changes reach, and nothing says it does not: unless it runs already,
+        // it runs for a doubt that names each such unit by its name, and so does the group it runs in. A name is known
+        // where any unit of it is; a test of another framework is never asked of; a leg run whole asks of none.
+        if (!doubts.Any(doubt => doubt.Unbounded))
+        {
+            foreach (var test in ask.Answer.Known)
+            {
+                Work.Step();
+
+                if (!IsElsewhere(strategy, test))
+                {
+                    placed.UnionWith(strategy.Holding(listing, test).Where(place.ContainsKey));
+                }
+            }
+
+            var known = placed.Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal);
+            var unknown = Enumerable.Range(0, units.Count).Where(at => chosen[at] is null && !known.Contains(units[at].Name)).ToList();
+
+            foreach (var at in unknown)
+            {
+                Work.Step();
+                Choose(at, AffectedSources.Doubt, []);
+            }
+
+            if (unknown.Select(at => units[at].Name).Distinct(StringComparer.Ordinal).ToList() is [_, ..] names)
+            {
+                doubts.Add(new AffectedDoubt(AffectedDoubtKinds.Match, string.Empty, $"{strategy.Runner} listed {ReportText.Counted(names.Count, "unit")} that no test the codebase graph knows is held by, so whether the changes reach {(names.Count == 1 ? "it" : "them")} is not known: {string.Join(", ", names.Select(name => $"'{name}'"))}") { Units = names });
             }
         }
 
@@ -371,9 +423,16 @@ public static class AffectedTests
     /// The ask's doubts for a leg <paramref name="strategy"/> serves, each once: its own, then a program the changes reach where
     /// the leg's units run programs (<see cref="ITestShardStrategy.RunsPrograms"/>), for nothing says which unit runs which.
     /// </summary>
-    private static List<AffectedDoubt> DoubtsOf(AffectedAsk ask, ITestShardStrategy strategy)
+    private static List<AffectedDoubt> DoubtsOf(AffectedAsk ask, ITestShardStrategy strategy, IReadOnlyList<string> collectsBy)
     {
         var doubts = new List<AffectedDoubt>(ask.Answer.Doubts);
+
+        // What the graph says holds a test is read from what it read of the tree; a command that has its runner collect by
+        // another configuration, a plugin or a naming rule of its own may run what the graph does not call a test.
+        if (collectsBy.Count > 0)
+        {
+            doubts.Add(new AffectedDoubt(AffectedDoubtKinds.Runner, string.Empty, $"{strategy.Runner} is given {string.Join(", ", collectsBy.Select(option => $"'{option}'"))}, which change what it collects as a test in a way the codebase graph does not read, so which of its units hold the tests the changes reach is not known") { Unbounded = true });
+        }
 
         if (strategy.RunsPrograms)
         {

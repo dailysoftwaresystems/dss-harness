@@ -45,15 +45,17 @@ public sealed partial class HelpTests
                 + "false every test of its legs runs, as the shipped gate does where the run's input finalTests is all. Its affected keeps "
                 + "the units it runs in the run's affected-tests.json under the key it fills, before the step runs: a later step under "
                 + "that key replaces them, and one for a work item a plan update takes back, or one its when skips, removes them. "
-                + "run.affectedTests reads every unit kept, each once: the shipped verify steps test each item on its own units alone, "
-                + "and the gate on run.affectedTests.",
+                + "run.affectedTests reads every unit kept, each once. The shipped verify steps take their filterFrom from the "
+                + "implementation workflow's input affectedFrom - changes, its default, named or both; a later round's items, a remedy's "
+                + "and a way to split tests' always both - and its gate says filterFrom items.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains("'union(list, list, ...)' for the lists joined, each value once in the order first read and a null read as none", prose, StringComparison.Ordinal);
         Assert.Contains(
             "A test step's filterFrom says where its units come from - named, changes, both, items, or a template that fills to one: "
                 + "named, the default, its filter; changes, what its work item's own changes affect, found from the run's codebase graph "
-                + "and chosen by each leg's runner after its own build, more tests and never fewer; both, those and its filter's units "
+                + "and chosen by each leg's runner after its own build - with each unit no test the graph knows is held by, for a doubt "
+                + "that names it - more tests and never fewer; both, those and its filter's units "
                 + "together, named for the item; items, what the run's work items kept, leg by leg.",
             prose,
             StringComparison.Ordinal);
@@ -320,7 +322,7 @@ public sealed partial class HelpTests
                 + "its type, so no other step's closure member is read as an item's record, and an item no check judged has none.",
             workflows,
             StringComparison.Ordinal);
-        Assert.Equal(WorkflowExpressions.RunTexts.Order(StringComparer.Ordinal), ["assumptions", "claims", "closure", "counts", "hotspots", "leftover", "notRun", "preExisting", "ran", "red", "reopened"]);
+        Assert.Equal(WorkflowExpressions.RunTexts.Order(StringComparer.Ordinal), ["affected", "assumptions", "claims", "closure", "counts", "hotspots", "itemAffected", "leftover", "notRun", "preExisting", "ran", "red", "reopened"]);
         Assert.Contains(
             "push pushes the commit the run's commit steps recorded last, else the one the run started on - never what the branch "
                 + "names by then, which a hook or a build working in the main checkout could have moved - to the branch of the name "
