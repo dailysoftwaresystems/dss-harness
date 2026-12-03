@@ -278,9 +278,9 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             $"refused over several assemblies, naming the option (`{nameof(DotnetOptions)}.{nameof(DotnetOptions.RefuseOneReportOf)}`); "
-                + "in a run whole it is refused before the tests start where the run's `results` are read from that file, which would "
-                + "then say one application's tests alone, and said on the leg's line where they are not "
-                + $"(`{nameof(DotnetTest)}.{nameof(DotnetTest.OneReportFile)}`, over the test applications the witness says the build "
+                + "in a run whole every such report is judged, and the run is refused before the tests start where the run's `results` "
+                + "are read from any such file, which would then say one application's tests alone, and each other is said on the leg's "
+                + $"line (`{nameof(DotnetTest)}.{nameof(DotnetTest.OneReportFile)}`, over the test applications the witness says the build "
                 + $"made, and `{nameof(DeclaredFiles)}.{nameof(DeclaredFiles.Names)}`",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
@@ -758,8 +758,8 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "by the rule's own reading, first: one of those properties after any spelling the SDK gives that option - `--property`, "
-                + $"`-property`, `/property`, `/p`, `-p`, `--p` (its `CommonOptions.PropertyOption`) - word by word (`{nameof(DotnetTest)}."
-                + $"{nameof(DotnetTest.Handed)}`)",
+                + "`-property`, `/property`, `/p`, `-p`, `--p` (its `CommonOptions.PropertyOption`) - word by word, a response file among "
+                + $"them read as the application reads one (`{nameof(DotnetTest)}.{nameof(DotnetTest.Handed)}`)",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }

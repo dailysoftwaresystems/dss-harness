@@ -128,6 +128,12 @@ internal sealed partial class MSBuildWitness
 
     private static readonly Regex PlainText = LinearRegex.Compile(PlainArguments);
 
+    /// <summary>
+    /// A digest the targets file said in place of a path (<see cref="ReportDigest.Pattern"/>): what it says of words it found
+    /// plain (<see cref="PlainArguments"/>), which are read as plain with it.
+    /// </summary>
+    private static readonly Regex SaidDigest = LinearRegex.Compile(ReportDigest.Pattern);
+
     /// <summary>The variable that lists the exit codes a test application, and SDK 11's <c>dotnet test</c>, pass over.</summary>
     private const string IgnoredExitCodes = "TESTINGPLATFORM_EXITCODE_IGNORE";
 
@@ -253,9 +259,7 @@ internal sealed partial class MSBuildWitness
     {
         var leaving = new SortedSet<string>(StringComparer.Ordinal);
         var unread = new SortedSet<string>(StringComparer.Ordinal);
-        // Whether what dotnet test hands the applications names a configuration file, as each reads it: in any spelling.
-        var configured = DotnetTest.ApplicationsRead(arguments, _fileSystem, startedIn ?? Path.GetDirectoryName(_project)!)
-            .Any(word => DotnetTest.IsOption(word, TestingPlatformConfiguration.Option.TrimStart('-')));
+        var start = startedIn ?? Path.GetDirectoryName(_project)!;
         var responses = Responses(arguments, startedIn, readings, environment);
 
         foreach (var said in tested)
@@ -312,7 +316,7 @@ internal sealed partial class MSBuildWitness
 
             // A file that --config-file names, in the args or in what the application is started with, is read in place of
             // the one beside it: the args' is their own, and one that it is started with is read above.
-            if (!configured && !named && said.Path.Length > 0)
+            if (!Configured(said) && !named && said.Path.Length > 0)
             {
                 if (ConfigurationLeavingOut(said, comparison) is { } elements)
                 {
@@ -349,6 +353,12 @@ internal sealed partial class MSBuildWitness
         unread.UnionWith(responses.Unread);
 
         return ([.. leaving], [.. unread]);
+
+        // Whether what dotnet test handed the record's application names a configuration file, as it reads it - in any
+        // spelling, a response file from where it started (the record's own start: its RunWorkingDirectory).
+        bool Configured(Said said)
+            => DotnetTest.ApplicationsRead(arguments, _fileSystem, start, said.Base.Length > 0 ? said.Base : start)
+                .Any(word => DotnetTest.IsOption(word, TestingPlatformConfiguration.Option.TrimStart('-')));
     }
 
     /// <summary>
@@ -565,7 +575,7 @@ internal sealed partial class MSBuildWitness
                     return;
                 }
             }
-            else if (!PlainText.IsMatch(text))
+            else if (!PlainText.IsMatch(SaidDigest.Replace(text, string.Empty)))
             {
                 leaving.Add(property);
                 return;

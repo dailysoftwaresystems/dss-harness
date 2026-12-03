@@ -112,7 +112,7 @@ public sealed class VstestShards : ITestShardStrategy
         var (assemblies, shown) = await AssembliesAsync(tests, cancellationToken).ConfigureAwait(false);
 
         // Wherever its name is asked: by the arguments, or a response file they name, as dotnet reads one.
-        IReadOnlyList<string> asked = [.. DotnetTest.Given(own, tests.Files, tests.Start).Select(word => word.Text)];
+        IReadOnlyList<string> asked = [.. DotnetTest.Given(own, tests.Files, tests.Start, applicationsStart: null).Select(word => word.Text)];
 
         DotnetOptions.RefuseOneReportOf(
             ReportNamed(asked, ReportNames[0]) is { } named ? (named, $"the {DotnetTest.LoggerFileName} of '{Loggers[0]}'") : null,

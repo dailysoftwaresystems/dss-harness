@@ -456,10 +456,10 @@ internal sealed partial class MSBuildWitness
             </PropertyGroup>
             <ItemGroup>
               <_DssHarnessWord Remove="@(_DssHarnessWord)" />
-              <_DssHarnessWord Include="$(_DssHarnessOptions.Replace(' ', ';'))" Of="options" Condition="'$(_DssHarnessOptions)' != '!'" />
-              <_DssHarnessWord Include="$(_DssHarnessStarts.Replace(' ', ';'))" Of="starts" Condition="'$(_DssHarnessStarts)' != '!'" />
-              <_DssHarnessWord Include="$(_DssHarnessRunsWith.Replace(' ', ';'))" Of="runs" Condition="'$(_DssHarnessRunsWith)' != '!'" />
-              <_DssHarnessWord Include="$(_DssHarnessCliOptions.Replace(' ', ';'))" Of="cli" Condition="'$(_DssHarnessCliOptions)' != '!'" />
+              <_DssHarnessWord Include="$([MSBuild]::Unescape($(_DssHarnessOptions.Replace(' ', ';'))))" Of="options" Condition="'$(_DssHarnessOptions)' != '!'" />
+              <_DssHarnessWord Include="$([MSBuild]::Unescape($(_DssHarnessStarts.Replace(' ', ';'))))" Of="starts" Condition="'$(_DssHarnessStarts)' != '!'" />
+              <_DssHarnessWord Include="$([MSBuild]::Unescape($(_DssHarnessRunsWith.Replace(' ', ';'))))" Of="runs" Condition="'$(_DssHarnessRunsWith)' != '!'" />
+              <_DssHarnessWord Include="$([MSBuild]::Unescape($(_DssHarnessCliOptions.Replace(' ', ';'))))" Of="cli" Condition="'$(_DssHarnessCliOptions)' != '!'" />
               <_DssHarnessWord>
                 <Said>%(Identity)</Said>
               </_DssHarnessWord>
@@ -468,17 +468,17 @@ internal sealed partial class MSBuildWitness
                 <Value>$([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^(@|[^=:]*[=:])', ''))</Value>
               </_DssHarnessWord>
               <_DssHarnessWord Condition="'%(_DssHarnessWord.Option)' != ''">
-                <Said>%(Option)_</Said>
+                <Said>%(_DssHarnessWord.Option)_</Said>
               </_DssHarnessWord>
               <_DssHarnessWord Condition="'%(_DssHarnessWord.Option)' != '' and '%(_DssHarnessWord.Value)' != '' and '$(_DssHarnessDigests)' == 'true'">
-                <Form Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessResultsOption)'))">$([MSBuild]::NormalizeDirectory('$(_DssHarnessBase)', '%(Value)'))</Form>
-                <Form Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessFileOption)'))">$([MSBuild]::NormalizePath('$(_DssHarnessBase)', '%(Value)'))</Form>
-                <Form Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessResultsOption)')) and !$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessFileOption)'))">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '%(Value)'))</Form>
-                <Kind Condition="$([System.IO.Path]::IsPathFullyQualified('%(Value)'))">{ReportDigest.WholeKind}</Kind>
-                <Kind Condition="!$([System.IO.Path]::IsPathFullyQualified('%(Value)'))">{ReportDigest.PartKind}</Kind>
+                <Form Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(_DssHarnessWord.Option)', '$(_DssHarnessResultsOption)'))">$([MSBuild]::NormalizeDirectory('$(_DssHarnessBase)', '%(_DssHarnessWord.Value)'))</Form>
+                <Form Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(_DssHarnessWord.Option)', '$(_DssHarnessFileOption)'))">$([MSBuild]::NormalizePath('$(_DssHarnessBase)', '%(_DssHarnessWord.Value)'))</Form>
+                <Form Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('%(_DssHarnessWord.Option)', '$(_DssHarnessResultsOption)')) and !$([System.Text.RegularExpressions.Regex]::IsMatch('%(_DssHarnessWord.Option)', '$(_DssHarnessFileOption)'))">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '%(_DssHarnessWord.Value)'))</Form>
+                <Kind Condition="$([System.IO.Path]::IsPathFullyQualified('%(_DssHarnessWord.Value)'))">{ReportDigest.WholeKind}</Kind>
+                <Kind Condition="!$([System.IO.Path]::IsPathFullyQualified('%(_DssHarnessWord.Value)'))">{ReportDigest.PartKind}</Kind>
               </_DssHarnessWord>
               <_DssHarnessWord Condition="'%(_DssHarnessWord.Form)' != ''">
-                <Said>%(Option){ReportDigest.Mark}%(Kind)$([MSBuild]::StableStringHash('$({DigestKey})%(Form)', 'Sha256')){ReportDigest.Apart}$([MSBuild]::StableStringHash('$({DigestKey})$([System.String]::Copy('%(Form)').ToUpperInvariant())', 'Sha256'))</Said>
+                <Said>%(_DssHarnessWord.Option){ReportDigest.Mark}%(_DssHarnessWord.Kind)$([MSBuild]::StableStringHash('$({DigestKey})%(_DssHarnessWord.Form)', 'Sha256')){ReportDigest.Apart}$([MSBuild]::StableStringHash('$({DigestKey})$([System.String]::Copy('%(_DssHarnessWord.Form)').ToUpperInvariant())', 'Sha256'))</Said>
               </_DssHarnessWord>
             </ItemGroup>
             <PropertyGroup>

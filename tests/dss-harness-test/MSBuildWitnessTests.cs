@@ -700,7 +700,8 @@ public sealed class MSBuildWitnessTests
                 ("_DssHarnessNamed", "$([MSBuild]::NormalizePath('$(_DssHarnessBase)', '%(_DssHarnessNamedPart.Identity)'))", "'%(_DssHarnessNamedPart.Identity)' != ''"),
                 ("_DssHarnessNamedThere", "@(_DssHarnessNamed)", "$([System.IO.File]::Exists('%(_DssHarnessNamed.Identity)'))"),
             ],
-            chooses.Elements("ItemGroup").ElementAt(1).Elements().Select(item => (item.Name.LocalName, (string?)item.Attribute("Include"), (string?)item.Attribute("Condition"))));
+            chooses.Elements("ItemGroup").Single(group => group.Elements().First().Name.LocalName == "_DssHarnessNamedPart").Elements()
+                .Select(item => (item.Name.LocalName, (string?)item.Attribute("Include"), (string?)item.Attribute("Condition"))));
         Assert.Equal(
             [
                 ("$([MSBuild]::Escape($(_DssHarnessSettingsPath)))", "'$(_DssHarnessSettingsPath)' != '' and $([System.IO.File]::Exists('$(_DssHarnessSettingsPath)'))", "Hash", "_DssHarnessSettingsHash"),
@@ -714,7 +715,7 @@ public sealed class MSBuildWitnessTests
                 (string?)hash.Element("Output")!.Attribute("PropertyName") ?? (string?)hash.Element("Output")!.Attribute("ItemName"))));
         Assert.All(chooses.Elements("GetFileHash"), hash => Assert.Equal("true", (string?)hash.Attribute("ContinueOnError")));
         Assert.Equal(
-            "@(_DssHarnessNamedHashed->'%(FileHash)%(Identity)', '|')",
+            "@(_DssHarnessNamedHashed->'%(FileHash)%(Said)', '|')",
             chooses.Elements("PropertyGroup").Single(group => group.Element("_DssHarnessNamedSaid") is not null).Element("_DssHarnessNamedSaid")!.Value);
         Assert.Equal("'$(_DssHarnessOnPlatform)' != 'true' and '$(VSTestSetting)' != ''", GroupHolding(chooses, "VSTestSetting"));
         Assert.Equal("'$(_DssHarnessOnPlatform)' != 'true' and '$(VSTestSetting)' == '' and '$(RunSettingsFilePath)' != ''", GroupHolding(chooses, "RunSettingsFilePath"));
@@ -1147,7 +1148,8 @@ public sealed class MSBuildWitnessTests
         Assert.Equal(unread, Unproved("@plain.rsp", string.Empty, Held(plain), Held(beside)));
         Assert.Equal(unread, Unproved("@plain.rsp", run));
         Assert.Equal(unread, Unproved("@plain.rsp", run, FileContentHash.Of("--filter-uid x"u8).ToUpperInvariant() + plain));
-        Assert.Equal(unread, Unproved("@nested.rsp", run, Held(nested), Held(plain)));
+        Assert.Null(Unproved("@nested.rsp", run, Held(nested), Held(plain)));
+        Assert.Equal(unread, Unproved("@nested.rsp", run, Held(nested)));
         Assert.Equal(unread, Unproved("@naming.rsp", run, Held(naming)));
         Assert.Equal(unread, Unproved("--settings", run, Held(settings)));
         Assert.Equal(unread, Unproved("--config-file=broken.json", run, Held(broken)));
@@ -1637,17 +1639,17 @@ public sealed class MSBuildWitnessTests
                     "$([System.Text.RegularExpressions.Regex]::IsMatch('%(Identity)', '$(_DssHarnessKept)'))",
                     "Option  = $([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^(@|[^=:]*[=:]).*$', '$1')) | "
                         + "Value  = $([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^(@|[^=:]*[=:])', ''))"),
-                ("'%(_DssHarnessWord.Option)' != ''", "Said  = %(Option)_"),
+                ("'%(_DssHarnessWord.Option)' != ''", "Said  = %(_DssHarnessWord.Option)_"),
                 (
                     "'%(_DssHarnessWord.Option)' != '' and '%(_DssHarnessWord.Value)' != '' and '$(_DssHarnessDigests)' == 'true'",
-                    "Form $([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessResultsOption)')) = $([MSBuild]::NormalizeDirectory('$(_DssHarnessBase)', '%(Value)')) | "
-                        + "Form $([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessFileOption)')) = $([MSBuild]::NormalizePath('$(_DssHarnessBase)', '%(Value)')) | "
-                        + "Form !$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessResultsOption)')) and !$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessFileOption)')) = $([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '%(Value)')) | "
-                        + "Kind $([System.IO.Path]::IsPathFullyQualified('%(Value)')) = w | "
-                        + "Kind !$([System.IO.Path]::IsPathFullyQualified('%(Value)')) = r"),
+                    "Form $([System.Text.RegularExpressions.Regex]::IsMatch('%(_DssHarnessWord.Option)', '$(_DssHarnessResultsOption)')) = $([MSBuild]::NormalizeDirectory('$(_DssHarnessBase)', '%(_DssHarnessWord.Value)')) | "
+                        + "Form $([System.Text.RegularExpressions.Regex]::IsMatch('%(_DssHarnessWord.Option)', '$(_DssHarnessFileOption)')) = $([MSBuild]::NormalizePath('$(_DssHarnessBase)', '%(_DssHarnessWord.Value)')) | "
+                        + "Form !$([System.Text.RegularExpressions.Regex]::IsMatch('%(_DssHarnessWord.Option)', '$(_DssHarnessResultsOption)')) and !$([System.Text.RegularExpressions.Regex]::IsMatch('%(_DssHarnessWord.Option)', '$(_DssHarnessFileOption)')) = $([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '%(_DssHarnessWord.Value)')) | "
+                        + "Kind $([System.IO.Path]::IsPathFullyQualified('%(_DssHarnessWord.Value)')) = w | "
+                        + "Kind !$([System.IO.Path]::IsPathFullyQualified('%(_DssHarnessWord.Value)')) = r"),
                 (
                     "'%(_DssHarnessWord.Form)' != ''",
-                    $"Said  = %(Option)#%(Kind)$([MSBuild]::StableStringHash('$({MSBuildWitness.DigestKey})%(Form)', 'Sha256')).$([MSBuild]::StableStringHash('$({MSBuildWitness.DigestKey})$([System.String]::Copy('%(Form)').ToUpperInvariant())', 'Sha256'))"),
+                    $"Said  = %(_DssHarnessWord.Option)#%(_DssHarnessWord.Kind)$([MSBuild]::StableStringHash('$({MSBuildWitness.DigestKey})%(_DssHarnessWord.Form)', 'Sha256')).$([MSBuild]::StableStringHash('$({MSBuildWitness.DigestKey})$([System.String]::Copy('%(_DssHarnessWord.Form)').ToUpperInvariant())', 'Sha256'))"),
             ],
             steps);
 
@@ -1958,6 +1960,47 @@ public sealed class MSBuildWitnessTests
 
             Assert.Equal($"the build of {leg.Project(built)}{Why}", leg.Unproved());
         }
+    }
+
+    /// <summary>
+    /// Where <c>dotnet test</c> starts the test applications of the last build is what the record of every test project of it
+    /// said: its RunWorkingDirectory, whole, or where <c>dotnet test</c> starts where it names none - a project that is no
+    /// test project not read - and nothing where they say more directories than one, or one record does not say it, as an
+    /// older harness's does not.
+    /// </summary>
+    /// <param name="starts">What each of the two test projects said: a directory of the tree, empty for none, <c>-</c> where its record does not say.</param>
+    /// <param name="expected">The one directory, of the tree; <see langword="null"/> where none.</param>
+    [Theory]
+    [InlineData(new[] { "", "" }, "s")]
+    [InlineData(new[] { "r", "r" }, "r")]
+    [InlineData(new[] { "s", "" }, "s")]
+    [InlineData(new[] { "r", "" }, null)]
+    [InlineData(new[] { "r", "q" }, null)]
+    [InlineData(new[] { "r", "-" }, null)]
+    public void WhereTheTestApplicationsStart_IsWhatEveryTestProjectSaid(string[] starts, string? expected)
+    {
+        using var leg = new Leg();
+
+        leg.Lists(("A", true), ("B", true), ("C", true));
+        leg.Says("A", "A.dll", start: Start(starts[0]));
+        leg.Says("B", "B.dll", start: Start(starts[1]));
+        leg.Says("C", "C.dll", tests: false, start: leg.Whole("q"));
+        leg.Witness.EndBuild();
+
+        Assert.Equal(expected is null ? null : leg.Whole(expected), leg.Witness.ApplicationsStart(leg.Whole("s")));
+
+        string? Start(string said) => said switch { "-" => null, "" => string.Empty, _ => leg.Whole(said) };
+    }
+
+    /// <summary>Where no build that finished says anything, nothing says where the test applications start.</summary>
+    [Fact]
+    public void WhereNoBuildSaidAnything_NothingSaysWhereTheTestApplicationsStart()
+    {
+        using var leg = new Leg();
+
+        leg.Says("A", "A.dll", start: string.Empty);
+
+        Assert.Null(leg.Witness.ApplicationsStart(leg.Whole("s")));
     }
 
     /// <summary>
@@ -2535,7 +2578,8 @@ public sealed class MSBuildWitnessTests
             string @base = "",
             string named = "",
             string cli = "",
-            string reports = "")
+            string reports = "",
+            string? start = "")
             => MSBuildWords.Say(
                 directory ?? MadeIn,
                 Project(project),
@@ -2559,7 +2603,8 @@ public sealed class MSBuildWitnessTests
                 @base,
                 named,
                 cli,
-                reports);
+                reports,
+                start);
 
         /// <summary>Has dotnet test say it entered the target that runs a project's tests, for <paramref name="framework"/>.</summary>
         public void Enters(string project, string framework) => MSBuildWords.Enter(TestedIn, Project(project), framework);

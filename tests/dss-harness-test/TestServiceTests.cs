@@ -2396,7 +2396,77 @@ public sealed partial class TestServiceTests
 
         Assert.Equal(
             directory == "-" ? null : new TestReports(directory is null ? null : Path.GetFullPath(directory, temp.Path)),
-            DotnetTest.ReportsOf(new TestCommand("dotnet", arguments, new Dictionary<string, string>()), new HarnessFactory().FileSystem, temp.Path));
+            DotnetTest.ReportsOf(new TestCommand("dotnet", arguments, new Dictionary<string, string>()), new HarnessFactory().FileSystem, temp.Path, temp.Path));
+    }
+
+    /// <summary>
+    /// What dotnet test hands its test applications is read from where it starts them - each project's RunWorkingDirectory,
+    /// as the leg's build said it (MSBuildWitness.ApplicationsStart) - never from where dotnet test starts: a response file
+    /// they are handed after '--' or by a property, and the results directory they are given, are read from there, and its
+    /// own results directory, and a response file of its own, from where it starts. Where where they start is not known,
+    /// nothing of theirs is read from anywhere: a results directory of theirs that is not whole names none, and a response
+    /// file stands as it is named (the leg is then unproved for it: DotnetTest.Unplaced).
+    /// </summary>
+    /// <param name="arguments">What the process is started with.</param>
+    /// <param name="applications">Where the applications start, of the tree; <see langword="null"/> where that is not known.</param>
+    /// <param name="directory">The directory, of the tree; none where <see langword="null"/>.</param>
+    [Theory]
+    [InlineData(new[] { "test", "--results-directory", "r", "--", "@b.rsp" }, "run", "run/k")]
+    [InlineData(new[] { "test", "--results-directory", "r", "--", "--results-directory", "x" }, "run", "run/x")]
+    [InlineData(new[] { "test", "-p:TestingPlatformCommandLineArguments=@b.rsp" }, "run", "run/k")]
+    [InlineData(new[] { "test", "--results-directory", "r" }, "run", "r")]
+    [InlineData(new[] { "test", "@a.rsp" }, "run", "f")]
+    [InlineData(new[] { "test", "--results-directory", "r", "--", "@b.rsp" }, null, "r")]
+    [InlineData(new[] { "test", "--", "--results-directory", "x" }, null, null)]
+    public void WhatTheApplicationsAreHanded_IsReadFromWhereTheyStart(string[] arguments, string? applications, string? directory)
+    {
+        using var temp = new TempDirectory();
+
+        temp.WriteFile("a.rsp", "--results-directory\nf\n");
+        temp.WriteFile("b.rsp", "--results-directory g\n");
+        temp.WriteFile("run/b.rsp", "--results-directory k\n");
+
+        Assert.Equal(
+            new TestReports(directory is null ? null : Path.GetFullPath(directory, temp.Path)),
+            DotnetTest.ReportsOf(
+                new TestCommand("dotnet", arguments, new Dictionary<string, string>()),
+                new HarnessFactory().FileSystem,
+                temp.Path,
+                applications is null ? null : temp.Combine(applications)));
+    }
+
+    /// <summary>
+    /// Where where dotnet test starts its test applications is not known - the leg's build said more directories than one
+    /// for them, or a record did not say - what they are handed that each reads from there proves nothing of what they read:
+    /// each response file, after '--' or by a property, and each results directory, configuration file and run settings
+    /// that is not whole, named. Nothing where it is known, where what they are handed names no such file, or where the
+    /// command is not on Microsoft.Testing.Platform.
+    /// </summary>
+    /// <param name="arguments">What the command is given.</param>
+    /// <param name="platform">Whether global.json puts dotnet test on Microsoft.Testing.Platform.</param>
+    /// <param name="known">Whether where the applications start is known.</param>
+    /// <param name="named">What the clause names; none where <see langword="null"/>.</param>
+    [Theory]
+    [InlineData(new[] { "test", "--", "@b.rsp", "--config-file", "c.json" }, true, false, "'@b.rsp', 'c.json'")]
+    [InlineData(new[] { "test", "-p:TestingPlatformCommandLineArguments=@b.rsp", "--", "-Results-Directory:x", "--settings", "s.runsettings" }, true, false, "'@b.rsp', 'x', 's.runsettings'")]
+    [InlineData(new[] { "test", "--", "@b.rsp" }, true, true, null)]
+    [InlineData(new[] { "test", "--results-directory", "r", "--", "--report-trx" }, true, false, null)]
+    [InlineData(new[] { "test", "--", "@b.rsp" }, false, false, null)]
+    public void WhatTheApplicationsReadFromWhereTheyStart_ProvesNothingWhereThatIsNotKnown(string[] arguments, bool platform, bool known, string? named)
+    {
+        using var temp = new TempDirectory();
+
+        temp.WriteFile("global.json", platform ? """{ "test": { "runner": "Microsoft.Testing.Platform" } }""" : """{ "sdk": {} }""");
+
+        var invocation = new ResolvedTestInvocation("dotnet", arguments, null, null, null, null, null, [], [], new Dictionary<string, string>(), string.Empty, null, temp.Path);
+
+        Assert.Equal(
+            named is null
+                ? null
+                : $"what its test applications are handed names {named}, which each reads from where dotnet test starts it - its "
+                    + "project's RunWorkingDirectory - and the leg's build said no one such directory for them all, so what they read "
+                    + "is not known",
+            DotnetTest.Unplaced(arguments, invocation, new HarnessFactory().FileSystem, temp.Path, known ? temp.Path : null));
     }
 
     /// <summary>

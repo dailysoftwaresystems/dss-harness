@@ -51,6 +51,12 @@ internal sealed record ReportDigest(string Kind, string Exact, string Upper)
     /// <summary>How long each digest is: SHA-256 in hexadecimal.</summary>
     private const int Length = 64;
 
+    /// <summary>
+    /// A value said as a digest, as a pattern that matches it within what a record says: what <see cref="Of"/> reads as one.
+    /// No character of its mark, kinds or separator is one a pattern reads as its own but the dot, which is escaped.
+    /// </summary>
+    public static string Pattern => $"{Mark}[{WholeKind}{PartKind}{LegacyKind}][0-9a-f]{{{Length}}}[{Apart}][0-9a-f]{{{Length}}}";
+
     /// <summary>The digest <paramref name="value"/>, a value the targets file said, is; <see langword="null"/> where it is none.</summary>
     /// <param name="value">A value, as the record holds it.</param>
     public static ReportDigest? Of(string value)

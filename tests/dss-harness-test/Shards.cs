@@ -68,6 +68,7 @@ internal static class Shards
             Command = new TestCommand(runner, arguments(results), new Dictionary<string, string>()),
             Results = results,
             Start = directory,
+            ApplicationsStart = directory,
             Tree = directory,
             Platform = PlatformNames.Linux,
             Files = new PhysicalFileSystem(FilePermissionsFactory.Create()),

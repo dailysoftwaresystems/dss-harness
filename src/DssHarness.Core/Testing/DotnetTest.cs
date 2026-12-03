@@ -150,6 +150,11 @@ internal static class DotnetTest
     /// <param name="invocation">The invocation it is of, merged for one operating system.</param>
     /// <param name="fileSystem">What <c>global.json</c>, a response file and a configuration file are read through.</param>
     /// <param name="start">Where the command starts.</param>
+    /// <param name="applicationsStart">
+    /// Where <c>dotnet test</c> starts its test applications, whole (<see cref="MSBuildWitness.ApplicationsStart"/>): what
+    /// they are handed is read from there; <see langword="null"/> where that is not known, and nothing they would read of a
+    /// file is read.
+    /// </param>
     /// <param name="tree">The tree of the leg whose tests these are, whole.</param>
     /// <param name="applications">The test applications the command runs, whole, where they are known: none before the build.</param>
     /// <param name="variables">
@@ -165,6 +170,7 @@ internal static class DotnetTest
         ResolvedTestInvocation invocation,
         IFileSystem fileSystem,
         string start,
+        string? applicationsStart,
         string tree,
         IReadOnlyList<string> applications,
         Func<TestCommand, IReadOnlyDictionary<string, string?>> variables,
@@ -178,7 +184,7 @@ internal static class DotnetTest
             {
                 Arguments = OneApplicationAtATime(
                     command.Arguments,
-                    Asked(command.Arguments, fileSystem, start, tree, applications, variables(command), refusedWith),
+                    Asked(command.Arguments, fileSystem, start, applicationsStart, tree, applications, variables(command), refusedWith),
                     fileSystem,
                     start,
                     refusedWith),
@@ -193,12 +199,17 @@ internal static class DotnetTest
     /// each one <c>dotnet test</c>'s own <c>-e</c> gives them - by its name in any case, as the platform reads its variables
     /// as its configuration (<see cref="TestingPlatformConfiguration.OptionOf"/>);
     /// then each option the configuration file of each of <paramref name="applications"/> turns on - the one
-    /// <see cref="TestingPlatformConfiguration.Option"/> names, or else the one beside it - as the platform reads that file
-    /// (<see cref="TestingPlatformConfiguration.Entries"/>), through no link.
+    /// <see cref="TestingPlatformConfiguration.Option"/> names, from where they start, or else the one beside it - as the
+    /// platform reads that file (<see cref="TestingPlatformConfiguration.Entries"/>), through no link.
     /// </summary>
     /// <param name="arguments">The command's arguments.</param>
     /// <param name="fileSystem">What the files are read through.</param>
     /// <param name="start">Where the command starts.</param>
+    /// <param name="applicationsStart">
+    /// Where <c>dotnet test</c> starts its test applications, whole (<see cref="MSBuildWitness.ApplicationsStart"/>): what
+    /// they are handed is read from there; <see langword="null"/> where that is not known, and nothing they would read of a
+    /// file is read.
+    /// </param>
     /// <param name="tree">The tree of the leg whose tests these are, whole.</param>
     /// <param name="applications">The test applications the command runs, whole, where they are known.</param>
     /// <param name="variables">The variables they start with, all of them (<see cref="Processes.IProcessRunner.Sees"/>); one that is removed holds <see langword="null"/>.</param>
@@ -208,6 +219,7 @@ internal static class DotnetTest
         IReadOnlyList<string> arguments,
         IFileSystem fileSystem,
         string start,
+        string? applicationsStart,
         string tree,
         IReadOnlyList<string> applications,
         IReadOnlyDictionary<string, string?> variables,
@@ -216,8 +228,8 @@ internal static class DotnetTest
         ArgumentNullException.ThrowIfNull(applications);
         ArgumentNullException.ThrowIfNull(variables);
 
-        var given = Given(arguments, fileSystem, start);
-        var asked = new List<AskedArgument>([.. given, .. Handed(given, fileSystem, start)]);
+        var given = Given(arguments, fileSystem, start, applicationsStart);
+        var asked = new List<AskedArgument>([.. given, .. Handed(given, fileSystem, applicationsStart)]);
 
         // The variables they start with: the leg's environment's, and over them each one dotnet test's own arguments give
         // them, as it gives each application its -e over the environment it is started in.
@@ -245,12 +257,15 @@ internal static class DotnetTest
             }
         }
 
-        // The configuration file the applications read, by the option that names it in any spelling they read one by.
+        // The configuration file the applications read, by the option that names it in any spelling they read one by, from
+        // where they start: none where that is not known and the name is not whole.
         var named = OptionValues([.. asked.Select(word => word.Text)], TestingPlatformConfiguration.Option.TrimStart('-')).LastOrDefault();
         var comparison = PathCase.ComparisonOf(PathCase.In(fileSystem, tree));
-        IEnumerable<string> files = named is null ? applications.Select(TestingPlatformConfiguration.Beside) : [named];
+        IEnumerable<string> files = named is null
+            ? applications.Select(TestingPlatformConfiguration.Beside)
+            : WholeFrom(named, applicationsStart) is { } whole ? [whole] : [];
 
-        foreach (var file in files.Select(file => Path.GetFullPath(file, start)).Distinct(StringComparer.FromComparison(comparison)).Where(fileSystem.FileExists))
+        foreach (var file in files.Select(Path.GetFullPath).Distinct(StringComparer.FromComparison(comparison)).Where(fileSystem.FileExists))
         {
             try
             {
@@ -294,14 +309,21 @@ internal static class DotnetTest
     /// that file holds, as <c>dotnet</c> reads one (<see cref="TestingPlatformConfiguration.ResponseFileLines"/>), and a line
     /// of them that names another for that one's lines in turn - a <c>--</c> among them ending its own there too, as
     /// System.CommandLine reads what a file gives it in its place; after it, one stands for the words each application reads
-    /// of it (<see cref="ApplicationGiven"/>). Each file is read from where the command starts; one that is not there, cannot
-    /// be read, or names one it is read of stands as it is, as each of them refuses it before any test runs.
+    /// of it (<see cref="ApplicationGiven"/>). Each file of <c>dotnet</c>'s is read from where the command starts, and each of
+    /// the applications' from where they start; one that is not there, cannot be read, or names one it is read of stands as
+    /// it is, as each of them refuses it before any test runs - and one of the applications' where where they start is not
+    /// known.
     /// </summary>
     /// <param name="arguments">The command's arguments.</param>
     /// <param name="fileSystem">What a response file is read through.</param>
     /// <param name="start">Where the command starts.</param>
-    public static IReadOnlyList<AskedArgument> Given(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start)
-        => [.. Read(arguments, fileSystem, start, own: true).Select(word => word.Asked)];
+    /// <param name="applicationsStart">
+    /// Where <c>dotnet test</c> starts its test applications, whole (<see cref="MSBuildWitness.ApplicationsStart"/>): what
+    /// they are handed is read from there; <see langword="null"/> where that is not known, and nothing they would read of a
+    /// file is read.
+    /// </param>
+    public static IReadOnlyList<AskedArgument> Given(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start, string? applicationsStart)
+        => [.. Read(arguments, fileSystem, start, applicationsStart, own: true).Select(word => word.Asked)];
 
     /// <summary>
     /// What <paramref name="arguments"/> give a test application of Microsoft.Testing.Platform that is handed them, each as
@@ -310,13 +332,13 @@ internal static class DotnetTest
     /// holds it (<see cref="TestingPlatformConfiguration.ResponseFileWords"/>) - and a word of them that names another for
     /// that one's words in turn (2.5.1's <c>ResponseFileHelper</c>, read), each read from where the application starts. One
     /// that is not there, cannot be read, holds a quote it does not close or names one it is read of stands as it is, as the
-    /// application refuses it before any test runs.
+    /// application refuses it before any test runs; each stands as it is where where it starts is not known.
     /// </summary>
     /// <param name="arguments">What the application is handed.</param>
     /// <param name="fileSystem">What a response file is read through.</param>
-    /// <param name="start">Where the application starts.</param>
-    public static IReadOnlyList<AskedArgument> ApplicationGiven(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start)
-        => [.. Read(arguments, fileSystem, start, own: false).Select(word => word.Asked)];
+    /// <param name="start">Where the application starts, whole; <see langword="null"/> where that is not known.</param>
+    public static IReadOnlyList<AskedArgument> ApplicationGiven(IReadOnlyList<string> arguments, IFileSystem fileSystem, string? start)
+        => [.. Read(arguments, fileSystem, null, start, own: false).Select(word => word.Asked)];
 
     /// <summary>
     /// What a <c>dotnet test</c> on Microsoft.Testing.Platform hands its test applications of <paramref name="arguments"/>
@@ -338,7 +360,7 @@ internal static class DotnetTest
         // dotnet reads a response file before its '--' as its own command line: what the file holds stands in its place, a
         // '--' among its lines ending dotnet's own there, and all after that handed on - the command's own '--' among it;
         // one after the command's '--' is each application's own to read.
-        var read = Given([.. arguments.Take(ends)], fileSystem, start);
+        var read = Given([.. arguments.Take(ends)], fileSystem, start, applicationsStart: null);
         var kept = read.TakeWhile(word => word.Own).Count();
         IReadOnlyList<string> own = [.. read.Take(kept).Select(word => word.Text)];
         IReadOnlyList<string> after = kept == read.Count
@@ -382,8 +404,13 @@ internal static class DotnetTest
     /// <param name="arguments">The command's arguments.</param>
     /// <param name="fileSystem">What a response file is read through.</param>
     /// <param name="start">Where the command starts.</param>
-    public static IReadOnlyList<string> ApplicationsRead(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start)
-        => [.. ApplicationGiven(HandedOn(arguments, fileSystem, start), fileSystem, start).Select(word => word.Text)];
+    /// <param name="applicationsStart">
+    /// Where <c>dotnet test</c> starts its test applications, whole (<see cref="MSBuildWitness.ApplicationsStart"/>): what
+    /// they are handed is read from there; <see langword="null"/> where that is not known, and nothing they would read of a
+    /// file is read.
+    /// </param>
+    public static IReadOnlyList<string> ApplicationsRead(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start, string? applicationsStart)
+        => [.. ApplicationGiven(HandedOn(arguments, fileSystem, start), fileSystem, applicationsStart).Select(word => word.Text)];
 
     /// <summary>
     /// What <c>dotnet test</c> keeps for itself of its command line and takes a value after, in the SDKs measured: every
@@ -417,7 +444,7 @@ internal static class DotnetTest
     {
         ArgumentNullException.ThrowIfNull(added);
 
-        var read = Read(arguments, fileSystem, start, own: true);
+        var read = Read(arguments, fileSystem, start, null, own: true);
         var end = read.FindIndex(word => !word.Asked.Own);
         var at = end < 0 ? arguments.Count : read[end].From;
 
@@ -431,26 +458,36 @@ internal static class DotnetTest
     /// </summary>
     /// <param name="arguments">The arguments.</param>
     /// <param name="fileSystem">What a response file is read through.</param>
-    /// <param name="start">Where what reads them starts.</param>
+    /// <param name="start">Where a <c>dotnet test</c> starts; <see langword="null"/> where they are an application's.</param>
+    /// <param name="applicationsStart">Where the applications start, whole; <see langword="null"/> where that is not known.</param>
     /// <param name="own">Whether they are a <c>dotnet test</c>'s.</param>
-    public static IReadOnlyList<(string Text, int From)> Words(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start, bool own)
-        => [.. Read(arguments, fileSystem, start, own).Select(word => (word.Asked.Text, word.From))];
+    public static IReadOnlyList<(string Text, int From)> Words(IReadOnlyList<string> arguments, IFileSystem fileSystem, string? start, string? applicationsStart, bool own)
+        => [.. Read(arguments, fileSystem, start, applicationsStart, own).Select(word => (word.Asked.Text, word.From))];
 
     /// <summary>
     /// Each argument <paramref name="arguments"/> give, as <see cref="Given"/> reads those of a <c>dotnet test</c> - or, where
     /// <paramref name="own"/> is false, as <see cref="ApplicationGiven"/> reads an application's - with the one of
-    /// <paramref name="arguments"/> it is read of.
+    /// <paramref name="arguments"/> it is read of: a file of <c>dotnet</c>'s from <paramref name="start"/>, one of the
+    /// applications' from <paramref name="applicationsStart"/>, and none of theirs where that is null.
     /// </summary>
-    private static List<(AskedArgument Asked, int From)> Read(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start, bool own)
+    private static List<(AskedArgument Asked, int From)> Read(IReadOnlyList<string> arguments, IFileSystem fileSystem, string? start, string? applicationsStart, bool own)
     {
         ArgumentNullException.ThrowIfNull(arguments);
         ArgumentNullException.ThrowIfNull(fileSystem);
 
+        if (own)
+        {
+            ArgumentNullException.ThrowIfNull(start);
+        }
+
         var read = new List<(AskedArgument Asked, int From)>();
-        var paths = PathCase.In(fileSystem, start);
+
+        // How names compare where each reads its files, asked once where it is needed.
+        StringComparer? ownPaths = null;
+        StringComparer? theirPaths = null;
 
         // The files dotnet is reading, each in the place of a line of the one before it.
-        var reading = new HashSet<string>(paths);
+        HashSet<string>? reading = null;
 
         for (var from = 0; from < arguments.Count; from++)
         {
@@ -469,9 +506,9 @@ internal static class DotnetTest
                 return;
             }
 
-            if (argument.Length > 1 && argument[0] == '@' && Whole(argument[1..]) is { } whole)
+            if (argument.Length > 1 && argument[0] == '@' && Whole(argument[1..], own ? start : applicationsStart) is { } whole)
             {
-                if (own && !reading.Contains(whole) && Text(whole) is { } text)
+                if (own && !(reading ??= new HashSet<string>(ownPaths ??= PathCase.In(fileSystem, start!))).Contains(whole) && Text(whole) is { } text)
                 {
                     reading.Add(whole);
 
@@ -484,7 +521,7 @@ internal static class DotnetTest
                     return;
                 }
 
-                if (!own && Words(argument[1..], whole, new HashSet<string>(paths)) is { } words)
+                if (!own && Words(argument[1..], whole, new HashSet<string>(theirPaths ??= PathCase.In(fileSystem, applicationsStart!))) is { } words)
                 {
                     read.AddRange(words.Select(word => (new AskedArgument(word.Text, word.In, Own: false), from)));
                     return;
@@ -518,7 +555,7 @@ internal static class DotnetTest
                     {
                         words.Add((word, spelt));
                     }
-                    else if (Whole(word[1..]) is { } inner && Words(word[1..], inner, chain) is { } held)
+                    else if (Whole(word[1..], applicationsStart) is { } inner && Words(word[1..], inner, chain) is { } held)
                     {
                         words.AddRange(held);
                     }
@@ -540,11 +577,17 @@ internal static class DotnetTest
             }
         }
 
-        string? Whole(string spelt)
+        // A file as it is named, whole from where what reads it starts; null where that is not known or it names none.
+        static string? Whole(string spelt, string? from)
         {
+            if (from is null)
+            {
+                return null;
+            }
+
             try
             {
-                return Path.GetFullPath(spelt, start);
+                return Path.GetFullPath(spelt, from);
             }
             catch (ArgumentException)
             {
@@ -653,8 +696,8 @@ internal static class DotnetTest
     /// </summary>
     /// <param name="given">The command's arguments, as <see cref="Given"/> reads them.</param>
     /// <param name="fileSystem">What a response file is read through.</param>
-    /// <param name="start">Where the application starts.</param>
-    public static IReadOnlyList<AskedArgument> Handed(IReadOnlyList<AskedArgument> given, IFileSystem fileSystem, string start)
+    /// <param name="start">Where the applications start, whole; <see langword="null"/> where that is not known.</param>
+    public static IReadOnlyList<AskedArgument> Handed(IReadOnlyList<AskedArgument> given, IFileSystem fileSystem, string? start)
     {
         ArgumentNullException.ThrowIfNull(given);
 
@@ -784,7 +827,7 @@ internal static class DotnetTest
             return null;
         }
 
-        IReadOnlyList<string> own = [.. Given(command.Arguments, fileSystem, start).Where(word => word.Own).Select(word => word.Text)];
+        IReadOnlyList<string> own = [.. Given(command.Arguments, fileSystem, start, applicationsStart: null).Where(word => word.Own).Select(word => word.Text)];
 
         return own.Any(argument => DotnetOptions.Is(argument, ListTests)) || AtATime(own).One ? null
             : read ? ReportsAtOnce.Refused
@@ -930,6 +973,11 @@ internal static class DotnetTest
     /// <param name="invocation">The invocation it is of, merged for one operating system.</param>
     /// <param name="fileSystem">What a response file and a configuration file are read through.</param>
     /// <param name="start">Where the command starts.</param>
+    /// <param name="applicationsStart">
+    /// Where <c>dotnet test</c> starts its test applications, whole (<see cref="MSBuildWitness.ApplicationsStart"/>): what
+    /// they are handed is read from there; <see langword="null"/> where that is not known, and nothing they would read of a
+    /// file is read.
+    /// </param>
     /// <param name="tree">The tree of the leg whose tests these are, whole.</param>
     /// <param name="applications">The test applications the leg's build made, whole.</param>
     /// <param name="variables">The variables a command's applications start with, all of them (<see cref="Processes.IProcessRunner.Sees"/>).</param>
@@ -945,6 +993,7 @@ internal static class DotnetTest
         ResolvedTestInvocation invocation,
         IFileSystem fileSystem,
         string start,
+        string? applicationsStart,
         string tree,
         IReadOnlyList<string> applications,
         Func<TestCommand, IReadOnlyDictionary<string, string?>> variables,
@@ -962,8 +1011,8 @@ internal static class DotnetTest
             return (null, []);
         }
 
-        var asked = Asked(command.Arguments, fileSystem, start, tree, applications, variables(command), refusedWith);
-        var directory = WrittenUnder(command.Arguments, fileSystem, start);
+        var asked = Asked(command.Arguments, fileSystem, start, applicationsStart, tree, applications, variables(command), refusedWith);
+        var directory = WrittenUnder(command.Arguments, fileSystem, start, applicationsStart);
         var notes = new List<string>();
         var files = new List<string>();
 
@@ -1000,13 +1049,18 @@ internal static class DotnetTest
     /// <param name="command">The process's command.</param>
     /// <param name="fileSystem">What a response file is read through.</param>
     /// <param name="start">Where it starts.</param>
-    public static TestReports? ReportsOf(TestCommand command, IFileSystem fileSystem, string start)
+    /// <param name="applicationsStart">
+    /// Where <c>dotnet test</c> starts its test applications, whole (<see cref="MSBuildWitness.ApplicationsStart"/>): what
+    /// they are handed is read from there; <see langword="null"/> where that is not known, and nothing they would read of a
+    /// file is read.
+    /// </param>
+    public static TestReports? ReportsOf(TestCommand command, IFileSystem fileSystem, string start, string? applicationsStart)
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        return Given(command.Arguments, fileSystem, start).Any(word => word.Own && DotnetOptions.Is(word.Text, ListTests))
+        return Given(command.Arguments, fileSystem, start, applicationsStart: null).Any(word => word.Own && DotnetOptions.Is(word.Text, ListTests))
             ? null
-            : new TestReports(WrittenUnder(command.Arguments, fileSystem, start));
+            : new TestReports(WrittenUnder(command.Arguments, fileSystem, start, applicationsStart));
     }
 
     /// <summary>
@@ -1014,22 +1068,73 @@ internal static class DotnetTest
     /// as <paramref name="arguments"/> say it: the last results directory each application reads of what it is started with
     /// - what a property they give MSBuild hands it first (<see cref="Handed"/>), then what <c>dotnet test</c> hands it on
     /// (<see cref="ApplicationsRead"/>: after <c>--</c>, in a response file, in any spelling) - or else the last
-    /// <see cref="DotnetOptions.ResultsDirectory"/> of <c>dotnet test</c>'s own, which it gives them; whole from where it
-    /// starts. <see langword="null"/> where they say none, and each application writes under its own.
+    /// <see cref="DotnetOptions.ResultsDirectory"/> of <c>dotnet test</c>'s own, which it gives them; whole - theirs from where
+    /// they start, its own from where it starts. <see langword="null"/> where they say none, and each application writes
+    /// under its own, or where theirs is not whole and where they start is not known.
     /// </summary>
     /// <param name="arguments">The command's arguments.</param>
     /// <param name="fileSystem">What a response file is read through.</param>
     /// <param name="start">Where the command starts.</param>
-    public static string? WrittenUnder(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start)
+    /// <param name="applicationsStart">
+    /// Where <c>dotnet test</c> starts its test applications, whole (<see cref="MSBuildWitness.ApplicationsStart"/>): what
+    /// they are handed is read from there; <see langword="null"/> where that is not known, and nothing they would read of a
+    /// file is read.
+    /// </param>
+    public static string? WrittenUnder(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start, string? applicationsStart)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
-        var given = Given(arguments, fileSystem, start);
+        var given = Given(arguments, fileSystem, start, applicationsStart: null);
         IReadOnlyList<string> own = [.. given.Where(word => word.Own).Select(word => word.Text)];
-        IReadOnlyList<string> read = [.. Handed(given, fileSystem, start).Select(word => word.Text), .. ApplicationsRead(arguments, fileSystem, start)];
+        IReadOnlyList<string> read = [.. Handed(given, fileSystem, applicationsStart).Select(word => word.Text), .. ApplicationsRead(arguments, fileSystem, start, applicationsStart)];
 
-        return ResultsDirectoryOf(OptionValues(read, DotnetOptions.ResultsDirectoryName), start)
-            ?? ResultsDirectoryOf(DotnetOptions.Values(own, DotnetOptions.ResultsDirectory), start);
+        return OptionValues(read, DotnetOptions.ResultsDirectoryName) is { Count: > 0 } theirs
+            ? ResultsDirectoryOf(theirs, applicationsStart)
+            : ResultsDirectoryOf(DotnetOptions.Values(own, DotnetOptions.ResultsDirectory), start);
+    }
+
+    /// <summary>
+    /// The options of a test application of Microsoft.Testing.Platform whose value is a path it reads from where it starts:
+    /// its results directory, its configuration file and its run settings.
+    /// </summary>
+    private static readonly string[] ReadFromItsStart = [DotnetOptions.ResultsDirectoryName, TestingPlatformConfiguration.Option.TrimStart('-'), "settings"];
+
+    /// <summary>
+    /// Why the tests of a <c>dotnet test</c> on Microsoft.Testing.Platform prove nothing, as a clause to follow another, where
+    /// where its test applications start is not known (<paramref name="applicationsStart"/>, <see langword="null"/>) and
+    /// what <paramref name="arguments"/> hand them - after <c>--</c>, in a response file of <c>dotnet</c>'s, or by a property
+    /// they give MSBuild (<see cref="HandedOn"/>, <see cref="Handed"/>) - names a file each reads from there: a response file,
+    /// or a path one of <see cref="ReadFromItsStart"/> names that is not whole. Each reads it from where <c>dotnet test</c>
+    /// starts it, its project's RunWorkingDirectory, so what they read is not known, and nothing the harness holds them to
+    /// before the run - xUnit v3's own report, a report of one file - is. <see langword="null"/> where it is known, or nothing
+    /// they are handed is read from there.
+    /// </summary>
+    /// <param name="arguments">The command's arguments.</param>
+    /// <param name="invocation">The invocation it is of, merged for one operating system.</param>
+    /// <param name="fileSystem">What <c>global.json</c> and a response file of <c>dotnet</c>'s are read through.</param>
+    /// <param name="start">Where the command starts.</param>
+    /// <param name="applicationsStart">Where its test applications start, whole; <see langword="null"/> where that is not known.</param>
+    public static string? Unplaced(IReadOnlyList<string> arguments, ResolvedTestInvocation invocation, IFileSystem fileSystem, string start, string? applicationsStart)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        if (applicationsStart is not null || !IsOnTheTestingPlatform(invocation, fileSystem, start))
+        {
+            return null;
+        }
+
+        var given = Given(arguments, fileSystem, start, applicationsStart: null);
+        IReadOnlyList<string> handed = [.. Handed(given, fileSystem, null).Select(word => word.Text), .. HandedOn(arguments, fileSystem, start)];
+        var named = handed.Where(word => word.Length > 1 && word[0] == '@')
+            .Concat(ReadFromItsStart.SelectMany(option => OptionValues(handed, option)).Where(value => !Path.IsPathFullyQualified(value)))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        return named.Count == 0
+            ? null
+            : $"what its test applications are handed names {string.Join(", ", named.Select(file => $"'{file}'"))}, which each reads from where "
+                + "dotnet test starts it - its project's RunWorkingDirectory - and the leg's build said no one such directory for them all, "
+                + "so what they read is not known";
     }
 
     /// <summary>
@@ -1244,9 +1349,19 @@ internal static class DotnetTest
         return $"{char.ToUpperInvariant(clause[0])}{clause[1..]}.";
     }
 
-    /// <summary>The last of <paramref name="given"/> (what a command gives <see cref="DotnetOptions.ResultsDirectory"/>), whole from <paramref name="start"/>; null where it gives none.</summary>
-    private static string? ResultsDirectoryOf(IReadOnlyList<string> given, string start)
-        => given.LastOrDefault() is { Length: > 0 } directory ? SpeltPath.Whole(directory, start) : null;
+    /// <summary>
+    /// The last of <paramref name="given"/> (what a command gives <see cref="DotnetOptions.ResultsDirectory"/>), whole from
+    /// <paramref name="start"/>; null where it gives none, or one that is not whole where <paramref name="start"/> is null.
+    /// </summary>
+    private static string? ResultsDirectoryOf(IReadOnlyList<string> given, string? start)
+        => given.LastOrDefault() is { Length: > 0 } directory ? WholeFrom(directory, start) : null;
+
+    /// <summary>
+    /// <paramref name="spelt"/>, a path an option names, whole from <paramref name="start"/>, where what reads it starts; a
+    /// whole one wherever that is, and one that is not whole nowhere where <paramref name="start"/> is null.
+    /// </summary>
+    private static string? WholeFrom(string spelt, string? start)
+        => SpeltPath.Whole(spelt, start ?? (Path.IsPathFullyQualified(spelt) ? spelt : null));
 
     /// <summary>
     /// Where an application given <paramref name="directory"/> for its results writes a report named <paramref name="name"/>,

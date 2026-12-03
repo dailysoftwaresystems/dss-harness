@@ -565,7 +565,7 @@ public sealed class DotnetShardsTests : IDisposable
             ["test", "--no-build", "--list-tests", "--", "--filter-not-class", "Y", "--filter-not-class", "X", "@plain.rsp"],
             answers.Asked[0].Arguments.SkipWhile(argument => argument != "test"));
         Assert.Equal(
-            ["--filter-not-class", "Y", "--filter-not-class", "X", "--filter-not-namespace", "Z", "--list-tests", "json"],
+            ["--filter-not-class", "Y", "--filter-not-class", "X", "@plain.rsp", "--list-tests", "json"],
             answers.Asked[1].Arguments.Skip(1));
         Assert.Equal(["--filter-uid"], listing.About);
     }
