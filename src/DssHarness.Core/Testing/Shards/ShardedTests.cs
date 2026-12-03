@@ -423,7 +423,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     private static ShardRun Started(ShardedLeg leg, ShardRun run)
         => run with
         {
-            Command = DotnetTest.Started(run.Command, leg.Tests.Invocation, leg.Tests.Files, leg.Tests.Start, leg.Tests.Tree, leg.Applications, leg.Variables, HarnessExit.CommandFailed),
+            Command = DotnetTest.Started(run.Command, leg.Tests.Invocation, leg.Tests.Files, leg.Tests.Start, leg.Tests.ApplicationsStart, leg.Tests.Tree, leg.Applications, leg.Variables, HarnessExit.CommandFailed),
         };
 
     /// <summary>

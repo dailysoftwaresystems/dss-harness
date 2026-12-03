@@ -152,7 +152,7 @@ public sealed class GhLoginsTests
     [Theory]
     [InlineData("2026-12-01 10:00:00 UTC", "2026-12-01T10:00:00+00:00")]
     [InlineData("2026-12-01 10:00:00 +0100", "2026-12-01T10:00:00+01:00")]
-    [InlineData("2026-12-01 10:00:00 -03:00", "2026-12-01T10:00:00-03:00")]
+    [InlineData("2026-12-01 10:00:00 -07:00", "2026-12-01T10:00:00-07:00")]
     [InlineData("tomorrow", null)]
     [InlineData("", null)]
     [InlineData(null, null)]

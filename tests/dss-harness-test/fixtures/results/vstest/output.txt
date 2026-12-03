@@ -42,6 +42,6 @@ Actual:   [1, 2, 3]
      at Demo.Tests.ParserTests.FoldsDuplicates() in D:\a\app\app\net\TestsV2\ParserTests.cs:line 26
    at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
    at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
-Results File: D:\a\app\app\net\trx\runner_build-host_2026-11-23_20_09_23.trx
+Results File: D:\a\app\app\net\trx\runner_build-host_2026-11-23_23_09_23.trx
 
 Failed!  - Failed:     3, Passed:     2, Skipped:     1, Total:     6, Duration: 28 ms - TestsV2.dll (net10.0)

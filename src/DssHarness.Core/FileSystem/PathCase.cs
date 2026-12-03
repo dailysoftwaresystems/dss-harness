@@ -33,6 +33,28 @@ public static class PathCase
             : StringComparer.Ordinal;
     }
 
+    /// <summary>
+    /// How paths compare where <paramref name="path"/> is, or will be: as <see cref="In"/> asks the nearest directory of it
+    /// that exists - itself where it does - for a directory that is to be made is made on the file system of the one it is
+    /// made in. Asked once, of one directory, however deep the path is.
+    /// </summary>
+    /// <param name="fileSystem">The file system to ask.</param>
+    /// <param name="path">A path, whole, that need not exist yet.</param>
+    public static StringComparer Nearest(IFileSystem fileSystem, string path)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentNullException.ThrowIfNull(path);
+
+        var at = Path.GetFullPath(path);
+
+        while (!fileSystem.DirectoryExists(at) && Path.GetDirectoryName(at) is { } above)
+        {
+            at = above;
+        }
+
+        return In(fileSystem, at);
+    }
+
     /// <summary>How the start of one path compares with another's where two whole ones compare as <paramref name="paths"/> does.</summary>
     /// <param name="paths">How paths compare (<see cref="In"/>).</param>
     public static StringComparison ComparisonOf(StringComparer paths)
