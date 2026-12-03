@@ -12202,7 +12202,14 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   (`SplitTests.ForSelection`): a listing to deal the tests starts ctest alone, as it did before any entry was asked. For
   the selection, each entry whose command one other strategy knows by its own options, and no strategy by how it starts
   (`OwnProgram`), is listed by that strategy, once for each command and directory, and holds a test where that
-  strategy's `Holding` says so; a program several entries start alike is asked that once. What would refuse its listing
+  strategy's `Holding` says so; a program several entries start alike is asked that once. Each framework's own CMake
+  function writes its entries, a test each, in a form so known, as its script reads: `gtest_discover_tests`'
+  `--gtest_filter=` the test and `--gtest_also_run_disabled_tests` (CMake 4.3's `GoogleTestAddTests.cmake`),
+  `doctest_discover_tests`' `--test-case=` the test, its commas escaped (doctest 2.5.3's `doctestAddTests.cmake`), and
+  `catch_discover_tests`' test name followed by `--order decl` as one argument - a value after a blank, which only
+  Catch2's parser reads as an option's (`find_first_separator`), and its reporter and its `--out` given so too (Catch2
+  3.16.1's `CatchAddTests.cmake`); an entry that gives its program a name alone names no option and is known to none.
+  What would refuse its listing
   refuses the entry (`ITestShardStrategy.ListingProblem`): what refuses its shards but where a report is written, which no
   listing writes, so each entry's own report - `gtest_discover_tests`' `XML_OUTPUT_DIR`, `doctest_discover_tests`'
   `JUNIT_OUTPUT_DIR`, `catch_discover_tests`' `OUTPUT_DIR` - refuses none, and is taken off the command listed
@@ -12371,7 +12378,8 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   Windows or a macOS leg, `test.js` and the directory `test` as written, and never a file or a directory whose name begins
   with `.`, nor `node_modules`. Each file is a unit, and a shard's files are given in as many runs as one command line
   holds (`GivenText`); its console keeps the reporter Node's whole run prints with beside this tool's - `tap` below
-  23.0.0, `spec` from it - by the version `node --version` says, asked once as the files are found. Whether Node strips
+  23.0.0, `spec` from it, a semver-major change read as `tap` in 22.12.0 and `spec` in 23.5.0, so in no 22 and from
+  23.0.0 - by the version `node --version` says, asked once as the files are found. Whether Node strips
   types is what its runner's source reads (`--experimental-strip-types`): the last of that flag, the flag that implies
   it and its `no-` form, in `NODE_OPTIONS` before the command line; where none is given, that version: from 22.18.0 of 22
   and from 23.6.0 on (`NodeTestShards.Typed`). **Cypress** (`CypressShards`) lists nothing either: its spec files are found by the
@@ -12404,13 +12412,15 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   it that is no Unicode text - half of a surrogate pair escaped alone, as JavaScript writes a lone one, or a byte that is
   no UTF-8 - is a break of the document as any other is: the tests before it are given, the report is said by its path
   as not read whole, and nothing is thrown. That rule has one owner, `JsonDepth.TextOf`, which these readings of JSON go
-  through: the stream's tokens; each node or document made by `JsonDepth.Parse*`, whose strings that escape or hold more
-  than ASCII are read once as it is made; the first such string of a configuration file or a web source's answer, found
-  with its line (`JsonDepth.NoUnicodeIn`); a project file's outline (`JsonOutline`); and what an API's error says of
-  itself (`ApiAnswers.Members`) - so a runner's listing, Dart's lines, an agent's stream, a flow's records, a
-  configuration, a project file and an API's error each meet such a string as JSON that is none, where they read it,
-  and never as a throw from where it is used. A document parsed by the framework's own `JsonDocument.Parse` with
-  `JsonDepth.Document` takes its depth from the owner and not this rule.
+  through: the stream's tokens; each node or document made by `JsonDepth.Parse*` - of a text, a part of one, its bytes, a
+  stream, or the value a reader stands on, comments and trailing commas read where the caller's options say - whose
+  strings that escape or hold more than ASCII are read once as it is made; the first such string of a configuration file
+  or a web source's answer, found with its line (`JsonDepth.NoUnicodeIn`); a project file's outline (`JsonOutline`); and
+  what an API's error says of itself (`ApiAnswers.Members`) - so a runner's listing, Dart's lines, an agent's stream, a
+  flow's records, a configuration, a project file, an API's error, a host's answers, a tool's settings and the web
+  index's lines each meet such a string as JSON that is none, where they read it, and never as a throw from where it is
+  used. No document or node is made anywhere else: no code but the owner's calls the framework's own parse of one, which
+  a test reads from the built code's instructions.
 
 A GoogleTest, Catch2, doctest or Boost.Test program is told as xUnit v3's own executable is, by one rule (`OwnProgram`),
 which never takes a command another strategy knows by how it starts, nor a ctest or `dotnet test` one, so no two

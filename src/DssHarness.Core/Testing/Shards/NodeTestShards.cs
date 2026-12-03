@@ -356,7 +356,9 @@ public sealed class NodeTestShards : ITestShardStrategy
     /// The reporter Node prints a run with where it is given none, its output being no terminal, as the whole run's is: in
     /// 22.12.0 <c>kDefaultReporter = process.stdout.isTTY ? 'spec' : 'tap'</c>, so <c>tap</c>; in 23.5.0
     /// <c>kDefaultReporter = 'spec'</c> whatever its output is (<c>lib/internal/test_runner/utils.js</c> line 127 of each, read in
-    /// its own source). The line changed with 23.0.0, a major version; the versions between were not read.
+    /// its own source). The change of what every run prints is semver-major, which Node ships in a major version alone, never
+    /// in a minor or a patch one: 22.12.0 reads <c>tap</c> and 23.5.0 <c>spec</c>, so the change is in no 22 and came with
+    /// 23.0.0, the one major version between them - reasoned from those two versions read, as 23.0.0's own source was not.
     /// </summary>
     /// <param name="version">The Node that runs.</param>
     internal static string ConsoleReporterOf(Version version)

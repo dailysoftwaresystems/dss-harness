@@ -276,6 +276,126 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
     }
 
     /// <summary>
+    /// Entries as each framework's own CMake function adds them, an entry a test, are known by the form it writes them in,
+    /// and list their program once, each holding what its own filter chooses of it - so a leg of them narrows. Their forms
+    /// as each script writes its <c>add_test</c>: <c>gtest_discover_tests</c>' (CMake 4.3's
+    /// <c>GoogleTestAddTests.cmake</c>) the program, <c>--gtest_filter=</c> the test, <c>--gtest_also_run_disabled_tests</c>,
+    /// and <c>--gtest_output=xml:</c> a file of its own where <c>XML_OUTPUT_DIR</c> names a directory;
+    /// <c>doctest_discover_tests</c>' (doctest 2.5.3's <c>doctestAddTests.cmake</c>) <c>--test-case=</c> the test, its commas
+    /// escaped, then <c>--reporters=junit</c> and <c>--out=</c> a file of its own where <c>JUNIT_OUTPUT_DIR</c> names one;
+    /// <c>catch_discover_tests</c>' (Catch2 3.16.1's <c>CatchAddTests.cmake</c>) the test's name, its <c>\</c>, <c>,</c>,
+    /// <c>[</c>, <c>]</c> and <c>;</c> escaped, then a reporter where <c>REPORTER</c> names one, <c>--order decl</c>, and an
+    /// <c>--out</c> where <c>OUTPUT_DIR</c> names a directory - each of those three one argument, its value after a blank,
+    /// as only Catch2's parser reads one.
+    /// </summary>
+    [Fact]
+    public async Task Entries_as_each_frameworks_cmake_function_adds_them_are_known_by_their_form()
+    {
+        const string GoogleTestProgram = "D:/a/app/app/build/gtest_units.exe";
+        const string DoctestProgram = "D:/a/app/app/build/doc_units.exe";
+        const string Catch2Program = "D:/a/app/app/build/catch_units.exe";
+        var document = JsonDepth.ParseNode(Kept(ShardFixtures.Text("ctest", "programs-show-only.json"), "doc_none"))!;
+        var entries = document["tests"]!.AsArray();
+        var model = entries[0]!.DeepClone();
+        var asked = new List<TestCommand>();
+
+        entries.Clear();
+
+        // Where each starts is a directory of this machine's: Catch2's listing looks there for a file its specs may name.
+        foreach (var property in model["properties"]!.AsArray().Where(property => property!["name"]!.GetValue<string>() == "WORKING_DIRECTORY"))
+        {
+            property!["value"] = _temp.Path;
+        }
+
+        foreach (var (name, command) in new (string, JsonArray)[]
+        {
+            ("Cart.Totals", new JsonArray(GoogleTestProgram, "--gtest_filter=Cart.Totals", "--gtest_also_run_disabled_tests", "--gtest_output=xml:D:/a/app/app/build/xml/Cart.Totals.xml")),
+            ("Cart.Empties", new JsonArray(GoogleTestProgram, "--gtest_filter=Cart.Empties", "--gtest_also_run_disabled_tests")),
+            ("with a, comma and \\ backslash", new JsonArray(DoctestProgram, "--test-case=with a\\, comma and \\ backslash", "--reporters=junit", "--out=D:/a/app/app/build/junit/with a, comma and - backslash.xml")),
+            ("adds", new JsonArray(DoctestProgram, "--test-case=adds")),
+            ("sells, then counts", new JsonArray(Catch2Program, "sells\\, then counts", "--reporter junit", "--order decl", "--out D:/a/app/app/build/junit/sells__then_counts.xml")),
+            ("clears all", new JsonArray(Catch2Program, "clears all", "--order decl")),
+        })
+        {
+            var entry = model.DeepClone();
+
+            entry["name"] = name;
+            entry["command"] = command;
+            entries.Add(entry);
+        }
+
+        var tests = Shards.Tests(
+            _temp.Path,
+            Ctest.Program,
+            _ => ["--test-dir", "build"],
+            new Answers((command, _) =>
+            {
+                if (command.Program == Ctest.Program)
+                {
+                    return command.Arguments is ["--version"]
+                        ? new ShardAnswer(0, "ctest version 4.3.2\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).\n", string.Empty)
+                        : new ShardAnswer(0, document.ToJsonString(), string.Empty);
+                }
+
+                asked.Add(command);
+
+                switch (command.Program)
+                {
+                    case GoogleTestProgram:
+                        return new ShardAnswer(0, "Cart.\n  Totals\n  Empties\n", string.Empty);
+
+                    case DoctestProgram:
+                        File.WriteAllText(command.Arguments.Single(argument => argument.StartsWith("--out=", StringComparison.Ordinal))["--out=".Length..], ShardFixtures.Text("ctest", "doc-list.xml"));
+                        return new ShardAnswer(0, string.Empty, string.Empty);
+
+                    default:
+                        Assert.Equal(Catch2Program, command.Program);
+
+                        var listed = Catch2ShardsTests.Listed("sells, then counts", "clears all");
+
+                        File.WriteAllText(Catch2ShardsTests.ListOf(command), listed);
+                        return new ShardAnswer(0, $"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{listed}\n", string.Empty);
+                }
+            })) with { ForSelection = true };
+        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["4.3.2"], listing.About);
+        Assert.Equal([GoogleTestProgram, DoctestProgram, Catch2Program], asked.Select(command => command.Program));
+        Assert.Equal(["Cart.Totals"], _strategy.Holding(listing, GoogleTestOf("Cart", "Totals")).Select(unit => unit.Name));
+        Assert.Equal(["Cart.Empties"], _strategy.Holding(listing, GoogleTestOf("Cart", "Empties")).Select(unit => unit.Name));
+        Assert.Equal(["with a, comma and \\ backslash"], _strategy.Holding(listing, Doctest("with a, comma and \\ backslash")).Select(unit => unit.Name));
+        Assert.Equal(["adds"], _strategy.Holding(listing, Doctest("adds")).Select(unit => unit.Name));
+        Assert.Equal(["sells, then counts"], _strategy.Holding(listing, Catch2Of("sells, then counts")).Select(unit => unit.Name));
+        Assert.Equal(["clears all"], _strategy.Holding(listing, Catch2Of("clears all")).Select(unit => unit.Name));
+
+        static AffectedTest GoogleTestOf(string suite, string name)
+            => new($"units.cpp:{name}", $"{suite}.{name}", "tests/units.cpp", 1, 2, ["googletest"]) { Groups = [suite], Name = name };
+
+        static AffectedTest Catch2Of(string name)
+            => new($"units.cpp:{name}", name, "tests/units.cpp", 1, 2, ["catch2"]) { Name = name };
+    }
+
+    /// <summary>
+    /// An entry that gives its program a test's name and nothing else - <c>catch_discover_tests</c>' form without the
+    /// <c>--order decl</c> 3.16.1 adds - names no framework's option, as a plain program's bare <c>add_test</c> does: it is
+    /// known to no strategy, nothing of its program is asked, and the listing names it, so the leg runs whole.
+    /// </summary>
+    [Fact]
+    public async Task An_entry_of_a_name_alone_is_known_to_none()
+    {
+        var document = JsonDepth.ParseNode(Kept(ShardFixtures.Text("ctest", "programs-show-only.json"), "doc_none"))!;
+        var asked = new List<TestCommand>();
+
+        document["tests"]![0]!["command"] = new JsonArray("D:/a/app/app/build/catch_units.exe", "sells\\, then counts");
+
+        var listing = await _strategy.ListAsync(Tests(document.ToJsonString(), asked), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["4.3.2", $"{CtestShards.Unknown}doc_none"], listing.About);
+        Assert.Equal([Ctest.Program, Ctest.Program], asked.Select(command => command.Program));
+        Assert.Empty(_strategy.Holding(listing, new AffectedTest("units.cpp:sells", "sells, then counts", "tests/units.cpp", 1, 2, ["catch2"]) { Name = "sells, then counts" }));
+    }
+
+    /// <summary>
     /// Where an entry has its log and its report written refuses no listing, which writes neither, though it refuses the
     /// leg's shards: Boost.Test entries that each name a log of their own where no shard's results are, in a leg whose
     /// environment names its report's format, list their program once - its log taken off with the filters, the report its

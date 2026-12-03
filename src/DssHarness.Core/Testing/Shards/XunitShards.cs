@@ -311,7 +311,7 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
     {
         try
         {
-            using var document = JsonDocument.Parse(about, JsonDepth.Document);
+            using var document = JsonDepth.ParseDocument(about);
 
             return document.RootElement.ValueKind == JsonValueKind.Object
                 && document.RootElement.TryGetProperty("core-framework", out var framework)

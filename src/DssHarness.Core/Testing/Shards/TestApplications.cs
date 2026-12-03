@@ -588,7 +588,7 @@ internal static class TestApplications
                 return (null, "is no JSON the reader takes: it said nothing");
             }
 
-            using var document = JsonDocument.ParseValue(ref reader);
+            using var document = JsonDepth.ParseValue(ref reader);
 
             if (Beyond(bytes[(int)reader.BytesConsumed..]) is { } said)
             {

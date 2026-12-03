@@ -11,8 +11,9 @@ namespace DssHarness.Core.Testing.Shards;
 
 /// <summary>
 /// A Catch2 program's tests in shards, each test case a unit: listed by its <c>--list-tests</c>, given by their names in a
-/// file, and read back from its XML report. Catch2 3 only, and known by the options only it takes
-/// (<see cref="OwnProgram"/>).
+/// file, and read back from its XML report. Catch2 3 only, and known by the options only it takes, or by one of its
+/// options given its value after a blank in one argument, as only its parser reads one and <c>catch_discover_tests</c>
+/// gives each entry its <c>--order decl</c> (<see cref="OwnProgram"/>).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -66,6 +67,13 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
     /// <summary>What Catch2 takes for a blank at either end of a name.</summary>
     private static readonly char[] Blanks = [' ', '\t', '\r', '\n'];
 
+    /// <summary>
+    /// What Catch2 reads an option's value after, in the option's own argument: the first blank, <c>:</c> or <c>=</c> in it
+    /// (<c>find_first_separator</c>), so <c>--reporter junit</c> given as one argument - as <c>catch_discover_tests</c>
+    /// gives an entry its reporter and its <c>--out</c> - is that reporter.
+    /// </summary>
+    private const string Separators = " :=";
+
     /// <summary>Each option of one letter, by its whole name: before what reads it as the type is made.</summary>
     private static Dictionary<string, string> Whole { get; } = new(StringComparer.Ordinal)
     {
@@ -101,7 +109,7 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
         Flags = RunnerOptions.Set(
             "--success --break --nothrow --invisibles --filenames-as-tags --abort --list-tests --list-tags --list-reporters "
             + "--list-listeners --skip-benchmarks --benchmark-no-analysis --libidentify --allow-running-no-tests --help"),
-        Joins = "=:",
+        Joins = Separators,
         TakesOptions = true,
         Named = option => Whole.GetValueOrDefault(option, option),
     };
@@ -185,8 +193,19 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// A reporter given a file of its own; an option only Catch2 takes; or one of its options by its whole name given its
+    /// value after a blank in its own argument, which only Catch2's parser reads as an option and its value - another's
+    /// reads the whole for a name - as <c>catch_discover_tests</c> gives each entry its <c>--order decl</c>, and its reporter
+    /// and its <c>--out</c> where it names them (<c>CatchAddTests.cmake</c> of 3.16.1).
+    /// </remarks>
     bool IOwnOptions.IsOwn(string argument)
-        => argument.Contains(ReporterOut, StringComparison.Ordinal) || OwnOptions.Contains(argument.Split('=', ':')[0]);
+        => argument.Contains(ReporterOut, StringComparison.Ordinal)
+            || OwnOptions.Contains(argument.Split(Separators.ToCharArray())[0])
+            || (argument.StartsWith("--", StringComparison.Ordinal)
+                && argument.AsSpan().IndexOfAny(Separators) is > 2 and var at
+                && argument[at] == ' '
+                && Options.Valued.Contains(argument[..at]));
 
     /// <inheritdoc/>
     /// <remarks>None: Catch2's tests are a program of their own, known by an option only its programs take, whatever it is called.</remarks>

@@ -225,7 +225,7 @@ public sealed class EventSpill(IFileSystem fileSystem, string path) : IDisposabl
             var number = _taken;
             (_next, _taken) = (_next + sizeof(int) + bytes.Length, _taken + 1);
 
-            using var document = JsonDocument.Parse(bytes, JsonDepth.Document);
+            using var document = JsonDepth.ParseDocument(bytes);
 
             return document.RootElement.TryGetProperty(HeldMember, out _) && _held.Remove(number, out var held) ? held : Made(document.RootElement);
         }
@@ -295,7 +295,7 @@ public sealed class EventSpill(IFileSystem fileSystem, string path) : IDisposabl
                 Options);
 
             // Read back as it will be: an event its reader cannot make is held instead, never lost when it is taken.
-            using (var document = JsonDocument.Parse(written, JsonDepth.Document))
+            using (var document = JsonDepth.ParseDocument(written))
             {
                 _ = Made(document.RootElement);
             }

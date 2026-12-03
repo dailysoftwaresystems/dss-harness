@@ -49,8 +49,10 @@ public static partial class HelpTopics
         builder.AppendLine("xUnit v3's own executable is known by an option only it takes, as its invocation's");
         builder.AppendLine("filterArg or among its args. So are a GoogleTest program, by any option that begins");
         builder.AppendLine("with --gtest_, and a Catch2 one, by a reporter given its own file, as");
-        builder.AppendLine("xml::out=r.xml, or by an option such as --rng-seed or --allow-running-no-tests: add");
-        builder.AppendLine("one where a command has none. So are a doctest program, by an option only doctest");
+        builder.AppendLine("xml::out=r.xml, by an option such as --rng-seed or --allow-running-no-tests, or by");
+        builder.AppendLine("one of its options given its value after a blank in one argument, as '--order decl'");
+        builder.AppendLine("from catch_discover_tests, which only Catch2 reads so: add one where a command has");
+        builder.AppendLine("none. So are a doctest program, by an option only doctest");
         builder.AppendLine("takes, with its dt- prefix or without, as --test-case=* or --subcase=x, and a");
         builder.AppendLine("Boost.Test one, by one only Boost.Test takes, as --run_test or --catch_system_errors;");
         builder.AppendLine("never by one another program may take too, as --test-suite= or --log_level. None of");
@@ -361,8 +363,9 @@ public static partial class HelpTopics
         builder.AppendLine();
         builder.AppendLine("A ctest entry runs a program, and which tests it holds is that program's to say, asked");
         builder.AppendLine("only where the tests a change reaches are chosen: then each entry whose command a");
-        builder.AppendLine("strategy above knows by its own options, as --gtest_filter=... or --test-case=..., and");
-        builder.AppendLine("no other strategy by how it starts, is weighed by its program, and nothing of it runs.");
+        builder.AppendLine("strategy above knows by its own options, as --gtest_filter=..., --test-case=... or");
+        builder.AppendLine("the one argument '--order decl' catch_discover_tests gives each entry, and no other");
+        builder.AppendLine("strategy by how it starts, is weighed by its program, and nothing of it runs.");
         builder.AppendLine("The filters of GoogleTest, doctest, Catch2, Boost.Test and xUnit.net's own runner are");
         builder.AppendLine("read here as each framework reads its own: the program is listed choosing every test,");
         builder.AppendLine("once for all the entries that start it, and each entry holds what its filter chooses of");

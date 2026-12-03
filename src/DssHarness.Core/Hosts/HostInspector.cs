@@ -856,7 +856,7 @@ public sealed class HostInspector(
 
         try
         {
-            using var parsed = JsonDocument.Parse(document, JsonDepth.Document);
+            using var parsed = JsonDepth.ParseDocument(document);
             var answer = parsed.RootElement;
 
             if (answer.ValueKind == JsonValueKind.Object

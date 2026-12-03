@@ -208,7 +208,9 @@ public sealed class Catch2ShardsTests : IDisposable
     /// <summary>
     /// A listing writes none of a shard's reports: where the command's reports are written, in args or its environment,
     /// refuses its shards and never its listing; what splits its tests again, or runs other tests than its specs choose,
-    /// refuses both. A listing of its program starts it with its reporters and its <c>--out</c> taken off.
+    /// refuses both. A listing of its program starts it with its reporters and its <c>--out</c> taken off, each in any of its
+    /// spellings: its value after a blank in its own argument too, as Catch2 reads it and <c>catch_discover_tests</c> writes
+    /// an entry's.
     /// </summary>
     [Theory]
     [InlineData("./unit|-r|junit::out=r.xml", "", null)]
@@ -223,6 +225,7 @@ public sealed class Catch2ShardsTests : IDisposable
         Assert.Equal(problem, _strategy.ListingProblem(tests));
         Assert.NotNull(_strategy.Problem(tests));
         Assert.Equal("./unit --rng-seed 1 [fast]", Line(_strategy.Unreported(Tests("./unit|-r|junit::out=r.xml|--rng-seed|1|-o|o.txt|--reporter|console|[fast]"))));
+        Assert.Equal("./unit --rng-seed 1 cart adds", Line(_strategy.Unreported(Tests("./unit|cart adds|--rng-seed 1|--reporter junit|--out D:/a/junit/cart_adds.xml"))));
     }
 
     /// <summary>Only on Windows does Catch2 read a spec that begins with '/' as an option, so only there is one refused.</summary>
@@ -233,12 +236,23 @@ public sealed class Catch2ShardsTests : IDisposable
     public void A_spec_that_begins_with_a_slash_is_refused_on_Windows_alone(string platform, string? problem)
         => Assert.Equal(problem, _strategy.Problem(Tests("./unit|--rng-seed|1|/path") with { Platform = platform }));
 
-    /// <summary>A program is known by a reporter given a file of its own, or an option only Catch2 takes; ctest, which may hand one on, never is.</summary>
+    /// <summary>
+    /// A program is known by a reporter given a file of its own, an option only Catch2 takes, or one of its options given its
+    /// value after a blank in one argument, which only Catch2's parser reads so - as <c>catch_discover_tests</c> gives every
+    /// entry <c>--order decl</c> - though not by that option given otherwise; ctest, which may hand one on, never is.
+    /// </summary>
     [Theory]
+    [InlineData("./unit|sells\\, then counts|--order decl", null, true)]
+    [InlineData("./unit|clears all|--reporter junit", null, true)]
+    [InlineData("./unit|--order|decl", null, false)]
+    [InlineData("./unit|--order=decl", null, false)]
+    [InlineData("./unit|--orders decl", null, false)]
+    [InlineData("./unit|-r junit", null, false)]
     [InlineData("./unit|-r|xml::out=r.xml", null, true)]
     [InlineData("./unit|--rng-seed|1", null, true)]
     [InlineData("./unit|--rng-seed=1", null, true)]
     [InlineData("./unit|--rng-seed:1", null, true)]
+    [InlineData("./unit|--rng-seed 1", null, true)]
     [InlineData("./unit", "--allow-running-no-tests", true)]
     [InlineData("./unit|-r|xml", null, false)]
     [InlineData("./unit|--rng-seeds|1", null, false)]
@@ -424,11 +438,11 @@ public sealed class Catch2ShardsTests : IDisposable
     private static string Line(TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);
 
     /// <summary>Where a listing is asked to be written: the file, not the output it is printed to beside it.</summary>
-    private static string ListOf(TestCommand command)
+    internal static string ListOf(TestCommand command)
         => command.Arguments.Single(argument => argument.StartsWith("--reporter=xml::out=", StringComparison.Ordinal) && argument != "--reporter=xml::out=-")["--reporter=xml::out=".Length..];
 
     /// <summary>A listing of tests of these names, as Catch2's source has its XML reporter write one.</summary>
-    private static string Listed(params string[] names)
+    internal static string Listed(params string[] names)
         => new XElement(
             "MatchingTests",
             names.Select(name => new XElement(

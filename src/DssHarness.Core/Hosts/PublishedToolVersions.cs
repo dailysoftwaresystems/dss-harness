@@ -184,7 +184,7 @@ public sealed class NuGetPublishedToolVersions : IPublishedToolVersions, IDispos
 
         try
         {
-            using var document = JsonDocument.Parse(json, JsonDepth.Document);
+            using var document = JsonDepth.ParseDocument(json);
 
             if (document.RootElement.ValueKind != JsonValueKind.Object
                 || !document.RootElement.TryGetProperty("versions", out var versions)
@@ -241,7 +241,7 @@ public sealed class NuGetPublishedToolVersions : IPublishedToolVersions, IDispos
 
         try
         {
-            using var document = JsonDocument.Parse(json, JsonDepth.Document);
+            using var document = JsonDepth.ParseDocument(json);
 
             if (document.RootElement.ValueKind != JsonValueKind.Object)
             {
