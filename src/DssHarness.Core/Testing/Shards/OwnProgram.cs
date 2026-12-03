@@ -121,6 +121,12 @@ internal static class NamedByFilter
 
         var alone = none with { Command = none.Command with { Arguments = [.. none.Command.Arguments, .. OptionValues.Of(tests.Invocation.FilterArg!, name)] } };
 
+        // The name given alone is held to the strategy's filter too: a command given no name says nothing of the option.
+        if (NotItsFilter(strategy, none, alone) is { } notIts)
+        {
+            return NamedChoice.Unread(notIts);
+        }
+
         return Choosing(strategy, none, listing)(alone) is { } chosen
             ? NamedChoice.Of(chosen.Order(StringComparer.Ordinal).SelectMany(unit => ListingIndex.Named(listing, unit)))
             : NamedChoice.Unread($"what '{name}' chooses is not read here as {strategy.Runner} reads it");
@@ -166,12 +172,23 @@ internal static class NamedByFilter
 
         var none = tests with { Command = tests.Command with { Arguments = OptionValues.Without(tests.Command.Arguments, option) } };
 
-        return strategy.Unfiltered(none) is { } unfiltered
-            && strategy.Unfiltered(tests) is { } read
-            && unfiltered.Arguments.SequenceEqual(read.Arguments, StringComparer.Ordinal)
-            ? (none, null)
-            : (null, $"its names are given after '{option}', which is not the filter {strategy.Runner} is read here by");
+        return NotItsFilter(strategy, none, tests) is { } why ? (null, why) : (none, null);
     }
+
+    /// <summary>
+    /// Why what <paramref name="given"/> is given after the invocation's filter option is not the filter
+    /// <paramref name="strategy"/> reads here: taking the strategy's own filter off it leaves another command than taking it
+    /// off <paramref name="none"/>, the command with every name after that option taken off; null where it is that filter.
+    /// </summary>
+    /// <param name="strategy">The strategy.</param>
+    /// <param name="none">The tests, their command given no name.</param>
+    /// <param name="given">The tests, their command given one name or every name after the invocation's filter option.</param>
+    private static string? NotItsFilter(IReadsItsFilter strategy, SplitTests none, SplitTests given)
+        => strategy.Unfiltered(none) is { } unfiltered
+            && strategy.Unfiltered(given) is { } read
+            && unfiltered.Arguments.SequenceEqual(read.Arguments, StringComparer.Ordinal)
+            ? null
+            : $"its names are given after '{given.Invocation.FilterArg}', which is not the filter {strategy.Runner} is read here by";
 
     /// <summary>What <paramref name="strategy"/>'s filter chooses of <paramref name="listing"/>, the chooser made once for the listing.</summary>
     private static Func<SplitTests, IReadOnlySet<string>?> Choosing(IReadsItsFilter strategy, SplitTests none, TestListing listing)
