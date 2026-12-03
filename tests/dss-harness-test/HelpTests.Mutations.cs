@@ -404,7 +404,8 @@ public sealed partial class HelpTests
     /// <summary>
     /// The mutations topic says how prove-affected-tests judges an arm - caught where every test it reddened ran in what its
     /// change selected, missed otherwise, a miss fixed at its cause - what ends a leg, and that the arms it alone reads are
-    /// never run in an ordinary test run, until check-mutations knows every language the graph reads.
+    /// never run in an ordinary test run, this repository's among them, until check-mutations knows every language the
+    /// graph reads.
     /// </summary>
     [Fact]
     public void TheMutationsTopic_SaysHowTheProofOfAffectedTestsJudgesAnArm_AndWhoseArmsItAloneRuns()
@@ -420,7 +421,9 @@ public sealed partial class HelpTests
             $"its verdict is the worst: failed ({HarnessExit.CommandFailed}) where an arm was missed, unwitnessed "
             + $"({LegExit.Unwitnessed}) where one could not be judged.",
             "The arms run by this command alone are never run in an ordinary test run.",
-            "runs them by this command alone until check-mutations knows every language the codebase graph reads.",
+            "runs them by this command alone until check-mutations knows every language the codebase graph reads. This tool's "
+            + "own repository keeps its arms so, in tests/affected-arms, and its suite holds each arm's C and G rows to the units "
+            + "its change selects, with no test run.",
         })
         {
             Assert.Contains(text, said, StringComparison.Ordinal);

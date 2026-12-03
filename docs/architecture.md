@@ -13979,7 +13979,14 @@ its sides, ask and both runs' records under the run's `proof`, and carried on th
 
 **Whose arms.** A repository whose legs `check-mutations` does not sweep keeps its arms as ones the proof alone reads -
 their target, runner, cases and diag left out (`MutationArm.OnlyProved`) - and runs them by this command alone until
-`check-mutations` knows every language the codebase graph reads.
+`check-mutations` knows every language the codebase graph reads. This repository's arms are such, kept in
+`tests/affected-arms` (`arms.txt` and its `texts`), one or two of each kind of change a work item makes here: a service
+a composed one reaches, a help topic a pin reads, a template and a document a test reads, a shard strategy, a report
+reader, a command a test runs the built tool for, a project file. Nothing runs them but this command; the record test
+(`AffectedArmsRecordTests`) reads the registry as every reader does, makes each arm's change in memory and asks of it
+over a graph of the tree as the proof asks of a leg's copy, and holds the units it selects - the suite's own classes,
+listed from the suite itself - to every unit of the arm's C and G rows, with no build and no test run. The proof's
+strong run is over these arms, on a leg whose tests write a report the proof reads.
 
 ## Results digested
 

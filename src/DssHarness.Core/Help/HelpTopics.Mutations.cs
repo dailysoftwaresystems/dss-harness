@@ -581,7 +581,9 @@ public static partial class HelpTopics
             "The arms run by this command alone are never run in an ordinary test run. A repository whose legs check-mutations "
             + "does not sweep - every leg but one built by CMake with the Ninja generator - keeps its arms as ones the proof "
             + "alone reads, their target, runner, cases and diag left out, and runs them by this command alone until "
-            + "check-mutations knows every language the codebase graph reads.");
+            + "check-mutations knows every language the codebase graph reads. This tool's own repository keeps its arms so, in "
+            + "tests/affected-arms, and its suite holds each arm's C and G rows to the units its change selects, with no test "
+            + "run.");
 
         return builder.ToString();
     }
