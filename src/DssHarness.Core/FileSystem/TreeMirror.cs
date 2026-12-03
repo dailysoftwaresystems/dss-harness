@@ -131,6 +131,12 @@ internal sealed partial class TreeMirror : IDisposable
     /// <summary>What the mirrors of the repositories nested in a tree are kept in, in the place of the tree's mirror (<see cref="Hold"/>).</summary>
     internal const string Below = "below";
 
+    /// <summary>
+    /// Where a file of the tree is linked first, in the mirror's place beside its work tree, and judged, before it is renamed
+    /// into the mirror (<see cref="Walking.Filed"/>).
+    /// </summary>
+    private const string StagingRoot = "staging";
+
     /// <summary>What a mirror's place names its tree by, so a sync back a crash left in it is finished with the right tree.</summary>
     private const string Of = "of";
 
@@ -592,7 +598,7 @@ internal sealed partial class TreeMirror : IDisposable
         // What no walk enters, by what tells each from every other directory: the tree's git directories and the mirror's own
         // place in them, whatever name or link leads there - mirrored from a root of their own (SyncGit), and a walk inside the
         // place would walk into the mirror it is making, for ever.
-        var walking = new Walking(this, real.FinalPath(), [.. new[] { _gitDirectory, _commonDirectory, _place }.Select(IdentityAt).OfType<byte[]>()], now, cancellationToken);
+        using var walking = new Walking(this, real.FinalPath(), [.. new[] { _gitDirectory, _commonDirectory, _place }.Select(IdentityAt).OfType<byte[]>()], now, cancellationToken);
 
         _known = walking.Take(real, mirror, string.Empty, walking.TreeNamed, _known, root: true);
         walking.Weighed(mirror);
@@ -627,7 +633,7 @@ internal sealed partial class TreeMirror : IDisposable
 
         using var real = Anchored(_native, _anchor, _commonDirectory);
         using var mirror = HeldDirectory.Hold(_native, GitPath, GitPath, make: false);
-        var walking = new Walking(this, real.FinalPath(), [.. new[] { _place }.Select(IdentityAt).OfType<byte[]>()], now, cancellationToken);
+        using var walking = new Walking(this, real.FinalPath(), [.. new[] { _place }.Select(IdentityAt).OfType<byte[]>()], now, cancellationToken);
 
         _knownGit = walking.Take(real, mirror, string.Empty, walking.TreeNamed, _knownGit, root: false, inGit: string.Empty, own: _gitMirrored);
         walking.Weighed(mirror);
@@ -795,8 +801,17 @@ internal sealed partial class TreeMirror : IDisposable
     /// <param name="excluded">What tells the tree's git directory and the mirror's own place from every other directory: no walk enters them.</param>
     /// <param name="now">When the sync began, for the directories stood.</param>
     /// <param name="cancellationToken">Stops the sync between entries.</param>
-    private sealed class Walking(TreeMirror owner, string treeNamed, IReadOnlyList<byte[]> excluded, DateTime now, CancellationToken cancellationToken)
+    private sealed class Walking(TreeMirror owner, string treeNamed, IReadOnlyList<byte[]> excluded, DateTime now, CancellationToken cancellationToken) : IDisposable
     {
+        /// <summary>The place's staging directory, held the first time a file is linked this walk; let go with the walk.</summary>
+        private HeldDirectory? _staging;
+
+        /// <summary>The place's staging directory (<see cref="StagingRoot"/>), made where it is not there.</summary>
+        private HeldDirectory Staging => _staging ??= HeldDirectory.Hold(owner._native, owner._place, System.IO.Path.Join(owner._place, StagingRoot), make: true);
+
+        /// <summary>Lets the staging directory go.</summary>
+        public void Dispose() => _staging?.Dispose();
+
         /// <summary>Each link and <c>.git</c> file the mirror holds this sync, with what it says (<see cref="Weighed"/>).</summary>
         private readonly List<Saying> _says = [];
 
@@ -1649,7 +1664,9 @@ internal sealed partial class TreeMirror : IDisposable
         /// Links the regular file <paramref name="name"/> of the tree's directory <paramref name="real"/> into the mirror's directory
         /// of <paramref name="level"/> as <paramref name="newName"/>, so the mirror holds the very inode; where the system refuses the link, copies it by its bytes
         /// and says so (<see cref="Copies"/>), and copies it again only where it changed; and keeps it only where it is a regular
-        /// file: a pipe, a socket or a device is removed at once and said. A <c>.git</c> file is judged as git reads it
+        /// file, judged where it is first linked, in the place's staging directory (<see cref="StagingRoot"/>), before it is
+        /// renamed into the mirror: a pipe, a socket or a device is removed there and said, never in the mirror's work tree. A
+        /// <c>.git</c> file is judged as git reads it
         /// (<see cref="GitFiled"/>). What the mirror held under the name that is not this very file is removed first.
         /// </summary>
         private void Filed(Level level, HeldDirectory real, string name, string newName)
@@ -1698,9 +1715,15 @@ internal sealed partial class TreeMirror : IDisposable
 
             Gone(mirror, newName);
 
+            // Linked first in the place's staging directory, beside the mirror's work tree, and judged there by the inode linked,
+            // whose kind cannot change: only a regular file is renamed into the mirror, so no git over it, whenever it runs -
+            // while another sync of the mirror goes on among them - ever meets a pipe, a socket or a device there.
+            var staging = Staging;
+            var staged = Guid.NewGuid().ToString("N");
+
             try
             {
-                real.Link(name, mirror, newName);
+                real.Link(name, staging, staged);
             }
             catch (IOException) when (real.StandingOf(name) is not { Regular: true })
             {
@@ -1710,19 +1733,21 @@ internal sealed partial class TreeMirror : IDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // The system refuses a hard link of this file: under protected_hardlinks, for a file of another user's; on a file
-                // system that keeps none. A refusal is never an exception past the sync: the mirror holds a copy of its bytes.
-                if (!Copied(level, real, name, newName, identity, standing, ex))
-                {
-                    return;
-                }
+                // system that keeps none. A refusal is never an exception past the sync: the mirror holds a copy of its bytes,
+                // read from a file opened as itself, regular alone.
+                Copied(level, real, name, newName, identity, standing, ex);
+                return;
             }
 
-            if (mirror.StandingOf(newName) is not { Regular: true })
+            if (staging.StandingOf(staged) is not { Regular: true })
             {
-                mirror.DeleteFile(newName);
+                staging.DeleteFile(staged);
                 level.Now.Copies.Remove(newName);
                 level.Now.LeftOut[newName] = NotRegular;
+                return;
             }
+
+            staging.Move(staged, mirror, newName, replace: true);
         }
 
         /// <summary>

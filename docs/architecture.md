@@ -4438,8 +4438,10 @@ its git directories, which the work could have written - a pipe at its `HEAD`, a
 every git that opens it (measured: git 2.43): each runs over the tree's mirror (`TreeMirror`), made in the tree's git
 directory, which the isolation seals, the mirror of the tree's git directories synced before every git
 (`TreeMirror.SyncGit`) - the common directory whole, beside the mirror's work tree (`git/` in the mirror's place), by the
-walk the work tree is mirrored by: each regular file hard-linked by its handle and kept only once the inode linked is
-told regular, a pipe, a socket or a device left out and said, a link left out and said (git writes none, and the tool
+walk the work tree is mirrored by: each regular file hard-linked by its handle first into the place's staging directory
+(`staging/`, under a name of its own) and renamed into the mirror only once the inode linked is told regular there, so
+no git over the mirror, whenever it runs - while another sync goes on among them - meets anything else in it, a pipe, a
+socket or a device removed there and said, a link left out and said (git writes none, and the tool
 follows none there), the hooks and a mirror's place passed in silence. The mirror's own `.git` is a link to the mirror of
 the tree's own git directory - the common one, or a linked worktree's record in it (`TreeMirror.GitDirectoryPath`) - and
 every git over the mirror is given the mirror's git directories by name. A question - a verb that reads the work tree and

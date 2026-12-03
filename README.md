@@ -1875,7 +1875,8 @@ made yet: a git of the tool's there meets such a tree as it always did, no verb 
 but a git that runs hooks, judged as below. On Linux and macOS no git of the tool's opens a name of such a tree or of its
 git directories, which the work could have written: each runs over a mirror made in the tree's git
 directory, which the isolation seals - the tree's files and its git directories' as hard links of
-their regular files, each told regular once linked, the tree's links as links that lead no further
+their regular files, each linked first beside the mirror and told regular there before it is renamed
+in, the tree's links as links that lead no further
 than the mirror, no pipe, socket or device and no link in a git directory - synced before every git,
 so a pipe the work put where git reads, at a `HEAD`, a ref, the packed refs or the index among them,
 holds nothing. A question - a status, a listing, a diff, a log - is asked with a copy of the tree's

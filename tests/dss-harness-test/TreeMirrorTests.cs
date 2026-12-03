@@ -1977,6 +1977,34 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
+    /// Every file of the tree is linked first in the mirror's staging directory, beside its work tree, never under its own
+    /// name in the mirror, and judged there: a regular file renamed into the mirror, the very inode; a pipe removed there and
+    /// said - so no git over the mirror, whenever it runs, meets one in the mirror's work tree, even while a sync goes on.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void EveryFile_IsLinkedFirstInTheStagingDirectory_AndOnlyARegularOneReachesTheMirror()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, "a.txt", "a");
+        TestLinks.Fifo(Path.Combine(tree, "p"));
+        var staging = new Staged();
+        using var mirror = Hold(tree, place, native: staging);
+
+        mirror.Sync(Token);
+
+        Assert.Equal(["a.txt", "p"], staging.Linked.Select(one => one.Name).Order(StringComparer.Ordinal).ToArray());
+        Assert.All(staging.Linked, one => Assert.Matches("^[0-9a-f]{32}$", one.As));
+        Assert.Equal(Identity(tree, "a.txt"), Identity(mirror.Path, "a.txt"));
+        Assert.Equal(PathKind.None, Kind(mirror.Path, "p"));
+        Assert.Equal([("p", "a pipe, a socket or a device, which an open would wait on or that would act as it is opened")], Sorted(mirror.LeftOut));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(place, "staging")));
+    }
+
+    /// <summary>
     /// A crash between a step's link into the tree and its rename over the entry leaves nothing in the tree for ever: the
     /// file the step made under its own name beside the entry is found by that name when the mirror is next held - made
     /// again and renamed over the entry where the step applies, removed where it does not, the work having changed the entry
@@ -2471,6 +2499,18 @@ public sealed class TreeMirrorTests
     /// This system's way of acting on held directories, keeping in order what was made durable - a journal's file begun, by
     /// that name, and a directory by its name - each file put in place by its name, and each hard link by the name linked.
     /// </summary>
+    /// <summary>This system's way of acting on held directories, each hard link kept: the name linked and the name it is linked as.</summary>
+    private sealed class Staged : PassThroughNative
+    {
+        public List<(string Name, string As)> Linked { get; } = [];
+
+        public override void Link(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path)
+        {
+            Linked.Add((name, newName));
+            base.Link(parent, name, into, newName, path);
+        }
+    }
+
     private sealed class Ordered : PassThroughNative
     {
         /// <summary>What was asked, in order.</summary>
