@@ -516,6 +516,10 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
     /// listing.
     /// </summary>
     /// <param name="text">The listing.</param>
+    /// <param name="windows">
+    /// Whether the program runs on Windows, where each unit is given by the name each of its levels is given there
+    /// (<see cref="Levels"/>); elsewhere by its path.
+    /// </param>
     private static IReadOnlyList<(TestUnit Unit, string Path)> Units(string text, bool windows)
     {
         var lines = Lines(text);
