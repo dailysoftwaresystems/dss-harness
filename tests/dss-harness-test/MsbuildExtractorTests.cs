@@ -339,4 +339,57 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
             extract.Nodes.Where(node => node.SubKind == CodeSubKinds.Key).Select(node => (node.Id.Whole(), node.Name, node.Qualified.Whole(), node.Summary)));
         Assert.Null(extract.WithDigests(Text).Problem("msbuild", 6));
     }
+
+    /// <summary>
+    /// What a project builds to run it, rather than to call its code, is each project a reference takes no assembly of -
+    /// said as an attribute or as an element - and each an MSBuild task builds for the path of what it builds, with the key
+    /// of the assembly's metadata whose value names the list the task's output is put in; a program a key gives the path of
+    /// is run with that key, whatever reference also says it is run. Each key the metadata gives by a name it writes is a
+    /// key of the project's in no scope; a reference that takes the assembly runs nothing, and one written through a
+    /// property names no program.
+    /// </summary>
+    [Fact]
+    public void WhatAProjectBuildsToRunIt_IsAProgramItRuns_WithTheKeyOfItsMetadataItsPathIsGivenUnder()
+    {
+        const string Text = """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <ItemGroup>
+                <ProjectReference Include="../Core/Core.csproj" />
+                <ProjectReference Include="..\App\App.csproj" ReferenceOutputAssembly="false" />
+                <ProjectReference Include="../Tool/Tool.csproj">
+                  <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+                </ProjectReference>
+                <ProjectReference Include="$(Root)/Other/Other.csproj" ReferenceOutputAssembly="false" />
+                <AssemblyMetadata Include="Built" Value="today" />
+              </ItemGroup>
+              <Target Name="EmbedAppPath" BeforeTargets="GetAssemblyAttributes">
+                <MSBuild Projects="../App/App.csproj" Targets="GetTargetPath">
+                  <Output TaskParameter="TargetOutputs" ItemName="_App" />
+                </MSBuild>
+                <ItemGroup>
+                  <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+                    <_Parameter1>AppPath</_Parameter1>
+                    <_Parameter2>@(_App->'%(FullPath)')</_Parameter2>
+                  </AssemblyAttribute>
+                </ItemGroup>
+              </Target>
+            </Project>
+
+            """;
+
+        var extract = Extractor.Extract(new CodeFileInput("tests/App.Tests/App.Tests.csproj", Text));
+
+        Assert.Equal(
+            [("../App/App.csproj", 16, "AppPath"), ("../Tool/Tool.csproj", 5, null)],
+            (extract.Runs ?? []).Select(run => (run.Project, run.Line, run.Key)));
+        Assert.Equal(
+            [("msbuild:tests/App.Tests/App.Tests.csproj#Built", "Built", 9), ("msbuild:tests/App.Tests/App.Tests.csproj#AppPath", "AppPath", 16)],
+            extract.Nodes.Where(node => node.SubKind == CodeSubKinds.Key).Select(node => (node.Id.Whole(), node.Name, node.Start)));
+        Assert.All(extract.Nodes.Skip(1), node => Assert.Null(node.Scope));
+        Assert.Null(extract.WithDigests(Text).Problem("msbuild", 22));
+
+        // A reference that takes the assembly, and a task that asks for no path, run nothing.
+        Assert.Null(Extractor.Extract(new CodeFileInput("A.csproj", "<Project><ItemGroup><ProjectReference Include=\"B.csproj\" ReferenceOutputAssembly=\"true\" /></ItemGroup><Target Name=\"T\"><MSBuild Projects=\"C.csproj\" Targets=\"Restore\"><Output TaskParameter=\"TargetOutputs\" ItemName=\"_C\" /></MSBuild><ItemGroup><AssemblyMetadata Include=\"CPath\" Value=\"@(_C)\" /></ItemGroup></Target></Project>
+")).Runs);
+    }
 }

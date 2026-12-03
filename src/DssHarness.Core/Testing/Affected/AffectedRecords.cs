@@ -64,15 +64,16 @@ public static class AffectedDoubtKinds
 
     /// <summary>
     /// The changes reach a program the leg's units run, and nothing says which unit runs which program
-    /// (<see cref="Shards.ITestShardStrategy.RunsPrograms"/>): the leg runs whole.
+    /// (<see cref="Shards.ITestShardStrategy.RunsPrograms"/>): the leg runs whole. The graph's own kind
+    /// (<see cref="GraphAffectedDoubts.Program"/>), of a program nothing says which tests run.
     /// </summary>
-    public const string Program = "program";
+    public const string Program = GraphAffectedDoubts.Program;
 
     /// <summary>The run has no codebase graph to ask what the changes reach: every leg runs whole.</summary>
     public const string NoGraph = "noGraph";
 
     /// <summary>Every kind a selection says, the graph's first.</summary>
-    public static IReadOnlyList<string> All { get; } = [.. GraphAffectedDoubts.All, Runner, Match, Program, NoGraph];
+    public static IReadOnlyList<string> All { get; } = [.. GraphAffectedDoubts.All, Runner, Match, NoGraph];
 }
 
 /// <summary>One place where what a change affects cannot be told, with why: more tests run for it, never fewer.</summary>

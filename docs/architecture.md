@@ -6819,7 +6819,7 @@ are, which code splits as .NET's configuration does; and each field or property 
 (`codebaseGraph.keyNaming`: `camelCase`, `snake_case`, `kebab-case` or `exact`, `camelCase` and `exact` the default)
 writes it - each a `uses` edge of `candidates`, for nothing says the code reads that key; every key a literal or a name
 names is joined, however many keys share it, and a key its file keeps to itself - an MSBuild project's own property -
-is joined to none. The join is derived whole at every link, so a changed policy links again and reads no file again. A `.xaml` root's `x:Class` and a C# `partial` type say they
+is joined to none, while one its assembly carries as metadata, which the assembly's code reads, is joined as any other. The join is derived whole at every link, so a changed policy links again and reads no file again. A `.xaml` root's `x:Class` and a C# `partial` type say they
 are parts of one declaration (`ExtractNode.Part`), and the linker derives `partOf` between the parts of one qualified
 name - ids stay per language - which every walk that reads members - the `node` operation, a `related` walk, a type's
 outline, the spans a body is served from - walks as one. A repository may map further file name endings to an
@@ -7061,7 +7061,16 @@ tool reads one as a directory's everything too writes the glob of it as well (`P
 MSBuild item or exclusion that names a directory names no file, as MSBuild's own does. npm's are its `files`,
 pubspec's its assets and fonts by the keys code finds
 them by, Python's its package data, Composer's what it loads and packs, and a `tsconfig`'s its `files` and `include`. A
-solution (`CodeSubKinds.Solution`) is a project that only names others.
+solution (`CodeSubKinds.Solution`) is a project that only names others. The third, MSBuild's alone, are the programs a
+project builds to run them rather than to call their code (`FileExtract.Runs`, `MsbuildRuns`): each project a
+`ProjectReference` takes no assembly of (`ReferenceOutputAssembly` false), and each an `MSBuild` task builds for the path
+of what it builds (its `GetTargetPath` or `Build` target), with the key the assembly's metadata gives that path under
+(`ExtractRun.Key`) - an `AssemblyMetadata` item, or an `AssemblyAttribute` of `AssemblyMetadataAttribute`, whose value
+names the item list or the property the task's output is put in. Each key the metadata gives by a name the file writes
+is a key of the project's in no scope, so the keys' join links it to the strings that name it, as code reading the
+metadata names it. A project, a key or a value written through a property, an item list or an item's metadata is not
+seen, and a program found by a path its code makes, an environment variable or its own assembly's place gives no key
+(the limit `program-paths`).
 
 `npm`, over `JsonOutline` (the reader of a project file's
 JSON, which keeps the line each value begins on as the core counts lines and says where and why a file is no object),
@@ -8031,7 +8040,10 @@ each time, and no load's. Where a project takes a file in, the walk goes on to t
 reads it there is found by the name the project gives it; a changed project file, and what it is built with, leads to
 what references it and to the tests below the folder that declares it and in the files it takes in - a solution to the
 projects it names. A group's change reaches the tests in it, a base's test each type given it that a runner runs
-(`RunsNone`, `ByType`), and what is marked `WithProject` every test of its project.
+(`RunsNone`, `ByType`), and what is marked `WithProject` every test of its project. Where a program begins (`Entry`)
+leads to what names each key a project that builds the program's project to run it gives a path to it under
+(`CodebaseAffectedIndex.ProgramRunnersOf`, a place of its own, `located`): the code that finds the program and runs it as a
+process, which no edge of code reaches, and through it the tests that call that code.
 
 Three things stand for what no edge says. Code that finds declarations as it runs (`Reflects`) is reached by the
 declarations whose name a string of it holds, and by each type built on one it names. Generated code the graph keeps out
@@ -8058,7 +8070,10 @@ too is no doubt, or almost every change would be one. One kind is never the grap
 told, which no view can see (`untold`), is given with the changes (`CodebaseAffected.Of`'s fourth argument), met by the
 changes in its file - by every one where it names no file - and walked as each doubt is: it adds the tests of the
 projects the caller says it is of, and leaves every test in doubt where it says none, or none whose tests the graph
-sees, whether or not it names a file; with no change, the doubts given are all there is.
+sees, whether or not it names a file; with no change, the doubts given are all there is. And where a program begins
+that a project builds to run it, which gives no key a path to it is found by that linked code names, that project's
+tests are in doubt (`program`): which of them run the program as a process is not known. The selection says the same
+kind where a leg's runner runs programs whole and nothing says which unit runs the one reached.
 
 Each place is gone through once, and what the walk asks of a view besides its edges (`CodebaseAffectedIndex`) is made
 once a view, in one pass: the types a test is run by and the tests a type runs through groups of types that lead to one
@@ -8075,9 +8090,10 @@ covers - it is said instead, with what it reaches; all that led from what a chan
 with what is built on that and not with what the change took away; a change with no before as one that took nothing
 away; every type built on the same base where nothing linked makes a type; every module-level variable whose value calls
 something as code that loading runs, which would lead from most values to every importer; and a doubt for everything a
-project has built without referencing it (`ReferenceOutputAssembly="false"`), which would be every change's. What
-remains: a test that reaches code only by running a built program as a process is reached by no edge, and `Programs`
-says which programs are affected where an implementation marks where they begin, C's and C++'s alone; what making a
+project has built without referencing it (`ReferenceOutputAssembly="false"`), which would be every change's - the doubt
+is of a program a change reaches alone, and only where no key says what finds it. What remains: a test that runs a
+built program by a path its project gives under no key, or under one no linked code names, is that project's doubt, and
+`Programs` says which programs are affected where an implementation marks where they begin - C's, C++'s and C#'s; what making a
 module-level variable does besides its value is seen by nothing that does not name it; a type found only by an outside
 library that looks through the assembly, with no mark, no outside base and no reflection of its language in the tree, is
 no doubt; a library that reads a value's members by no name is followed for its type's own data members, and to what
