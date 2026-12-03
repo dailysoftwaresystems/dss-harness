@@ -355,6 +355,109 @@ internal sealed record RunnerStart
             => words.Count > 0 && words[0] == name ? new RunnerStart { Program = name, Before = [], Own = [.. words.Skip(1)] } : null;
     }
 
+    /// <summary>
+    /// The scripts of the project's <c>package.json</c> beside <paramref name="tree"/>'s start that <paramref name="program"/>
+    /// given <paramref name="arguments"/> has its package manager run, in the order it runs them, each by its name with the
+    /// text it hands its shell: npm's <c>run</c> (<c>run-script</c>, <c>rum</c>, <c>urn</c>), <c>test</c> (<c>t</c>,
+    /// <c>tst</c>), <c>start</c>, <c>stop</c> and <c>restart</c> (its stop and its start too); pnpm's and yarn's <c>run</c>,
+    /// pnpm's <c>test</c> and <c>t</c>, and a script either names as its command; each with the scripts run before and after
+    /// it (<c>pre</c>, <c>post</c>), whether the manager runs them or not, and what the command hands on - after a <c>--</c>,
+    /// or plain words - put after the script's text, each word quoted as the shell reads it back. npm's <c>start</c> with no
+    /// such script runs <c>node server.js</c>. Unread where the manager may read a word of the command as a setting of its
+    /// own, which may name another project: an option before its command, or one after the script's name with no
+    /// <c>--</c> before it. Null where the command runs no script of the project's: another program, another of the
+    /// manager's commands, or a script the project does not have, which the manager refuses - a <c>package.json</c> that does
+    /// not read has none.
+    /// </summary>
+    /// <param name="tree">Where the command starts, and its files.</param>
+    /// <param name="program">The program.</param>
+    /// <param name="arguments">Its arguments.</param>
+    public static PackageScripts? ScriptsRun(RunnerTree tree, string program, IReadOnlyList<string> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(tree);
+        ArgumentNullException.ThrowIfNull(program);
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        var manager = NameOf(program).ToLowerInvariant();
+
+        if (manager is not ("npm" or "pnpm" or "yarn"))
+        {
+            return null;
+        }
+
+        var at = Quiet(arguments);
+
+        if (at >= arguments.Count)
+        {
+            return null;
+        }
+
+        if (arguments[at].StartsWith('-'))
+        {
+            return new PackageScripts([], Unread: true);
+        }
+
+        var scripts = Scripts(tree);
+        var command = arguments[at];
+        var script = command switch
+        {
+            "run" => Named(),
+            "run-script" or "rum" or "urn" when manager == "npm" => Named(),
+            "test" => "test",
+            "t" when manager != "yarn" => "test",
+            "tst" when manager == "npm" => "test",
+            "start" or "stop" or "restart" when manager == "npm" => command,
+            _ when manager != "npm" && scripts.ContainsKey(command) => command,
+            _ => null,
+        };
+
+        if (script is null)
+        {
+            return null;
+        }
+
+        List<string> rest = [.. arguments.Skip(at + 1)];
+        var ended = rest.Count > 0 && rest[0] == RunnerOptions.Ends;
+
+        if (script.StartsWith('-') || (!ended && rest.Any(word => word.StartsWith('-'))))
+        {
+            return new PackageScripts([], Unread: true);
+        }
+
+        var handed = ended ? rest.GetRange(1, rest.Count - 1) : rest;
+        var run = new List<(string Name, string Text)>();
+
+        foreach (var each in manager == "npm" && script == "restart" && !scripts.ContainsKey(script) ? new[] { "stop", "start" } : [script])
+        {
+            var text = scripts.TryGetValue(each, out var given) ? given : manager == "npm" && each == "start" ? "node server.js" : null;
+
+            if (text is null)
+            {
+                continue;
+            }
+
+            if (scripts.TryGetValue($"pre{each}", out var before))
+            {
+                run.Add(($"pre{each}", before));
+            }
+
+            run.Add((each, handed.Count == 0 ? text : $"{text} {string.Join(' ', handed.Select(ShellQuoted))}"));
+
+            if (scripts.TryGetValue($"post{each}", out var after))
+            {
+                run.Add(($"post{each}", after));
+            }
+        }
+
+        return run.Count == 0 ? null : new PackageScripts(run, Unread: false);
+
+        // The script a command names after itself; none where it names none, and the manager lists its scripts.
+        string? Named() => ++at < arguments.Count ? arguments[at] : null;
+    }
+
+    /// <summary><paramref name="word"/> in single quotes, each of its own a quote of its own, as a POSIX shell reads it back as it is.</summary>
+    private static string ShellQuoted(string word) => $"'{word.Replace("'", "'\\''", StringComparison.Ordinal)}'";
+
     /// <summary>How <paramref name="command"/> starts PHPUnit; null where it does not, or not so that it is known.</summary>
     /// <param name="tests">The leg's tests.</param>
     /// <param name="command">The command: theirs, or a shard's.</param>
@@ -624,6 +727,11 @@ internal sealed record RunnerStart
     /// <summary>Where <paramref name="tests"/> start, and their files.</summary>
     private static RunnerTree TreeOf(SplitTests tests) => new(tests.Files, tests.Start);
 }
+
+/// <summary>The scripts of a project's <c>package.json</c> a command has its package manager run (<see cref="RunnerStart.ScriptsRun"/>).</summary>
+/// <param name="Run">Each script, by its name, with the text the manager hands its shell, in the order it runs them.</param>
+/// <param name="Unread">Whether the manager may read a word of the command as a setting of its own, which may name another project.</param>
+internal sealed record PackageScripts(IReadOnlyList<(string Name, string Text)> Run, bool Unread);
 
 /// <summary>Where a runner's command starts, and the files there: what tells how a command starts its runner, beside the command.</summary>
 /// <param name="Files">The file system the tree is on.</param>

@@ -130,7 +130,41 @@ public sealed class NodeTestShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        return StartOf(tests.Command) is { } words && words.Gives(Test);
+        return GivesTest(tests.Command) && StartOf(tests.Command) is { } words && words.Gives(Test);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="command"/> starts Node.js and gives it <c>--test</c> among its own options: those before the
+    /// first word that is none - its script, which every word after is handed to, or the first file <c>--test</c> runs -
+    /// each that takes a value with it. Read no further: no word after them is Node's own.
+    /// </summary>
+    private static bool GivesTest(TestCommand command)
+    {
+        if (!IsNode(command.Program))
+        {
+            return false;
+        }
+
+        var arguments = command.Arguments;
+
+        for (var at = 0; at < arguments.Count; at++)
+        {
+            var argument = arguments[at];
+
+            if (argument == Test)
+            {
+                return true;
+            }
+
+            if (argument is "--" or "-" || !argument.StartsWith('-'))
+            {
+                return false;
+            }
+
+            at += !argument.Contains('=', StringComparison.Ordinal) && Options.Valued.Contains(argument) ? 1 : 0;
+        }
+
+        return false;
     }
 
     /// <inheritdoc/>
@@ -337,8 +371,12 @@ public sealed class NodeTestShards : ITestShardStrategy
     /// </summary>
     /// <param name="command">The command.</param>
     private static RunnerWords? StartOf(TestCommand command)
-        => string.Equals(Path.GetFileName(command.Program.Replace('\\', '/')), Program, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(Path.GetFileName(command.Program.Replace('\\', '/')), $"{Program}.exe", StringComparison.OrdinalIgnoreCase)
-                ? Options.Read([.. command.Arguments.Where(argument => argument != "--")])
-                : null;
+        => IsNode(command.Program)
+            ? Options.Read([.. command.Arguments.Where(argument => argument != "--")])
+            : null;
+
+    /// <summary>Whether <paramref name="program"/> is Node.js's, by its name or its path, its Windows program's end or none.</summary>
+    private static bool IsNode(string program)
+        => string.Equals(Path.GetFileName(program.Replace('\\', '/')), Program, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(Path.GetFileName(program.Replace('\\', '/')), $"{Program}.exe", StringComparison.OrdinalIgnoreCase);
 }
