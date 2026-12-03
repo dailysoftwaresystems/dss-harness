@@ -505,7 +505,7 @@ public sealed class FlowItemsTests
     {
         static FlowStepRecord[] Worked(string item, JsonObject value, string? pieceOf = null) => [Of(item, value) with { PieceOf = pieceOf }, FlowItemsTests.Worked(item)];
 
-        foreach (var left in new[] { Loop("items") with { Retried = true }, Loop("items") with { LeftBy = "back" } })
+        foreach (var left in new[] { Retried("items"), Loop("items") with { LeftBy = "back" } })
         {
             var items = FlowItems.Of(Flow(
             [
@@ -525,7 +525,7 @@ public sealed class FlowItemsTests
         // So is one in a block opened again, whose first visit there took the place of the first before it.
         var inside = FlowItems.Of(Flow(
         [
-            Loop("phase") with { Retried = true },
+            Retried("phase"),
             Loop("phase.items"),
             .. Worked("phase.items[0]", Item("one", "1")),
             Loop("phase+2"),
@@ -538,7 +538,7 @@ public sealed class FlowItemsTests
         // An item began where only a step of an item inside it did; one that never did is nobody's work to carry on.
         var began = FlowItems.Of(Flow(
         [
-            Loop("items") with { Retried = true },
+            Retried("items"),
             Of("items[0]", Item("one", "1")),
             Loop("items[0].parts"),
             .. Worked("items[0].parts[0]", Item("left", "l")),
@@ -549,7 +549,7 @@ public sealed class FlowItemsTests
 
         Assert.Equal(("items[0]", null, "items[1]"), (began.ItemOf("items+2[0]"), began.OwnerNamed("items[0]"), began.OwnerNamed("items[1]")));
 
-        var never = FlowItems.Of(Flow([Loop("items") with { Retried = true }, Of("items[0]", Item("one", "1")), Loop("items+2"), .. Worked("items+2[0]", Item("three", "3"))]));
+        var never = FlowItems.Of(Flow([Retried("items"), Of("items[0]", Item("one", "1")), Loop("items+2"), .. Worked("items+2[0]", Item("three", "3"))]));
 
         Assert.Equal(("items+2[0]", "items[0]"), (never.OwnerNamed("items+2[0]"), never.OwnerNamed("items[0]")));
 
@@ -1348,6 +1348,10 @@ public sealed class FlowItemsTests
 
     private static FlowStepRecord Loop(string instance)
         => new(instance, FlowInstanceId.PathOf(instance), true, "Done", 1, FlowInstanceId.VisitOf(instance), [], []);
+
+    /// <summary>A loop's visit retried, as every build writes one: failed, and saying its next visit the schedule draws in its place.</summary>
+    private static FlowStepRecord Retried(string instance)
+        => Loop(instance) with { State = nameof(FlowInstanceState.Failed), Retried = true };
 
     private static FlowStepRecord Of(string instance, JsonObject item)
         => new(instance, FlowInstanceId.PathOf(instance), true, "Done", 1, 1, [], [], Item: item, Index: 0);
