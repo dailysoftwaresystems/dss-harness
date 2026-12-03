@@ -1499,7 +1499,7 @@ public sealed class AgentIsolation(
             Reads = [.. ground.Trees.Concat(ground.ReadRoots).Select(Real).Distinct(comparer)],
             Reopened = [.. ground.ClaudeCodeDirectories.Select(directory => Path.Combine(Real(directory), ShellSnapshots)).Distinct(comparer), .. readable],
             Temp = open.Temp,
-            Environment = [.. TempVariable(open.Temp), .. IsolationCaches.Environment(Real(caches)), .. IsolationCaches.Installed(host.HomeDirectory, host.Current, _environment, fileSystem.DirectoryExists), .. AgentSocketVariable(socket)],
+            Environment = [.. TempVariable(open.Temp), .. IsolationCaches.Environment(Real(caches)), .. (ground.LaunchDirectory is null ? [] : GitVariables), .. IsolationCaches.Installed(host.HomeDirectory, host.Current, _environment, fileSystem.DirectoryExists), .. AgentSocketVariable(socket)],
             Sockets = socket is null ? [] : [socket],
         };
 
@@ -1586,6 +1586,18 @@ public sealed class AgentIsolation(
         => [directory.GitDirectory];
 
     /// <summary>The variable that names a child's temporary directory where the profile has one of its own; none where the mechanism gives it one.</summary>
+    /// <summary>
+    /// What every git an agent's launch runs reads as set on its own command line (<c>GIT_CONFIG_COUNT</c> and its pair):
+    /// a bare repository used only where it is named (<c>safe.bareRepository=explicit</c>). A git started in a bare repository
+    /// the work made - by a <c>-C</c>, or after a <c>cd</c>, which no reading of the words can follow - would else run that
+    /// repository's configuration and hooks (<c>core.fsmonitor</c>, <c>core.sshCommand</c>, an alias), programs no rule of
+    /// the policy ever read. A command that sets git's configuration through its environment itself is read as
+    /// <c>git config</c>, as any other (<see cref="CommandAnalysis.ForRules(IReadOnlyList{string}, bool)"/>). An
+    /// execution of the tool's is given none: it runs what the configuration names, which no rule of an agent's reads.
+    /// </summary>
+    public static readonly IReadOnlyList<KeyValuePair<string, string>> GitVariables =
+        [new("GIT_CONFIG_COUNT", "1"), new("GIT_CONFIG_KEY_0", "safe.bareRepository"), new("GIT_CONFIG_VALUE_0", "explicit")];
+
     private static IEnumerable<KeyValuePair<string, string>> TempVariable(string? temp)
         => temp is null ? [] : [new(IsolationCaches.TempVariable, temp)];
 

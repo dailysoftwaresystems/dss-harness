@@ -446,7 +446,10 @@ mechanism the program, and no child runs outside it for an instant. Every mechan
 same profile (`IsolationProfile`): the places hidden; the write rules in their order, parent first -
 each writable root written, each place inside it written by nobody; the places read again inside a
 hidden one (`Reopened`); a temporary directory of the child's own (`Temp`); the variables set inside
-(`Environment`: `TMPDIR` and each declared tool cache's); the Unix sockets outside it reaches
+(`Environment`: `TMPDIR` and each declared tool cache's, and for an agent's launch
+`AgentIsolation.GitVariables` - `safe.bareRepository=explicit` through `GIT_CONFIG_COUNT`, so a git its commands start
+in a bare repository the work made, by a `-C` or after a `cd` no reading of the words follows, runs none of that
+repository's configuration or hooks); the Unix sockets outside it reaches
 (`Sockets`); and, of the places it names, the anchors (`IsolationProfile.Anchors`: every directory
 above a guarded place and each writable root itself, `AnchorsOf`, each whose own holder is written).
 The machine is read-only under each. What a mechanism holds of its own it says on its type

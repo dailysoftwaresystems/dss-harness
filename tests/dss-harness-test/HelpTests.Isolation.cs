@@ -376,6 +376,13 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
+            "An agent's launch runs every git of its commands with a bare repository used only where it is named "
+                + "(safe.bareRepository=explicit, through GIT_CONFIG_COUNT): a git started in a bare repository the work made, by "
+                + "a -C or after a cd, would run that repository's configuration and hooks, programs no rule of the policy reads; a "
+                + "command that sets git's configuration itself is read as git config. Hidden - an",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "Hidden - an empty place under bubblewrap, refused by macOS's sandbox, denied by MXC's container - are every credential "
                 + "slot of the main checkout and every Claude Code directory - ~/.claude, the tool's own and the one the slot names for "
                 + "the claude-code client's logins, one list for a launch and for the tool's executions alike - with ~/.claude.json "
