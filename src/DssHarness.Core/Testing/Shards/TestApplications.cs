@@ -162,11 +162,13 @@ internal static class TestApplications
             kept[at] = !reports;
         }
 
-        // The words of each argument, by an index of them made in one pass: each argument's are asked once.
+        // The words of each argument, by an index of them made in one pass: each argument's are asked once, a step each
+        // (Work), so the work is linear in the arguments and their words.
         var byArgument = new List<int>?[arguments.Count];
 
         for (var at = 0; at < words.Count; at++)
         {
+            Work.Step();
             (byArgument[words[at].From] ??= []).Add(at);
         }
 
@@ -174,9 +176,10 @@ internal static class TestApplications
 
         for (var from = 0; from < arguments.Count; from++)
         {
+            Work.Step();
             IReadOnlyList<int> of = byArgument[from] ?? [];
 
-            if (of.All(at => kept[at]))
+            if (Work.Each(of).All(at => kept[at]))
             {
                 listing.Add(arguments[from]);
             }

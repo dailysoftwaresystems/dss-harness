@@ -638,6 +638,26 @@ public sealed class DotnetShardsTests : IDisposable
     }
 
     /// <summary>
+    /// What a listing is given of a run's arguments is made in work linear in the arguments and their words, never their
+    /// product: each argument's words are found by an index made in one pass, never by asking every word of each.
+    /// </summary>
+    [Fact]
+    public void A_listings_arguments_are_made_in_work_linear_in_their_words()
+    {
+        var files = new HarnessFactory().FileSystem;
+
+        LinearWork.Holds(
+            count => () => TestApplications.Listing(
+                [.. Enumerable.Range(0, count).SelectMany(at => new[] { "--filter", $"x{at}", "--report-trx" })],
+                files,
+                null,
+                null,
+                own: false),
+            50,
+            "the steps of a listing's arguments");
+    }
+
+    /// <summary>
     /// A report's one name over several applications is refused whatever spelling of its option the platform reads, and
     /// wherever each application reads it: a word of a line of a response file after the command's --.
     /// </summary>
