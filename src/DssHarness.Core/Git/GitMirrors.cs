@@ -778,7 +778,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// the git directory.
     /// </summary>
     private Held HeldFor(GitDirectoryPin pin, string place, GitDirectoryPins pins)
-        => _mirrors.GetOrAdd(place, _ => new Held(pin.Tree, () => TreeMirror.Hold(_native, new HiddenPlaces(fileSystem, pin.Hidden, []), pin.Tree, pin.GitDirectory, place, pin.GitMirrored, () => pins.ObjectDirectories, pin.CommonDirectory, pin.WorkWrites)));
+        => _mirrors.GetOrAdd(place, _ => new Held(pin.Tree, () => TreeMirror.Hold(_native, new HiddenPlaces(fileSystem, pin.Hidden, []), pin.Tree, pin.GitDirectory, place, pin.GitMirrored, () => pins.ObjectDirectories, pin.CommonDirectory, pin.WorkWrites, (pin.From ?? pin).Tree)));
 
     /// <summary>
     /// The one place an answer over a mirror is made to say nothing of what the mirror leaves out, never that it is gone:

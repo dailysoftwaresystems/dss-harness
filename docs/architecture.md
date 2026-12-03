@@ -4621,7 +4621,11 @@ finds - made again and renamed where the step applies, removed where it does not
 the entry (its bytes copied where the system refuses the link), a link made
 again, each name by its bytes where git made one that is no UTF-8 (`HeldName.Bytes`; the next sync then removes what
 the mirror holds under such a name, by its bytes, as the tree's own is left out and said) - applied through handle-held
-directories, never through a link, and only where the tree still holds what it held
+directories, never through a link - the tree itself, and a git directory below the launch's tree, held from the launch's
+tree name by name (`TreeMirror.Anchored`, the anchor `GitMirrors.HeldFor` gives a submodule's, a linked worktree's and a
+repository of its own's mirror), so a nested tree the work replaced by a link after its pin was judged, while git ran,
+is refused by the sync, the copy of the index, the sync back and a crash's finish alike, never followed into a place the
+isolation seals - and only where the tree still holds what it held
 at the baseline - the very inode, a file's as the mirror took it, a link's and a directory's as the sync held them
 (`TreeMirror.Known.Links`, `Known.Identity`), since the mirror's link is a copy and its directory its own: an entry the
 work changed meanwhile, a link it re-aimed or a directory it made anew among them, or one the mirror leaves out, is left as the tree holds it and

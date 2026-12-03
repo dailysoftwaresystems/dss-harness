@@ -1929,6 +1929,44 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
+    /// The mirror of a tree met below the launch's - a repository of its own's - holds that tree from the launch's tree, name
+    /// by name, never through a link: where the work replaced the nested tree by a link after the sync, while git ran, the
+    /// sync back carries nothing through it - the directory it leads to is left as it was, each step said - and the next
+    /// sync refuses it, never mirroring what the link leads to.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void ANestedTreeReplacedByALinkWhileGitRan_IsNeverFollowed_ByTheSyncBackOrTheSync()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var own = Path.Combine(tree, "own");
+        var sealedPlace = temp.Combine("sealed");
+        Directory.CreateDirectory(Path.Combine(own, ".git"));
+        Directory.CreateDirectory(sealedPlace);
+        File.WriteAllText(Path.Combine(own, "a.txt"), "a");
+        Directory.CreateDirectory(place);
+        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), own, Path.Combine(own, ".git"), Path.Combine(place, "n"), anchor: tree);
+        mirror.Sync(Token);
+        var baseline = mirror.Listed(Token);
+        File.WriteAllText(Path.Combine(mirror.Path, "new.txt"), "n");
+
+        // The work's swap, between git's run and the sync back.
+        Directory.Move(own, Path.Combine(tree, "moved"));
+        File.CreateSymbolicLink(own, sealedPlace);
+
+        var left = mirror.SyncBack(baseline);
+
+        Assert.Equal(["new.txt"], left.Select(one => one.Path).ToArray());
+        Assert.Empty(Directory.EnumerateFileSystemEntries(sealedPlace));
+        Assert.False(File.Exists(Path.Combine(tree, "moved", "new.txt")));
+        Assert.ThrowsAny<IOException>(() => mirror.Sync(Token));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(sealedPlace));
+    }
+
+    /// <summary>
     /// A crash between a step's link into the tree and its rename over the entry leaves nothing in the tree for ever: the
     /// file the step made under its own name beside the entry is found by that name when the mirror is next held - made
     /// again and renamed over the entry where the step applies, removed where it does not, the work having changed the entry

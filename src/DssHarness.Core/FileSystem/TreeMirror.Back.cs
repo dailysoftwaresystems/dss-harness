@@ -113,7 +113,7 @@ internal sealed partial class TreeMirror
     }
 
     /// <summary>What a sync back applies its steps to: the tree and the mirror's work tree, the common directory and its mirror.</summary>
-    private BackRoots Roots => new(_tree, Path, _commonDirectory, GitPath);
+    private BackRoots Roots => new(_tree, Path, _commonDirectory, GitPath) { Anchor = _anchor };
 
     /// <summary>
     /// What the mirror holds now, listings by handles, O(entries): the mirror's work tree where <paramref name="tree"/> asks,
@@ -525,10 +525,10 @@ internal sealed partial class TreeMirror
         {
             BackAct.GitMake or BackAct.GitOnce or BackAct.GitPut or BackAct.GitRemove
                 => roots.Common is { } common
-                    ? AppliedByLocks(native, common, roots.GitWork, step, why => GitNotApplied(roots, step, why))
+                    ? AppliedByLocks(native, roots.Anchor ?? common, common, roots.GitWork, step, why => GitNotApplied(roots, step, why))
                     : GitNotApplied(roots, step, "the mirror's place names no git directory, as an earlier version left it: what git wrote over the mirror of it may not all be there"),
-            BackAct.NestedGitMake or BackAct.NestedGitOnce or BackAct.NestedGitPut => AppliedByLocks(native, roots.Tree, roots.Work, step, why => NotApplied(step, why)),
-            _ => AppliedToTree(native, roots.Tree, roots.Work, step),
+            BackAct.NestedGitMake or BackAct.NestedGitOnce or BackAct.NestedGitPut => AppliedByLocks(native, roots.Anchor ?? roots.Tree, roots.Tree, roots.Work, step, why => NotApplied(step, why)),
+            _ => AppliedToTree(native, roots.Anchor ?? roots.Tree, roots.Tree, roots.Work, step),
         };
 
     /// <summary>
@@ -540,8 +540,13 @@ internal sealed partial class TreeMirror
     /// holds the tree's files - and copied by its bytes there where the system refuses the link; a link made again saying
     /// what the mirror's says; a directory made, or removed where it is empty.
     /// </summary>
+    /// <param name="native">The handle operations every directory is held by.</param>
+    /// <param name="anchor">What <paramref name="tree"/> is held from where it is below it (<see cref="TreeMirror.Anchored"/>): the launch's tree.</param>
+    /// <param name="tree">The tree's root.</param>
+    /// <param name="work">The mirror's work tree.</param>
+    /// <param name="step">The step, its path by its bytes from both roots.</param>
     /// <returns>Why it was not applied; null where it was, or was already.</returns>
-    private static LeftOutOf? AppliedToTree(IHeldNative native, string tree, string work, BackStep step)
+    private static LeftOutOf? AppliedToTree(IHeldNative native, string anchor, string tree, string work, BackStep step)
     {
         var names = Named(step.Bytes);
         var entry = names[^1];
@@ -549,7 +554,7 @@ internal sealed partial class TreeMirror
 
         try
         {
-            into = Along(native, tree, names);
+            into = Along(native, anchor, tree, names);
             var kind = into.KindOf(entry);
 
             switch (step.Act)
@@ -588,7 +593,7 @@ internal sealed partial class TreeMirror
                     return null;
 
                 default:
-                    using (var from = Along(native, work, names))
+                    using (var from = Along(native, work, work, names))
                     {
                         return Placed(from, into, entry, kind, step);
                     }
@@ -619,12 +624,13 @@ internal sealed partial class TreeMirror
     /// a journal applied again repeats nothing. Each path said from the tree (<see cref="BackRoots.GitSaid"/>).
     /// </summary>
     /// <param name="native">The handle operations every directory is held by.</param>
+    /// <param name="anchor">What <paramref name="intoRoot"/> is held from where it is below it (<see cref="TreeMirror.Anchored"/>): the launch's tree.</param>
     /// <param name="intoRoot">The root the step's path is below on the real side: the pin's common directory, or the tree.</param>
     /// <param name="fromRoot">The same root on the mirror's side: the mirror's common directory, or its work tree.</param>
     /// <param name="step">The step, its path by its bytes from both roots.</param>
     /// <param name="notApplied">Says a step not applied, from why.</param>
     /// <returns>Why it was not applied; null where it was, or was already.</returns>
-    private static LeftOutOf? AppliedByLocks(IHeldNative native, string intoRoot, string fromRoot, BackStep step, Func<string, LeftOutOf> notApplied)
+    private static LeftOutOf? AppliedByLocks(IHeldNative native, string anchor, string intoRoot, string fromRoot, BackStep step, Func<string, LeftOutOf> notApplied)
     {
         var names = Named(step.Bytes);
         var entry = names[^1];
@@ -638,7 +644,7 @@ internal sealed partial class TreeMirror
 
         try
         {
-            into = Along(native, intoRoot, names);
+            into = Along(native, anchor, intoRoot, names);
 
             switch (step.Act)
             {
@@ -662,7 +668,7 @@ internal sealed partial class TreeMirror
                     return Unlinked(into, entry, step) is { } kept ? notApplied(kept) : null;
 
                 default:
-                    using (var from = Along(native, fromRoot, names))
+                    using (var from = Along(native, fromRoot, fromRoot, names))
                     {
                         var why = step.Act is BackAct.GitOnce or BackAct.NestedGitOnce ? Once(from, into, entry, step) : Locked(from, into, entry, step);
 
@@ -854,10 +860,14 @@ internal sealed partial class TreeMirror
     /// <summary>A path as said, from its bytes (<see cref="HeldName.Said"/>, name by name).</summary>
     private static string Said(byte[] path) => string.Join('/', Named(path).Select(name => name.Said));
 
-    /// <summary>The directory of <paramref name="root"/> the last of <paramref name="names"/> is in, held from the root by handles, name by name, never through a link.</summary>
-    private static HeldDirectory Along(IHeldNative native, string root, List<HeldName> names)
+    /// <summary>
+    /// The directory of <paramref name="root"/> the last of <paramref name="names"/> is in, held from the root by handles, name
+    /// by name, never through a link - the root itself held from <paramref name="anchor"/> so where it is below it
+    /// (<see cref="TreeMirror.Anchored"/>).
+    /// </summary>
+    private static HeldDirectory Along(IHeldNative native, string anchor, string root, List<HeldName> names)
     {
-        var held = HeldDirectory.Hold(native, root, root, make: false);
+        var held = TreeMirror.Anchored(native, anchor, root);
 
         try
         {
@@ -966,7 +976,7 @@ internal sealed partial class TreeMirror
 
             try
             {
-                into = Along(native, roots.Tree, names);
+                into = Along(native, roots.Anchor ?? roots.Tree, roots.Tree, names);
                 var temporary = Temporary(names[^1], step);
 
                 if (into.KindOf(temporary) is PathKind.File or PathKind.Link)
@@ -1253,6 +1263,12 @@ internal readonly record struct BackStep(BackAct Act, string Path, byte[] Bytes,
 /// <param name="GitWork">The mirror of the common directory, whole.</param>
 internal readonly record struct BackRoots(string Tree, string Work, string? Common, string GitWork)
 {
+    /// <summary>
+    /// What the tree, and a git directory below it, are held from (<see cref="TreeMirror.Anchored"/>): the launch's tree for
+    /// a tree met below it; the tree itself where null.
+    /// </summary>
+    public string? Anchor { get; init; }
+
     /// <summary>
     /// How a path of the common directory is said from the tree: after the tree's <c>.git</c> where the common directory is
     /// that, else after the common directory whole (<see cref="TreeMirror"/>).
