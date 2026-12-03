@@ -360,9 +360,10 @@ public sealed partial class ShardsEndToEndTests
     }
 
     /// <summary>
-    /// A project's lock (<see cref="ShardProject.Lock"/>) names packages of the public registries alone: npm's each from
-    /// npm's registry, with its hash; pub's each of pub.dev's - none of another registry, which the settings of the machine
-    /// it was made on could have named.
+    /// A project's lock (<see cref="ShardProject.Lock"/>) names packages of the public registries alone, every entry of it
+    /// read (<see cref="ToolCaches.NotOfAPublicRegistry"/>): npm's each from npm's registry, with its hash; pub's each of
+    /// pub.dev's or an SDK's - none of another registry, which the settings of the machine it was made on could have named,
+    /// and none of a git, a path, a file or a link, which would name a place of that machine.
     /// </summary>
     [Theory]
     [InlineData("jest")]
@@ -377,24 +378,118 @@ public sealed partial class ShardsEndToEndTests
             .Single(locked => locked.Folder == captures);
         var lockFile = ShardFixtures.PathOf(captures, name);
 
-        if (name == "package-lock.json")
-        {
-            var locked = ToolCaches.NpmLocked(lockFile);
+        Assert.Empty(ToolCaches.NotOfAPublicRegistry(lockFile));
+        Assert.NotEmpty(name == "package-lock.json" ? ToolCaches.NpmLocked(lockFile) : ToolCaches.PubLocked(lockFile));
+    }
 
-            Assert.NotEmpty(locked);
-            Assert.All(locked, package =>
-            {
-                Assert.StartsWith("https://registry.npmjs.org/", package.Address, StringComparison.Ordinal);
-                Assert.Matches("^sha[0-9]+-", package.Integrity);
-            });
-        }
-        else
-        {
-            var locked = ToolCaches.PubLocked(lockFile);
+    /// <summary>
+    /// The npm of a project of Node.js reads peer dependencies as its lock was made - vitest's as npm 6 did, by its own
+    /// <c>.npmrc</c> (<see cref="ShardProjects.Vitest"/>), and jest's and Playwright's as npm reads them by default - so
+    /// every npm command on it reads its tree alike: read where its install runs, of the project alone, no configuration
+    /// of the machine's user's or of npm's install read beside it.
+    /// </summary>
+    /// <param name="captures">The project's captures, which name it.</param>
+    /// <param name="asNpm6">Whether its lock was made with npm reading peer dependencies as npm 6 did.</param>
+    [Theory]
+    [InlineData("jest", false)]
+    [InlineData("vitest", true)]
+    [InlineData("playwright", false)]
+    public async Task AProjectsNpm_ReadsPeerDependenciesAsItsLockWasMade(string captures, bool asNpm6)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var npm = Found(harness, OperatingSystem.IsWindows() ? "npm.cmd" : "npm");
+        var user = temp.WriteFile("user.npmrc", string.Empty);
+        var global = temp.WriteFile("global.npmrc", string.Empty);
 
-            Assert.NotEmpty(locked);
-            Assert.All(locked, package => Assert.Equal("pub.dev", package.Host));
-        }
+        new[] { ShardProjects.Jest, ShardProjects.Vitest, ShardProjects.Playwright }.Single(project => project.Lock!.Value.Folder == captures).WriteTo(temp);
+
+        Assert.Equal(
+            asNpm6 ? "true" : "false",
+            (await RanAsync(
+                harness,
+                temp,
+                new Dictionary<string, string?> { ["npm_config_legacy_peer_deps"] = null },
+                npm,
+                "config",
+                "get",
+                "legacy-peer-deps",
+                $"--userconfig={user}",
+                $"--globalconfig={global}",
+                "--no-update-notifier",
+                "--logs-max=0")).Trim());
+    }
+
+    /// <summary>
+    /// A lock is held to the public registries by every entry it holds: a git, a <c>file:</c>, a path and a linked
+    /// dependency, one of another registry and one with no hash are each named, and the project's own entry and a public
+    /// registry's are not - of npm's lock and of pub's.
+    /// </summary>
+    [Fact]
+    public void ALocksGitPathFileOrLinkedPackage_IsNamedAsNoPublicRegistrys()
+    {
+        using var temp = new TempDirectory();
+        var npm = temp.WriteFile(
+            "package-lock.json",
+            """
+            { "name": "units", "lockfileVersion": 3, "packages": {
+              "": { "name": "units", "devDependencies": { "a": "1.0.0" } },
+              "node_modules/a": { "version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "integrity": "sha512-AAAA" },
+              "node_modules/g": { "version": "1.0.0", "resolved": "git+ssh://git@example.com/g.git#0123456789abcdef" },
+              "node_modules/f": { "version": "1.0.0", "resolved": "file:../f" },
+              "node_modules/l": { "resolved": "../l", "link": true },
+              "node_modules/o": { "version": "1.0.0", "resolved": "https://npm.example.com/o/-/o-1.0.0.tgz", "integrity": "sha512-BBBB" },
+              "node_modules/u": { "version": "1.0.0", "resolved": "https://registry.npmjs.org/u/-/u-1.0.0.tgz" },
+              "node_modules/p": { "version": "1.0.0" }
+            } }
+            """);
+        var pub = temp.WriteFile(
+            "pubspec.lock",
+            """
+            packages:
+              a:
+                dependency: "direct dev"
+                description:
+                  name: a
+                  sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+                  url: "https://pub.dev"
+                source: hosted
+                version: "1.0.0"
+              f:
+                dependency: transitive
+                description: flutter
+                source: sdk
+                version: "0.0.0"
+              p:
+                dependency: "direct dev"
+                description:
+                  path: "../p"
+                  relative: true
+                source: path
+                version: "1.0.0"
+              g:
+                dependency: "direct dev"
+                description:
+                  path: "."
+                  ref: main
+                  resolved-ref: "0123456789abcdef0123456789abcdef01234567"
+                  url: "https://example.com/g.git"
+                source: git
+                version: "1.0.0"
+              h:
+                dependency: transitive
+                description:
+                  name: h
+                  sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+                  url: "https://pub.example.com"
+                source: hosted
+                version: "1.0.0"
+            sdks:
+              dart: ">=3.0.0 <4.0.0"
+            """);
+
+        Assert.Equal(["node_modules/g", "node_modules/f", "node_modules/l", "node_modules/o", "node_modules/u", "node_modules/p"], ToolCaches.NotOfAPublicRegistry(npm));
+        Assert.Equal(["p", "g", "h"], ToolCaches.NotOfAPublicRegistry(pub));
     }
 
     /// <summary>The first of <paramref name="names"/> this machine has, whole; the test ends where it has none (<see cref="BuildTools.LacksRunner(string)"/>).</summary>

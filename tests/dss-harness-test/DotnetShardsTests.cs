@@ -614,6 +614,50 @@ public sealed class DotnetShardsTests : IDisposable
     }
 
     /// <summary>
+    /// Where the projects' applications start in directories of their own (SplitTests.ApplicationStarts), a listing starts
+    /// each where its own project says, never all in one.
+    /// </summary>
+    [Fact]
+    public async Task Each_application_a_listing_asks_starts_where_its_own_project_says()
+    {
+        var (t, u) = (Path.Combine(_temp.Path, "t"), Path.Combine(_temp.Path, "u"));
+        var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"));
+        var tests = PlatformTests(answers, ["--no-build"]) with
+        {
+            ApplicationsStart = null,
+            ApplicationStarts = new Dictionary<string, string>
+            {
+                [@"C:\work\build\leg\bin\T\release\T.dll"] = t,
+                [@"C:\work\build\leg\bin\U\release\U.dll"] = u,
+            },
+        };
+
+        _ = await new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal([t, u], answers.Asked.Where(asked => asked.Arguments.Contains("json")).Select(asked => asked.WorkingDirectory).Distinct());
+    }
+
+    /// <summary>
+    /// What a listing is given of a run's arguments is made in work linear in the arguments and their words, never their
+    /// product: each argument's words are found by an index made in one pass, never by asking every word of each.
+    /// </summary>
+    [Fact]
+    public void A_listings_arguments_are_made_in_work_linear_in_their_words()
+    {
+        var files = new HarnessFactory().FileSystem;
+
+        LinearWork.Holds(
+            count => () => TestApplications.Listing(
+                [.. Enumerable.Range(0, count).SelectMany(at => new[] { "--filter", $"x{at}", "--report-trx" })],
+                files,
+                null,
+                null,
+                own: false),
+            50,
+            "the steps of a listing's arguments");
+    }
+
+    /// <summary>
     /// A report's one name over several applications is refused whatever spelling of its option the platform reads, and
     /// wherever each application reads it: a word of a line of a response file after the command's --.
     /// </summary>
@@ -1217,6 +1261,20 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal([by, first, second], File.ReadAllLines(run.Given));
     }
 
+    /// <summary>
+    /// A results directory a property hands the applications is where they write, as the one owner of it reads it
+    /// (<see cref="DotnetTest.ResultsDirectoryGiven"/>): no shard is given another beside it.
+    /// </summary>
+    [Fact]
+    public void A_results_directory_a_property_hands_the_applications_is_given_no_other()
+    {
+        var tests = Shards.Tests(_temp.Path, "dotnet", results => ["test", "--no-build", $"-p:TestingPlatformCommandLineArguments=--results-directory {results}"], Unasked);
+        var run = Assert.Single(Give(new TestingPlatformShards(), tests, Unit("A", "A.B")));
+
+        Assert.Null(new TestingPlatformShards().Problem(tests));
+        Assert.Equal(["test", "--no-build", $"-p:TestingPlatformCommandLineArguments=--results-directory {run.Results}", "--", "@" + run.Given], run.Command.Arguments);
+    }
+
     /// <summary>A command with no <c>--</c> is given one before the file, which <c>dotnet test</c> hands on as it is only there.</summary>
     [Fact]
     public void The_platforms_file_stands_after_a_double_dash()
@@ -1259,6 +1317,8 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("--no-build|--|-treenode-filter:/*", "its args give '--treenode-filter', beside which the platform takes no test by its id, as a shard may be given its tests")]
     [InlineData("--no-build|--|--Minimum-Expected-Tests=5", "its args give '--minimum-expected-tests', a count of all the tests, of which each shard runs some")]
     [InlineData("--no-build|--|-Results-Directory|/elsewhere", "its args write a report to '/elsewhere', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("--no-build|-p:TestingPlatformCommandLineArguments=--results-directory /elsewhere", "its args write a report to '/elsewhere', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("--no-build|-p:TestingPlatformCommandLineArguments=--results-directory /elsewhere|--results-directory|RESULTS", "its args write a report to '/elsewhere', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
     public void What_would_break_the_platforms_shards_is_refused(string args, string problem)
         => Assert.Equal(problem, new TestingPlatformShards().Problem(PlatformTests(Unasked, args.Split('|'))));
 

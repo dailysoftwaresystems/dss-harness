@@ -1081,6 +1081,19 @@ internal static class DotnetTest
     /// file is read.
     /// </param>
     public static string? WrittenUnder(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start, string? applicationsStart)
+        => ResultsDirectoryGiven(arguments, fileSystem, start, applicationsStart) is { } given ? WholeFrom(given.Spelt, given.From) : null;
+
+    /// <summary>
+    /// The results directory <see cref="WrittenUnder"/> reads, as it is spelt, with where it is read from: where the
+    /// applications start for theirs, where the command starts for its own; <see langword="null"/> where none is given, or
+    /// the one given is empty. What a strategy of shards holds to its shards' own place (<see cref="Shards.TestApplications.Problem"/>)
+    /// and gives one where none is, so where the applications write is read by one rule however it is asked.
+    /// </summary>
+    /// <param name="arguments">The command's arguments.</param>
+    /// <param name="fileSystem">What a response file is read through.</param>
+    /// <param name="start">Where the command starts.</param>
+    /// <param name="applicationsStart">Where <c>dotnet test</c> starts its test applications, whole; <see langword="null"/> where that is not known.</param>
+    public static (string Spelt, string? From)? ResultsDirectoryGiven(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start, string? applicationsStart)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
@@ -1088,9 +1101,14 @@ internal static class DotnetTest
         IReadOnlyList<string> own = [.. given.Where(word => word.Own).Select(word => word.Text)];
         IReadOnlyList<string> read = [.. Handed(given, fileSystem, applicationsStart).Select(word => word.Text), .. ApplicationsRead(arguments, fileSystem, start, applicationsStart)];
 
-        return OptionValues(read, DotnetOptions.ResultsDirectoryName) is { Count: > 0 } theirs
-            ? ResultsDirectoryOf(theirs, applicationsStart)
-            : ResultsDirectoryOf(DotnetOptions.Values(own, DotnetOptions.ResultsDirectory), start);
+        if (OptionValues(read, DotnetOptions.ResultsDirectoryName) is { Count: > 0 } theirs)
+        {
+            return theirs[^1].Length > 0 ? (theirs[^1], applicationsStart) : null;
+        }
+
+        var ours = DotnetOptions.Values(own, DotnetOptions.ResultsDirectory);
+
+        return ours.Count > 0 && ours[^1].Length > 0 ? (ours[^1], start) : null;
     }
 
     /// <summary>
@@ -1106,19 +1124,33 @@ internal static class DotnetTest
     /// they give MSBuild (<see cref="HandedOn"/>, <see cref="Handed"/>) - names a file each reads from there: a response file,
     /// or a path one of <see cref="ReadFromItsStart"/> names that is not whole. Each reads it from where <c>dotnet test</c>
     /// starts it, its project's RunWorkingDirectory, so what they read is not known, and nothing the harness holds them to
-    /// before the run - xUnit v3's own report, a report of one file - is. <see langword="null"/> where it is known, or nothing
-    /// they are handed is read from there.
+    /// before the run - xUnit v3's own report, a report of one file - is. So too where it is known, and the run's own records
+    /// say some started elsewhere (<paramref name="startedElsewhere"/>, <see cref="MSBuildWitness.StartedElsewhere"/>): what
+    /// they were held to before the run was read where they did not start. <see langword="null"/> where it is known and
+    /// each started there, or nothing they are handed is read from there.
     /// </summary>
     /// <param name="arguments">The command's arguments.</param>
     /// <param name="invocation">The invocation it is of, merged for one operating system.</param>
     /// <param name="fileSystem">What <c>global.json</c> and a response file of <c>dotnet</c>'s are read through.</param>
     /// <param name="start">Where the command starts.</param>
     /// <param name="applicationsStart">Where its test applications start, whole; <see langword="null"/> where that is not known.</param>
-    public static string? Unplaced(IReadOnlyList<string> arguments, ResolvedTestInvocation invocation, IFileSystem fileSystem, string start, string? applicationsStart)
+    /// <param name="startedElsewhere">
+    /// Each test application the run started where the leg's build did not say it starts, with where its record says it
+    /// did, or <see langword="null"/> where that record does not say; none where each started where the build said, or
+    /// before the run.
+    /// </param>
+    public static string? Unplaced(
+        IReadOnlyList<string> arguments,
+        ResolvedTestInvocation invocation,
+        IFileSystem fileSystem,
+        string start,
+        string? applicationsStart,
+        IReadOnlyList<(string Application, string? Ran)> startedElsewhere)
     {
         ArgumentNullException.ThrowIfNull(arguments);
+        ArgumentNullException.ThrowIfNull(startedElsewhere);
 
-        if (applicationsStart is not null || !IsOnTheTestingPlatform(invocation, fileSystem, start))
+        if ((applicationsStart is not null && startedElsewhere.Count == 0) || !IsOnTheTestingPlatform(invocation, fileSystem, start))
         {
             return null;
         }
@@ -1130,11 +1162,24 @@ internal static class DotnetTest
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
-        return named.Count == 0
-            ? null
-            : $"what its test applications are handed names {string.Join(", ", named.Select(file => $"'{file}'"))}, which each reads from where "
-                + "dotnet test starts it - its project's RunWorkingDirectory - and the leg's build said no one such directory for them all, "
-                + "so what they read is not known";
+        if (named.Count == 0)
+        {
+            return null;
+        }
+
+        var why = applicationsStart is null ? "the leg's build said no one such directory for them all" : $"the run started them {Where()}, not where the leg's build said";
+
+        return $"what its test applications are handed names {string.Join(", ", named.Select(file => $"'{file}'"))}, which each reads from where "
+            + $"dotnet test starts it - its project's RunWorkingDirectory - and {why}, so what they read is not known";
+
+        // Each directory the run's records say one started in, once, and that a record does not say where one did.
+        string Where()
+        {
+            var said = startedElsewhere.Where(one => one.Ran is not null).Select(one => $"'{one.Ran}'").Distinct(StringComparer.Ordinal).ToList();
+            var places = said.Count == 0 ? string.Empty : $"in {string.Join(", ", said)}";
+
+            return startedElsewhere.Any(one => one.Ran is null) ? places + (places.Length == 0 ? string.Empty : " and ") + "where a record does not say" : places;
+        }
     }
 
     /// <summary>
@@ -1151,8 +1196,10 @@ internal static class DotnetTest
     /// application of its own. Where the leg's results are read from it (<paramref name="read"/>), they say one
     /// application's tests alone: why the tests prove nothing, naming each project, the property and the file. Where nothing
     /// of the harness reads it, a note on the leg's line, naming the file where it is known. A value MSBuild did not say
-    /// (<c>_</c>, an MSBuild too old to make a digest) given by several applications' projects tells nothing of where they
-    /// wrote: the tests prove nothing where the leg's results are read, as nothing says those hold every report.
+    /// (<c>_</c>, where it made no digest of it that is believed: one older than <see cref="MSBuildWitness.DigestsSince"/>,
+    /// or one whose digest of the calibration text is not the harness's - <see cref="HandedApplication.Undigested"/>, which
+    /// is said) given by several applications' projects tells nothing of where they wrote: the tests prove nothing where the
+    /// leg's results are read, as nothing says those hold every report.
     /// </summary>
     /// <param name="runs">The test applications each process of the leg's tests started, with what their projects handed them.</param>
     /// <param name="read">Whether the leg's results are read from a file, whole.</param>
@@ -1180,20 +1227,29 @@ internal static class DotnetTest
         var unproved = new List<string>();
         var left = new List<string>();
 
+        // Each file a place may be: what the results read, and what a note before the run named - one that lands there is
+        // left out below, as it was said - each hashed once under each key the applications' digests are asked by.
+        var candidates = new Dictionary<ReportDigests, ReportFiles>();
+
         foreach (var run in runs)
         {
             var written = new Dictionary<string, (HashSet<string> Applications, SortedSet<string> Said)>(paths);
-            var unplaced = new List<(ReportPlace Place, string Application, string Said)>();
+            var unplaced = new List<(ReportPlace Place, string Application, string Said, string? Why)>();
 
             foreach (var application in run)
             {
+                if (!candidates.TryGetValue(application.Digests, out var files))
+                {
+                    candidates[application.Digests] = files = new ReportFiles([.. found, .. said], application.Digests, paths, anyCase);
+                }
+
                 foreach (var (place, saying) in ReportPlaces(application))
                 {
-                    var file = place.File ?? found.FirstOrDefault(one => place.Writes(one, application.Digests, paths, anyCase));
+                    var file = place.File ?? files.Find(place);
 
                     if (file is null)
                     {
-                        unplaced.Add((place, application.Application, saying));
+                        unplaced.Add((place, application.Application, saying, place.Unknown ? application.Undigested : null));
                         continue;
                     }
 
@@ -1231,8 +1287,9 @@ internal static class DotnetTest
 
                 if (group.Unknown)
                 {
+                    var why = group.Why.Count == 0 ? string.Empty : $" ({string.Join("; ", group.Why)})";
                     var each = $"{group.Applications.Count} test applications were each given one file for a report by {by}, whose value "
-                        + $"the targets file did not say, as an MSBuild older than {MSBuildWitness.DigestsSince} makes no digest of one, so nothing says whether they wrote one file";
+                        + $"the targets file did not say{why}, so nothing says whether they wrote one file";
 
                     if (found.Count > 0)
                     {
@@ -1267,7 +1324,7 @@ internal static class DotnetTest
         var under = application.Directory;
         ReportDigest? underDigest = null;
 
-        if (under is null && own is not null && own != Unsaid)
+        if (under is null && own is not null && own != MSBuildWitness.Unsaid)
         {
             if (ReportDigest.Of(own) is { } digest)
             {
@@ -1285,7 +1342,7 @@ internal static class DotnetTest
             {
                 var saying = option.In is null ? $"{said} in {of}" : $"{said}, which {of} names";
 
-                if (name == Unsaid)
+                if (name == MSBuildWitness.Unsaid)
                 {
                     yield return (new ReportPlace(null, under, underDigest, null, null, Unknown: true), saying);
                 }
@@ -1308,36 +1365,121 @@ internal static class DotnetTest
         }
     }
 
-    /// <summary>What the targets file says in place of a value it does not say (<see cref="MSBuildWitness.KeptValues"/>).</summary>
-    private const string Unsaid = "_";
-
     /// <summary>
     /// The places <paramref name="unplaced"/> name that no file the results read is, each with the applications that name
-    /// it: two digests made of one form, or a name and the directory it is under alike, are one place; a value not said
-    /// is one place with every other of its option under the same directory, as nothing tells them apart.
+    /// it and why a value of it not said is not known: two digests made of one form, or a name and the directory it is
+    /// under alike, are one place; a value not said is one place with every other of its option under the same directory,
+    /// as nothing tells them apart.
     /// </summary>
-    private static IEnumerable<(HashSet<string> Applications, SortedSet<string> Said, bool Unknown)> Together(
-        IReadOnlyList<(ReportPlace Place, string Application, string Said)> unplaced,
+    private static IEnumerable<(HashSet<string> Applications, SortedSet<string> Said, bool Unknown, SortedSet<string> Why)> Together(
+        IReadOnlyList<(ReportPlace Place, string Application, string Said, string? Why)> unplaced,
         StringComparer paths,
         bool anyCase)
     {
-        var groups = new List<(ReportPlace Place, HashSet<string> Applications, SortedSet<string> Said)>();
+        var groups = new List<(HashSet<string> Applications, SortedSet<string> Said, bool Unknown, SortedSet<string> Why)>();
 
-        foreach (var (place, application, said) in unplaced)
+        // By the key of the one place each is (ReportPlace.Key): one lookup each, never a place asked of every other.
+        var of = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        foreach (var (place, application, said, why) in unplaced)
         {
-            var at = groups.FindIndex(group => group.Place.IsWith(place, paths, anyCase));
+            var key = place.Key(anyCase);
 
-            if (at < 0)
+            if (!of.TryGetValue(key, out var at))
             {
-                groups.Add((place, new HashSet<string>(paths), new SortedSet<string>(StringComparer.Ordinal)));
-                at = groups.Count - 1;
+                at = of[key] = groups.Count;
+                groups.Add((new HashSet<string>(paths), new SortedSet<string>(StringComparer.Ordinal), place.Unknown, new SortedSet<string>(StringComparer.Ordinal)));
             }
 
             groups[at].Applications.Add(application);
             groups[at].Said.Add(said);
+
+            if (why is not null)
+            {
+                groups[at].Why.Add(why);
+            }
         }
 
-        return groups.Select(group => (group.Applications, group.Said, group.Place.Unknown));
+        return groups;
+    }
+
+    /// <summary>
+    /// The files a run's report places are asked against - each the leg's results read, and each a note before the run named
+    /// - each hashed once under the applications' key, keyed: a whole name's digest; each directory above it by its digest;
+    /// and its path from each of those by its name's digest, and as it is. Each place is then one lookup
+    /// (<see cref="Find"/>), so what placing every report costs grows with the places and with the files and how deep they
+    /// are, never with their product.
+    /// </summary>
+    private sealed class ReportFiles
+    {
+        private readonly bool _anyCase;
+        private readonly HashSet<string> _files;
+        private readonly Dictionary<string, string> _whole = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> _directories = new(StringComparer.Ordinal);
+        private readonly Dictionary<(string Directory, string Name), string> _named = new();
+
+        /// <param name="files">The files, whole.</param>
+        /// <param name="digests">What the places' digests are asked by.</param>
+        /// <param name="paths">How paths compare there.</param>
+        /// <param name="anyCase">Whether names are compared in any case there.</param>
+        public ReportFiles(IReadOnlyList<string> files, ReportDigests digests, StringComparer paths, bool anyCase)
+        {
+            _anyCase = anyCase;
+            _files = new HashSet<string>(paths);
+
+            var directories = new HashSet<string>(paths);
+
+            foreach (var file in files.Where(_files.Add))
+            {
+                _whole.TryAdd(digests.OfFile(file, null, anyCase), file);
+
+                for (var at = Path.GetDirectoryName(file); at is not null; at = Path.GetDirectoryName(at))
+                {
+                    if (directories.Add(at))
+                    {
+                        _directories.TryAdd(digests.OfDirectory(at, anyCase), at);
+                    }
+
+                    _named.TryAdd((Folded(at), digests.OfFile(file, at, anyCase)), file);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The file <paramref name="place"/> is, of these: a whole name's digest made of it; under a directory known whole,
+        /// its path from there; under a directory's digest, its path from the directory that digest was made of, by its
+        /// name's digest or by the name as it is. <see langword="null"/> where it is none of them, or is a value not said.
+        /// </summary>
+        /// <param name="place">A place a report is written.</param>
+        public string? Find(ReportPlace place)
+        {
+            if (place.Unknown)
+            {
+                return null;
+            }
+
+            if (place.NameDigest is { Whole: true } whole)
+            {
+                return _whole.GetValueOrDefault(whole.In(_anyCase));
+            }
+
+            if (place.Under is { } under)
+            {
+                return place.NameDigest is { } name ? _named.GetValueOrDefault((Folded(Path.TrimEndingDirectorySeparator(Path.GetFullPath(under))), name.In(_anyCase))) : null;
+            }
+
+            if (place.UnderDigest is not { } directory || !_directories.TryGetValue(directory.In(_anyCase), out var at))
+            {
+                return null;
+            }
+
+            return place.NameDigest is { } named ? _named.GetValueOrDefault((Folded(at), named.In(_anyCase)))
+                : place.Name is not null && SpeltPath.Whole(place.Name, at) is { } file && _files.TryGetValue(file, out var known) ? known
+                : null;
+        }
+
+        /// <summary>A directory as the keys hold it: in upper case where names are compared in any case.</summary>
+        private string Folded(string directory) => _anyCase ? directory.ToUpperInvariant() : directory;
     }
 
     /// <summary><paramref name="clause"/> as a sentence of its own: its first letter a capital, and a full stop after it.</summary>
@@ -1348,13 +1490,6 @@ internal static class DotnetTest
 
         return $"{char.ToUpperInvariant(clause[0])}{clause[1..]}.";
     }
-
-    /// <summary>
-    /// The last of <paramref name="given"/> (what a command gives <see cref="DotnetOptions.ResultsDirectory"/>), whole from
-    /// <paramref name="start"/>; null where it gives none, or one that is not whole where <paramref name="start"/> is null.
-    /// </summary>
-    private static string? ResultsDirectoryOf(IReadOnlyList<string> given, string? start)
-        => given.LastOrDefault() is { Length: > 0 } directory ? WholeFrom(directory, start) : null;
 
     /// <summary>
     /// <paramref name="spelt"/>, a path an option names, whole from <paramref name="start"/>, where what reads it starts; a
@@ -1501,12 +1636,17 @@ internal sealed record TestReports(string? Directory);
 /// where a report goes that the property itself held as the digest the targets file said of it (<see cref="ReportDigest"/>).
 /// </param>
 /// <param name="Digests">What those digests are asked by.</param>
+/// <param name="Undigested">
+/// Why a value of where a report goes that it was handed, said as <c>_</c>, is not known: MSBuild made no digest of it, or
+/// made its digests otherwise than the harness does; <see langword="null"/> where none is so.
+/// </param>
 internal sealed record HandedApplication(
     string Application,
     string? Directory,
     string Start,
     IReadOnlyList<(string Of, IReadOnlyList<AskedArgument> Asked)> Handed,
-    ReportDigests Digests);
+    ReportDigests Digests,
+    string? Undigested = null);
 
 /// <summary>
 /// How a process of <c>dotnet test</c> whose test applications run side by side meets a project that asks for xUnit v3's own
@@ -1535,81 +1675,21 @@ internal enum ReportsAtOnce
 internal sealed record ReportPlace(string? File, string? Under, ReportDigest? UnderDigest, string? Name, ReportDigest? NameDigest, bool Unknown)
 {
     /// <summary>
-    /// Whether this is <paramref name="file"/>, a file the leg's results read: a whole name's digest made of it; under a
-    /// directory known whole, its path from there; under a directory's digest, its path from the one of its directories
-    /// that digest was made of. Linear in how deep the file is.
+    /// The one place this is, where no file the results read is it, as a key: two places of one key are one - one name, two
+    /// digests made of one form or one name as it is, under one directory, or two whole names alike; and a value not said,
+    /// with any other not said under the same directory, as nothing tells them apart. A whole file is a place of its own.
     /// </summary>
-    /// <param name="file">The file, whole.</param>
-    /// <param name="digests">What the digests are asked by.</param>
-    /// <param name="paths">How paths compare there.</param>
     /// <param name="anyCase">Whether names are compared in any case there.</param>
-    public bool Writes(string file, ReportDigests digests, StringComparer paths, bool anyCase)
+    public string Key(bool anyCase)
     {
-        ArgumentNullException.ThrowIfNull(digests);
-        ArgumentNullException.ThrowIfNull(paths);
+        var directory = $"{(Under is null ? string.Empty : Folded(Path.TrimEndingDirectorySeparator(Under)))}\0{UnderDigest?.In(anyCase)}";
 
-        if (Unknown)
-        {
-            return false;
-        }
+        return File is { } file ? $"f\0{Folded(file)}"
+            : Unknown ? $"u\0{directory}"
+            : NameDigest is { Whole: true } whole ? $"w\0{whole.In(anyCase)}"
+            : NameDigest is { } name ? $"n\0{directory}\0{name.In(anyCase)}"
+            : $"c\0{directory}\0{Folded(Name ?? string.Empty)}";
 
-        if (NameDigest is { Whole: true } whole)
-        {
-            return digests.IsFile(whole, file, file, anyCase);
-        }
-
-        if (Under is { } under)
-        {
-            return NameDigest is { } name
-                && PathContainment.IsInsideOrSame(under, file, anyCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
-                && digests.IsFile(name, file, under, anyCase);
-        }
-
-        if (UnderDigest is not { } directory)
-        {
-            return false;
-        }
-
-        for (var at = Path.GetDirectoryName(file); at is not null; at = Path.GetDirectoryName(at))
-        {
-            if (digests.IsDirectory(directory, at, anyCase)
-                && (NameDigest is { } name ? digests.IsFile(name, file, at, anyCase) : Name is not null && paths.Equals(SpeltPath.Whole(Name, at), file)))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Whether this and <paramref name="other"/> name one place, where no file the results read is either: one name - two
-    /// digests made of one form, or one name as it is - under one directory, or two whole names alike; and a value not
-    /// said, with any other not said under the same directory, as nothing tells them apart.
-    /// </summary>
-    /// <param name="other">Another place, of the same run.</param>
-    /// <param name="paths">How paths compare there.</param>
-    /// <param name="anyCase">Whether names are compared in any case there.</param>
-    public bool IsWith(ReportPlace other, StringComparer paths, bool anyCase)
-    {
-        ArgumentNullException.ThrowIfNull(other);
-        ArgumentNullException.ThrowIfNull(paths);
-
-        var directory = (Under is null ? other.Under is null : other.Under is not null && paths.Equals(Under, other.Under))
-            && (UnderDigest is null ? other.UnderDigest is null : other.UnderDigest is not null && UnderDigest.IsOf(other.UnderDigest, anyCase));
-
-        if (Unknown || other.Unknown)
-        {
-            return Unknown && other.Unknown && directory;
-        }
-
-        if (NameDigest is { Whole: true } || other.NameDigest is { Whole: true })
-        {
-            return NameDigest is { Whole: true } one && other.NameDigest is { Whole: true } two && one.IsOf(two, anyCase);
-        }
-
-        return directory
-            && (NameDigest is { } name ? other.NameDigest is { } otherName && name.IsOf(otherName, anyCase)
-                : other.NameDigest is null && Name is not null && other.Name is not null && paths.Equals(Name, other.Name));
+        string Folded(string path) => anyCase ? path.ToUpperInvariant() : path;
     }
 }
