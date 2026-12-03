@@ -106,8 +106,8 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
         var ini = claimed is "setup.cfg" or "pytest.ini" or ".pytest.ini" or "tox.ini";
         var tables = PytestTables(claimed);
         var dynamic = new List<ExtractDynamic>();
-        var written = new List<IReadOnlyList<string>>();
-        var entries = ini ? Ini(lines, written) : Toml(lines, dynamic, written);
+        var keysWritten = new List<IReadOnlyList<string>>();
+        var entries = ini ? Ini(lines, keysWritten) : Toml(lines, dynamic, keysWritten);
         var roots = new List<string>();
         var files = new ProjectFiles(input.Path, lines.Count);
         var options = new List<(string Word, int Line)>();
@@ -172,7 +172,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
         // A table of pytest's the file heads, or a key it sets in one, makes it pytest's configuration though it sets no string
         // there - a table that holds nothing, an empty array, a number - and a naming option set to an empty array sets no
         // pattern, which collects nothing by it: not pytest's default.
-        foreach (var key in written)
+        foreach (var key in keysWritten)
         {
             if (!PytestHolds(key, claimed, tables))
             {

@@ -297,7 +297,7 @@ public sealed class CodebaseGraphRecordsTests
     [InlineData(CodeQualifierKinds.Base, null, false, false)]
     public void AChainLinksOn_OnlyFromAQualifierThatWritesNames(string kind, string? name, bool linked, bool writes)
     {
-        var qualifier = new ExtractQualifier(kind, name) { Link = linked ? 0 : null };
+        var qualifier = new ExtractQualifier(kind, name is null ? null : QualifiedName.Of(name)) { Link = linked ? 0 : null };
         var extract = new FileExtract([Node])
         {
             References =
