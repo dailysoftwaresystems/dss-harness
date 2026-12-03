@@ -293,18 +293,21 @@ public static class HeavyCommands
 
             foreach (var (script, text) in scripts.Run)
             {
-                if (_reading.Contains(script))
+                // A script is known by its name and the text it runs, what a command hands it on among it.
+                var key = $"{script}\n{text}";
+
+                if (_reading.Contains(key))
                 {
                     // A script that runs itself, through others or not, runs on as no reading can tell.
                     return new CommandsRun(name, tool);
                 }
 
-                if (!_read.Add(script))
+                if (!_read.Add(key))
                 {
                     continue;
                 }
 
-                _reading.Add(script);
+                _reading.Add(key);
 
                 try
                 {
@@ -328,7 +331,7 @@ public static class HeavyCommands
                 }
                 finally
                 {
-                    _reading.Remove(script);
+                    _reading.Remove(key);
                 }
             }
 
