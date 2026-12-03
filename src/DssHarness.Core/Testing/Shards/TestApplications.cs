@@ -90,20 +90,24 @@ internal static class TestApplications
     /// <param name="tests">The leg's tests.</param>
     /// <param name="own">What the program that starts the applications keeps of its arguments; none where each is started by itself.</param>
     /// <param name="handed">What each application reads, each word as it reads it (<see cref="DotnetTest.ApplicationGiven"/>).</param>
-    public static string? Problem(SplitTests tests, IReadOnlyList<string> own, IReadOnlyList<string> handed)
+    /// <param name="writtenUnder">
+    /// The results directory the applications write under, as it is spelt, with where it is read from - of <c>dotnet test</c>,
+    /// its one owner's (<see cref="DotnetTest.ResultsDirectoryGiven"/>) - where the tests start where that is not known;
+    /// <see langword="null"/> where none is given.
+    /// </param>
+    public static string? Problem(SplitTests tests, IReadOnlyList<string> own, IReadOnlyList<string> handed, (string Spelt, string? From)? writtenUnder)
     {
         ArgumentNullException.ThrowIfNull(tests);
         ArgumentNullException.ThrowIfNull(own);
-
-        IReadOnlyList<string> directories = [.. DotnetOptions.Values(own, DotnetOptions.ResultsDirectory), .. DotnetTest.OptionValues(handed, DotnetOptions.ResultsDirectoryName)];
 
         return Asks(handed, ById) ? $"its args give '{ById}', which is how each shard is given its tests"
             : Asks(handed, ByTree) ? $"its args give '{ByTree}', beside which the platform takes no test by its id, as a shard may be given its tests"
             : own.Any(argument => DotnetOptions.Is(argument, DotnetOptions.MinimumExpected)) || Asks(handed, DotnetOptions.MinimumExpected)
                 ? $"its args give '{DotnetOptions.MinimumExpected}', a count of all the tests, of which each shard runs some"
-                : directories.Select(directory => ShardReports.Apart(tests, directory))
-                    .Concat(ReportNamesIn(handed).Select(name => ShardReports.Apart(tests, name, directories.LastOrDefault() ?? tests.Results)))
-                    .FirstOrDefault(problem => problem is not null);
+                : (writtenUnder is { } directory ? ShardReports.Apart(tests, directory.Spelt, directory.From) : null)
+                    ?? ReportNamesIn(handed)
+                        .Select(name => ShardReports.Apart(tests, name, writtenUnder is { } under ? ShardReports.At(tests, under.Spelt, under.From) : tests.Results))
+                        .FirstOrDefault(problem => problem is not null);
     }
 
     /// <summary>

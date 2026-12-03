@@ -392,7 +392,9 @@ public sealed partial class HelpTests
             "compared as the directory's file system compares names, by which `Find` finds it there - asked once of the leg, of the "
                 + "nearest directory of the results directory that is made, as a run whole judges it before that one is: `PathCase.Nearest`).",
             "The file is placed under the results directory the applications read, wherever they read it - a property, after `--`, in a "
-                + "response file, in any spelling - else the one `dotnet test`'s own arguments give them (`DotnetTest.WrittenUnder`).",
+                + "response file, in any spelling - else the one `dotnet test`'s own arguments give them (`DotnetTest.WrittenUnder`, over "
+                + "`DotnetTest.ResultsDirectoryGiven`, which the platform's shards read too: a shard is given its own only where that "
+                + "names none, and one it names is held to the shard's place, `TestApplications.Problem`).",
             "read as each reader reads them (`TestApplications.Listing`, over `DotnetTest.Words`): `dotnet test`'s listing and each "
                 + "application's are given a response file that holds one as the words it holds but those, one that holds none as it is "
                 + "named, and a response file after a report's option is never taken for its value.",

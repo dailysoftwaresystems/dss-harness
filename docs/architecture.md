@@ -13684,7 +13684,9 @@ the directory's file system compares names, by which `Find` finds it there - ask
 the nearest directory of the results directory that is made, as a run whole judges it before that one
 is: `PathCase.Nearest`). The file is placed under the results directory the applications read, wherever
 they read it - a property, after `--`, in a response file, in any spelling - else the one `dotnet
-test`'s own arguments give them (`DotnetTest.WrittenUnder`). Nothing is said where one application
+test`'s own arguments give them (`DotnetTest.WrittenUnder`, over `DotnetTest.ResultsDirectoryGiven`, which
+the platform's shards read too: a shard is given its own only where that names none, and one it names
+is held to the shard's place, `TestApplications.Problem`). Nothing is said where one application
 runs, or where no results directory is given them to share. Given no name, VSTest's TRX logger loses nothing: it
 names its file by the user, the machine and the second, and makes it new, taking the next name -
 `[1]` after it, and so on - where another process made that one first, as `LogFilePrefix` takes the

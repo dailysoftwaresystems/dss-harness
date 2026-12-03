@@ -1081,6 +1081,19 @@ internal static class DotnetTest
     /// file is read.
     /// </param>
     public static string? WrittenUnder(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start, string? applicationsStart)
+        => ResultsDirectoryGiven(arguments, fileSystem, start, applicationsStart) is { } given ? WholeFrom(given.Spelt, given.From) : null;
+
+    /// <summary>
+    /// The results directory <see cref="WrittenUnder"/> reads, as it is spelt, with where it is read from: where the
+    /// applications start for theirs, where the command starts for its own; <see langword="null"/> where none is given, or
+    /// the one given is empty. What a strategy of shards holds to its shards' own place (<see cref="Shards.TestApplications.Problem"/>)
+    /// and gives one where none is, so where the applications write is read by one rule however it is asked.
+    /// </summary>
+    /// <param name="arguments">The command's arguments.</param>
+    /// <param name="fileSystem">What a response file is read through.</param>
+    /// <param name="start">Where the command starts.</param>
+    /// <param name="applicationsStart">Where <c>dotnet test</c> starts its test applications, whole; <see langword="null"/> where that is not known.</param>
+    public static (string Spelt, string? From)? ResultsDirectoryGiven(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start, string? applicationsStart)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
@@ -1088,9 +1101,14 @@ internal static class DotnetTest
         IReadOnlyList<string> own = [.. given.Where(word => word.Own).Select(word => word.Text)];
         IReadOnlyList<string> read = [.. Handed(given, fileSystem, applicationsStart).Select(word => word.Text), .. ApplicationsRead(arguments, fileSystem, start, applicationsStart)];
 
-        return OptionValues(read, DotnetOptions.ResultsDirectoryName) is { Count: > 0 } theirs
-            ? ResultsDirectoryOf(theirs, applicationsStart)
-            : ResultsDirectoryOf(DotnetOptions.Values(own, DotnetOptions.ResultsDirectory), start);
+        if (OptionValues(read, DotnetOptions.ResultsDirectoryName) is { Count: > 0 } theirs)
+        {
+            return theirs[^1].Length > 0 ? (theirs[^1], applicationsStart) : null;
+        }
+
+        var ours = DotnetOptions.Values(own, DotnetOptions.ResultsDirectory);
+
+        return ours.Count > 0 && ours[^1].Length > 0 ? (ours[^1], start) : null;
     }
 
     /// <summary>
@@ -1354,13 +1372,6 @@ internal static class DotnetTest
 
         return $"{char.ToUpperInvariant(clause[0])}{clause[1..]}.";
     }
-
-    /// <summary>
-    /// The last of <paramref name="given"/> (what a command gives <see cref="DotnetOptions.ResultsDirectory"/>), whole from
-    /// <paramref name="start"/>; null where it gives none, or one that is not whole where <paramref name="start"/> is null.
-    /// </summary>
-    private static string? ResultsDirectoryOf(IReadOnlyList<string> given, string? start)
-        => given.LastOrDefault() is { Length: > 0 } directory ? WholeFrom(directory, start) : null;
 
     /// <summary>
     /// <paramref name="spelt"/>, a path an option names, whole from <paramref name="start"/>, where what reads it starts; a

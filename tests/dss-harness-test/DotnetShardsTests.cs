@@ -1217,6 +1217,20 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal([by, first, second], File.ReadAllLines(run.Given));
     }
 
+    /// <summary>
+    /// A results directory a property hands the applications is where they write, as the one owner of it reads it
+    /// (<see cref="DotnetTest.ResultsDirectoryGiven"/>): no shard is given another beside it.
+    /// </summary>
+    [Fact]
+    public void A_results_directory_a_property_hands_the_applications_is_given_no_other()
+    {
+        var tests = Shards.Tests(_temp.Path, "dotnet", results => ["test", "--no-build", $"-p:TestingPlatformCommandLineArguments=--results-directory {results}"], Unasked);
+        var run = Assert.Single(Give(new TestingPlatformShards(), tests, Unit("A", "A.B")));
+
+        Assert.Null(new TestingPlatformShards().Problem(tests));
+        Assert.Equal(["test", "--no-build", $"-p:TestingPlatformCommandLineArguments=--results-directory {run.Results}", "--", "@" + run.Given], run.Command.Arguments);
+    }
+
     /// <summary>A command with no <c>--</c> is given one before the file, which <c>dotnet test</c> hands on as it is only there.</summary>
     [Fact]
     public void The_platforms_file_stands_after_a_double_dash()
@@ -1259,6 +1273,8 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("--no-build|--|-treenode-filter:/*", "its args give '--treenode-filter', beside which the platform takes no test by its id, as a shard may be given its tests")]
     [InlineData("--no-build|--|--Minimum-Expected-Tests=5", "its args give '--minimum-expected-tests', a count of all the tests, of which each shard runs some")]
     [InlineData("--no-build|--|-Results-Directory|/elsewhere", "its args write a report to '/elsewhere', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("--no-build|-p:TestingPlatformCommandLineArguments=--results-directory /elsewhere", "its args write a report to '/elsewhere', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("--no-build|-p:TestingPlatformCommandLineArguments=--results-directory /elsewhere|--results-directory|RESULTS", "its args write a report to '/elsewhere', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
     public void What_would_break_the_platforms_shards_is_refused(string args, string problem)
         => Assert.Equal(problem, new TestingPlatformShards().Problem(PlatformTests(Unasked, args.Split('|'))));
 

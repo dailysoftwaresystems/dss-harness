@@ -92,7 +92,14 @@ public sealed class XunitShards : ITestShardStrategy
 
         if (OnPlatform(tests))
         {
-            return TestApplications.Problem(tests, [], Handed(tests, own));
+            // Started by itself: its results directory is its own arguments' alone, read from where it starts.
+            var handed = Handed(tests, own);
+
+            return TestApplications.Problem(
+                tests,
+                [],
+                handed,
+                DotnetTest.OptionValues(handed, DotnetOptions.ResultsDirectoryName) is { Count: > 0 } directories ? (directories[^1], tests.Start) : null);
         }
 
         if (own.FirstOrDefault(argument => argument is ById or Serialized) is { } chosen)
