@@ -58,7 +58,7 @@ internal sealed class CodebaseAffectedIndex
     private readonly Lazy<Reflection> _reflection;
     private readonly Lazy<ILookup<string, string>> _generated;
     private readonly Lazy<GeneratedReads> _generatedReads;
-    private readonly Lazy<ILookup<string, (string Runner, IReadOnlyList<string> Keys)>> _programRunners;
+    private readonly Lazy<ILookup<string, (string Runner, IReadOnlyList<string> Keys, IReadOnlyList<string> Untold)>> _programRunners;
 
     /// <summary>The types that run the tests of a type, and those of them that are test types.</summary>
     private readonly (Narrowed All, Narrowed TestTypes) _runners;
@@ -210,19 +210,23 @@ internal sealed class CodebaseAffectedIndex
     /// <summary>
     /// The projects that build what the project <paramref name="id"/> names builds to run it, rather than to call its code
     /// (<see cref="FileExtract.Runs"/>), each once by id, with each key of its own a path to that is given under, by id:
-    /// none where it gives none, so what finds the program is not seen.
+    /// none where it gives none, so what finds the program is not seen; and why it cannot be told that a task of it that names
+    /// no target builds the program, each once - its project's default targets as that project's file says them
+    /// (<see cref="FileExtract.DefaultTargets"/>) build no path of it, or are not to be told - none where every task that
+    /// builds it does.
     /// </summary>
     /// <param name="id">A project's id, the view's.</param>
-    public IEnumerable<(string Runner, IReadOnlyList<string> Keys)> ProgramRunnersOf(string id) => _programRunners.Value[id];
+    public IEnumerable<(string Runner, IReadOnlyList<string> Keys, IReadOnlyList<string> Untold)> ProgramRunnersOf(string id) => _programRunners.Value[id];
 
     /// <summary>
     /// What <see cref="ProgramRunnersOf"/> answers, of every project at once: each project file's programs, each found by the
     /// file its path names from the project file's folder, and each key by its name among the file's keys in no scope - in
     /// one pass over the projects and the declarations of their files.
     /// </summary>
-    private ILookup<string, (string Runner, IReadOnlyList<string> Keys)> ProgramRunners()
+    private ILookup<string, (string Runner, IReadOnlyList<string> Keys, IReadOnlyList<string> Untold)> ProgramRunners()
     {
         var runs = new Dictionary<(string Program, string Runner), List<string>>();
+        var untold = new Dictionary<(string Program, string Runner), List<string>>();
 
         foreach (var runner in Work.Each(_queries.Nodes).Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Project))
         {
@@ -245,6 +249,17 @@ internal sealed class CodebaseAffectedIndex
                     {
                         var given = runs.TryGetValue((program, runner), out var held) ? held : runs[(program, runner)] = [];
                         given.AddRange(run.Key is { } key ? keys[key] : []);
+
+                        // A task that names no target builds what the program's project builds by default, as its own file says:
+                        // an SDK's, or targets that give its path, build it; anything else cannot be told to, and is in doubt.
+                        if (run.ByDefault && _queries.ExtractOf(file!)?.DefaultTargets is { } defaults && !Languages.MsbuildRuns.BuildsItsPath(defaults))
+                        {
+                            var why = defaults.Count == 0
+                                ? "its task names no target, and what the program's project builds by default is not to be told from its file"
+                                : $"its task names no target, and the program's project builds {string.Join(";", defaults)} by default, which gives no path of what it builds";
+                            var whys = untold.TryGetValue((program, runner), out var said) ? said : untold[(program, runner)] = [];
+                            whys.Add(why);
+                        }
                     }
                 }
             }
@@ -252,7 +267,13 @@ internal sealed class CodebaseAffectedIndex
 
         return runs
             .OrderBy(run => run.Key.Runner, StringComparer.Ordinal)
-            .ToLookup(run => run.Key.Program, run => (Runner: run.Key.Runner, Keys: (IReadOnlyList<string>)[.. run.Value.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)]), StringComparer.Ordinal);
+            .ToLookup(
+                run => run.Key.Program,
+                run => (
+                    Runner: run.Key.Runner,
+                    Keys: (IReadOnlyList<string>)[.. run.Value.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
+                    Untold: (IReadOnlyList<string>)[.. (untold.GetValueOrDefault(run.Key) ?? []).Distinct(StringComparer.Ordinal)]),
+                StringComparer.Ordinal);
     }
 
     /// <summary>Each project that builds something, rather than only naming others, by the folder of each file that declares it.</summary>

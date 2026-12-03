@@ -592,11 +592,25 @@ public sealed class AffectedTestsTests
             "Leg 'unit' is given what its runner listed of the units named for the item, and not what each chose of it. (Parameter 'namedBy')",
             Assert.Throws<ArgumentException>(() => AffectedTests.Units("unit", Naming("B"), strategy, listing, named)).Message);
 
-        var stray = AffectedTests.Units("unit", Naming("Stray"), strategy, listing, new TestListing([new TestUnit("Z", []) { Source = "tests/Z.cs" }]), Reads);
+        // A unit its runner lists for the names and not among the leg's own runs only where it is named: chosen as the names
+        // listed it, and dealt from there after the leg's own, so it runs - never a whole leg, whose command does not run it.
+        var strayListing = new TestListing([new TestUnit("Z", []) { Source = "tests/Z.cs" }]);
+        var stray = AffectedTests.Units("unit", Naming("Stray"), strategy, listing, strayListing, Reads);
 
+        Assert.Equal((false, null), (stray.Whole, stray.WholeBecause));
+        Assert.Equal([("A", AffectedSources.Changes), ("Z", AffectedSources.Named)], stray.Units.Select(unit => (unit.Name, unit.Source)));
+        Assert.Equal(["A", "Z"], AffectedTests.Dealt(stray, listing, strayListing).Select(unit => unit.Name));
+        Assert.Same(strayListing.Units[0], AffectedTests.Dealt(stray, listing, strayListing)[^1]);
+
+        // A leg a test no unit holds leaves whole runs its command as written, which runs no such unit: said to have run
+        // nowhere there, and dealt nothing.
+        var strayWhole = AffectedTests.Units("unit", Ask(tests: [Reached(Test("Nope"), "src/Nope.cs")]) with { Named = [new AffectedNamed("Stray", AffectedNamers.Plan)] }, strategy, listing, strayListing, Reads);
+
+        Assert.True(strayWhole.Whole);
         Assert.Equal(
-            (true, "match at 'tests/Z.cs': a runner of the test's own lists the unit 'Z' for the units named for the item, and not among every unit of the leg"),
-            (stray.Whole, stray.WholeBecause));
+            [new AffectedUntold("Z", "a runner of the test's own runs it only where it is named, and the leg ran whole, which does not run it: it ran nowhere here")],
+            strayWhole.Untold);
+        Assert.Empty(AffectedTests.Dealt(strayWhole, listing, strayListing));
         Assert.Equal(
             "Leg 'unit' is given no listing, and its ask alone does not leave it whole. (Parameter 'listing')",
             Assert.Throws<ArgumentException>(() => AffectedTests.Units("unit", Naming("B"), strategy, null)).Message);

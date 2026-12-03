@@ -102,6 +102,15 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     public IReadOnlyList<ExtractRun>? Runs { get; init; }
 
     /// <summary>
+    /// The targets a project file says its project builds where it is built with none named - what a task of another
+    /// project that names no target builds of it (<see cref="ExtractRun.ByDefault"/>): those its <c>DefaultTargets</c>
+    /// names, or its first target where it imports nothing; none where that is not to be told here - a value MSBuild
+    /// computes, an import's. <see langword="null"/> where it is built with an SDK and names none, whose targets build by
+    /// default, and for every file that is no project.
+    /// </summary>
+    public IReadOnlyList<string>? DefaultTargets { get; init; }
+
+    /// <summary>
     /// The language of the file's code, where the fallback knows by its name that it is code no implementation reads: what
     /// is in it, its tests among it, is nothing the graph can say. <see langword="null"/> for every other file.
     /// </summary>
@@ -313,6 +322,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
                 : run.Problem(lineCount) is { } wrong ? $"the program its project runs on line {run.Line.ToString(CultureInfo.InvariantCulture)}: {wrong}"
                 : run.Key is { } key && !keys.Contains(key) ?$"the program its project runs on line {run.Line.ToString(CultureInfo.InvariantCulture)} is given under the key '{key}', which is none of the keys it declares outside a scope"
                 : null).FirstOrDefault(found => found is not null)
+            ?? ((DefaultTargets ?? []).Any(string.IsNullOrWhiteSpace) ? "a target its project builds by default is empty" : null)
             ?? (Unread is { } unread && string.IsNullOrWhiteSpace(unread) ? "it says its code is in a language nothing reads and not which" : null)
             ?? (TagsOfTests().Any(tag => string.IsNullOrEmpty(tag.Name)) ? "a tag a test of it carries is empty" : null)
             ?? (Texts().FirstOrDefault(text => !IsWhole(text)) is { } cut ? $"it holds text that is no whole UTF-16, a surrogate cut from its pair: '{cut}'" : null);
@@ -644,6 +654,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             .Concat((Paths ?? []).SelectMany(path => (string?[])[path.Names, path.Within, path.Node?.ToString()]))
             .Concat((Items ?? []).SelectMany(item => (string?[])[.. item.Files, .. item.Except ?? [], item.Seen, item.Embedded]))
             .Concat((Runs ?? []).SelectMany(run => (string?[])[run.Project, run.Key]))
+            .Concat(DefaultTargets ?? [])
             .Append(FolderScope)
             .Append(Generated)
             .Append(Unread)
@@ -1693,6 +1704,14 @@ public sealed record ExtractRun(string Project, int Line)
     /// none, so what finds the program is not seen.
     /// </summary>
     public string? Key { get; init; }
+
+    /// <summary>
+    /// Whether the task that builds it names no target, and so builds what the program's project builds by default
+    /// (<see cref="FileExtract.DefaultTargets"/>), as MSBuild takes it: whether that gives the program's path is read where
+    /// the program's project file is, and where it cannot be told the program is in doubt.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ByDefault { get; init; }
 
     /// <summary>What is wrong with it in a file of <paramref name="lineCount"/> lines; <see langword="null"/> where nothing is.</summary>
     internal string? Problem(int lineCount)

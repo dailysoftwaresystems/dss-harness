@@ -390,5 +390,32 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
 
         // A reference that takes the assembly, and a task that asks for no path, run nothing.
         Assert.Null(Extractor.Extract(new CodeFileInput("A.csproj", "<Project><ItemGroup><ProjectReference Include=\"B.csproj\" ReferenceOutputAssembly=\"true\" /></ItemGroup><Target Name=\"T\"><MSBuild Projects=\"C.csproj\" Targets=\"Restore\"><Output TaskParameter=\"TargetOutputs\" ItemName=\"_C\" /></MSBuild><ItemGroup><AssemblyMetadata Include=\"CPath\" Value=\"@(_C)\" /></ItemGroup></Target></Project>\n")).Runs);
+
+        // A task that names no target builds what the project it builds builds by default, which that project's file says.
+        var byDefault = Extractor.Extract(new CodeFileInput("A.csproj", "<Project><Target Name=\"T\"><MSBuild Projects=\"C.csproj\"><Output TaskParameter=\"TargetOutputs\" ItemName=\"_C\" /></MSBuild><ItemGroup><AssemblyMetadata Include=\"CPath\" Value=\"@(_C)\" /></ItemGroup></Target></Project>\n"));
+
+        Assert.Equal([("C.csproj", 1, "CPath", true)], (byDefault.Runs ?? []).Select(run => (run.Project, run.Line, run.Key, run.ByDefault)));
+        Assert.All(extract.Runs ?? [], run => Assert.False(run.ByDefault));
+    }
+
+    /// <summary>
+    /// What a project builds where it is built with no target named, as MSBuild takes it: its own DefaultTargets; an SDK's,
+    /// which build, said by nothing; its first target where it imports nothing; and none where its file cannot tell - a
+    /// value MSBuild computes, or an import's - and nothing for a file that is no project.
+    /// </summary>
+    [Fact]
+    public void WhatAProjectBuildsByDefault_IsWhatItsFileSays_AndNoneWhereItCannotTell()
+    {
+        IReadOnlyList<string>? Defaults(string text) => Extractor.Extract(new CodeFileInput("A.csproj", text)).DefaultTargets;
+
+        Assert.Equal(["Pack", "Test"], Defaults("<Project Sdk=\"Microsoft.NET.Sdk\" DefaultTargets=\" Pack ; Test \" />\n"));
+        Assert.Null(Defaults("<Project Sdk=\"Microsoft.NET.Sdk\" />\n"));
+        Assert.Null(Defaults("<Project><Sdk Name=\"Microsoft.NET.Sdk\" /></Project>\n"));
+        Assert.Null(Defaults("<Project><Import Project=\"Sdk.props\" Sdk=\"Microsoft.NET.Sdk\" /></Project>\n"));
+        Assert.Equal(["Make"], Defaults("<Project><Target Name=\"Make\" /><Target Name=\"Other\" /></Project>\n"));
+        Assert.Empty(Defaults("<Project><Import Project=\"build.targets\" /><Target Name=\"Make\" /></Project>\n")!);
+        Assert.Empty(Defaults("<Project DefaultTargets=\"$(Targets)\" />\n")!);
+        Assert.Empty(Defaults("<Project />\n")!);
+        Assert.Null(Extractor.Extract(new CodeFileInput("Shapes.slnx", Solution)).DefaultTargets);
     }
 }

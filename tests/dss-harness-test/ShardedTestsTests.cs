@@ -1830,11 +1830,11 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
-    /// A leg its ask leaves whole lists only the units named for the item - once, together - to say whether its runner
-    /// lists any; and runs whole.
+    /// A leg its ask leaves whole lists the units named for the item - once, together - to say whether its runner lists any,
+    /// and itself once, to tell which of them its whole run runs; and runs whole.
     /// </summary>
     [Fact]
-    public async Task ALegItsAskLeavesWhole_ListsOnlyTheUnitsNamedForTheItem()
+    public async Task ALegItsAskLeavesWhole_ListsItselfAndTheUnitsNamedForTheItem_OnceEach()
     {
         using var kit = new Kit(Units(("A", 1), ("B", 1)))
         {
@@ -1844,9 +1844,47 @@ public sealed class ShardedTestsTests
         var result = await kit.RunAsync(split: null);
 
         Assert.Equal(["test: A.1 B.1"], kit.Ran);
-        Assert.Single(kit.Listings);
+        Assert.Equal(2, kit.Listings.Count);
         Assert.Equal(["Q", "R"], result.Entry.Affected!.Unlisted);
         Assert.Equal("ran whole for its changes: noGraph: the run graphs no codebase; its runner lists nothing for 'Q', 'R', named for it", result.Entry.Affected.Describe());
+    }
+
+    /// <summary>
+    /// A unit its runner runs only where it is named - a case disabled by default, which naming enables - is listed for the
+    /// names given for the item and not among the leg's own units: it is chosen as the names listed it and dealt with the
+    /// rest, so it runs and its line counts it chosen; on a leg run whole, whose command never runs it, its line says it ran
+    /// nowhere there - never a pass that stands for it.
+    /// </summary>
+    [Fact]
+    public async Task AUnitItsRunnerRunsOnlyWhereItIsNamed_IsDealtWithTheChoice_AndOnALegRunWholeSaidToHaveRunNowhere()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("H", 1)))
+        {
+            Affected = Ask(Reached("A")) with { Named = [new AffectedNamed("H", AffectedNamers.Plan), new AffectedNamed("B", AffectedNamers.Plan)] },
+        };
+        using var whole = new Kit(Units(("A", 1), ("B", 1), ("H", 1)))
+        {
+            Affected = AffectedAsk.NoGraph("item-1", "cart", [new AffectedNamed("H", AffectedNamers.Plan)], "the run graphs no codebase"),
+        };
+
+        kit.Strategy.OnlyNamed = new HashSet<string>(["H"], StringComparer.Ordinal);
+        whole.Strategy.OnlyNamed = kit.Strategy.OnlyNamed;
+
+        var chosen = await kit.RunAsync(split: null);
+        var ran = await whole.RunAsync(split: null);
+
+        Assert.Equal(["s1of1: A.1 B.1 H.1"], kit.Ran);
+        Assert.Equal(
+            [("A", AffectedSources.Changes), ("B", AffectedSources.Named), ("H", AffectedSources.Named)],
+            chosen.Entry.Affected!.Units.Select(unit => (unit.Name, unit.Source)));
+        Assert.False(chosen.Entry.Affected.Whole);
+        Assert.Empty(chosen.Entry.Affected.Untold);
+        Assert.Equal(["test: A.1 B.1"], whole.Ran);
+        Assert.Equal(
+            [new AffectedUntold("H", "a runner of the test's own runs it only where it is named, and the leg ran whole, which does not run it: it ran nowhere here")],
+            ran.Entry.Affected!.Untold);
+        Assert.Empty(ran.Entry.Affected.Unlisted);
+        Assert.Equal(2, whole.Listings.Count);
     }
 
     /// <summary>
@@ -2497,8 +2535,11 @@ public sealed class ShardedTestsTests
         /// <summary>The tests as it was asked to list them.</summary>
         public SplitTests? Asked { get; private set; }
 
-        /// <summary>What its runner runs where it is given no units.</summary>
-        public IReadOnlyList<string> Everything => [.. units.SelectMany(TestsOf)];
+        /// <summary>The units its runner runs only where an --only names them - a case disabled by default - which a listing of no name leaves out.</summary>
+        public IReadOnlySet<string> OnlyNamed { get; set; } = new HashSet<string>();
+
+        /// <summary>What its runner runs where it is given no units: every unit but those it runs only where they are named.</summary>
+        public IReadOnlyList<string> Everything => [.. units.Where(unit => !OnlyNamed.Contains(unit.Name)).SelectMany(TestsOf)];
 
         public bool Matches(SplitTests tests) => tests.Invocation.Runner is Program or "ctest" or "dotnet";
 
@@ -2522,7 +2563,7 @@ public sealed class ShardedTestsTests
             var only = arguments.Index().Where(at => at.Item == "--only").Select(at => arguments[at.Index + 1]).ToHashSet(StringComparer.Ordinal);
             var skip = Skipped(arguments);
             var chosen = units
-                .Where(unit => (only.Count == 0 || only.Contains(unit.Name)) && !skip.Contains(unit.Name))
+                .Where(unit => (only.Count == 0 ? !OnlyNamed.Contains(unit.Name) : only.Contains(unit.Name)) && !skip.Contains(unit.Name))
                 .Select(unit => (Whole: unit, Kept: unit with { Tests = [.. unit.Tests.Where(test => !skip.Contains(test.Name))] }))
                 .Where(unit => unit.Whole.Tests.Count == 0 || unit.Kept.Tests.Count > 0)
                 .Select(unit => unit.Whole.Tests.Count == unit.Kept.Tests.Count ? unit.Whole : unit.Kept);

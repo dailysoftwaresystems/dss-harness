@@ -107,6 +107,8 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         public IReadOnlyList<ExtractRun>? Runs { get; init; }
 
+        public IReadOnlyList<string>? DefaultTargets { get; init; }
+
         public string? Unread { get; init; }
 
         public IReadOnlyList<StoredListed>? Groups { get; init; }
@@ -257,6 +259,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                     : null,
                 Items = extract.Items,
                 Runs = extract.Runs,
+                DefaultTargets = extract.DefaultTargets,
                 Unread = extract.Unread,
                 Groups = groups.Count > 0 ? groups : null,
                 Tags = tags.Count > 0 ? tags : null,
@@ -467,6 +470,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 })],
                 Items = Items,
                 Runs = Runs,
+                DefaultTargets = DefaultTargets,
                 Unread = Unread,
                 Published = Published,
                 BoundWithin = BoundWithin,

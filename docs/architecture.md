@@ -7110,9 +7110,13 @@ them by, Python's its package data, Composer's what it loads and packs, and a `t
 solution (`CodeSubKinds.Solution`) is a project that only names others. The third, MSBuild's alone, are the programs a
 project builds to run them rather than to call their code (`FileExtract.Runs`, `MsbuildRuns`): each project a
 `ProjectReference` takes no assembly of (`ReferenceOutputAssembly` false), and each an `MSBuild` task builds for the path
-of what it builds (its `GetTargetPath` or `Build` target), with the key the assembly's metadata gives that path under
+of what it builds (its `GetTargetPath` or `Build` target, or - where it names no target - the targets that project
+builds by default, `ExtractRun.ByDefault`), with the key the assembly's metadata gives that path under
 (`ExtractRun.Key`) - an `AssemblyMetadata` item, or an `AssemblyAttribute` of `AssemblyMetadataAttribute`, whose value
-names the item list or the property the task's output is put in. Each key the metadata gives by a name the file writes
+names the item list or the property the task's output is put in. What a project builds by default is read as MSBuild
+takes it, from its own file (`FileExtract.DefaultTargets`): its `DefaultTargets`; an SDK's, whose targets build, where
+it names none; its first target where it imports nothing; and not to be told where that is a value MSBuild computes or
+an import's. Each key the metadata gives by a name the file writes
 is a key of the project's in no scope, so the keys' join links it to the strings that name it, as code reading the
 metadata names it. A project, a key or a value written through a property, an item list or an item's metadata is not
 seen, and a program found by a path its code makes, an environment variable or its own assembly's place gives no key
@@ -8117,8 +8121,11 @@ told, which no view can see (`untold`), is given with the changes (`CodebaseAffe
 changes in its file - by every one where it names no file - and walked as each doubt is: it adds the tests of the
 projects the caller says it is of, and leaves every test in doubt where it says none, or none whose tests the graph
 sees, whether or not it names a file; with no change, the doubts given are all there is. And where a program begins
-that a project builds to run it, which gives no key a path to it is found by that linked code names, that project's
-tests are in doubt (`program`): which of them run the program as a process is not known. The selection says the same
+that a project builds to run it, that project's tests are in doubt (`program`) - which of them run the program as a
+process is not known - once where it gives no key a path to it is found by, once for each key it gives that no linked
+code names (each key is a way to the program of its own), and once for each task of it that names no target where what
+the program's project builds by default cannot be told to build it. A project, and every project built on it, that
+holds no test the graph sees has nothing to run the program with, and its doubt is passed over. The selection says the same
 kind where a leg's runner runs programs whole and nothing says which unit runs the one reached.
 
 Each place is gone through once, and what the walk asks of a view besides its edges (`CodebaseAffectedIndex`) is made
@@ -12708,8 +12715,12 @@ own build before any runs (`ShardedTests.ListAsync`, which says where in the tre
 them: with what its excludes, a host's own (`remoteExcludes`) and its labels leave out left out, so what the choice is
 matched against, judged by and given is what runs (`TestService.Command`, its one owner) - a test the changes reach that
 only the leg's settings leave out is held by no unit, and the leg runs whole (`match`), its why saying its settings
-may leave it out. The units named for the item are listed once more, together, given as the step's filter is: what its
-runner lists for them joins the choice. That listing is made on the leg's own build, never before it: where the runner
+may leave it out. The units named for the item are listed once more, together, given as the step's filter is - or, for a
+runner whose own filter is read here, read of its program's whole listing (below): what its runner lists for them joins
+the choice, and a unit it lists for them that the leg's own listing does not hold - one its command runs only where it is
+named, a test case disabled by default that naming enables - is chosen as listed for the names and dealt after the leg's
+own (`AffectedTests.Dealt`, the one owner of what is dealt), so it runs; on a leg run whole, whose command never runs it,
+the line says it ran nowhere there (`AffectedLeg.Untold`), never a pass that stands for it. That listing is made on the leg's own build, never before it: where the runner
 cannot be given the names as its filter - it takes none, its arguments give the option already, or a name would change
 what the joined filter means to it - the leg is refused nothing; it runs whole (`runner`), each name not known with that
 why, so each named unit runs. Where it
@@ -12720,13 +12731,14 @@ the strategy does not read it, the leg says it is not known, with why (`Affected
 GoogleTest reads a name - one with no wildcard, `:` or `-`, given after its own filter option - and doctest, Catch2 and
 Boost.Test read each name as they read a ctest entry's own filter (`NamedByFilter`, through `IReadsItsFilter.Chooser`: the
 command with every name taken off and that one given alone, where what the filter option gives is the filter they read,
-`NamedByFilter.Unnamed`). For a runner whose filter is read here so, what the names choose together and each alone is
-read of its program's whole listing, listed once with no name (`ShardedTests.ProgramAsync`, `IReadsItsFilter.ProgramAsync`,
-`NamedByFilter.Together`) - Boost.Test's tree, which no listing of a filter holds, for its listing lists every test
-whatever the filter - and no listing of the names is made; every other strategy says why not, a regular expression or a
-filter expression of its runner's own among them. A
-leg its ask alone leaves whole lists only the units named, and, where shards were asked, every unit its command runs, to
-deal them. The units chosen and those named are dealt as every listed unit is otherwise (`ShardedLeg.Chosen`): to one
+`NamedByFilter.Unnamed`). For every runner whose own filter is read here so (`IReadsItsFilter`: doctest's, Catch2's,
+Boost.Test's, GoogleTest's and xUnit v3's own runner's), what the names choose together - and, for the first three, each
+alone - is read of its program's whole listing, listed once with no name (`ShardedTests.ProgramAsync`,
+`IReadsItsFilter.ProgramAsync`, `NamedByFilter.Together`) - Boost.Test's tree, which no listing of a filter holds, for its
+listing lists every test whatever the filter - and no listing of the names is made; every other strategy, xUnit v3's for
+each name among them, says why not, a regular expression or a filter expression of its runner's own among them. A leg
+its ask alone leaves whole lists the units named and, where any is named, itself once, to tell which of them its whole
+run runs; where shards were asked, every unit its command runs, to deal them. The units chosen and those named are dealt as every listed unit is otherwise (`ShardedLeg.Chosen`): to one
 process, or as many as its runner needs, or to the step's shards, whose listing's fingerprint is of every unit listed; a
 shard that reports a test of a unit listed and not chosen names it so (`UndealtTest.Unchosen`). A leg its changes leave
 whole runs its command as written, or dealt to the shards asked for; one no single strategy serves, or whose runner

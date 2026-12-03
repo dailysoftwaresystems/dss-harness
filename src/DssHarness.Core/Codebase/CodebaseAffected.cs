@@ -85,6 +85,20 @@ public sealed class CodebaseAffected
 
         var met = Met(untold);
 
+        // A program doubt whose project, and every project built on it, holds no test the graph sees has nothing to run: no
+        // test of them can run the program - a project kept only to build it first - and the only key or path that could
+        // say otherwise is the one no linked code names. Kept, it would leave every leg whole for nothing; it is passed over.
+        var programs = met.Where(one => one.Doubt.Kind == GraphAffectedDoubts.Program).ToList();
+
+        if (programs.Count > 0)
+        {
+            var probe = new CodebaseAffectedWalk(_places, [.. programs.Select(one => one.Doubt.Projects.Select(CodebaseAffectedPlaces.OfDoubt).ToList())]);
+            var testing = probe.Reaching(probe.Reached.Where(IsRun).ToHashSet(StringComparer.Ordinal));
+            var idle = programs.Where((_, order) => !testing.Contains(order)).Select(one => one.Doubt).ToHashSet();
+
+            met = [.. met.Where(one => !idle.Contains(one.Doubt))];
+        }
+
         foreach (var one in met)
         {
             _met.Add(one.Doubt, one);
@@ -540,9 +554,11 @@ public sealed class CodebaseAffected
 
     /// <summary>
     /// Where the place of <paramref name="as"/> and <paramref name="of"/> is a declaration a program begins at
-    /// (<see cref="ExtractNode.Entry"/>), the doubt of each project that builds the program's to run it and gives no key a
-    /// path to it is found by that anything the graph links names (<see cref="ExtractRun.Key"/>): which of its tests run
-    /// the program as a process, which no edge says, is not known, so they all may.
+    /// (<see cref="ExtractNode.Entry"/>), the doubts of each project that builds the program's to run it: one where it gives
+    /// no key a path to it is found by (<see cref="ExtractRun.Key"/>); one for each key it gives that nothing the graph links
+    /// names; and one for each task of it that names no target where the program's project's default targets cannot be told
+    /// to build it (<see cref="ExtractRun.ByDefault"/>). Which of its tests run the program as a process, which no edge says,
+    /// is not known there, so they all may.
     /// </summary>
     private IEnumerable<GraphAffectedDoubt> UnfoundAt(string @as, string of)
     {
@@ -555,19 +571,23 @@ public sealed class CodebaseAffected
 
         foreach (var program in programs)
         {
-            foreach (var (runner, keys) in _queries.Affecting.ProgramRunnersOf(program))
+            foreach (var (runner, keys, untold) in _queries.Affecting.ProgramRunnersOf(program))
             {
-                if (keys.Any(key => _places.Steps(CodebaseAffectedPlaces.Key(CodebaseAffectedPlaces.Located, key)).Count > 0))
-                {
-                    continue;
-                }
-
                 var built = NameOf(program);
-                var why = keys.Count == 0
-                    ? $"it builds what {built} builds to run it, and gives no key of its own a path to that is found by, so which of its tests run it is not known"
-                    : $"it builds what {built} builds to run it, and nothing the graph links names {string.Join(" or ", keys.Select(NameOf))}, the key it gives a path to that under, so which of its tests run it is not known";
+                var path = _queries.PartsOf(runner)[0].Path;
 
-                yield return new GraphAffectedDoubt(GraphAffectedDoubts.Program, _queries.PartsOf(runner)[0].Path, why) { Projects = [runner] };
+                // Each key is a way to the program of its own: one code names says nothing of another a test may read by a
+                // name its code makes.
+                IEnumerable<string> whys = keys.Count == 0
+                    ? [$"it builds what {built} builds to run it, and gives no key of its own a path to that is found by, so which of its tests run it is not known"]
+                    : keys
+                        .Where(key => _places.Steps(CodebaseAffectedPlaces.Key(CodebaseAffectedPlaces.Located, key)).Count == 0)
+                        .Select(key => $"it builds what {built} builds to run it, and nothing the graph links names {NameOf(key)}, a key it gives a path to that under, so which of its tests run it is not known");
+
+                foreach (var why in whys.Concat(untold.Select(task => $"it builds what {built} builds to run it, and {task}, so which of its tests run it is not known")))
+                {
+                    yield return new GraphAffectedDoubt(GraphAffectedDoubts.Program, path, why) { Projects = [runner] };
+                }
             }
         }
     }

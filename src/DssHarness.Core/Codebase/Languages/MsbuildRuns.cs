@@ -11,10 +11,13 @@ namespace DssHarness.Core.Codebase.Languages;
 /// it opens (<see cref="Open"/>), the text it holds (<see cref="Add"/>), its end (<see cref="Close"/>) - and, once the
 /// whole of it is read (<see cref="End"/>): each project a <c>ProjectReference</c> takes no assembly of
 /// (<c>ReferenceOutputAssembly</c> false), and each an <c>MSBuild</c> task builds for the path of what it builds (its
-/// <c>GetTargetPath</c> or <c>Build</c> target), with the key of the assembly's metadata that path is given under: an
+/// <c>GetTargetPath</c> or <c>Build</c> target, or - where it names no target - the targets that project builds by default,
+/// read where that project's own file is: <see cref="ExtractRun.ByDefault"/>), with the key of the assembly's metadata that
+/// path is given under: an
 /// <c>AssemblyMetadata</c> item, or an <c>AssemblyAttribute</c> of <c>AssemblyMetadataAttribute</c>, whose value names
 /// the item or the property the task's output is put in. Each key the assembly's metadata gives by a name the file writes
-/// is a key of the project's that code reads by that name.
+/// is a key of the project's that code reads by that name. And of the project itself, the targets it builds where it is
+/// built with none named (<see cref="DefaultTargets"/>), which a task of another project that names none builds.
 /// </summary>
 /// <remarks>
 /// A path or a name written through a property, an item list or an item's metadata is not seen: such a project runs
@@ -28,6 +31,21 @@ internal sealed class MsbuildRuns
     /// <summary>The targets whose output is the path of what a project builds.</summary>
     private static readonly string[] PathTargets = ["GetTargetPath", "Build"];
 
+    /// <summary>The <c>DefaultTargets</c> its <c>Project</c> element writes; <see langword="null"/> where it writes none.</summary>
+    private string? _defaults;
+
+    /// <summary>Whether the file's root is a <c>Project</c>: only a project builds anything by default.</summary>
+    private bool _project;
+
+    /// <summary>Whether it is built with an SDK - its <c>Project</c>'s <c>Sdk</c>, an <c>Sdk</c> element, or an <c>Import</c> of one - whose targets build by default.</summary>
+    private bool _sdk;
+
+    /// <summary>Whether it imports a file that is no SDK, whose own default targets would be taken where it writes none.</summary>
+    private bool _imports;
+
+    /// <summary>The name of the first target it declares; <see langword="null"/> where it declares none.</summary>
+    private string? _first;
+
     /// <summary>A list of items a value names (<c>@(Name)</c>, <c>@(Name->'...')</c>), or a property (<c>$(Name)</c>), by its name.</summary>
     private static readonly Regex Named = LinearRegex.Compile(@"(?<kind>[@$])\(\s*(?<name>[A-Za-z_][A-Za-z0-9_.\-]*)");
 
@@ -35,7 +53,7 @@ internal sealed class MsbuildRuns
     private readonly List<(string Project, int Line)> _referenced = [];
 
     /// <summary>The projects whose path each item list or property an <c>MSBuild</c> task's output is put in holds, by its kind's mark and its name, as often as a task puts it there.</summary>
-    private readonly Dictionary<string, List<string>> _outputs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<(string Project, bool ByDefault)>> _outputs = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Each key the assembly's metadata gives, with its value as written and its line.</summary>
     private readonly List<(string Key, string Value, int Line)> _metadata = [];
@@ -87,10 +105,33 @@ internal sealed class MsbuildRuns
             return;
         }
 
+        // What the project builds where it is built with no target named, as MSBuild takes it: its own DefaultTargets, an
+        // SDK's - whose targets build - or else the first target of all it reads, its own first where it imports nothing.
+        switch (element)
+        {
+            case "Project" when depth == 0:
+                _project = true;
+                _defaults = Attribute(reader, "DefaultTargets");
+                _sdk |= !string.IsNullOrWhiteSpace(Attribute(reader, "Sdk"));
+                break;
+            case "Sdk":
+                _sdk = true;
+                break;
+            case "Import" when !string.IsNullOrWhiteSpace(Attribute(reader, "Sdk")):
+                _sdk = true;
+                break;
+            case "Import":
+                _imports = true;
+                break;
+            case "Target" when _first is null:
+                _first = Attribute(reader, "Name") ?? string.Empty;
+                break;
+        }
+
         Kind? kind = element switch
         {
             "ProjectReference" => Kind.Reference,
-            "MSBuild" when (Attribute(reader, "Targets") ?? string.Empty).Split(';').Any(target => PathTargets.Contains(target.Trim(), StringComparer.OrdinalIgnoreCase)) => Kind.Task,
+            "MSBuild" when Attribute(reader, "Targets") is not { } targets || BuildsItsPath(targets.Split(';')) => Kind.Task,
             "AssemblyMetadata" => Kind.Metadata,
             "AssemblyAttribute" when Attribute(reader, "Include")?.Trim() is { } attribute && MetadataAttributes.Contains(attribute, StringComparer.Ordinal) => Kind.Attribute,
             _ => null,
@@ -192,11 +233,11 @@ internal sealed class MsbuildRuns
                 var end = output.Index + output.Length;
                 name = name.EndsWith('-') && end < value.Length && value[end] == '>' ? name[..^1] : name;
 
-                foreach (var project in _outputs.GetValueOrDefault($"{output.Groups["kind"].Value}{name}") ?? [])
+                foreach (var (project, byDefault) in _outputs.GetValueOrDefault($"{output.Groups["kind"].Value}{name}") ?? [])
                 {
                     if (ran.Add((project, key)))
                     {
-                        runs.Add(new ExtractRun(project, line) { Key = key });
+                        runs.Add(new ExtractRun(project, line) { Key = key, ByDefault = byDefault });
                     }
                 }
             }
@@ -216,6 +257,37 @@ internal sealed class MsbuildRuns
         return (keys, runs);
     }
 
+    /// <summary>
+    /// The targets the project builds where it is built with no target named, as its own file says them: those its
+    /// <c>DefaultTargets</c> names; <see langword="null"/> where it is built with an SDK and names none, whose targets build
+    /// by default (<c>Build</c>), and where the file is no project; its first target where it imports nothing and names
+    /// none; and none - not to be told here - where its default is a value MSBuild computes, an import's, or nothing at all.
+    /// </summary>
+    public IReadOnlyList<string>? DefaultTargets()
+    {
+        if (!_project)
+        {
+            return null;
+        }
+
+        if (_defaults is { } written)
+        {
+            IReadOnlyList<string> named = [.. written.Split(';').Select(target => target.Trim()).Where(target => target.Length > 0)];
+
+            return named.Count == 0 || named.Any(IsComputed) ? [] : named;
+        }
+
+        return _sdk ? null : !_imports && _first is { Length: > 0 } first && !IsComputed(first) ? [first] : [];
+    }
+
+    /// <summary>
+    /// Whether building <paramref name="targets"/> gives the path of what a project builds: one of them is its
+    /// <c>GetTargetPath</c> or its <c>Build</c> - the one rule, for a task's targets and a project's default ones alike.
+    /// </summary>
+    /// <param name="targets">The targets, as written.</param>
+    internal static bool BuildsItsPath(IEnumerable<string> targets)
+        => targets.Any(target => PathTargets.Contains(target.Trim(), StringComparer.OrdinalIgnoreCase));
+
     /// <summary>Keeps what the task <paramref name="task"/> builds as what the item list or the property <paramref name="name"/> holds, where it names one.</summary>
     private void Output(char kind, string? name, Element task)
     {
@@ -224,8 +296,10 @@ internal sealed class MsbuildRuns
             return;
         }
 
+        // A task that names no target builds what each project builds by default, read where that project's file is.
+        var byDefault = !task.Said.ContainsKey("Targets");
         var held = _outputs.TryGetValue($"{kind}{name.Trim()}", out var known) ? known : _outputs[$"{kind}{name.Trim()}"] = [];
-        held.AddRange(Projects(task.Said.GetValueOrDefault("Projects")));
+        held.AddRange(Projects(task.Said.GetValueOrDefault("Projects")).Select(project => (project, byDefault)));
     }
 
     /// <summary>Keeps the key <paramref name="key"/> of the assembly's metadata, given <paramref name="value"/>, where both are written.</summary>

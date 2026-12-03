@@ -173,17 +173,21 @@ public sealed partial class HelpTests
                 + "chosen, or as never listed.",
             "Where a work item's changes choose a leg's tests, the units dealt are those chosen: listed once on the leg's build, as its command "
                 + "runs them - what its excludes, a host's own and its labels leave out left out - with the units its runner lists for the units "
-                + "named for the item, listed once more, together.",
+                + "named for the item, listed once more, together, or read of its program's whole listing where its runner's own filter is read "
+                + "here.",
+            "A unit listed for the names and not among the leg's own runs only where it is named, as a test case disabled by default does: it "
+                + "is dealt after the leg's own, and on a leg run whole, which never runs it, its line says it ran nowhere there.",
             "A leg the changes leave whole is dealt every unit its command runs; one they choose none of is skipped-not-selected, and so is the "
                 + "one shard --shard asks for that the units chosen, dealt, do not reach.",
-            "Of several names, what each chose of that one listing is read here as GoogleTest reads a name with no wildcard, ':' or '-' given "
-                + "after --gtest_filter=: the test of that whole name; and as doctest, Catch2 and Boost.Test read their own filters, each name "
-                + "given alone after the invocation's filterArg where what that gives is the test-case filter, the test spec or the --run_test read "
-                + "here of a ctest entry: what the names choose together and each alone is read of the program's whole listing, listed once with "
-                + "no name - Boost.Test's tree. A name that chose nothing, and one alone, or among names, that listed "
-                + "nothing, is one the leg's runner lists nothing for, said on its line. For every other runner - ctest, "
-                + ".NET's, jest, vitest, mocha, jasmine, node's, Cypress, Playwright, pytest, unittest, PHPUnit, Pest, Dart's and a "
-                + "shard form - and such a name, the line says whether the runner lists anything for each is not known, and why.",
+            "Where the leg's runner reads its own filter here - doctest, Catch2, Boost.Test, GoogleTest and xUnit v3's own runner - what the "
+                + "names choose together is read of the program's whole listing, listed once with no name, and no listing of the names is made.",
+            "Of several names, what each chose is read as GoogleTest reads a name with no wildcard, ':' or '-' given after --gtest_filter=: the "
+                + "test of that whole name; and as doctest, Catch2 and Boost.Test read their own filters, each name given alone after the "
+                + "invocation's filterArg where what that gives is the test-case filter, the test spec or the --run_test read here of a ctest "
+                + "entry. A name that chose nothing, and one alone, or among names, that listed nothing, is one the leg's "
+                + "runner lists nothing for, said on its line. For every other runner - ctest, .NET's, jest, vitest, mocha, jasmine, node's, "
+                + "Cypress, Playwright, pytest, unittest, PHPUnit, Pest, Dart's and a shard form - and such a name, the line says whether the "
+                + "runner lists anything for each is not known, and why.",
             "need not match successPattern where another of the leg's does, or where --shard runs one shard alone.",
             "A shard its machine did not take never hides one that is red: the leg is red, and says both.",
             "one phase, as long as at least one of their processes ran; and one digest, each failure in it naming its shard.",
