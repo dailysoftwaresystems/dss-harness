@@ -4536,7 +4536,12 @@ its `objects/info/alternates` kept as a copy only where each directory it names 
 it records the old way (in `remotes/`, `branches/`), its submodules' and linked worktrees' git directories (`modules/`,
 `worktrees/`) and, where it is the tree's own, every `.git` file of its work tree left out and said; a mirror's place in
 it passed in silence. A `.git` file below such a repository is refused (`GitDirectoryPins.Above`), as the tool mirrors
-no submodule or linked worktree of one. A git directory the isolation seals from the work is held the same way, its
+no submodule or linked worktree of one. In a work tree the mirror holds, a `.git` that is a link is never held as one -
+left out and said, as git would follow it to whatever it leads to (`Walking.HeldAsLink`) - and a `.git` file is kept, a
+copy of the bytes judged, only where what git follows of it stays in the mirror's work tree and names a directory called
+`.git`, which the mirror holds by a git directory's rules (its `commondir`, `gitdir` and `config.worktree` left out, its
+configuration made); one that names a directory of any other name is left out and said, as git would follow that
+directory's `commondir` wherever it leads (`Walking.GitFiled`). A git directory the isolation seals from the work is held the same way, its
 policy by entry as the work writes it (`TreeMirror` `Passed`, `Walking.Met`): its configuration the person's own, kept
 whole - the very file, and where it includes another, which git over the mirror would read as it stands - by a path
 from its own directory, from the mirror's - or includes one on a condition on the git directory (`gitdir:`,

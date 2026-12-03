@@ -31,6 +31,10 @@ public sealed class TreeMirrorTests
 
     private const string GitFileOut = "a .git file that leads git out of the mirror's work tree: by an absolute path, above the tree's root, into the tree's own .git, or through a link";
 
+    private const string GitFileElsewhere = "a .git file that names a git directory not named .git, which the mirror holds by no git directory's rules: git would follow its commondir wherever it leads";
+
+    private const string GitLinkOut = "a .git that is a link, which git would follow to whatever it leads to, judged by no git directory's rules";
+
     private const string OwnPlace = "the tree's git directory, or the mirror's own place, which no walk of the mirror enters";
 
     private const string CopiedWhy = "copied by its bytes, and again whenever it changes, for the system refused a hard link of it: linkat refused";
@@ -814,48 +818,54 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
-    /// A .git file below the tree is kept only where what git follows of it leads git into the mirror's work tree alone: a
-    /// relative path that never goes above the tree's root. Git follows that path over the mirror, and an absolute one - the
-    /// tree's own among it - leads it into the real tree, where the work may have left a pipe for it; and a relative one through
-    /// a link - the mirror holds the link as itself - is left out at the sync's end, as a .. after it would go where the link
-    /// leads from. A .git that is a link is held as any link is, and leads git to the mirror's own directory. The file kept is
-    /// a copy of the bytes judged, never the work's own inode.
+    /// A .git file below the tree is kept only where what git follows of it leads git into the mirror's work tree alone - a
+    /// relative path that never goes above the tree's root - to a directory named .git, which the mirror holds by a git
+    /// directory's rules. Git follows that path over the mirror, and an absolute one - the tree's own among it - leads it into
+    /// the real tree, where the work may have left a pipe for it; a relative one through a link - the mirror holds the link as
+    /// itself - is left out at the sync's end, as a .. after it would go where the link leads from; and one that names a
+    /// directory of any other name is left out, as git would follow that directory's commondir wherever it leads. A .git that
+    /// is a link is left out, never held as one. The file kept is a copy of the bytes judged, never the work's own inode.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
-    public void AGitFileBelow_IsKeptWhereWhatGitFollowsOfItStaysInTheMirrorsWorkTree_AndLeftOutOtherwise()
+    public void AGitFileBelow_IsKeptWhereItLeadsGitToADotGitInTheMirrorsWorkTree_AndALinkNever()
     {
         Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
 
         using var temp = new TempDirectory();
         var (tree, place) = Scene(temp);
         Write(temp, "git-of-sub/HEAD", "ref: refs/heads/main\n");
+        Write(temp, "repo/.git/HEAD", "ref: refs/heads/main\n");
         Write(temp, "sub/.git", "gitdir: ../git-of-sub\n");
+        Write(temp, "kept/.git", "gitdir: ../repo/.git\n");
         Write(temp, "out/.git", $"gitdir: {temp.Combine(".git")}\n");
         Write(temp, "absolute/.git", $"gitdir: {Path.Combine(tree, "git-of-sub")}\n");
         Directory.CreateDirectory(Path.Combine(tree, "through"));
         File.CreateSymbolicLink(Path.Combine(tree, "door"), ".");
-        Write(temp, "through/.git", "gitdir: ../door/git-of-sub\n");
+        Write(temp, "through/.git", "gitdir: ../door/repo/.git\n");
         Directory.CreateDirectory(Path.Combine(tree, "linked"));
         File.CreateSymbolicLink(Path.Combine(tree, "linked", ".git"), "../git-of-sub");
 
         using var mirror = Hold(tree, place);
         mirror.Sync(Token);
 
-        Assert.Contains("sub/.git", Mirror(place));
+        Assert.Contains("kept/.git", Mirror(place));
+        Assert.DoesNotContain("sub/.git", Mirror(place));
         Assert.DoesNotContain("through/.git", Mirror(place));
         Assert.Equal(
             [
                 ("absolute/.git", GitFileOut),
+                ("linked/.git", GitLinkOut),
                 ("out/.git", GitFileOut),
+                ("sub/.git", GitFileElsewhere),
                 ("through/.git", GitFileOut),
             ],
             Sorted(mirror.LeftOut));
-        Assert.Equal("gitdir: ../git-of-sub\n", File.ReadAllText(Path.Combine(place, "tree", "sub", ".git")));
-        Assert.NotEqual(Identity(Path.Combine(tree, "sub"), ".git"), Identity(Path.Combine(mirror.Path, "sub"), ".git"));
-        Assert.Equal([("door", "."), ("linked/.git", "../git-of-sub")], Links(mirror.Path));
+        Assert.Equal("gitdir: ../repo/.git\n", File.ReadAllText(Path.Combine(place, "tree", "kept", ".git")));
+        Assert.NotEqual(Identity(Path.Combine(tree, "kept"), ".git"), Identity(Path.Combine(mirror.Path, "kept"), ".git"));
+        Assert.Equal([("door", ".")], Links(mirror.Path));
         Assert.Equal(Identity(Path.Combine(tree, "git-of-sub"), "HEAD"), Identity(Path.Combine(mirror.Path, "git-of-sub"), "HEAD"));
-        Assert.Equal("ref: refs/heads/main\n", File.ReadAllText(Path.Combine(mirror.Path, "linked", ".git", "HEAD")));
+        Assert.Equal(PathKind.None, Kind(Path.Combine(mirror.Path, "linked"), ".git"));
     }
 
     /// <summary>

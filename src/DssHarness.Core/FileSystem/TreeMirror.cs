@@ -137,6 +137,16 @@ internal sealed partial class TreeMirror : IDisposable
     /// <summary>Why a <c>.git</c> file is left out that would lead git out of the mirror's work tree, as a refusal says it.</summary>
     private const string GitFileOut = "a .git file that leads git out of the mirror's work tree: by an absolute path, above the tree's root, into the tree's own .git, or through a link";
 
+    /// <summary>
+    /// Why a <c>.git</c> file is left out that names a git directory of the mirror's work tree not named <c>.git</c>: the mirror
+    /// holds a git directory by a git directory's rules - its <c>commondir</c>, <c>gitdir</c> and <c>config.worktree</c> left
+    /// out, its configuration made - only under that name, and git would follow the files of any other wherever they lead.
+    /// </summary>
+    private const string GitFileElsewhere = "a .git file that names a git directory not named .git, which the mirror holds by no git directory's rules: git would follow its commondir wherever it leads";
+
+    /// <summary>Why a <c>.git</c> that is a link is left out (<see cref="Walking.HeldAsLink"/>).</summary>
+    private const string GitLinkOut = "a .git that is a link, which git would follow to whatever it leads to, judged by no git directory's rules";
+
     /// <summary>Why a link by a whole path is left out (<see cref="Walking.HeldAsLink"/>).</summary>
     private const string LinkWhole = "a link by a whole path, which git over the mirror would follow out of it";
 
@@ -1821,6 +1831,12 @@ internal sealed partial class TreeMirror : IDisposable
                         Gone(mirror, newName);
                         level.Now.LeftOut[newName] = GitFileOut;
                     }
+                    else if (!Names.Equals(spelled.TrimEnd('/').Split('/')[^1], GitFile.Name))
+                    {
+                        // Kept only where it names a .git directory, which the mirror holds by a git directory's rules.
+                        Gone(mirror, newName);
+                        level.Now.LeftOut[newName] = GitFileElsewhere;
+                    }
                     else
                     {
                         _says.Add(new Saying(level.Now, newName, full, spelled, GitFileOut));
@@ -1855,6 +1871,14 @@ internal sealed partial class TreeMirror : IDisposable
             LinkTarget? target;
 
             level.Unstandable = true;
+
+            // A .git of the work tree that is a link is never held as one: git would follow it to what it leads to - a file the
+            // work rewrites, a directory - whose files the mirror holds by no git directory's rules.
+            if (level.InGit is null && Names.Equals(entry.Name, GitFile.Name))
+            {
+                LeaveOut(level, entry.Name, GitLinkOut);
+                return;
+            }
 
             try
             {
