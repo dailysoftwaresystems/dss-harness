@@ -95,8 +95,8 @@ internal sealed class PytestNaming
 
     /// <summary>
     /// The naming of the file at <paramref name="path"/>: of the runs that collect it (<see cref="CollectsFile"/>), whose classes
-    /// and functions name its tests; of every run where none does, for a class of it another file's class is built on is run by
-    /// whichever run collects that file.
+    /// and functions name its tests and which run its classes' members on them - of none where none does, for no run runs a
+    /// member of a class of it on that class; what a class built on one runs it inherits by is every run's (<see cref="Members"/>).
     /// </summary>
     /// <param name="path">The module's path, relative to the tree with forward separators.</param>
     public PytestNaming Within(string path)
@@ -104,7 +104,7 @@ internal sealed class PytestNaming
         ArgumentNullException.ThrowIfNull(path);
 
         List<Run> collecting = [.. _runs.Where(run => run.CollectsFile(path))];
-        return collecting.Count == 0 || collecting.Count == _runs.Count ? this : new PytestNaming(collecting, _anywhere);
+        return collecting.Count == _runs.Count ? this : new PytestNaming(collecting, _anywhere);
     }
 
     /// <summary>Whether a run collects a class named <paramref name="name"/> as a test class, by its <c>python_classes</c>, where it is none of unittest's.</summary>

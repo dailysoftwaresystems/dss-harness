@@ -2444,7 +2444,8 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
     /// A file is read with every configuration of pytest's a run may take for it, each whole: a module is a test module where one
     /// of those runs collects it, and its names tests where one of the runs that collect it names them - never a test one run
     /// collects left out, and none that only a run that does not collect the module names. Where no run collects the module, a
-    /// class of it is a test base by any run's naming, for another file's class built on it is run by whichever collects that.
+    /// class of it is a test base by any run's naming, for another file's class built on it is run by whichever collects that -
+    /// and by those alone: no run of its own runs a member of it on it, but unittest's test*, a TestCase run wherever it stands.
     /// </summary>
     [Fact]
     public void EachRunAConfigurationMayTake_NamesTheTestsOfTheModulesItCollects()
@@ -2462,10 +2463,40 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         var both = Runs(Values((PytestNaming.Files, ["test_*.py"]), (PytestNaming.Functions, ["check"])), Values());
         Assert.Equal(["check_free", "test_old"], Read("pkg/test_cart.py", text, both).Nodes.Where(node => node.Test).Select(node => node.Name));
 
-        // No run collects helpers.py: a class of it may be a test base by either run's naming.
+        // No run collects helpers.py: a class of it may be a test base by either run's naming, and pytest runs none of its
+        // members on it.
         const string Base = "import unittest\n\n\nclass Shared(unittest.TestCase):\n    def check_a(self):\n        pass\n\n    def test_b(self):\n        pass\n\n    def other(self):\n        pass\n";
         Assert.Equal(["Shared", "test_b"], Read("pkg/helpers.py", Base, runs).Nodes.Where(node => node.Test).Select(node => node.Name));
-        Assert.Equal(["check_a", "test_b"], Read("pkg/helpers.py", "from base import Base\n\n\nclass Shared(Base):\n    def check_a(self):\n        pass\n\n    def test_b(self):\n        pass\n\n    def other(self):\n        pass\n", runs).Nodes.Where(node => node.Kind == CodeNodeKinds.Member && node.Listed is not null).Select(node => node.Name));
+        Assert.Equal([("check_a", true), ("test_b", false)], Read("pkg/helpers.py", "from base import Base\n\n\nclass Shared(Base):\n    def check_a(self):\n        pass\n\n    def test_b(self):\n        pass\n\n    def other(self):\n        pass\n", runs).Nodes.Where(node => node.Kind == CodeNodeKinds.Member && node.Listed is not null).Select(node => (node.Name, node.Listed!.BuiltOn)));
+    }
+
+    /// <summary>
+    /// A class's member - a method, or a name it binds, by one rule - that no run of its own file runs on the class is no test of
+    /// it, and is listed for the classes built on it alone (<see cref="ExtractTest.BuiltOn"/>): of a class pytest alone runs, one
+    /// only another file's run names (<see cref="FileSettings.Anywhere"/>); of a class its bases may make either runner's, one
+    /// neither a run of its own file nor unittest's test* names; and of a <c>TestCase</c>, whose tests
+    /// unittest's loader names by test* alone, none pytest's naming names is listed at all. One a run of its own file runs there
+    /// is its class's test, as ever.
+    /// </summary>
+    [Fact]
+    public void AMemberOnlyAnotherFilesRunNames_IsRunByAClassBuiltOnItsClassAlone()
+    {
+        const string text = "import unittest\nfrom base import Base\n\n\nclass TestBase:\n    def check_more(self):\n        pass\n\n    def test_own(self):\n        pass\n\n    check_also = make()\n\n    test_bound = make()\n\n\nclass TestShop(Base):\n    def check_shop(self):\n        pass\n\n    check_kept = make()\n\n\nclass TestCart(unittest.TestCase):\n    def check_case(self):\n        pass\n\n    check_bound = make()\n\n    def test_case(self):\n        pass\n\n    test_case_bound = make()\n";
+        IReadOnlyList<FileSettings> settings = [new FileSettings(PytestNaming.Kind, [Values()]) { Anywhere = [Values(), Values((PytestNaming.Functions, ["check"]))] }];
+        var members = Read("tests/test_shop.py", text, settings).Nodes.Where(node => node.Kind == CodeNodeKinds.Member && node.Listed is not null).ToList();
+
+        Assert.Equal(
+            [
+                ("check_more", false, true), ("test_own", true, false), ("check_also", false, true), ("test_bound", true, false),
+                ("check_shop", false, true), ("check_kept", false, true),
+                ("test_case", true, false), ("test_case_bound", true, false),
+            ],
+            members.Select(node => (node.Name, node.Test, node.Listed!.BuiltOn)));
+        Assert.All(members, node => Assert.True(node.Listed!.ByType));
+
+        // Nor does a run of its own file name one of a TestCase's: unittest's loader names them, by test* alone.
+        const string cart = "import unittest\n\n\nclass TestCart(unittest.TestCase):\n    def check_case(self):\n        pass\n\n    check_bound = make()\n\n    def test_case(self):\n        pass\n";
+        Assert.Equal(["test_case"], Read("tests/test_cart.py", cart, Naming((PytestNaming.Functions, ["check"]))).Nodes.Where(node => node.Kind == CodeNodeKinds.Member && node.Listed is not null).Select(node => node.Name));
     }
 
     /// <summary>

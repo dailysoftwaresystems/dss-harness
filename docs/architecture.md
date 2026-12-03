@@ -7549,15 +7549,17 @@ root, so a run started there finds none. A module is a test module where one of 
 its rare names only widen a run - and its classes and functions tests where one of the runs that collect it names them. A
 class's methods, and the names it binds, are named by every run of any file of the tree (`FileSettings.Anywhere`,
 `PytestNaming.Members`): a class built on it may stand in any file, whose run runs what it inherits by its own naming, so a
-method one of those runs names is listed for the test classes built on it, the class's own among them where its own runs
-name it too. So no test a run collects is left out, and none is listed that no run collects but where two runs collect one
+method one of those runs names is listed for the test classes built on it, the class's own among them where a run of its
+own file runs it there (`PythonReading.RunsOwn`, one rule of a method and of a name the class binds), so never by pytest's
+naming where no run collects the file, and none of a `TestCase`'s that pytest's naming alone names, as pytest runs a
+`TestCase` by unittest's `test*`. So no test a run collects is left out, and none is listed that no run collects but where two runs collect one
 module, or a method one run's naming names stands in a class a test class of another run is built on. What a directory's
 files are read with is made once, of its parent's and its own configuration's; what any file is read with besides, once a
 tree, each configuration once however many share one naming. A `python_files` pattern holds a `/` to be matched to the file's
 path, else its name, and one written from a disk's root or holding a backslash, as a value whose quote never closes, the
 reader cannot apply - its line of the configuration a `ProjectWide` doubt; a `TestCase` subclass - built on a class an import reaches by a name ending in `TestCase`, or on a class
 of the file that is one - is a test class wherever it is declared, as unittest runs it by its type, and a type tests are built
-on (`ExtractNode.TestBase`); and a test class's methods so named are tests - a pytest class's by `python_functions`, a
+on (`ExtractNode.TestBase`); and a test class's methods, and the names it binds, so named are tests - a pytest class's by `python_functions`, a
 `TestCase`'s by unittest's `test*` whatever pytest's naming says. A class of a file a runner collects by its name -
 pytest's, and unittest's and Django's `test*.py`, `tests.py` among them - built on a base another file declares, or on one a
 `*` import may bind, says it may be a test class by that base (`ExtractNode.TestByType`), as does each `test*` method it

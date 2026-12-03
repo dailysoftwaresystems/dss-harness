@@ -17,7 +17,8 @@ public sealed class CodeGraphSettingsTests
     /// lowest rank alone; one that sets nothing a run of the tool's defaults; and first a run that finds none where no
     /// configuration stands at the root - a run that finds none alone where none stands above the file. A file of a tree no
     /// configuration of whose sets anything is read with none, and so is one of a kind none gives. Two files of one directory
-    /// are read alike, at one digest; a file of another directory whose runs differ, at another.
+    /// are read alike, at one digest; a file of another directory whose runs differ, at another - even where the tree holds the
+    /// same configurations, two of them swapped.
     /// </summary>
     [Fact]
     public void AFile_IsReadWithEveryConfigurationARunMayTake_EachWhole()
@@ -46,6 +47,26 @@ public sealed class CodeGraphSettingsTests
         Assert.Equal(["-"], Said(open.For("other/x.py", Pytest)));
         Assert.NotEqual(open.For("lib/x.py", Pytest).Digest, open.For("other/x.py", Pytest).Digest);
         Assert.NotEqual(open.For("lib/x.py", Pytest).Digest, CodeGraphSettings.Of([("lib/pytest.ini", Gives(2, ("python_files", ["check_*.py"]))), ("pytest.ini", Gives(2))]).For("lib/x.py", Pytest).Digest);
+
+        // Two configurations swapped: the tree holds the same ones, and a file below one of them takes other runs, at another digest.
+        var first = CodeGraphSettings.Of(
+        [
+            ("a/pytest.ini", Gives(2, ("python_files", ["check_*.py"]))),
+            ("b/pytest.ini", Gives(2, ("python_classes", ["Check"]))),
+            ("a/s/pytest.ini", Gives(2, ("python_functions", ["spec"]))),
+            ("a/s/x.py", null),
+        ]);
+        var swapped = CodeGraphSettings.Of(
+        [
+            ("a/pytest.ini", Gives(2, ("python_classes", ["Check"]))),
+            ("b/pytest.ini", Gives(2, ("python_files", ["check_*.py"]))),
+            ("a/s/pytest.ini", Gives(2, ("python_functions", ["spec"]))),
+            ("a/s/x.py", null),
+        ]);
+        Assert.Equal(["-", "python_files:check_*.py", "python_functions:spec"], Said(first.For("a/s/x.py", Pytest)));
+        Assert.Equal(["-", "python_classes:Check", "python_functions:spec"], Said(swapped.For("a/s/x.py", Pytest)));
+        Assert.Equal(Anywhere(first.For("a/s/x.py", Pytest)), Anywhere(swapped.For("a/s/x.py", Pytest)));
+        Assert.NotEqual(first.For("a/s/x.py", Pytest).Digest, swapped.For("a/s/x.py", Pytest).Digest);
 
         // Configurations that set nothing: the tool's defaults, read as with none and named as with none. An empty list sets one.
         Assert.Same(GivenSettings.None, CodeGraphSettings.Of([("pytest.ini", Gives(2)), ("sub/pytest.ini", Gives(2))]).For("sub/x.py", Pytest));
