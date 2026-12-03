@@ -12153,8 +12153,9 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   choosing every test, once for all its entries (`IReadsItsFilter.ProgramAsync`: Boost.Test's also drawn as a tree,
   `--list_content=DOT`, read beside `--list_content` in one order), and each entry holds what its filter chooses of that
   listing (`ProgramListing.Chosen`): the listings are as many as the programs, not the entries, and a filter of whole
-  names is looked up, so one entry a test is linear. `Holding` indexes a listing's entries once (`ListingIndex.Own`):
-  a test asks each program once and finds its entries by a lookup a name. A form not read - a GoogleTest file of
+  names is looked up, so one entry a test is linear. `Holding` indexes a listing's entries once (`ListingIndex.Own`),
+  the programs' listings of one strategy and one place as one: a test asks each strategy once, however many programs,
+  and finds its entries by a lookup a unit. A form not read - a GoogleTest file of
   options, a Catch2 spec that may name a tag alias or a file of specs beside specs, a filter beyond ASCII on a Windows
   leg, xUnit.net's filters - has its entry listed by its own command. An entry whose command names
   no framework's option - the bare program `add_test` usually declares - may hold any test, and asking it another
