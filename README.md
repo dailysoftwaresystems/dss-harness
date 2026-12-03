@@ -2062,9 +2062,10 @@ its directory and `.claude.json` (holding `{}`) are made first, for inside it ca
 macOS, whose sandbox starts none inside another, Claude Code's own process runs outside every
 layer, and runs nothing of the agent's there. In or out of a layer, Claude Code opens no file of
 the agent's in its own process: the tool runtime's file tools (`view_file`, `find_files`,
-`search_files`, `read_result`, `create_file`, `replace_in_file`, `insert_in_file`,
+`search_files`, `read_result`, `git_history`, `create_file`, `replace_in_file`, `insert_in_file`,
 `create_directory`, `delete_file`, `delete_directory`, `move_path`) read each file through the
-file the engine opened, decided again by where the system names it, and write, make, move or
+file the engine opened, decided again by where the system names it - `git_history` by the
+engine's own git, which reads a link in a work tree as the link it is - and write, make, move or
 delete each relative to its directory held from the writable root it was decided in with no link
 on the way, so a link a command - one left running in the background among them - puts on a path
 between the decision and the act reaches nothing. Claude Code's own sandbox is turned off in its
@@ -2227,7 +2228,7 @@ message on its input, never an argument, and the launch runs in the agent's work
 every other root it reaches added. It is given its model and no fallback, the step's effort, turns and budget, and the tools of
 the agent's capabilities and no other, each served by the engine's tool server (`read`:
 `mcp__dssharness__view_file`, `mcp__dssharness__find_files`, `mcp__dssharness__search_files`,
-`mcp__dssharness__read_result`; `write`: `mcp__dssharness__create_file`,
+`mcp__dssharness__read_result`, `mcp__dssharness__git_history`; `write`: `mcp__dssharness__create_file`,
 `mcp__dssharness__replace_in_file`, `mcp__dssharness__insert_in_file`,
 `mcp__dssharness__create_directory`, `mcp__dssharness__delete_file`,
 `mcp__dssharness__delete_directory`, `mcp__dssharness__move_path`; `run`:
@@ -2290,7 +2291,7 @@ a new launch, and a move within the step's work goes on from what the engine sto
 The tool runtime is the harness's own tools, built for the API clients to give their agents in
 place of a client's own - the `claude-api` and `glm` clients below - and serving
 the `claude-code` client every one of them through the engine's tool server: `view_file`, `find_files`,
-`search_files` and `read_result` (read), `create_file`, `replace_in_file`, `insert_in_file`, `create_directory`, `delete_file`,
+`search_files`, `read_result` and `git_history` (read), `create_file`, `replace_in_file`, `insert_in_file`, `create_directory`, `delete_file`,
 `delete_directory` and `move_path` (write), `run_command` (run) and `web_fetch` and `web_search` (web), each under
 the capability that gives it, and the run's own `graph` (read) and `measure` (run), offered only where the run
 gives them; the run's reporter is given those that read and no other.
@@ -2322,7 +2323,13 @@ lookaround, an atomic group - is refused, naming what it holds. Every file `find
 every line `search_files` matches is given, with as many lines of context as are asked - each file
 beneath the directory searched decided as its own read, so one that holds a credential slot (the main
 checkout holds the tool's own) is searched with the slot's files left out
-and counted, never read; its `max_results` is refused, naming `page`. In a step that has a codebase
+and counted, never read; its `max_results` is refused, naming `page`. `git_history` reads the
+history of the git repository the agent's working directory is in through the harness's own git -
+`log`, `diff`, `show`, `file`, `grep`, `blame`, `status`, each operation taking its own members
+alone - every commit a call names resolved to its id before git reads it, a name that begins with
+`-` refused, every file an answer would show decided as its own read, one the agent may not read
+left out and counted, never shown, and no external diff, text conversion or hook run. In a step
+that has a codebase
 graph the reads answer from it, so the step learns the structure in the calls it makes anyway: each
 hit `search_files` finds inside a declaration of a file the graph parsed is given under that
 declaration's line - its handle, kind, signature and `path:start-end #hash`, the innermost that holds

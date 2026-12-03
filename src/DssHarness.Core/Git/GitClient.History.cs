@@ -661,21 +661,13 @@ public sealed partial class GitClient
 
         // Each commit as its object names its parents: asked of git any other way, one recorded as where history stops
         // is answered as having none.
-        var read = await RunForBytesAsync(
-                directory,
-                ["cat-file", "--batch"],
-                cancellationToken,
-                string.Concat(asked.Select(id => id + "^{commit}\n")))
+        var answers = await ReadBatchAsync(directory, [.. asked.Select(id => id + "^{commit}")], $"read where the history of '{directory}' stops", store: null, cancellationToken)
             .ConfigureAwait(false);
-
-        Ensure(read, $"read where the history of '{directory}' stops");
-
-        var answers = new BatchAnswers(read.StandardOutput);
         var parents = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
 
-        foreach (var id in asked)
+        foreach (var (id, answer) in asked.Zip(answers))
         {
-            if (answers.Next() is { Type: "commit" } commit)
+            if (answer is { Type: "commit" } commit)
             {
                 parents[id] = ParentsNamedBy(commit.Content);
             }

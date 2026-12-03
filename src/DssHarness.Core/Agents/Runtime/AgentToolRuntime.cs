@@ -528,6 +528,7 @@ public sealed partial class AgentToolRuntime : IDisposable
             AgentTools.FindFiles => await FindAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.SearchFiles => await SearchAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.ReadResult => await ReadResultAsync(input, cancellationToken).ConfigureAwait(false),
+            AgentTools.GitHistory => await GitHistoryAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.CreateFile => await Create(input).ConfigureAwait(false),
             AgentTools.ReplaceInFile => await ReplaceAsync(input, cancellationToken).ConfigureAwait(false),
             AgentTools.InsertInFile => await InsertAsync(input, cancellationToken).ConfigureAwait(false),

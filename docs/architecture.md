@@ -3685,7 +3685,19 @@ its directory held from the writable root it was decided in (`AgentFiles.Write`,
 over `IFileSystem.Hold`, `HeldDirectory`), every entry on the way opened as itself, so a link put in
 place after the check, or swapped in while the tool acts, reaches nothing and the call is refused
 naming it (`AgentFiles.Linked`, by `ConfinedPaths.LinksRule`); a directory listed goes by its path,
-so what a link put in place of one leads to is listed by name, never a byte of a file read through it,
+so what a link put in place of one leads to is listed by name, never a byte of a file read through it;
+the search of a directory's files and the grep of a commit's keep one count and one reading of a
+file's text for hits (`AgentSearchCount`, `AgentListing.Named`, `AgentSearchHit.Lines`); history
+through `git_history` (`GitHistoryTool`: each operation's members alone, `GitHistoryTool.Problem`),
+answered by the harness's own git - its settings, pins and mirror - over typed questions of
+`IGitClient` (`LogAsync`, `ReadCommitAsync`, `ListChangesAsync`, `DiffAsync`, `BlameAsync`,
+`ReadBlobsAtCommitAsync`, `EmptyTreeAsync`, in `GitClient.Reading.cs`), every value a commit id
+resolved first (`ResolveCommitAsync`, a name that begins with `-` refused before git reads it) or a
+literal pathspec from the root, every answer as large as the repository written by git to a file of
+the question's own and read from it a piece at a time, a diff's parts handed on by the name each is
+of so a file the agent may not read is left out and counted, never shown, and no program the
+configuration names to show a change run (`GitOwnSettings.NoDiffPrograms`, given in
+`GitOwnSettings.Arguments` to every diff, log, show, blame and annotate of the tool's own);
 edits through `EditedText` over `EncodedText` (the encoding rule the graph's `CodeFileText` reads
 by too, its lines cut by `CodeFileText.Spans`), a command through `PhaseRunner` as a contained
 phase - its environment `AgentChildEnvironment`'s, every name the configuration appoints and every

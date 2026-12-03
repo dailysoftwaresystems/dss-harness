@@ -91,6 +91,9 @@ public static class AgentTools
     /// <summary>Reads a page of a call's whole result.</summary>
     public const string ReadResult = "read_result";
 
+    /// <summary>Reads the history of the git repository the working directory is in.</summary>
+    public const string GitHistory = "git_history";
+
     /// <summary>Writes a new file.</summary>
     public const string CreateFile = "create_file";
 
@@ -178,6 +181,7 @@ public static class AgentTools
                 Schema(
                     ("id", "string", "The call's id, as the call was made; or a message's, or the continuation record's, as a record names it.", true),
                     ("page", "integer", "Which page of the result to give, from 1; the first where it is left out.", false))),
+            new(GitHistory, AgentCapability.Read, false, GitHistoryTool.Description, GitHistoryTool.Schema),
             new(CreateFile, AgentCapability.Write, true,
                 "Writes a new file holding content as it is given, in UTF-8 with no byte order mark, the directories on its way made. A file that is there already is written over only with overwrite: true.",
                 Schema(
@@ -251,7 +255,7 @@ public static class AgentTools
         => commands.CommandTimeoutSeconds is { } seconds ? $", else for {seconds.ToString(CultureInfo.InvariantCulture)} s" : string.Empty;
 
     /// <summary>What a tool whose answer may pass a page says of it: how its first page and every page after it are given.</summary>
-    private const string PagedAnswer = "An answer longer than a page is given a page at a time: its first page says how many pages it holds, and read_result with this call's id and page gives each of the rest.";
+    internal const string PagedAnswer ="An answer longer than a page is given a page at a time: its first page says how many pages it holds, and read_result with this call's id and page gives each of the rest.";
 
     /// <summary>What <c>web_search</c> is told it does: the search the harness makes, and each of the step's sources with what it is for and its tags.</summary>
     private static string WebSearchDescription(AgentWebSearch? search)

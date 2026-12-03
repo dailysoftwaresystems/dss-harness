@@ -38,7 +38,7 @@ public sealed partial class HelpTests
         var prose = Prose.Words(HelpText.Of("agent-clients").StandardOutput);
 
         Assert.Contains(
-            "each under the capability that gives it: view_file (read); find_files (read); search_files (read); read_result (read); create_file (write, alone "
+            "each under the capability that gives it: view_file (read); find_files (read); search_files (read); read_result (read); git_history (read); create_file (write, alone "
                 + "in its turn); replace_in_file (write, alone in its turn); insert_in_file (write, alone in its turn); create_directory (write, "
                 + "alone in its turn); delete_file (write, alone in its turn); delete_directory (write, alone in its turn); move_path (write, "
                 + "alone in its turn); run_command (run, alone in its turn); web_fetch (web); web_search (web); graph (read); measure (run, alone in its turn).",
@@ -51,7 +51,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains("built for the API clients to give their agents in place of a client's own - the claude-api and glm clients below - and serving the claude-code client every one of them through the engine's tool server, each under the capability that gives it:", prose, StringComparison.Ordinal);
-        Assert.Contains("The run's reporter is given view_file, find_files, search_files, read_result, those that read, and no other.", prose, StringComparison.Ordinal);
+        Assert.Contains("The run's reporter is given view_file, find_files, search_files, read_result, git_history, those that read, and no other.", prose, StringComparison.Ordinal);
         Assert.Contains("A replace or an insert needs its file viewed first, by its content: one that changed since is refused, nothing written, and an edit keeps the file's encoding (UTF-8 with or without its mark, UTF-16 by its mark), its line endings and whether it ends with a newline.", prose, StringComparison.Ordinal);
         Assert.Contains(
             "a write inside a writable one and through no link below it (a file is read through the file as it was opened, where the open file stands decided again before a byte "
@@ -82,6 +82,13 @@ public sealed partial class HelpTests
                 + "of context as are asked - each file beneath the directory searched decided as its own read, so one that holds a credential slot (the main "
                 + "checkout holds the tool's own) is searched with the slot's files left out and counted, never read; its "
                 + "max_results is refused, naming page.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "git_history reads the history of the git repository the agent's working directory is in through the harness's own git - log, diff, show, "
+                + "file, grep, blame, status, each operation taking its own members alone - every commit a call names resolved to its id before git reads "
+                + "it, a name that begins with '-' refused, every file an answer would show decided as its own read, one the agent may not read left out and "
+                + "counted, never shown, and no external diff, text conversion or hook run.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(

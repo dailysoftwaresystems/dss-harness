@@ -63,6 +63,33 @@ and every member of its input.
 - **Touches:** reads the step's own `tool-results/` and stored stream; writes its page index in the step's directory.
 - **Refuses:** an id nothing is kept for; a page past the last, with the range.
 
+### `git_history`
+
+- **Names:** `git_history`; Claude Code: `mcp__dssharness__git_history`. **Capability:** read.
+- **For:** reading the history of the git repository the working directory is in, through the harness's own git: never
+  a shell, never an option the agent writes.
+- **Input:** `op` (required), one of:
+  - `log`: `from`, `to` (HEAD where it is left out), `paths`, `format` (`subject` or `full`);
+  - `diff`: `from` (required), `to` (the tree's tracked files as they stand where it is left out), `paths`, `names_only`;
+  - `show`: `commit` (required), `paths`;
+  - `file`: `commit` and `path` (both required), `start_line`, `end_line`;
+  - `grep`: `commit` and `pattern` (both required), `glob`, `case_insensitive`, `context`;
+  - `blame`: `path` (required), `commit` (HEAD where it is left out), `start_line`, `end_line`;
+  - `status`: nothing more.
+- **Answers:** `log` - each commit's short hash, date, author and subject, or its whole message; `diff` - the unified
+  diff, or each changed path and how (`A`, `D`, `M`, `T`); `show` - a commit's message and its change against its first
+  parent; `file` - a file's lines as a commit holds them, each as `<line>\t<text>`; `grep` - each hit as `search_files`
+  gives it; `blame` - each line with the commit that last changed it, then each of those commits' subject; `status` -
+  the tree's staged, changed and untracked paths. Every path an answer gives is from the repository's root. Every answer
+  is given a page at a time.
+- **Touches:** reads the repository's objects, and for `diff` without `to` and `status` the work tree; every file an
+  answer would show is decided as its own read, and one the agent may not read is left out and counted, never shown;
+  writes nothing. No program the repository's configuration names to show a change (an external diff, a text
+  conversion) is run, and no hook.
+- **Refuses:** an operation's member it does not take, or a required one left out, naming what it takes; a commit named
+  by a word that begins with `-`, or one that names no commit; a path outside the repository; a pattern that needs
+  backtracking, as `search_files` refuses it.
+
 ### `create_file`
 
 - **Names:** `create_file`; Claude Code: `mcp__dssharness__create_file`. **Capability:** write. **Alone in its turn.**
