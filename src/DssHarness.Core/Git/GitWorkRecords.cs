@@ -244,12 +244,12 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
 
         foreach (var pin in (was.Pins ?? []).Concat(now.Pins ?? []))
         {
-            pins[pin.Tree] = pins.TryGetValue(pin.Tree, out var before)
-                && string.Equals(before.GitDirectory, pin.GitDirectory, StringComparison.Ordinal) && string.Equals(before.CommonDirectory, pin.CommonDirectory, StringComparison.Ordinal)
+            pins[pin.Tree] = pins.TryGetValue(pin.Tree, out var pinnedBefore)
+                && string.Equals(pinnedBefore.GitDirectory, pin.GitDirectory, StringComparison.Ordinal) && string.Equals(pinnedBefore.CommonDirectory, pin.CommonDirectory, StringComparison.Ordinal)
                     ? pin with
                     {
-                        WritesGit = pin.WritesGit || before.WritesGit,
-                        Written = before.Written is { } earlier && pin.Written is { } later ? [.. earlier.Union(later, StringComparer.Ordinal)] : null,
+                        WritesGit = pin.WritesGit || pinnedBefore.WritesGit,
+                        Written = pinnedBefore.Written is { } earlier && pin.Written is { } later ? [.. earlier.Union(later, StringComparer.Ordinal)] : null,
                     }
                     : pin;
         }

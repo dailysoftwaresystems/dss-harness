@@ -125,7 +125,7 @@ internal sealed partial class TreeMirror : IDisposable
     /// <summary>Why a pipe, a socket or a device is left out, as a refusal says it.</summary>
     private const string NotRegular = "a pipe, a socket or a device, which an open would wait on or that would act as it is opened";
 
-    /// <summary>Why a file whose identity the system cannot tell is left out (<see cref="IHeldNative.EntryIdentityOf"/>).</summary>
+    /// <summary>Why a file whose identity the system cannot tell is left out (<see cref="IHeldNative.EntryIdentityOf(Microsoft.Win32.SafeHandles.SafeFileHandle, string, string)"/>).</summary>
     private const string Untold = "a file this system cannot tell from another, on a volume that gives no file identity: taken nothing of";
 
     /// <summary>Why a name that is no UTF-8 is left out, as a refusal says it.</summary>
@@ -1674,7 +1674,7 @@ internal sealed partial class TreeMirror : IDisposable
 
         /// <summary>
         /// The <c>objects/info/alternates</c> of a git directory the mirror holds (<paramref name="level"/>'s, its file
-        /// <paramref name="name"/>), read as the configuration is (<see cref="Bytes"/>) and kept as a copy made by the tool
+        /// <paramref name="name"/>), read as the configuration is (<see cref="Bytes(string)"/>) and kept as a copy made by the tool
         /// where each object directory it names - whole, or from the git directory's <c>objects</c> - is a pinned repository's,
         /// or, in a git directory the isolation seals, which the work cannot write the file of, one the work cannot write - a
         /// clone made with <c>--reference</c> keeps its objects - each named whole; left out and said where any other is named,

@@ -847,9 +847,9 @@ public sealed partial class GitClient(
     /// there and can be: one that cannot is left for the system to clear, and nothing is raised for it.
     /// </summary>
     /// <remarks>
-    /// Never <see cref="Remove"/>, which raises: raised from a <see langword="finally"/> it took the place of whatever the
-    /// question itself had failed with - git's own words for why a comparison could not be made - and failed a
-    /// comparison that had been made, in the words of a staging that stopped part way, which this is not.
+    /// Never a removal that raises: raised from a <see langword="finally"/> it would take the place of whatever the
+    /// question itself had failed with - git's own words for why a comparison could not be made - and fail a comparison
+    /// that had been made.
     /// </remarks>
     internal static void Discard(string path)
     {
