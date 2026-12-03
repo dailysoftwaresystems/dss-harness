@@ -141,6 +141,11 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
         Assert.Equal(problem, _strategy.ListingProblem(Tests(command)));
         Assert.NotNull(_strategy.Problem(Tests(command)));
         Assert.Equal("units --no-intro --test-case=adds", Line(_strategy.Unreported(Tests("units|--reporters=junit|--no-intro|--dt-out=r.xml|-r=console|--test-case=adds"))));
+
+        // As doctest_discover_tests gives each entry its JUnit report: its reporter and its file, each an argument of its own.
+        Assert.Equal(
+            "units --test-case=with a\\, comma",
+            Line(_strategy.Unreported(Tests("units|--test-case=with a\\, comma|--reporters=junit|--out=D:/a/junit/with a, comma.xml"))));
     }
 
     /// <summary>
