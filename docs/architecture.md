@@ -4434,7 +4434,9 @@ its verb's class, every verb a git of the tool's runs listed by what it opens by
 (`AgentPolicy.GitTreeQuestions`, `AgentPolicy.GitTreelessReaders`, `AgentPolicy.GitTreelessVerbs`,
 `AgentPolicy.GitTreeWriters`, beside the policy's own `GitStateVerbs` and `GitIndexVerbs`, each classed among them, and
 `AgentPolicy.GitReadingForms`, the forms of a question that read no name of the work tree - `cat-file` with no filter, no
-text conversion and no mailmap, `ls-files` listing the index alone), and a verb in none of them refused there, said
+text conversion and no mailmap, `ls-files` listing the index alone - and `AgentPolicy.GitWritingForms`, the forms of a
+question that write objects into the repository's store - `hash-object -w`, which runs as a writer does, the object it
+wrote carried back, but where what it writes goes to a store of the question's own), and a verb in none of them refused there, said
 under git and run nowhere (`GitMirrors.MeetAsync`, git's 128). No git of the tool's opens a name of such a tree or of
 its git directories, which the work could have written - a pipe at its `HEAD`, a ref, `packed-refs` or its index holds
 every git that opens it (measured: git 2.43): each runs over the tree's mirror (`TreeMirror`), made in the tree's git

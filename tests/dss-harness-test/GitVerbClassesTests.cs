@@ -23,7 +23,13 @@ public sealed class GitVerbClassesTests
         Assert.Equal(all.Length, all.Distinct(StringComparer.Ordinal).Count());
         Assert.Empty(all.Except(AgentPolicy.GitCommands, StringComparer.Ordinal));
         Assert.Empty(AgentPolicy.GitReadingForms.Keys.Except(AgentPolicy.GitTreeQuestions, StringComparer.Ordinal));
+        Assert.Empty(AgentPolicy.GitWritingForms.Keys.Except(AgentPolicy.GitTreeQuestions, StringComparer.Ordinal));
     }
+
+    /// <summary>The forms of a question that write objects into the repository's store, whole: each verb's option.</summary>
+    [Fact]
+    public void TheWritingForms_AreTheseOptions()
+        => Assert.Equal(new[] { KeyValuePair.Create("hash-object", 'w') }, AgentPolicy.GitWritingForms.ToArray());
 
     /// <summary>
     /// Every verb that writes the index is a writer, and every state-writing verb is a writer or one that opens no name of
@@ -109,6 +115,12 @@ public sealed class GitVerbClassesTests
         Assert.Equal(GitVerbKind.Question, GitMirrors.KindOf(["ls-files", "-s", "--modified"]));
         Assert.Equal(GitVerbKind.Treeless, GitMirrors.KindOf(["--git-dir=/r/.git", "unpack-file", "abc"]));
         Assert.Equal(GitVerbKind.Writer, GitMirrors.KindOf(["--literal-pathspecs", "add", "--", "status"]));
+        Assert.Equal(GitVerbKind.Writer, GitMirrors.KindOf(["hash-object", "--no-filters", "-w", "--stdin-paths"]));
+        Assert.Equal(GitVerbKind.Writer, GitMirrors.KindOf(["-c", "a.b=c", "hash-object", "-tw", "blob", "a.txt"]));
+        Assert.Equal(GitVerbKind.Question, GitMirrors.KindOf(["hash-object", "-w", "--stdin-paths"], ownObjects: true));
+        Assert.Equal(GitVerbKind.Question, GitMirrors.KindOf(["hash-object", "--stdin", "--path=w"]));
+        Assert.Equal(GitVerbKind.Question, GitMirrors.KindOf(["hash-object", "--", "-w"]));
+        Assert.False(GitMirrors.WritesNothing(["hash-object", "-w", "a.txt"]));
         Assert.Null(GitMirrors.KindOf(["whatchanged"]));
         Assert.Null(GitMirrors.KindOf(["-c", "a.b=c"]));
         Assert.Null(GitMirrors.KindOf([]));

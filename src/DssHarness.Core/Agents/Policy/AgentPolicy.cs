@@ -340,6 +340,18 @@ public sealed partial class AgentPolicy
     };
 
     /// <summary>
+    /// The forms of a question (<see cref="GitTreeQuestions"/>) that write objects into the repository's store, each verb
+    /// with the short option that makes it write - <c>hash-object</c>'s <c>-w</c> - given whole or in a cluster of short
+    /// options (where it may be another option's value, which costs only a way back that carries nothing). Over a tree an
+    /// isolated agent works over such a form runs as a writer does, what it wrote carried back (<see cref="Git.GitMirrors"/>);
+    /// one whose objects go to a store of the question's own writes nothing of the repository's, and is a question still.
+    /// </summary>
+    public static IReadOnlyDictionary<string, char> GitWritingForms { get; } = new Dictionary<string, char>(StringComparer.Ordinal)
+    {
+        ["hash-object"] = 'w',
+    };
+
+    /// <summary>
     /// The git verbs that open no name of the work tree and write nothing: the git directory - its objects, refs,
     /// configuration and remotes - read alone. Over a tree an isolated agent works over each is asked over the mirror of the
     /// tree's git directory (<see cref="Git.GitMirrors"/>), synced before it, and nothing is carried back. Each with what it

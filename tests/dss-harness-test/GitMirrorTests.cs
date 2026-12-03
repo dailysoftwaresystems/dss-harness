@@ -719,7 +719,8 @@ public sealed class GitMirrorTests
     /// <summary>
     /// A merge of a file of a pinned tree never hands git the file's own path, over the real git: the tool reads it into the
     /// question's scratch as itself, so a pipe the work put there is refused before anything opens it - the merge answered as
-    /// one git could not store - told by what opens nothing of it; the file a regular one again, it merges.
+    /// one git could not store - told by what opens nothing of it; the file a regular one again, it merges, and the merged
+    /// blob git wrote over the mirror is carried into the repository, where it is read.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]

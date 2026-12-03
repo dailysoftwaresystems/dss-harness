@@ -131,11 +131,13 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
     /// <summary>
     /// The class of the verb <paramref name="arguments"/> run, as its owner lists it - a question in a form that reads no
-    /// name of the work tree (<see cref="AgentPolicy.GitReadingForms"/>) one that reads the git directory alone - null where
+    /// name of the work tree (<see cref="AgentPolicy.GitReadingForms"/>) one that reads the git directory alone, and in a
+    /// form that writes objects into the repository's store (<see cref="AgentPolicy.GitWritingForms"/>) a writer - null where
     /// it is in none of the lists, or they run none: refused over a pinned tree.
     /// </summary>
     /// <param name="arguments">The command's arguments, as git takes them.</param>
-    internal static GitVerbKind? KindOf(IReadOnlyList<string> arguments)
+    /// <param name="ownObjects">Whether the objects it writes go to a store of the question's own, never the repository's.</param>
+    internal static GitVerbKind? KindOf(IReadOnlyList<string> arguments, bool ownObjects = false)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
@@ -146,10 +148,24 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             return null;
         }
 
+        if (kind is GitVerbKind.Question && !ownObjects && AgentPolicy.GitWritingForms.TryGetValue(arguments[at], out var writes) && Writes(arguments, at, writes))
+        {
+            return GitVerbKind.Writer;
+        }
+
         return kind is GitVerbKind.Question && AgentPolicy.GitReadingForms.TryGetValue(arguments[at], out var options) && ReadsNoTree(arguments, at, options)
             ? GitVerbKind.Reader
             : kind;
     }
+
+    /// <summary>
+    /// Whether a word past the verb at <paramref name="at"/> and before a <c>--</c> is the short option
+    /// <paramref name="option"/>, given whole or in a cluster of short options (<see cref="AgentPolicy.GitWritingForms"/>).
+    /// </summary>
+    private static bool Writes(IReadOnlyList<string> arguments, int at, char option)
+        => arguments.Skip(at + 1)
+            .TakeWhile(word => word != "--")
+            .Any(word => word.Length > 1 && word[0] == '-' && word[1] != '-' && word.Contains(option, StringComparison.Ordinal));
 
     /// <summary>
     /// Whether every option of the command <paramref name="arguments"/> give past their verb at <paramref name="at"/> is one of
@@ -308,6 +324,10 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// over the tree given one reads it, not the mirror's copy, so what the mirror leaves out is marked in it too
     /// (<see cref="Unmet"/>): each answer then says nothing of what is left out, never that it is gone.
     /// </param>
+    /// <param name="ownObjects">
+    /// Whether the objects git writes go to a store of the question's own, never the repository's: a form that writes objects
+    /// is a question then, else a writer (<see cref="KindOf"/>).
+    /// </param>
     /// <param name="cancellationToken">Stops the sync between entries.</param>
     /// <param name="refresh">Runs git's refresh of the copy over the mirror's work tree; given where git runs over the mirror.</param>
     /// <param name="mark">
@@ -326,6 +346,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         IReadOnlyList<string> arguments,
         NestedRepository? nested,
         string? index,
+        bool ownObjects,
         CancellationToken cancellationToken,
         Func<GitOver, Task> refresh,
         Func<GitOver, IReadOnlyList<string>, IReadOnlySet<string>, Task<IReadOnlySet<string>>> mark,
@@ -379,7 +400,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             return default;
         }
 
-        var kind = KindOf(arguments);
+        var kind = KindOf(arguments, ownObjects);
 
         switch (kind)
         {
