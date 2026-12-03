@@ -304,7 +304,7 @@ public sealed class MSBuildWitnessTests
                 "sets $(_DssHarnessSetting)",
                 "gives $(_DssHarnessGiving)",
                 "platform $(_DssHarnessOnPlatform)",
-                "settings $([MSBuild]::Escape($(_DssHarnessSettingsFile)))",
+                "settings $(_DssHarnessSettingsSaid)",
                 "hash $(_DssHarnessSettingsHash)",
                 "config $(_DssHarnessConfigHash)",
                 "variables $([MSBuild]::Escape($(_DssHarnessVariables)))",
@@ -315,6 +315,7 @@ public sealed class MSBuildWitnessTests
                 "named $([MSBuild]::Escape($(_DssHarnessNamedSaid)))",
                 "cli $([MSBuild]::Escape($(_DssHarnessCliSettings)$(_DssHarnessCliOptions)))",
                 "reports $(_DssHarnessReports)",
+                "start $([MSBuild]::Escape($(RunWorkingDirectory)))",
             ],
             says.Descendants("_DssHarnessSaid").Select(line => (string?)line.Attribute("Include")));
         Assert.Equal(

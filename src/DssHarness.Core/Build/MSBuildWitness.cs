@@ -603,6 +603,7 @@ internal sealed partial class MSBuildWitness
               <_DssHarnessSaid Include="named $([MSBuild]::Escape($(_DssHarnessNamedSaid)))" />
               <_DssHarnessSaid Include="cli $([MSBuild]::Escape($(_DssHarnessCliSettings)$(_DssHarnessCliOptions)))" />
               <_DssHarnessSaid Include="reports $(_DssHarnessReports)" />
+              <_DssHarnessSaid Include="start $([MSBuild]::Escape($(RunWorkingDirectory)))" />
             </ItemGroup>
             <WriteLinesToFile File="$(_DssHarnessIn)$(_DssHarnessId).xml" Lines="$([MSBuild]::Escape($(CurrentSolutionConfigurationContents)))"
                               Condition="'$(_DssHarnessLists)' == 'true'" />
@@ -849,6 +850,38 @@ internal sealed partial class MSBuildWitness
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return Unread(ex);
+        }
+    }
+
+    /// <summary>
+    /// The directory every test application the last build of the project made starts in where <c>dotnet test</c> starts it
+    /// from <paramref name="startedIn"/>, as MSBuild said each project's that holds tests as its build ended: its
+    /// RunWorkingDirectory - which the SDK makes whole from the project's directory as it reads the project - or, where it
+    /// names none, <paramref name="startedIn"/>. A response file an application is handed is read from there, as the
+    /// application reads it. <see langword="null"/> where they start in more directories than one, a project's record does
+    /// not say it - one an older harness wrote - or none can be read: what such a file holds is then not known.
+    /// </summary>
+    /// <param name="startedIn">Where <c>dotnet test</c> starts, whole.</param>
+    public string? ApplicationsStart(string startedIn)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(startedIn);
+
+        var paths = PathCase.In(_fileSystem, _buildDirectory);
+
+        try
+        {
+            if (!_fileSystem.FileExists(Whole))
+            {
+                return null;
+            }
+
+            var starts = Read(Made).Where(said => said.Tests).Select(said => said.Start is { } start ? start.Length > 0 ? start : startedIn : null).ToList();
+
+            return starts.Count > 0 && starts.All(start => start is not null) && starts.Distinct(paths).Count() == 1 ? starts[0] : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 
@@ -1309,6 +1342,11 @@ internal sealed partial class MSBuildWitness
     /// StartArguments, RunArguments - whose final value asks for xUnit v3's own report (<see cref="XunitAsked"/>), as the
     /// targets file read it as the tests were about to start: what nothing else can read before they start.
     /// </param>
+    /// <param name="Start">
+    /// Where <c>dotnet test</c> starts its test application: its RunWorkingDirectory, whole; empty where it names none, and
+    /// the application starts where <c>dotnet test</c> does; <see langword="null"/> where the record does not say, as one an
+    /// older harness wrote does not.
+    /// </param>
     private sealed record Said(
         bool Tests,
         string Framework,
@@ -1331,7 +1369,8 @@ internal sealed partial class MSBuildWitness
         string Base,
         IReadOnlyList<(string Hash, string File)> Hashed,
         string CommandLineSettings,
-        IReadOnlyList<string> Reports)
+        IReadOnlyList<string> Reports,
+        string? Start)
     {
         /// <summary>What it makes, whole: what its build comes to, and its compiler's own files.</summary>
         public IEnumerable<string> Made => new[] { Path, Objects }.Where(place => place.Length > 0);
@@ -1363,7 +1402,8 @@ internal sealed partial class MSBuildWitness
                 [
                     "tests", "framework", "project", "path", "objects", "command", "names", "designer", "sets", "gives", "platform",
                     "settings", "hash", "config", "variables", "options", "starts", "runs", "base", "named", "cli", "reports",
-                ]);
+                ],
+                [StartLine]);
 
             return new Said(
                 said["tests"] == "true",
@@ -1395,8 +1435,14 @@ internal sealed partial class MSBuildWitness
                     .Where(entry => entry.Length > HashLength)
                     .Select(entry => (entry[..HashLength], entry[HashLength..]))],
                 said["cli"],
-                said["reports"].Split(' ', StringSplitOptions.RemoveEmptyEntries));
+                said["reports"].Split(' ', StringSplitOptions.RemoveEmptyEntries),
+
+                // Said whole by the SDK, or empty; not said by an older harness's targets file.
+                said.TryGetValue(StartLine, out var start) ? start.Length > 0 ? whole(StartLine) : string.Empty : null);
         }
+
+        /// <summary>The line a record says where <c>dotnet test</c> starts the test application on (<see cref="Start"/>): its last, which an older harness's record lacks.</summary>
+        private const string StartLine = "start";
 
         /// <summary>
         /// The project and the framework <paramref name="text"/> says <c>dotnet test</c> entered the target of, which runs its
@@ -1422,15 +1468,16 @@ internal sealed partial class MSBuildWitness
 
             return new Said(
                 false, string.Empty, whole("project"), whole("path"), whole("objects"), string.Empty, false, string.Empty, [], [], false, string.Empty,
-                string.Empty, string.Empty, [], string.Empty, string.Empty, string.Empty, string.Empty, [], string.Empty, []);
+                string.Empty, string.Empty, [], string.Empty, string.Empty, string.Empty, string.Empty, [], string.Empty, [], null);
         }
 
         /// <summary>
-        /// What <paramref name="text"/> says of each of <paramref name="names"/>, a line each and in order, as it stands; and
-        /// as a whole path, from where its project is, which is on this machine or on the one <paramref name="buildDirectory"/>
-        /// is on.
+        /// What <paramref name="text"/> says of each of <paramref name="names"/>, a line each and in order, as it stands, and
+        /// of each of <paramref name="later"/> after them, in order, where it says it - each a line a newer targets file added;
+        /// and as a whole path, from where its project is, which is on this machine or on the one
+        /// <paramref name="buildDirectory"/> is on.
         /// </summary>
-        private static (IReadOnlyDictionary<string, string> Said, Func<string, string> Whole) Lines(string text, string buildDirectory, string[] names)
+        private static (IReadOnlyDictionary<string, string> Said, Func<string, string> Whole) Lines(string text, string buildDirectory, string[] names, string[]? later = null)
         {
             var lines = text.ReplaceLineEndings("\n").Split('\n');
 
@@ -1440,6 +1487,12 @@ internal sealed partial class MSBuildWitness
             }
 
             var said = names.Zip(lines).ToDictionary(line => line.First, line => line.Second[line.First.Length..].Trim(), StringComparer.Ordinal);
+
+            // A later line by its name and a space, or its name alone where it says nothing: never one that only begins so.
+            foreach (var (name, line) in (later ?? []).Zip(lines.Skip(names.Length)).TakeWhile(one => Names(one.Second, one.First)))
+            {
+                said[name] = line[name.Length..].Trim();
+            }
 
             if (!System.IO.Path.IsPathFullyQualified(said["project"]) || text.Contains('\0', StringComparison.Ordinal))
             {
@@ -1453,6 +1506,9 @@ internal sealed partial class MSBuildWitness
                 name => said[name] is { Length: > 0 } path
                     ? SpeltPath.WholeOrThrow(path, System.IO.Path.IsPathFullyQualified(path) ? buildDirectory : directory)
                     : string.Empty);
+
+            static bool Names(string line, string name)
+                => line.StartsWith(name, StringComparison.Ordinal) && (line.Length == name.Length || char.IsWhiteSpace(line[name.Length]));
         }
     }
 }
