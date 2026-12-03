@@ -90,6 +90,41 @@ and every member of its input.
   by a word that begins with `-`, or one that names no commit; a path outside the repository; a pattern that needs
   backtracking, as `search_files` refuses it.
 
+### `harness_read`
+
+- **Names:** `harness_read`; Claude Code: `mcp__dssharness__harness_read`. **Capability:** read.
+- **For:** running one of this tool's own verbs that read local state alone, and reading what it answers.
+- **Input:** `verb` (required), one of the verbs below; every other member is one of the verb's options, named without
+  its dashes in snake_case, or its argument:
+  - `queue`: nothing more;
+  - `read-orchestrator-report`: `orchestrator` (required), `steps` (a list of step instance ids), `by`, `top`;
+  - `read-anchor`: `ids` (required), `pending`, `done`;
+  - `read-anchors`: `pending`, `done`, `band`, `open`, `closed`, `lint`;
+  - `check-anchor-balance`: `base`;
+  - `check-anchor-arms`: `legs`;
+  - `check-anchor-citations`: `current_commit`, `current_tree`;
+  - `validate-workflow`: `workflow`;
+  - `check-root-litter`, `list-worktree`, `list-side-tasks`, `verify-git`: nothing more;
+  - `list-orchestrator`: `orchestrator`, `steps` (a flag), `questions`;
+  - `help`: `topic`.
+- **Answers:** what the verb answers: its JSON document, the one its `--json` gives on every exit, what it writes on its
+  standard output (`help`, `verify-git` and `check-root-litter` answer in text, on both their streams), a page at a
+  time. A verb that exits other than 0 is a failed call, its exit said before its document.
+- **How:** run as a child of this tool, started as the tool starts itself, in the agent's working directory, as a phase
+  is: contained and ended whole, stopped where it prints nothing for as long as the step's stall bound. Its environment
+  loses every secret-shaped name but those `agentPolicy.keepEnvironment` gives back, and carries the agent's mark, under
+  which `validate-workflow` reads the workflow cache alone and fetches nothing.
+- **Touches:** whatever the verb reads; writes the verb's log - its command line, both its streams and how it ended -
+  beside the answer in the step's `tool-results/`.
+- **Refuses:** a verb it does not serve, with why: `write-anchor`, `set-anchor` and `fix-line-endings` write the tree;
+  `export-workflow` writes a file; the `graph` tool answers `query-codebase-graph`; `check-ci-legs` reaches GitHub with
+  the person's own credential; no agent starts a side-task; and every verb that reads a credential slot or writes this
+  tool's own state is a person's to run. An option that is not given, with why: `list-worktree`'s `--hosts` asks each
+  host over ssh, `check-anchor-citations`' `--current-pr` reaches GitHub, `read-orchestrator-report`'s `--markdown` is a
+  person's form. A member the verb does not take, or a required one left out, naming what it takes; a text that begins
+  with `-` or `@`, which the verb would read as an option or as a file of words to read; a command line holding a
+  secret.
+
 ### `create_file`
 
 - **Names:** `create_file`; Claude Code: `mcp__dssharness__create_file`. **Capability:** write. **Alone in its turn.**

@@ -47,7 +47,7 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "the tools of the agent's capabilities and no other, each served by the engine's tool server - read: mcp__dssharness__view_file, "
-                + "mcp__dssharness__find_files, mcp__dssharness__search_files, mcp__dssharness__read_result, mcp__dssharness__git_history; write: mcp__dssharness__create_file, "
+                + "mcp__dssharness__find_files, mcp__dssharness__search_files, mcp__dssharness__read_result, mcp__dssharness__git_history, mcp__dssharness__harness_read; write: mcp__dssharness__create_file, "
                 + "mcp__dssharness__replace_in_file, mcp__dssharness__insert_in_file, mcp__dssharness__create_directory, mcp__dssharness__delete_file, "
                 + "mcp__dssharness__delete_directory, mcp__dssharness__move_path; run: mcp__dssharness__run_command; web: mcp__dssharness__web_fetch, "
                 + "mcp__dssharness__web_search; and a step that has a codebase graph (graph: tools) takes mcp__dssharness__graph, only where its "
@@ -102,7 +102,7 @@ public sealed partial class HelpTests
 
         Assert.Contains("a call of it the engine was not asked about and did not allow runs nothing and fails the step.", prose, StringComparison.Ordinal);
         Assert.Contains(
-            "The run's reporter is given mcp__dssharness__view_file, mcp__dssharness__find_files, mcp__dssharness__search_files, mcp__dssharness__read_result, mcp__dssharness__git_history alone.",
+            "The run's reporter is given mcp__dssharness__view_file, mcp__dssharness__find_files, mcp__dssharness__search_files, mcp__dssharness__read_result, mcp__dssharness__git_history, mcp__dssharness__harness_read alone.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains("Every call its own deny rules do not refuse first is asked of the engine before it runs and answered from the policy above", prose, StringComparison.Ordinal);
@@ -204,7 +204,7 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "the tools of the agent's capabilities and no other, each served by the engine's tool server (`read`: `mcp__dssharness__view_file`, "
-                + "`mcp__dssharness__find_files`, `mcp__dssharness__search_files`, `mcp__dssharness__read_result`, `mcp__dssharness__git_history`; `write`: `mcp__dssharness__create_file`, "
+                + "`mcp__dssharness__find_files`, `mcp__dssharness__search_files`, `mcp__dssharness__read_result`, `mcp__dssharness__git_history`, `mcp__dssharness__harness_read`; `write`: `mcp__dssharness__create_file`, "
                 + "`mcp__dssharness__replace_in_file`, `mcp__dssharness__insert_in_file`, `mcp__dssharness__create_directory`, `mcp__dssharness__delete_file`, "
                 + "`mcp__dssharness__delete_directory`, `mcp__dssharness__move_path`; `run`: `mcp__dssharness__run_command`; `web`: `mcp__dssharness__web_fetch`, "
                 + "`mcp__dssharness__web_search`), never one that starts agents, loads skills, asks a person or plans.",

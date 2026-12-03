@@ -2669,7 +2669,8 @@ is never sent to run again the command that was refused; a record or a blob of t
 not be read is the cache's own failure there as everywhere nothing is fetched over it (21), never a
 workflow the cache does not hold (`WorkflowCache.ReadBytes`: a blob gone or changed on disk leaves its
 entry not whole, one that could not be read is the cache's failure). So `validate-workflow` and
-`export-workflow` stay among the verbs open to an agent (`AgentPolicy.OpenVerbs`). The rule takes a
+`export-workflow` stay among the verbs open to an agent (`HarnessReadVerbs`: `validate-workflow` served by
+`harness_read`, `export-workflow` among those left out of it). The rule takes a
 command any process of this tool's starts for an agent's - a leg's, a check's or a machine step's as
 much as an agent's own - because the process tree is the one fact an agent's child cannot change, and
 no process of the tool's says which of its children are an agent's: a record the engine kept of its
@@ -3698,7 +3699,13 @@ the question's own and read from it a piece at a time, a diff's parts handed on 
 of so a file the agent may not read is left out and counted, never shown, and no program the
 configuration names to show a change run (`GitOwnSettings.NoDiffPrograms`, given in
 `GitOwnSettings.Arguments` to every diff, log, show, blame and annotate of the tool's own);
-edits through `EditedText` over `EncodedText` (the encoding rule the graph's `CodeFileText` reads
+this tool's own reading verbs through `harness_read` (`HarnessReadVerbs`: the verbs served, each with the members
+it takes - written from each command's own options, `HarnessReadVerbsTests` holding the two equal - the verbs left
+out and the options withheld, each with why), each run as a child of this tool started as it starts itself
+(`AgentToolHost.Self`, `DetachedProcessLauncher.Self`) through `PhaseRunner` as a contained phase, with `--json`
+where the verb answers in a document and the environment every child of an agent has, its answer what the verb writes
+on its standard output, a line at a time, and its log - both streams - beside it (`AgentCallRecords.PhaseLogFile`),
+its every text refused where the verb's parser would read it as an option or a file of words; edits through `EditedText` over `EncodedText` (the encoding rule the graph's `CodeFileText` reads
 by too, its lines cut by `CodeFileText.Spans`), a command through `PhaseRunner` as a contained
 phase - its environment `AgentChildEnvironment`'s, every name the configuration appoints and every
 secret-shaped one gone but those `agentPolicy.keepEnvironment` gives back, its time the call's
@@ -4866,7 +4873,8 @@ needs written - each held by a canary in its mechanism's real suite (`Bubblewrap
 `MxcProcessContainerTests`), whose failure would name the link allowed. Inside the isolation a verb of this tool's that reads a slot or writes state or its install would fail part
 way, so the words policy refuses each to every agent by name (`AgentPolicy.SlotOrStateVerbs`, after `ToolVerbs` for a
 step and the side-task's own refusal for a side-task); the verbs that only read, and those that write only the tree's
-own files, stay open (`AgentPolicy.OpenVerbs`), every verb the tool lists in one or the other. `validate-workflow` and
+own files, stay open (`HarnessReadVerbs.Served` and `HarnessReadVerbs.LeftOut`), every verb the tool lists in one or the
+other, or `run-side-task`. `validate-workflow` and
 `export-workflow`, which a person's command may have fetch a remote workflow into the workflow cache, are open because
 under an agent they do not: the fetcher tells it by the one rule `run-side-task` refuses itself by
 (`AgentAncestry.UnderAnAgentAsync`: the agent's mark, or a process of this tool's above it in the process tree, one whose

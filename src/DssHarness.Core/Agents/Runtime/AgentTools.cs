@@ -94,6 +94,9 @@ public static class AgentTools
     /// <summary>Reads the history of the git repository the working directory is in.</summary>
     public const string GitHistory = "git_history";
 
+    /// <summary>Runs one of this tool's own verbs that read local state alone, answering with what the verb answers.</summary>
+    public const string HarnessRead = "harness_read";
+
     /// <summary>Writes a new file.</summary>
     public const string CreateFile = "create_file";
 
@@ -182,6 +185,7 @@ public static class AgentTools
                     ("id", "string", "The call's id, as the call was made; or a message's, or the continuation record's, as a record names it.", true),
                     ("page", "integer", "Which page of the result to give, from 1; the first where it is left out.", false))),
             new(GitHistory, AgentCapability.Read, false, GitHistoryTool.Description, GitHistoryTool.Schema),
+            new(HarnessRead, AgentCapability.Read, false, HarnessReadVerbs.Description, HarnessReadVerbs.Schema),
             new(CreateFile, AgentCapability.Write, true,
                 "Writes a new file holding content as it is given, in UTF-8 with no byte order mark, the directories on its way made. A file that is there already is written over only with overwrite: true.",
                 Schema(
