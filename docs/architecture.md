@@ -1463,9 +1463,11 @@ then its options, then the program, walked on through it; a word whose quoting i
 `cross-env`, `nice`, `timeout`, cmake's `-E env`, `-E time` and `-E chdir` (`CommandAnalysis.CMakeRuns`, which the
 policy's rules read through too) and the runners it reads hide no heavy program. Each wrapper's and runner's own options
 are read by its own whole grammar, from the one table of them (`CommandAnalysis.WrapperReadings`, each read from the
-tool itself where it is at hand - GNU coreutils 8.32's and findutils 4.11.0's as they run on Git for Windows, bash
-5.3.15's builtins by its help, util-linux's, procps' watch, strace's and BusyBox's by their help on Linux - and from its
-manual or its source where it is not, as the table's remarks record), ssh's by its own (`CommandAnalysis.SshCommand`,
+tool itself where it is at hand - GNU coreutils 8.32's and findutils 4.11.0's as they run on Git for Windows and 9.4's
+and 4.9.0's on Ubuntu 24.04, bash 5.3.15's builtins by its help, util-linux 2.39.3's, procps-ng 4.0.4's watch, GNU
+time's and strace 6.8's by their help on Ubuntu 24.04 and how each takes a value - and from its manual or its source
+where it is not, BusyBox's among them, as the table's remarks record; an option whose value one version takes glued and
+another from the next word, nsenter's `-W`, is refused given none in its own word), ssh's by its own (`CommandAnalysis.SshCommand`,
 read again past its destination, as OpenSSH reads it), wsl's (`CommandAnalysis.WslCommandAt`) and cmd's start's
 (`CommandAnalysis.StartOptionsEnd`), so `nice -n10`, `nice --adjustment=5`, `exec -a NAME`, `time -f FORMAT` or
 `timeout 1e3` is never read as the program it runs - by the policy's rules no more than by this; an option a grammar

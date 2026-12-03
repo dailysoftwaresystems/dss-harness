@@ -372,15 +372,20 @@ public static partial class CommandAnalysis
     /// leaves that open - and from its manual or its source where it is not:
     /// <list type="bullet">
     /// <item>GNU coreutils 8.32's nice, nohup, timeout, stdbuf and chroot, and GNU findutils 4.11.0's xargs, from their help
-    /// and as they run on Git for Windows: xargs' <c>--eof</c>, <c>--replace</c> and <c>--max-lines</c> take a value after an
-    /// <c>=</c> alone, and nice's <c>--adjustment</c>, timeout's <c>--signal</c> and stdbuf's <c>--output</c> the next word.
-    /// timeout's <c>-f</c> and <c>-p</c>, which 8.32 refuses, are later coreutils' short <c>--foreground</c> and
-    /// <c>--preserve-status</c>.</item>
+    /// and as they run on Git for Windows, and again coreutils 9.4's and findutils 4.9.0's on Ubuntu 24.04, alike: xargs'
+    /// <c>--eof</c>, <c>--replace</c> and <c>--max-lines</c> take a value after an <c>=</c> alone, and nice's
+    /// <c>--adjustment</c>, timeout's <c>--signal</c> and stdbuf's <c>--output</c> the next word. timeout's <c>-f</c> and
+    /// <c>-p</c>, which 8.32 and 9.4 refuse, are read as the short <c>--foreground</c> and <c>--preserve-status</c> other
+    /// coreutils give: no value either way.</item>
     /// <item>bash 5.3.15's exec, command and builtin, from its help: each takes <c>--help</c> and a <c>--</c>.</item>
-    /// <item>util-linux's setsid, ionice, chrt, taskset, unshare, nsenter, prlimit, flock and runuser, procps' watch, GNU
-    /// time, strace and BusyBox, from their manuals: none of them is at hand on Windows - Git for Windows' strace is another
-    /// tool of that name, and its time is bash's own word - so each is read again from its help on Linux.</item>
-    /// <item>numactl, cpulimit, firejail, torsocks, proxychains-ng, libfaketime's faketime, ltrace, valgrind, macOS'
+    /// <item>util-linux 2.39.3's setsid, ionice, chrt, taskset, unshare, nsenter, prlimit, flock and runuser, procps-ng
+    /// 4.0.4's watch, GNU time 1.9's and strace 6.8's, from their help on Ubuntu 24.04 and, where it leaves open how an
+    /// option takes its value, from how each takes one: runuser reads its options among its command's words; nsenter's
+    /// <c>-W</c> and <c>--wdns</c> take one glued or after an <c>=</c> alone though its help names one, so a later nsenter
+    /// may take the next word; GNU time refuses the <c>-h</c> its help names. None of them is at hand on Windows - Git for
+    /// Windows' strace is another tool of that name, and its time is bash's own word. A newer one's option an older one
+    /// refuses - chrt's <c>--ext</c>, unshare's <c>--load-interp</c> - is read as the newer one reads it.</item>
+    /// <item>BusyBox, numactl, cpulimit, firejail, torsocks, proxychains-ng, libfaketime's faketime, ltrace, valgrind, macOS'
     /// caffeinate, dtach, abduco and daemonize, from their manuals and their sources: none of them is at hand on either
     /// machine this was read on. firejail and valgrind read each of their options as one word, a value after an <c>=</c>
     /// alone, and refuse any they do not name; torsocks, proxychains-ng, faketime, BusyBox, dtach and abduco read theirs by
@@ -405,7 +410,7 @@ public static partial class CommandAnalysis
         ["chrt"] = new("TPD", ["--sched-runtime", "--sched-period", "--sched-deadline"], "abdefioRrv", ["--all-tasks", "--batch", "--deadline", "--ext", "--fifo", "--idle", "--other", "--reset-on-fork", "--rr", "--verbose"], Before: 1, Without: "pmhV", LongWithout: ["--pid", "--max", "--help", "--version"]),
         ["taskset"] = new(string.Empty, [], "ac", ["--all-tasks", "--cpu-list"], Before: 1, Without: "phV", LongWithout: ["--pid", "--help", "--version"]),
         ["unshare"] = new("RwSGl", ["--map-user", "--map-users", "--map-group", "--map-groups", "--owner", "--propagation", "--setgroups", "--setuid", "--setgid", "--root", "--wd", "--monotonic", "--boottime", "--load-interp"], "fmuinpCTUrc", ["--fork", "--map-root-user", "--map-current-user", "--map-auto", "--keep-caps"], Without: "hV", LongWithout: ["--help", "--version"], LongOptional: ["--mount", "--uts", "--ipc", "--net", "--pid", "--user", "--cgroup", "--time", "--kill-child", "--mount-proc", "--mount-binfmt"]),
-        ["nsenter"] = new("tSGW", ["--target", "--setuid", "--setgid", "--wdns"], "aeFZ", ["--all", "--user-parent", "--preserve-credentials", "--keep-caps", "--env", "--no-fork", "--follow-context"], Without: "hV", LongWithout: ["--help", "--version"], Optional: "muinpCUTrw", LongOptional: ["--mount", "--uts", "--ipc", "--net", "--pid", "--cgroup", "--user", "--time", "--root", "--wd"]),
+        ["nsenter"] = new("tSG", ["--target", "--setuid", "--setgid"], "aeFZ", ["--all", "--user-parent", "--preserve-credentials", "--keep-caps", "--env", "--no-fork", "--follow-context"], Without: "hV", LongWithout: ["--help", "--version"], Optional: "muinpCUTrw", LongOptional: ["--mount", "--uts", "--ipc", "--net", "--pid", "--cgroup", "--user", "--time", "--root", "--wd"], Either: "W", LongEither: ["--wdns"]),
         ["prlimit"] = new("po", ["--pid", "--output"], string.Empty, ["--noheadings", "--raw", "--verbose"], Without: "phV", LongWithout: ["--pid", "--help", "--version"], Optional: "cdefilmnqrstuvxy", LongOptional: ["--core", "--data", "--nice", "--fsize", "--sigpending", "--memlock", "--rss", "--nofile", "--msgqueue", "--rtprio", "--stack", "--cpu", "--nproc", "--as", "--locks", "--rttime"]),
         ["numactl"] = new("ipmNCPwSfoLMIc", ["--interleave", "--preferred", "--membind", "--cpunodebind", "--physcpubind", "--preferred-many", "--weighted-interleave", "--shm", "--file", "--offset", "--length", "--shmmode", "--shmid", "--cpubind"], "altuTbdD", ["--all", "--localalloc", "--strict", "--huge", "--touch", "--balancing", "--dump", "--dump-nodes"], Without: "sH", LongWithout: ["--show", "--hardware"]),
         ["cpulimit"] = new("lpePcs", ["--limit", "--pid", "--exe", "--path", "--cpu", "--signal"], "vzi", ["--verbose", "--lazy", "--include-children"], Without: "pePh", LongWithout: ["--pid", "--exe", "--path", "--help"]),
@@ -415,7 +420,7 @@ public static partial class CommandAnalysis
         ["proxychains"] = new("f", [], "q", [], Exact: true, DoubleDash: false),
         ["proxychains4"] = new("f", [], "q", [], Exact: true, DoubleDash: false),
         ["faketime"] = new(string.Empty, ["--date-prog"], "mf", ["--exclude-monotonic", "--disable-shm"], Before: 1, Without: "hv?", LongWithout: ["--help", "--version"], Exact: true, DoubleDash: false),
-        ["strace"] = new("abeEIoOpPsSuUX", ["--attach", "--output", "--trace", "--trace-path", "--string-limit", "--summary-sort-by", "--user", "--signal", "--status", "--inject", "--fault", "--columns", "--env", "--interruptible", "--argv0", "--detach-on"], "ACcdDfFiknqrtTvwxyzZ", ["--follow-forks", "--output-separately", "--summary-only", "--summary", "--no-abbrev", "--seccomp-bpf", "--summary-wall-clock"], Without: "hV", LongWithout: ["--help", "--version"]),
+        ["strace"] = new("abeEIoOpPsSuUX", ["--attach", "--output", "--trace", "--trace-path", "--string-limit", "--summary-sort-by", "--user", "--signal", "--signals", "--status", "--inject", "--fault", "--columns", "--env", "--interruptible", "--argv0", "--detach-on", "--trace-fds", "--abbrev", "--verbose", "--raw", "--read", "--write", "--kvm", "--decode-pids", "--stack-trace-frame-limit", "--const-print-style", "--summary-syscall-overhead", "--summary-columns", "--syscall-limit"], "ACcdDfFiknqrtTvwxyYzZ", ["--follow-forks", "--output-separately", "--summary-only", "--summary", "--no-abbrev", "--seccomp-bpf", "--summary-wall-clock", "--kill-on-exit", "--successful-only", "--failed-only", "--failing-only", "--instruction-pointer", "--syscall-number", "--output-append-mode", "--debug"], Without: "hV", LongWithout: ["--help", "--version"], LongOptional: ["--daemonize", "--quiet", "--silent", "--silence", "--decode-fds", "--stack-trace", "--relative-timestamps", "--absolute-timestamps", "--timestamps", "--syscall-times", "--strings-in-hex", "--tips"]),
         ["ltrace"] = new("aADeFlnopsuwx", ["--align", "--config", "--debug", "--library", "--output", "--indent", "--where"], "bcCfiLrStT", ["--demangle", "--no-signals"], Without: "hV", LongWithout: ["--help", "--version"]),
         ["valgrind"] = new(string.Empty, [], string.Empty, [], Without: "h", LongWithout: ["--help", "--help-debug", "--help-dyn-options", "--version"], OneWord: true),
         ["caffeinate"] = new("tw", [], "disum", []),
@@ -439,7 +444,8 @@ public static partial class CommandAnalysis
     /// (<paramref name="Permutes"/>). Then the words it reads past its options before the command; the options with which it
     /// runs none of them - a process's settings by its id, a shell's command line, its help - and the option it runs a
     /// command of them only with; and nice's own number, a dash and digits with a sign or none (<c>-10</c>, <c>--5</c>,
-    /// <c>-+5</c>). Every grammar is whole: a word that names none of its options alone is refused.
+    /// <c>-+5</c>). Every grammar is whole: a word that names none of its options alone is refused, and so is an option whose
+    /// value its versions take differently (<paramref name="Either"/>) given none in its own word.
     /// </summary>
     /// <param name="Valued">Its short options that take a value.</param>
     /// <param name="LongValued">Its long options that take one.</param>
@@ -466,6 +472,11 @@ public static partial class CommandAnalysis
     /// Whether it reads its options among the command's words too, as GNU getopt does unless told otherwise, up to a
     /// <c>--</c>: a word that begins with a dash after the first that is none, with no <c>--</c> before them, is refused.
     /// </param>
+    /// <param name="Either">
+    /// Its short options whose value one of its versions takes glued alone and another from the next word too (nsenter's
+    /// <c>-W</c>): read with one glued, refused with none, for which of them runs is not known.
+    /// </param>
+    /// <param name="LongEither">Its long options so: read with a value after an <c>=</c>, refused without one.</param>
     private sealed record WrapperReading(
         string Valued,
         string[] LongValued,
@@ -482,7 +493,9 @@ public static partial class CommandAnalysis
         bool OneWord = false,
         bool Exact = false,
         bool DoubleDash = true,
-        bool Permutes = false)
+        bool Permutes = false,
+        string Either = "",
+        string[]? LongEither = null)
     {
         /// <summary>
         /// Where the command begins among <paramref name="words"/>, the program's name first - their count where they end
@@ -574,6 +587,11 @@ public static partial class CommandAnalysis
 
                     needed |= option == LongNeeds;
 
+                    if (equals < 0 && LongEither?.Contains(option, StringComparer.Ordinal) == true)
+                    {
+                        throw new NotSupportedException($"'{word}' gives {name} '{option}' with no value after an '=', which one {name} takes from the next word and another does not, which this does not read");
+                    }
+
                     var takes = equals < 0 && LongValued.Contains(option, StringComparer.Ordinal);
 
                     given.Add((option, equals >= 0 ? word[(equals + 1)..] : takes && at + 1 < words.Count ? words[at + 1] : null));
@@ -589,6 +607,17 @@ public static partial class CommandAnalysis
                     }
 
                     needed |= word[letter] == Needs;
+
+                    if (Either.Contains(word[letter], StringComparison.Ordinal))
+                    {
+                        if (letter + 1 == word.Length)
+                        {
+                            throw new NotSupportedException($"'{word}' gives {name} '-{word[letter]}' with no value in its own word, which one {name} takes from the next word and another does not, which this does not read");
+                        }
+
+                        given.Add((word[letter].ToString(), word[(letter + 1)..]));
+                        break;
+                    }
 
                     if (Valued.Contains(word[letter], StringComparison.Ordinal) || Optional.Contains(word[letter], StringComparison.Ordinal))
                     {
@@ -642,7 +671,7 @@ public static partial class CommandAnalysis
         /// <exception cref="NotSupportedException">The word names no option of it alone.</exception>
         private string Long(string name, string word, string spelled)
         {
-            string[] all = [.. LongValued, .. LongFlags, .. LongWithout ?? [], .. LongOptional ?? []];
+            string[] all = [.. LongValued, .. LongFlags, .. LongWithout ?? [], .. LongOptional ?? [], .. LongEither ?? []];
 
             if (all.Contains(spelled, StringComparer.Ordinal))
             {
@@ -673,7 +702,7 @@ public static partial class CommandAnalysis
                     return true;
                 }
 
-                if (Valued.Contains(word[letter], StringComparison.Ordinal))
+                if (Valued.Contains(word[letter], StringComparison.Ordinal) || Either.Contains(word[letter], StringComparison.Ordinal))
                 {
                     return false;
                 }

@@ -1562,8 +1562,8 @@ is the value of git's own setting (`-c`, `--config-env`, `GIT_CONFIG_*`) of a ke
 wrappers (`env`, `cross-env`, `nohup`, `time`, `timeout`, `nice`, `xargs`, `command`, `builtin`, `exec`,
 `eval`, `busybox`) stripped - env's options read by GNU env's own table, a long one by any prefix
 that names it alone (`--spl`, `--u`, `--chd`), one that names none or more than one denied, every other
-wrapper's and runner's by its own whole grammar, one it does not name denied, cross-env's pairs by its own
-pattern, and a word cross-env rewrites before it runs it (a quote or a backslash it takes away, a variable it
+wrapper's and runner's by its own whole grammar, one it does not name, or one whose value its versions take
+differently given none in its own word (nsenter's `-W`), denied, cross-env's pairs by its own pattern, and a word cross-env rewrites before it runs it (a quote or a backslash it takes away, a variable it
 puts in place) denied - and it
 goes into `sh -c` and every other
 shell's (fish's `-C` scripts too, its options read as fish reads them), the here-string, here-document or file a shell reads as the last input its descriptor 0

@@ -299,10 +299,12 @@ public sealed class CommandAnalysisTests
     /// Every runner reads its own options by its whole grammar, as the tool reads them: each option a word of its own, its
     /// value after an '=' alone (firejail, valgrind); by its exact spelling (torsocks, proxychains, faketime, dtach, abduco,
     /// call); or as getopt does - optional values glued alone, long options by any start that names one alone - among its
-    /// command's words too (runuser); wsl's, cmd's start's and watch's alike. A word none of its options names, one with a
-    /// dash where it runs its command past the words it reads first, or one among the command's words of a runner that reads
-    /// its options there, leaves what it runs unread, any word after it a program it may run - never read as an option that
-    /// takes no value, nor as the program.
+    /// command's words too (runuser); wsl's, cmd's start's and watch's alike; strace's every option its help names, each
+    /// taking its value as strace 6.8 does. A word none of its options names, one with a dash where it runs its command past
+    /// the words it reads first, one among the command's words of a runner that reads its options there, or an option whose
+    /// value one version takes glued and another from the next word given none in its own word (nsenter's -W), leaves what
+    /// it runs unread, any word after it a program it may run - never read as an option that takes no value, nor as the
+    /// program.
     /// </summary>
     [Fact]
     public void ARunnersOwnOptions_AreReadByItsWholeGrammar_AnyOtherLeavesWhatItRunsUnread()
@@ -310,7 +312,8 @@ public sealed class CommandAnalysisTests
         (string Command, int[] Programs)[] read =
         [
             ("unshare --map-user 1000 --mount ./x", [0, 4]), ("unshare --mount=/p -fr ./x", [0, 3]),
-            ("nsenter -t 1 -m/p -S 0 ./x", [0, 6]),
+            ("nsenter -t 1 -m/p -S 0 ./x", [0, 6]), ("nsenter -t 1 -W/w ./x", [0, 4]), ("nsenter --wdns=/w -t 1 ./x", [0, 4]),
+            ("strace -Y --quiet=all --verbose all -k ./x", [0, 6]), ("strace --stack-trace --decode-pids comm ./x", [0, 4]),
             ("prlimit -n1024 --cpu=5 ./x", [0, 3]),
             ("numactl -N 0 -l ./x", [0, 4]),
             ("cpulimit -l 50 -i ./x", [0, 4]),
@@ -352,7 +355,8 @@ public sealed class CommandAnalysisTests
             ("runuser -x ./x", 0), ("runuser -u bob ./x -v", 0), ("runuser bob -c make", 0), ("call -x ./x", 0),
             ("dtach -c s -j ./x", 0), ("dtach -cs ./x", 0), ("abduco -j s ./x", 0), ("abduco -c s -r ./x", 0),
             ("daemonize -x ./x", 0), ("watch -j ./x", 0), ("wsl --frob ./x", 0), ("wsl -dU ./x", 0), ("start /frob ./x", 0),
-            ("timeout 5 -s KILL ./x", 0), ("busybox -x ./x", 0), ("setsid nice -x ./x", 1),
+            ("timeout 5 -s KILL ./x", 0), ("busybox -x ./x", 0), ("setsid nice -x ./x", 1), ("nsenter -W /w ./x", 0),
+            ("nsenter -t 1 --wdns /w ./x", 0),
         ];
 
         foreach (var (command, at) in unreadAt)
@@ -368,6 +372,9 @@ public sealed class CommandAnalysisTests
             (["busybox", "-x", "ls"], "'-x' is no option busybox reads, which reads each of its own by its exact spelling, a whole word: busybox refuses it or runs it, or another of its name may take it as one of its own, which this does not read"),
             (["runuser", "-u", "bob", "ls", "-l"], "'-l' stands among the words of the command runuser runs, where runuser reads it as an option of its own - as it reads its options among them up to a '--' - which this does not read"),
             (["timeout", "5", "-s", "KILL", "ls"], "'-s' stands where timeout runs its command, past the words it reads first, and begins with a dash: another of its name may read it as an option of its own, which this does not read"),
+            (["nsenter", "-aW", "/w", "ls"], "'-aW' gives nsenter '-W' with no value in its own word, which one nsenter takes from the next word and another does not, which this does not read"),
+            (["nsenter", "--w", "/w", "ls"], "'--w' names no option of nsenter's alone - none of them, or the start of more than one - which nsenter refuses or another of its name may take as one of its own, which this does not read"),
+            (["nsenter", "--wdn", "/w", "ls"], "'--wdn' gives nsenter '--wdns' with no value after an '=', which one nsenter takes from the next word and another does not, which this does not read"),
         })
         {
             Assert.Equal(said, Assert.Throws<NotSupportedException>(() => CommandAnalysis.WrapperOptions(words)).Message);
