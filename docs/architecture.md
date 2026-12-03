@@ -11609,9 +11609,11 @@ Microsoft.Testing.Platform, with the .NET SDKs 10.0.115 and 11.0.100:
   a package's content is not one: each file a value or a project names that MSBuild hashed is shown on the record's
   `shown` line beside its digest - by its path from the tree's root where it is in the tree (`DssHarnessTreeRoot`, which
   the harness gives), as it is where it is below `$(NuGetPackageRoot)` - and the harness reads it there by one lookup
-  of its digest (`MSBuildWitness.ShownOf`), never walking the tree; one in neither is not read, and the property is
-  unread, saying why (`MSBuildWitness.Unshown`). Each option is then counted by the one rule a `testconfig.json`'s options are, the files read as a run settings
-  file is, from where the application starts: where `dotnet test` starts it (RunWorkingDirectory, or where it was
+  of its digest (`MSBuildWitness.ShownOf`), never walking the tree; one in neither - named by a value, or by a response
+  file in turn - is not read, and the property is unread, saying why by the one owner of which files those are
+  (`MSBuildWitness.UnshownOf`, `MSBuildWitness.Unshown`). Each option is then counted by the one rule a
+  `testconfig.json`'s options are, the files read as a run settings file is, from where the application starts: where
+  `dotnet test` starts it (RunWorkingDirectory, or where it was
   started), or the project's directory where the platform's own task does, as MSBuild starts each task there, which is
   read from MSBuild's source and not measured; and a response file for the arguments it holds, read by its lines as the
   platform reads it, each trimmed and one that is blank or starts with `#` skipped, and a response file one names in

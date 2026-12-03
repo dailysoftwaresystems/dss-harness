@@ -273,7 +273,7 @@ internal sealed partial class MSBuildWitness
             // in place of the one beside the application; it leaves tests out only where nothing that the args give is.
             foreach (var property in said.OnPlatform ? PlatformArgumentProperties : ArgumentProperties)
             {
-                var (elements, read, configures, _, _) = ArgumentsLeavingOut(said, property, ArgumentsOf(said, property), comparison);
+                var (elements, read, configures, _, _, unshown) = ArgumentsLeavingOut(said, property, ArgumentsOf(said, property), comparison);
 
                 named |= configures;
 
@@ -292,7 +292,7 @@ internal sealed partial class MSBuildWitness
                             undigested.Add(why);
                         }
 
-                        if (NamesUnshown(said, ArgumentsOf(said, property)))
+                        if (unshown)
                         {
                             undigested.Add(Unshown);
                         }
@@ -326,7 +326,7 @@ internal sealed partial class MSBuildWitness
                         undigested.Add(why);
                     }
 
-                    if (SettingsUnshown(said))
+                    if (IsUnshown(UnshownOf(said), said.Settings, null, comparison))
                     {
                         undigested.Add(Unshown);
                     }
@@ -556,13 +556,14 @@ internal sealed partial class MSBuildWitness
     /// names it: what the targets file does not read (<see cref="ReportsAsked"/>). And each argument they give the
     /// application, with the file it is in - a response file's, and each option a configuration file one names turns on
     /// (<see cref="DotnetTest.Configured"/>) - as the application reads it: what names where its reports are written
-    /// (<see cref="ReportsHanded"/>).
+    /// (<see cref="ReportsHanded"/>). And whether a file they name that is not read, at any depth, is one the record does
+    /// not show (<see cref="UnshownOf"/>): in neither the tree nor the NuGet package root.
     /// </summary>
     /// <param name="said">What the project said as the tests were about to run.</param>
     /// <param name="property">The property, as a message names it.</param>
     /// <param name="words">What MSBuild said of it: each option and file as it is, each other value as <c>_</c>.</param>
     /// <param name="comparison">How paths compare where the build directory is.</param>
-    private (IReadOnlyList<string> Leaving, bool Read, bool Configures, IReadOnlyList<string> Reports, IReadOnlyList<AskedArgument> Asked) ArgumentsLeavingOut(
+    private (IReadOnlyList<string> Leaving, bool Read, bool Configures, IReadOnlyList<string> Reports, IReadOnlyList<AskedArgument> Asked, bool Unshown) ArgumentsLeavingOut(
         Said said,
         string property,
         string words,
@@ -574,12 +575,23 @@ internal sealed partial class MSBuildWitness
         var read = true;
         var configures = false;
 
+        // The files MSBuild hashed that the record does not show, and whether one asked of was one.
+        var unshownFiles = UnshownOf(said);
+        var unshown = false;
+
         // The response files being read, each in the place of a word of the one before it: one named again is a cycle.
         var reading = new HashSet<string>(StringComparer.FromComparison(comparison));
 
         Told(words, heldIn: null);
 
-        return ([.. leaving], read, configures, reports, asked);
+        return ([.. leaving], read, configures, reports, asked, unshown);
+
+        // A file a word names that is not read, as it was there as the tests began: why, where the record does not show it.
+        void Unreadable(string spelt)
+        {
+            read = false;
+            unshown |= IsUnshown(unshownFiles, spelt, Whole(spelt), comparison);
+        }
 
         // Of the words themselves, or of the response file heldIn names, whole.
         void Told(string text, string? heldIn)
@@ -629,14 +641,14 @@ internal sealed partial class MSBuildWitness
                         }
                         else
                         {
-                            read = false;
+                            Unreadable(argument[1..]);
                         }
 
                         reading.Remove(inner);
                     }
                     else
                     {
-                        read = false;
+                        Unreadable(argument[1..]);
                     }
 
                     continue;
@@ -671,9 +683,13 @@ internal sealed partial class MSBuildWitness
                             ? arguments[++index]
                             : null;
 
-                    if (file is null || Whole(file) is not { } whole || Held(file) is not { } held || FileLeavingOut(held, name, whole) is not { } elements)
+                    if (file is null)
                     {
                         read = false;
+                    }
+                    else if (Whole(file) is not { } whole || Held(file) is not { } held || FileLeavingOut(held, name, whole) is not { } elements)
+                    {
+                        Unreadable(file);
                     }
                     else
                     {
@@ -904,29 +920,44 @@ internal sealed partial class MSBuildWitness
         + "of its path alone, as every value given at run time";
 
     /// <summary>
-    /// Whether <paramref name="words"/> of <paramref name="said"/> name, by a digest, a file MSBuild hashed as the tests began
-    /// that the record does not show (<see cref="ShownOf"/>): one in neither the tree nor the NuGet package root.
+    /// The files <paramref name="said"/> says MSBuild hashed as the tests began that it does not show (<see cref="ShownOf"/>):
+    /// each file a value names, at any depth, and the run settings file VSTest is given, that is in neither the tree nor
+    /// the NuGet package root, and so is said by a digest alone - by each half of the digest, so whether a file asked is
+    /// one is one lookup (<see cref="IsUnshown"/>). The one owner of which files are not read for that.
     /// </summary>
-    private static bool NamesUnshown(Said said, string words)
+    private static (IReadOnlySet<string> Exact, IReadOnlySet<string> Upper) UnshownOf(Said said)
     {
-        var hashed = said.Hashed.Select(one => ReportDigest.Of(one.File)?.Exact).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var exact = new HashSet<string>(StringComparer.Ordinal);
+        var upper = new HashSet<string>(StringComparer.Ordinal);
+        var settings = said.SettingsHash.Length > 0 ? ReportDigest.Of(said.Settings) : null;
 
-        return words.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-            .Select(word => FileWord.Match(word))
-            .Where(match => match.Success)
-            .Select(match => ReportDigest.Of(match.Groups["digest"].Value))
-            .Any(digest => digest is not null && !said.Shown.ContainsKey(digest.Exact) && hashed.Contains(digest.Exact));
+        foreach (var digest in said.Hashed.Select(one => ReportDigest.Of(one.File)).Append(settings).OfType<ReportDigest>())
+        {
+            if (!said.Shown.ContainsKey(digest.Exact))
+            {
+                exact.Add(digest.Exact);
+                upper.Add(digest.Upper);
+            }
+        }
+
+        return (exact, upper);
     }
 
     /// <summary>
-    /// Whether the run settings file <paramref name="said"/> says VSTest is given is one MSBuild hashed as the tests began
-    /// that the record says by its digest alone, and does not show (<see cref="ShownOf"/>).
+    /// Whether the file <paramref name="spelt"/> names is one of <paramref name="unshown"/> (<see cref="UnshownOf"/>): by the
+    /// digest it is, or - a name a response file holds - by this witness's digest of <paramref name="whole"/>, the path it
+    /// names, as the targets file made one of it: in upper case where paths compare in any case.
     /// </summary>
-    private static bool SettingsUnshown(Said said)
-        => said.SettingsHash.Length > 0 && ReportDigest.Of(said.Settings) is { } digest && !said.Shown.ContainsKey(digest.Exact);
-
-    /// <summary>A word that names a configuration, run settings or response file by a digest (<see cref="ReportDigest.Pattern"/>).</summary>
-    private static readonly Regex FileWord = LinearRegex.Compile($@"(?i)^(?:--?(?:config-file|settings)[=:]|@)(?<digest>{ReportDigest.Pattern})$");
+    /// <param name="unshown">The files hashed and not shown.</param>
+    /// <param name="spelt">A digest, or a name as a file holds it.</param>
+    /// <param name="whole">The path a name names, whole; <see langword="null"/> where that is not known.</param>
+    /// <param name="comparison">How paths compare where the build directory is.</param>
+    private bool IsUnshown((IReadOnlySet<string> Exact, IReadOnlySet<string> Upper) unshown, string spelt, string? whole, StringComparison comparison)
+        => ReportDigest.Of(spelt) is { } digest
+            ? unshown.Exact.Contains(digest.Exact)
+            : whole is not null && (comparison == StringComparison.OrdinalIgnoreCase
+                ? unshown.Upper.Contains(ReportDigest.Hash(_key, whole.ToUpperInvariant()))
+                : unshown.Exact.Contains(ReportDigest.Hash(_key, whole)));
 
     /// <summary>
     /// What <paramref name="file"/> holds, where that is what MSBuild hashed to <paramref name="hash"/>; <see langword="null"/>

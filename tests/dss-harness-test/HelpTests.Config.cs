@@ -337,7 +337,8 @@ public sealed partial class HelpTests
         Assert.Contains(Said, Prose.Document("README.md"), StringComparison.Ordinal);
         Assert.Contains(
             "and the harness reads it there by one lookup of its digest (`MSBuildWitness.ShownOf`), never walking the tree; one "
-                + $"in neither is not read, and the property is unread, saying why (`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.Unshown)}`).",
+                + "in neither - named by a value, or by a response file in turn - is not read, and the property is unread, saying "
+                + $"why by the one owner of which files those are (`MSBuildWitness.UnshownOf`, `{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.Unshown)}`).",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }

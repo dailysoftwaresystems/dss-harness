@@ -1777,6 +1777,44 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
+    /// A response file one of the tree names in turn, which MSBuild hashed as the tests began, is read where the record shows
+    /// it, as one a value names is; where it does not - in neither the tree nor the NuGet package root - it is not read, and
+    /// the tests prove nothing, saying why as they say it of one a value names (<see cref="MSBuildWitness.Unshown"/>).
+    /// </summary>
+    /// <param name="shown">Whether the record shows the file named in turn.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AResponseFileNamedInTurn_IsReadWhereTheRecordShowsIt_AndElseIsUnreadSayingWhy(bool shown)
+    {
+        using var leg = new Leg();
+        using var elsewhere = new TempDirectory();
+        var key = leg.Witness.Saying(new Dictionary<string, string?>(), [])[MSBuildWitness.DigestKey]!;
+        var inner = elsewhere.WriteFile("inner.rsp", "--no-progress\n");
+        var outer = leg.Write("outer.rsp", $"@{inner}\n");
+
+        string Digest(string file)
+            => $"{ReportDigest.Mark}{ReportDigest.WholeKind}{ReportDigest.Hash(key, file)}{ReportDigest.Apart}{ReportDigest.Hash(key, file.ToUpperInvariant())}";
+
+        leg.Lists(("T", true));
+        leg.Built(("T", "T.dll", true));
+        leg.Witness.BeginTests("test");
+        leg.Says(
+            "T",
+            "T.dll",
+            leg.TestedIn,
+            sets: "TestingPlatformCommandLineArguments",
+            platform: "true",
+            options: $"@{Digest(outer)}",
+            @base: leg.Whole("."),
+            named: string.Join('|', Hashed(outer) + Digest(outer), Hashed(inner) + Digest(inner)),
+            calibration: $"18.0.37 {Digest(ReportDigest.Calibration)}",
+            shown: $"{Digest(outer)}=outer.rsp" + (shown ? $"|{Digest(inner)}={inner}" : string.Empty));
+
+        Assert.Equal(shown ? null : NotRead("TestingPlatformCommandLineArguments", MSBuildWitness.Unshown), leg.Unproved("test"));
+    }
+
+    /// <summary>
     /// The calibration a record says (<see cref="ReportDigest.Calibration"/>) is made as every digest of it is: where MSBuild
     /// is given the key and is new enough to take the algorithm (<see cref="MSBuildWitness.DigestsSince"/>), and never
     /// otherwise, as an older one fails the build it is asked in; of the calibration text, which the targets file spells
