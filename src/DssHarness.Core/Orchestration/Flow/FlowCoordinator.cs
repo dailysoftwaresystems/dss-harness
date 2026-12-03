@@ -453,9 +453,9 @@ public sealed class FlowInstance(string id, WorkflowStep step, string path)
     /// <summary>
     /// A visit that failed whose next visit the schedule draws in its place (<see cref="FlowStepRecord.Retried"/>): a
     /// group's, run again as a retry the schedule opens, and an always step's whose failure ended the run or was answered
-    /// <c>retry</c>, settled for the always phase to decide anew (<see cref="LeaveToTheAlwaysPhase"/>). Set as it is taken out of its scope's drawn steps,
-    /// so the write that settles its failure says it, and a resume that finds it still its scope's newest - its new visit
-    /// not drawn - draws that visit.
+    /// <c>retry</c>, settled for the always phase to decide anew (the coordinator's <c>LeaveToTheAlwaysPhase</c>). Set as
+    /// it is taken out of its scope's drawn steps, so the write that settles its failure says it, and a resume that finds
+    /// it still its scope's newest - its new visit not drawn - draws that visit.
     /// </summary>
     internal bool Retried;
 
@@ -5156,12 +5156,19 @@ public sealed class FlowCoordinator
     /// <summary>
     /// Answers the question a failed step's <c>onFailure: pause</c> raised: <c>retry</c> runs the step again,
     /// <c>skip</c> ends it skipped and lets what depends on it go on. <c>abort</c> is every question's, and ends the run
-    /// as a hard stop ends it (<see cref="ApplyAnswer"/>).
+    /// as a hard stop ends it (<see cref="ApplyAnswer"/>). An always step that failed is never run again where it stands:
+    /// its <c>when</c> is read in the always phase and nowhere else, never at the answer, where it reads the run as it
+    /// stood when the step failed - so <c>retry</c> ends its visit failed, as it ended before it asked, and leaves it to
+    /// that phase, which draws it anew and runs it once (<see cref="LeaveToTheAlwaysPhase"/>).
     /// </summary>
     private void AnswerFailure(FlowInstance instance, string answer)
     {
         switch (answer)
         {
+            case "retry" when instance is { IsAlways: true, Step.On: null, Step.IsGroup: false }:
+                instance.State = FlowInstanceState.Failed;
+                LeaveToTheAlwaysPhase(instance);
+                break;
             case "retry":
                 Retry(instance);
                 break;
@@ -5180,18 +5187,11 @@ public sealed class FlowCoordinator
     /// new visit of it with fresh members, through what opened it - the schedule, by its dependencies and its when; for a
     /// handler, the ending it was raised for, which waits on the new visit in the place of the old (<see cref="RaiseAgain"/>)
     /// - and its failed visit stands, settled by the answer. A visit of the recovery is given the same failure again: the
-    /// recovery's next visit, held to its bound. An always step that failed is never run again where it stands: its
-    /// <c>when</c> is read in the always phase and nowhere else, so the answer leaves it to that phase, which draws it
-    /// anew and runs it once (<see cref="LeaveToTheAlwaysPhase"/>).
+    /// recovery's next visit, held to its bound. An always step's failure answered <c>retry</c> is left to the always
+    /// phase instead (<see cref="AnswerFailure"/>).
     /// </summary>
     private void Retry(FlowInstance instance)
     {
-        if (instance is { IsAlways: true, Step.On: null, Step.IsGroup: false, State: FlowInstanceState.Failed })
-        {
-            LeaveToTheAlwaysPhase(instance);
-            return;
-        }
-
         if (!instance.Step.IsGroup)
         {
             NewAttempt(instance);
@@ -5246,7 +5246,7 @@ public sealed class FlowCoordinator
     /// it says so (<see cref="FlowInstance.Retried"/>), so a session cut off before the always phase leaves the new visit
     /// owed, which the next resume draws. The one owner of it, for a failure that ended the run, which the session that
     /// takes the run up meets (<see cref="GoOnWhereTheRunStood"/>), and for a failure answered <c>retry</c>
-    /// (<see cref="Retry"/>).
+    /// (<see cref="AnswerFailure"/>).
     /// </summary>
     /// <param name="failed">The always step that failed.</param>
     private void LeaveToTheAlwaysPhase(FlowInstance failed)

@@ -3995,12 +3995,12 @@ public sealed class FlowPlanPiecesTests
     {
         using var temp = new TempDirectory();
         const string Built = "          - name: build\n            type: reason\n";
-        const string Dropped = "            of: make\n            dependsOn: [probe]\n";
+        const string Dropped = "            of: make\n            dependsOn: [probe]";
         Assert.Contains(Built, Flow, StringComparison.Ordinal);
-        Assert.Contains(Dropped, Flow, StringComparison.Ordinal);
+        Assert.EndsWith(Dropped, Flow, StringComparison.Ordinal);
         var stopping = Flow.Replace(Built, Built + "            onFailure: stop\n", StringComparison.Ordinal);
         var parsed = Parse(withAnAlwaysStep
-            ? stopping.Replace(Dropped, Dropped + "          - name: tidy\n            type: orient\n            always: true\n            when: 'false'\n", StringComparison.Ordinal)
+            ? stopping + "\n          - name: tidy\n            type: orient\n            always: true\n            when: 'false'"
             : stopping);
 
         // No then: the plan stands as the planning step ends, and its piece is placed in the session the stop is ending.
@@ -4873,8 +4873,12 @@ public sealed class FlowPlanPiecesTests
         }
 
         // That build is release 0.7.2: it wrote which instance the item visited again in its place, and never whose work item
-        // that one carries on - in its own record and the index.
-        Assert.Equal(2, EarlierRelease.StepsOf072(layout));
+        // an item carries on - each record that says it, the item's own and the index's.
+        (string, string?, string?)[] carrying = [("rounds.items[0]", "rounds.items[0]", null), ("rounds.items[2]", "rounds.items[0]", null)];
+        Assert.Equal(
+            carrying,
+            harness.OrchestrationStore.ReadFlow(layout)!.Steps.Where(step => step.CarriesOn is not null || step.InPlaceOf is not null).Select(step => (step.Instance, step.CarriesOn, step.InPlaceOf)));
+        Assert.Equal(2 * carrying.Length, EarlierRelease.StepsOf072(layout));
         var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
 
         using (resumedRecords)
