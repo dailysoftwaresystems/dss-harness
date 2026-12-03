@@ -4576,8 +4576,9 @@ walk the work tree is mirrored by: each regular file hard-linked by its handle f
 (`staging/`, under a name of its own) and renamed into the mirror only once the inode linked is told regular there, so
 no git over the mirror, whenever it runs - while another sync goes on among them - meets anything else in it, a pipe, a
 socket or a device removed there and said, a link left out and said (git writes none, and the tool
-follows none there), the hooks and a mirror's place passed in silence. The mirror's own `.git` is a link to the mirror of
-the tree's own git directory - the common one, or a linked worktree's record in it (`TreeMirror.GitDirectoryPath`) - and
+follows none there), the hooks and a mirror's place passed in silence - but a file git may write in place, every one
+but the object store's and those git writes only through its lock and a rename, is a copy (below). The mirror's own
+`.git` is a link to the mirror of the tree's own git directory - the common one, or a linked worktree's record in it (`TreeMirror.GitDirectoryPath`) - and
 every git over the mirror is given the mirror's git directories by name. A question - a verb that reads the work tree and
 writes neither it nor the index: a status, a listing, a diff, a search, a hash of its files, a `log` whose rename
 detection reads the attributes and which reads the `.mailmap` - is asked over the mirror with its work tree synced

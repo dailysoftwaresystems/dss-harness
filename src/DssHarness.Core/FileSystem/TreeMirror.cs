@@ -10,9 +10,10 @@ namespace DssHarness.Core.FileSystem;
 /// agent works in (<see cref="Hold"/>): every entry of the tree is taken by handle and told by its inode, which cannot
 /// change, and the mirror holds nothing the work could change the kind of. A directory is made anew and entered; a regular
 /// file is hard-linked, so the mirror holds the very inode and how it stands is the tree's own - or, where the system
-/// refuses the link, copied by its bytes and said (<see cref="Copies"/>), and a file of a git directory git writes in place
-/// - a reflog, <c>FETCH_HEAD</c> - copied whatever the system grants, as git over the mirror would write the very inode past
-/// the way back's weighing (<see cref="WrittenInPlace"/>, <see cref="Rewritten"/>); a pipe, a socket or a device is left out and said
+/// refuses the link, copied by its bytes and said (<see cref="Copies"/>), and a file of a git directory git may write in
+/// place - a reflog, <c>FETCH_HEAD</c>, every one but the object store's and those git writes only through its lock and a
+/// rename - copied whatever the system grants, as git over the mirror would write the very inode past the way back's weighing
+/// (<see cref="WrittenInPlace"/>, <see cref="Rewritten"/>); a pipe, a socket or a device is left out and said
 /// (<see cref="LeftOut"/>): an open of one waits for ever, and a device acts as it is opened. A hidden place is left out
 /// too, as the work is shown nothing of one. A symbolic link of the tree is held as itself, a link saying the same
 /// (<see cref="Walking.HeldAsLink"/>), where what it says, followed from where it stands, leads no further than the
@@ -34,7 +35,8 @@ namespace DssHarness.Core.FileSystem;
 /// below the main checkout - is held as any directory is, its files for the tree's git to list (<see cref="NestedRepository"/>),
 /// and its <c>.git</c> so git takes it for the repository it is; a question asked in it is asked over a mirror of its own. A
 /// git directory the mirror holds - the tree's own, and a repository of its own's in the tree - is held as any directory is,
-/// its regular files by their inodes, each told regular once linked, but for what would lead git elsewhere, run what was
+/// its regular files by their inodes, each told regular once linked - those git may write in place by their bytes, as
+/// above - but for what would lead git elsewhere, run what was
 /// configured, or is no file git writes: a link in it is left out and said (<see cref="GitLink"/>), as git writes none and
 /// the tool follows none; its hooks, and a mirror's place in it (<see cref="GitMirrors.PlaceName"/>), passed in silence, as
 /// no hook runs over a mirror and git reads nothing of a place; its <c>objects/info/alternates</c> kept only where each object

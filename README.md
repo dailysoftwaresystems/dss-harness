@@ -1944,7 +1944,8 @@ their regular files, each linked first beside the mirror and told regular there 
 in, the tree's links as links that lead no further
 than the mirror, no pipe, socket or device and no link in a git directory - synced before every git,
 so a pipe the work put where git reads, at a `HEAD`, a ref, the packed refs or the index among them,
-holds nothing; a file git writes in place there - a reflog, `FETCH_HEAD`, `ORIG_HEAD` - is held as a
+holds nothing; a file git may write in place there - a reflog, `FETCH_HEAD`, `ORIG_HEAD`, every one
+but the objects and those git writes only through its lock and a rename - is held as a
 copy, never the git directory's own, and what git writes in it is carried back by git's lock protocol
 as every other write is, weighed against how the file stood when copied, no reflog carried beside a
 ref that was not. A question - a status, a listing, a diff, a log - is asked with a copy of the tree's

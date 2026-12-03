@@ -272,7 +272,8 @@ public sealed class TreeMirrorTests
 
     /// <summary>
     /// The tree's git directory is mirrored beside the mirror's work tree by the walk the tree is (<see cref="TreeMirror.SyncGit"/>):
-    /// each regular file by its inode, told regular once linked; a pipe at a name git opens - a ref, the packed refs,
+    /// each object and each regular file git writes only through its lock and a rename - <c>HEAD</c>, a ref, the configuration -
+    /// by its inode, told regular once linked, the rest by its bytes; a pipe at a name git opens - a ref, the packed refs,
     /// <c>ORIG_HEAD</c>, the index, a reflog - left out and said, never in the mirror git is asked over; a link left out and
     /// said, as git writes none; the hooks and the mirror's own place passed in silence. Where the isolation seals the git
     /// directory, its configuration is the person's, kept whole - the very file - its submodules' git directories passed in
@@ -2589,8 +2590,10 @@ public sealed class TreeMirrorTests
     /// <summary>
     /// On Windows no file an open waits on is kept among a directory's entries, and the mirror holds the git directories alone:
     /// its work tree holds nothing - no <c>.git</c> link, as no git is given it there but an init - and the mirror of the git
-    /// directory holds each regular file as the very file, linked by its handle; what git writes there is carried back to the
-    /// git directory by git's own lock protocol, as on every system.
+    /// directory holds each regular file git writes only through its lock and a rename as the very file, linked by its handle,
+    /// and every other - a reflog git appends to, a file git names nowhere - as a copy of its bytes, never the git directory's
+    /// own; what git writes there, the reflog it appended to in place among it, is carried back to the git directory by git's
+    /// own lock protocol, as on every system.
     /// </summary>
     [Fact]
     public void OnWindows_TheGitDirectoryAloneIsMirrored_ItsFilesTheVeryFiles_WhatGitWroteCarriedBack()
@@ -2603,6 +2606,8 @@ public sealed class TreeMirrorTests
         Write(temp, "a.txt", "the work's");
         Write(temp, Path.Combine(".git", "HEAD"), "ref: refs/heads/main\n");
         Write(temp, Path.Combine(".git", "refs", "heads", "main"), "1111111111111111111111111111111111111111\n");
+        Write(temp, Path.Combine(".git", "logs", "HEAD"), "a\n");
+        Write(temp, Path.Combine(".git", "more.inc"), "[user]\n\tname = N\n");
 
         using var mirror = Hold(tree, place);
         mirror.SyncGit(Token);
@@ -2612,15 +2617,25 @@ public sealed class TreeMirrorTests
         Assert.NotNull(Identity(git, "HEAD"));
         Assert.Equal(Identity(git, "HEAD"), Identity(mirror.GitPath, "HEAD"));
         Assert.Equal(Identity(Path.Combine(git, "refs", "heads"), "main"), Identity(Path.Combine(mirror.GitPath, "refs", "heads"), "main"));
+        Assert.Equal("a\n", File.ReadAllText(Path.Combine(mirror.GitPath, "logs", "HEAD")));
+        Assert.NotEqual(Identity(Path.Combine(git, "logs"), "HEAD"), Identity(Path.Combine(mirror.GitPath, "logs"), "HEAD"));
+        Assert.Equal("[user]\n\tname = N\n", File.ReadAllText(Path.Combine(mirror.GitPath, "more.inc")));
+        Assert.NotEqual(Identity(git, "more.inc"), Identity(mirror.GitPath, "more.inc"));
         Assert.Empty(mirror.LeftOut);
+        Assert.Empty(mirror.Copies);
 
-        // What git wrote in the mirror: a ref made, carried into the git directory through its lock.
+        // What git wrote in the mirror: a ref made, carried into the git directory through its lock, and the reflog it appended
+        // to in place with it, carried by the same protocol.
         var baseline = mirror.Listed(Token, tree: false);
         File.WriteAllText(Path.Combine(mirror.GitPath, "refs", "heads", "other"), "2222222222222222222222222222222222222222\n");
+        File.AppendAllText(Path.Combine(mirror.GitPath, "logs", "HEAD"), "b\n");
 
         Assert.Empty(mirror.SyncBack(baseline));
         Assert.Equal("2222222222222222222222222222222222222222\n", File.ReadAllText(Path.Combine(git, "refs", "heads", "other")));
         Assert.False(File.Exists(Path.Combine(git, "refs", "heads", "other.lock")));
+        Assert.Equal("a\nb\n", File.ReadAllText(Path.Combine(git, "logs", "HEAD")));
+        Assert.Equal("[user]\n\tname = N\n", File.ReadAllText(Path.Combine(git, "more.inc")));
+        Assert.Equal(["HEAD", "logs/HEAD", "more.inc", "refs/heads/main", "refs/heads/other"], Files(git).Where(name => !name.StartsWith("dssharness-mirror/", StringComparison.Ordinal)).ToArray());
     }
 
     private const string Why = "An open of a pipe waits for ever on Linux and macOS alone; on Windows see OnWindows_TheGitDirectoryAloneIsMirrored_*.";
