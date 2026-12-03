@@ -2,7 +2,6 @@ using System.Globalization;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration.Flow;
-using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Testing.Affected;
 
@@ -62,7 +61,7 @@ public static class ArmChange
             {
                 return ([], wrong is [var first, ..]
                     ? first.Edit.Occurrences != 1
-                        ? $"the text in '{first.Text.Before}' stands {ReportText.Counted(first.Edit.Occurrences, "time")} in '{site.Site}', not once"
+                        ? $"the text in '{first.Text.Before}' stands {first.Edit.Occurrences.ToString(CultureInfo.InvariantCulture)} times in '{site.Site}', not once"
                         : $"the text in '{first.Text.Before}' is what replaces it"
                     : $"its texts in '{site.Site}' share a byte of it");
             }
@@ -78,7 +77,7 @@ public static class ArmChange
     /// synced into its graph - its view, or the base where it names no worktree - both sides of each file kept in
     /// <paramref name="sides"/> and compared over that view with what reached them before told
     /// (<see cref="ICodebaseGraphService.CompareAsync"/>), told as a fold tells a change (<see cref="ItemChanges.Tell"/>),
-    /// and walked (<see cref="ItemAffected.Affecting"/>, <see cref="CodebaseAffected.Of"/>, <see cref="AffectedTests.Of"/>).
+    /// and walked (<see cref="ItemAffected.Affecting"/>, <see cref="CodebaseAffected"/>, <see cref="AffectedTests.Of"/>).
     /// The arm is the item: its instance and its name are the arm's id. The tree may hold either side of each file: what
     /// was before is told by the sides, whatever the tree holds of them.
     /// </summary>
@@ -112,16 +111,16 @@ public static class ArmChange
         for (var at = 0; at < files.Count; at++)
         {
             var file = files[at];
-            var before = Path.Combine(sides, $"{at.ToString(CultureInfo.InvariantCulture)}.before");
-            var after = Path.Combine(sides, $"{at.ToString(CultureInfo.InvariantCulture)}.after");
+            var was = Path.Combine(sides, $"{at.ToString(CultureInfo.InvariantCulture)}.before");
+            var made = Path.Combine(sides, $"{at.ToString(CultureInfo.InvariantCulture)}.after");
 
-            await fileSystem.WriteAllBytesAtomicAsync(before, file.Pristine, cancellationToken).ConfigureAwait(false);
-            await fileSystem.WriteAllBytesAtomicAsync(after, file.Edited, cancellationToken).ConfigureAwait(false);
+            await fileSystem.WriteAllBytesAtomicAsync(was, file.Pristine, cancellationToken).ConfigureAwait(false);
+            await fileSystem.WriteAllBytesAtomicAsync(made, file.Edited, cancellationToken).ConfigureAwait(false);
 
             told.Add(new CodeFileSides(
                 PathPatterns.Normalize(file.Site),
-                new CodeFileSide.Bytes(before, FileContentHash.Of(file.Pristine)),
-                new CodeFileSide.Bytes(after, FileContentHash.Of(file.Edited))));
+                new CodeFileSide.Bytes(was, FileContentHash.Of(file.Pristine)),
+                new CodeFileSide.Bytes(made, FileContentHash.Of(file.Edited))));
         }
 
         // The tree's graph made or brought up to date first, as a step's start syncs the tree it works in: a compare
