@@ -130,7 +130,8 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
     public bool RunsPrograms => false;
 
     /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("Catch2 reads a name as a test spec - wildcards, tags, exclusions, its case folded - which is not read here");
+    /// <remarks>Read as an entry's own test spec is (<see cref="NamedByFilter"/>).</remarks>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedByFilter.Of(this, tests, listing, name);
 
     /// <inheritdoc/>
     /// <remarks>

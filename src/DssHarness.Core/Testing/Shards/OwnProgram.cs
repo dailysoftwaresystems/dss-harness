@@ -85,3 +85,51 @@ internal interface IReadsItsFilter : ITestShardStrategy
     /// <param name="cancellationToken">Stops the listing.</param>
     Task<TestListing> ProgramAsync(SplitTests program, CancellationToken cancellationToken) => ListAsync(program, cancellationToken);
 }
+
+/// <summary>
+/// What one name given for a work item chooses of what its runner listed of every such name, read as a strategy reads its
+/// runner's own filter (<see cref="IReadsItsFilter.Chooser"/>): the one owner of <see cref="ITestShardStrategy.Named"/>
+/// for those that read it.
+/// </summary>
+internal static class NamedByFilter
+{
+    /// <summary>
+    /// What <paramref name="name"/>, given alone after the invocation's filter option, chooses of <paramref name="listing"/>:
+    /// the command with every name taken off and that one given (<see cref="OptionValues"/>), its filter read of the listing
+    /// as <paramref name="strategy"/> reads it, the chooser made once for the listing. Not read where the invocation names no
+    /// filter option, where what that option gives is not the filter the strategy reads - taking it off leaves another
+    /// command than taking the strategy's filter off does - or where the strategy does not read the filter so given.
+    /// </summary>
+    /// <param name="strategy">The strategy.</param>
+    /// <param name="tests">The leg's tests, as the names were listed: their command given every name.</param>
+    /// <param name="listing">What the runner listed of them.</param>
+    /// <param name="name">One of the names, as it was given.</param>
+    public static NamedChoice Of(IReadsItsFilter strategy, SplitTests tests, TestListing listing, string name)
+    {
+        ArgumentNullException.ThrowIfNull(strategy);
+        ArgumentNullException.ThrowIfNull(tests);
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(name);
+
+        if (tests.Invocation.FilterArg is not { Length: > 0 } option)
+        {
+            return NamedChoice.Unread("its invocation names no filter option, so nothing says how a name was given");
+        }
+
+        var none = tests with { Command = tests.Command with { Arguments = OptionValues.Without(tests.Command.Arguments, option) } };
+        var alone = none with { Command = none.Command with { Arguments = [.. none.Command.Arguments, .. OptionValues.Of(option, name)] } };
+
+        if (strategy.Unfiltered(none) is not { } unfiltered
+            || strategy.Unfiltered(alone) is not { } read
+            || !unfiltered.Arguments.SequenceEqual(read.Arguments, StringComparer.Ordinal))
+        {
+            return NamedChoice.Unread($"its names are given after '{option}', which is not the filter {strategy.Runner} is read here by");
+        }
+
+        var choose = ListingIndex.Own(listing, $"{nameof(NamedByFilter)} {strategy.Runner}", made => strategy.Chooser(none, made));
+
+        return choose(alone) is { } chosen
+            ? NamedChoice.Of(chosen.Order(StringComparer.Ordinal).SelectMany(unit => ListingIndex.Named(listing, unit)))
+            : NamedChoice.Unread($"what '{name}' chooses is not read here as {strategy.Runner} reads it");
+    }
+}

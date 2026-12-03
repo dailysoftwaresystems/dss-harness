@@ -352,6 +352,25 @@ public sealed class Catch2ShardsTests : IDisposable
     }
 
     /// <summary>A listing of <see cref="Cases"/>, as <see cref="Catch2Shards.ListAsync"/> keeps it.</summary>
+    /// <summary>
+    /// Names given together after an option that gives Catch2 its specs in a file are each read as Catch2 reads that file
+    /// given alone; names given after an option that gives no spec are not read, and said so.
+    /// </summary>
+    [Fact]
+    public void Each_name_given_together_chooses_what_catch2s_specs_choose_of_it_alone()
+    {
+        var file = Path.Combine(_temp.Path, "adds.txt");
+
+        File.WriteAllText(file, "cart adds\n");
+
+        var tests = Tests($"units|--input-file|{file}|--input-file|{Path.Combine(_temp.Path, "gone.txt")}", filter: "--input-file");
+
+        Assert.Equal(["Cart adds"], _strategy.Named(tests, KeptCases(), file).Units!.Select(unit => unit.Name));
+        Assert.Equal(
+            (null, "its names are given after '-c', which is not the filter Catch2 is read here by"),
+            (_strategy.Named(Tests("units|-c|one", filter: "-c"), KeptCases(), "one").Units, _strategy.Named(Tests("units|-c|one", filter: "-c"), KeptCases(), "one").Untold));
+    }
+
     private static TestListing KeptCases()
         => new([.. Cases.Select(test => new TestUnit(test.Name, []))], [.. Cases.Select(test => $"{test.Name}\n{test.Tags}")]);
 

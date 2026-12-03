@@ -403,6 +403,31 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
         }
     }
 
+    /// <summary>
+    /// Of names given together after the invocation's test-case filter, each chooses what doctest's own filter chooses of
+    /// their one listing given that name alone: a whole name its case folded, a wildcard its matches, one that matches
+    /// nothing none - which its runner then lists nothing for. Names given after an option that is not the test-case filter
+    /// read here are not read, and said so.
+    /// </summary>
+    [Fact]
+    public void Each_name_given_together_chooses_what_doctests_filter_chooses_of_it_alone()
+    {
+        var listing = new TestListing([new TestUnit("adds", []), new TestUnit("Adds", []), new TestUnit("subtracts", [])]);
+        var tests = Shards.Tests(_temp.Path, "units", _ => ["--no-colors", "--test-case=adds,missing,sub*"], Unasked(), "--test-case=");
+
+        Assert.Equal(["Adds", "adds"], Named(_strategy.Named(tests, listing, "adds").Units!));
+        Assert.Equal(["subtracts"], Named(_strategy.Named(tests, listing, "sub*").Units!));
+        Assert.Equal((0, null), (_strategy.Named(tests, listing, "missing").Units!.Count, _strategy.Named(tests, listing, "missing").Untold));
+
+        var suites = Shards.Tests(_temp.Path, "units", _ => ["--test-suite=math"], Unasked(), "--test-suite=");
+
+        Assert.Equal(
+            (null, "its names are given after '--test-suite=', which is not the filter doctest is read here by"),
+            (_strategy.Named(suites, listing, "math").Units, _strategy.Named(suites, listing, "math").Untold));
+
+        static Answers Unasked() => new((_, _) => throw new InvalidOperationException("Nothing is asked."));
+    }
+
     /// <inheritdoc/>
     /// <remarks>The program of the fixture lists itself as its capture shows, wherever its project is.</remarks>
     Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)

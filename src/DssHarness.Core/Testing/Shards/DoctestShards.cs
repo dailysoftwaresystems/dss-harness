@@ -203,7 +203,8 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
     public bool RunsPrograms => false;
 
     /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("doctest reads a name as wildcard patterns matched by its own rules, its case folded unless asked otherwise, which this build does not read for a name");
+    /// <remarks>Read as an entry's own test-case filter is (<see cref="NamedByFilter"/>).</remarks>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedByFilter.Of(this, tests, listing, name);
 
     /// <inheritdoc/>
     public bool Matches(SplitTests tests)

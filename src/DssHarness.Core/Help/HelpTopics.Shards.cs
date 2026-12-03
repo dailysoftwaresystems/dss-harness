@@ -316,11 +316,13 @@ public static partial class HelpTopics
         builder.AppendLine($"the one shard {ShardSplit.ShardOption} asks for that the units chosen, dealt, do not reach.");
         builder.AppendLine("Of several names, what each chose of that one listing is read here as GoogleTest reads");
         builder.AppendLine($"a name with no wildcard, ':' or '-' given after {GoogleTestShards.Filter}=: the test of that whole");
-        builder.AppendLine("name. A name that chose nothing, and one alone, or among names, that listed nothing, is");
-        builder.AppendLine("one the leg's runner lists nothing for, said on its line. For every other runner -");
-        builder.AppendLine("ctest, Catch2, doctest, Boost.Test, .NET's, jest, vitest, mocha, jasmine, node's, Cypress,");
-        builder.AppendLine("Playwright, pytest, unittest, PHPUnit, Pest, Dart's and a shard form - and such a name,");
-        builder.AppendLine("the line says whether the runner lists anything for each is not known, and why.");
+        builder.AppendLine("name; and as doctest and Catch2 read their own filters, each name given alone after the");
+        builder.AppendLine("invocation's filterArg where what that gives is the test-case filter or the test spec");
+        builder.AppendLine("read here of a ctest entry. A name that chose nothing, and one alone, or among names,");
+        builder.AppendLine("that listed nothing, is one the leg's runner lists nothing for, said on its line. For");
+        builder.AppendLine("every other runner - ctest, Boost.Test, .NET's, jest, vitest, mocha, jasmine, node's,");
+        builder.AppendLine("Cypress, Playwright, pytest, unittest, PHPUnit, Pest, Dart's and a shard form - and such");
+        builder.AppendLine("a name, the line says whether the runner lists anything for each is not known, and why.");
         builder.AppendLine();
         builder.AppendLine($"With {ShardSplit.ShardOption} the units are dealt by those names alone, whatever was timed: so each job");
         builder.AppendLine("of a CI matrix, each with its own number, deals the same tests alike. Its line, and");

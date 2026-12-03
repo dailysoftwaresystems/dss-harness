@@ -12615,9 +12615,11 @@ listed once more, together, given as the step's filter is: what its runner lists
 lists nothing, each name is one it lists nothing for (`AffectedLeg.Unlisted`), and so is the one name given where that
 lists nothing; of several, what each chose of that one listing is read in process, as the strategy reads its runner's
 filter (`ITestShardStrategy.Named`, `NamedChoice`) - a name that chose nothing is one it lists nothing for - and where
-the strategy does not read it, the leg says it is not known, with why (`AffectedLeg.Untold`, `AffectedUntold`). Only
-GoogleTest reads a name - one with no wildcard, `:` or `-`, given after its own filter option - and every other strategy
-says why not, a regular expression or a filter expression of its runner's own among them. A
+the strategy does not read it, the leg says it is not known, with why (`AffectedLeg.Untold`, `AffectedUntold`).
+GoogleTest reads a name - one with no wildcard, `:` or `-`, given after its own filter option - and doctest and Catch2
+read each name as they read a ctest entry's own filter (`NamedByFilter`, through `IReadsItsFilter.Chooser`: the command
+with every name taken off and that one given alone, where what the filter option gives is the filter they read); every
+other strategy says why not, a regular expression or a filter expression of its runner's own among them. A
 leg its ask alone leaves whole lists only the units named, and, where shards were asked, every unit its command runs, to
 deal them. The units chosen and those named are dealt as every listed unit is otherwise (`ShardedLeg.Chosen`): to one
 process, or as many as its runner needs, or to the step's shards, whose listing's fingerprint is of every unit listed; a
