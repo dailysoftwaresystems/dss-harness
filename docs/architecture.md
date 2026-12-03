@@ -12717,10 +12717,14 @@ lists nothing, each name is one it lists nothing for (`AffectedLeg.Unlisted`), a
 lists nothing; of several, what each chose of that one listing is read in process, as the strategy reads its runner's
 filter (`ITestShardStrategy.Named`, `NamedChoice`) - a name that chose nothing is one it lists nothing for - and where
 the strategy does not read it, the leg says it is not known, with why (`AffectedLeg.Untold`, `AffectedUntold`).
-GoogleTest reads a name - one with no wildcard, `:` or `-`, given after its own filter option - and doctest and Catch2
-read each name as they read a ctest entry's own filter (`NamedByFilter`, through `IReadsItsFilter.Chooser`: the command
-with every name taken off and that one given alone, where what the filter option gives is the filter they read); every
-other strategy says why not, a regular expression or a filter expression of its runner's own among them. A
+GoogleTest reads a name - one with no wildcard, `:` or `-`, given after its own filter option - and doctest, Catch2 and
+Boost.Test read each name as they read a ctest entry's own filter (`NamedByFilter`, through `IReadsItsFilter.Chooser`: the
+command with every name taken off and that one given alone, where what the filter option gives is the filter they read,
+`NamedByFilter.Unnamed`). For a runner whose filter is read here so, what the names choose together and each alone is
+read of its program's whole listing, listed once with no name (`ShardedTests.ProgramAsync`, `IReadsItsFilter.ProgramAsync`,
+`NamedByFilter.Together`) - Boost.Test's tree, which no listing of a filter holds, for its listing lists every test
+whatever the filter - and no listing of the names is made; every other strategy says why not, a regular expression or a
+filter expression of its runner's own among them. A
 leg its ask alone leaves whole lists only the units named, and, where shards were asked, every unit its command runs, to
 deal them. The units chosen and those named are dealt as every listed unit is otherwise (`ShardedLeg.Chosen`): to one
 process, or as many as its runner needs, or to the step's shards, whose listing's fingerprint is of every unit listed; a

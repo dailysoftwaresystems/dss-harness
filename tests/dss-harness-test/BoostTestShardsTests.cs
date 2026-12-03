@@ -311,6 +311,23 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
             100,
             "Boost.Test's paths");
 
+    /// <summary>
+    /// Each name given together after --run_test= chooses what Boost.Test's own filter chooses of its program's whole tree,
+    /// as an entry's own filter is read (<see cref="NamedByFilter"/>): a suite every case below it, a name nothing in the tree
+    /// nothing - known, never untold.
+    /// </summary>
+    [Fact]
+    public async Task Each_name_given_together_chooses_what_its_run_test_chooses_of_the_whole_tree()
+    {
+        IReadsItsFilter reads = _strategy;
+        var listing = await reads.ProgramAsync(Tests("units|--log_level=test_suite", Drawing([])), TestContext.Current.CancellationToken);
+        var given = Tests("units|--log_level=test_suite|--run_test=shop/cart|--run_test=nothing");
+        var tests = given with { Invocation = given.Invocation with { FilterArg = "--run_test=" } };
+
+        Assert.Equal(["shop/cart/sells", "shop/cart/sells_twice"], _strategy.Named(tests, listing, "shop/cart").Units!.Select(unit => unit.Name));
+        Assert.Equal((0, (string?)null), (_strategy.Named(tests, listing, "nothing").Units!.Count, _strategy.Named(tests, listing, "nothing").Untold));
+    }
+
     /// <summary>Writes the tree where it is asked to, written or drawn as the option asks, and keeps each command's line with the path taken out.</summary>
     private static Answers Drawing(List<string> asked)
         => new((command, _) =>

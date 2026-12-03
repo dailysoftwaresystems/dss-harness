@@ -941,9 +941,19 @@ public sealed class TestService(
             var listing = !whole ? await sharding.ListAsync(leg, tests, "to choose those its work item's changes reach", cancellationToken).ConfigureAwait(false)
                 : request.Split is not null ? await sharding.ListAsync(leg, tests, "to deal them to its shards", cancellationToken).ConfigureAwait(false)
                 : null;
-            var listed = namedAs is null ? null : await sharding.ListAsync(leg, namedAs, "for the units named for its work item", cancellationToken).ConfigureAwait(false);
+            // The units named for the item: where the runner's own filter is read here and the names are given as it, what they
+            // choose together and each alone is read of its program's whole listing, listed once with no name
+            // (ShardedTests.ProgramAsync) - Boost.Test's tree, which no listing of a filter holds; otherwise they are listed
+            // as the runner lists them, given together, and each is read of that.
+            var (nameless, _) = namedAs is not null && strategy is IReadsItsFilter own ? NamedByFilter.Unnamed(own, namedAs) : (null, null);
+            var program = nameless is null ? null : await sharding.ProgramAsync(leg, nameless, "for the units named for its work item", cancellationToken).ConfigureAwait(false);
+            var together = program is null ? null : NamedByFilter.Together((IReadsItsFilter)strategy, namedAs!, program);
+            var listed = namedAs is null ? null
+                : together is not null ? new TestListing(together) { StartsIn = program!.StartsIn }
+                : await sharding.ListAsync(leg, namedAs, "for the units named for its work item", cancellationToken).ConfigureAwait(false);
+            var readOf = together is not null ? program : listed;
             var narrowed = request.Excludes.Count > 0 || request.Labels.Count > 0 || (request.InCopy && tests.Invocation.RemoteExcludes is { Count: > 0 });
-            var affected = AffectedTests.Units(request.Leg, ask, strategy, listing, listed, listed is null ? null : name => strategy.Named(namedAs!, listed, name), unnamed, narrowed);
+            var affected = AffectedTests.Units(request.Leg, ask, strategy, listing, listed, listed is null ? null : name => strategy.Named(namedAs!, readOf!, name), unnamed, narrowed);
 
             if (affected.Whole)
             {

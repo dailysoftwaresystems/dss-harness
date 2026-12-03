@@ -242,7 +242,7 @@ public sealed class AffectedMatchTests
 
     /// <summary>
     /// Every strategy says what a name given after its runner's filter option chose of a listing of names given together, or
-    /// why that is not read here: only GoogleTest, doctest and Catch2 read it, as the help says - the last two as they read a
+    /// why that is not read here: only GoogleTest, doctest, Catch2 and Boost.Test read it, as the help says - the last three as they read a
     /// ctest entry's own filter (<see cref="NamedByFilter"/>, held in their own tests).
     /// </summary>
     [Fact]
@@ -250,7 +250,7 @@ public sealed class AffectedMatchTests
     {
         var listing = new TestListing([new TestUnit("Math.Adds", [])]);
 
-        foreach (var strategy in TestShardStrategies.All.Where(strategy => strategy is not (GoogleTestShards or DoctestShards or Catch2Shards)).Append(new ConfiguredShardStrategy()))
+        foreach (var strategy in TestShardStrategies.All.Where(strategy => strategy is not (GoogleTestShards or DoctestShards or Catch2Shards or BoostTestShards)).Append(new ConfiguredShardStrategy()))
         {
             var choice = strategy.Named(null!, listing, "Math.Adds");
 
