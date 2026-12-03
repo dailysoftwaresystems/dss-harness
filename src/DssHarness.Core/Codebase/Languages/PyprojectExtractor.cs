@@ -16,7 +16,9 @@ namespace DssHarness.Core.Codebase.Languages;
 /// or, in a setup.cfg, one an interpolation computes - names nothing. pytest's own configuration - <c>pytest.ini</c>,
 /// <c>.pytest.ini</c>, <c>tox.ini</c>, <c>pytest.toml</c>, <c>.pytest.toml</c> - is no project and makes no node: its options are
 /// read as a project file's are, by the one owner of them (<see cref="PytestTables"/>), its <c>pythonpath</c> its roots and the
-/// modules its options load its imports (<see cref="PytestLoads"/>), which reach a project through the project that looks for it.
+/// modules its options load its imports (<see cref="PytestLoads"/>); and every test below its directory, the root pytest runs
+/// them from, runs with it (<see cref="FileExtract.TestsBelow"/>), whatever project holds them, or none - but a <c>testpaths</c>
+/// entry outside that directory, which is marked (<see cref="PytestOutside"/>).
 /// </summary>
 /// <remarks>
 /// TOML, and the INI form a setup.cfg, a pytest.ini and a tox.ini are written in, are read a line at a time: a value over several
@@ -47,6 +49,9 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     /// <summary>The kind of the marks the reading makes, the sign of the limit of its help that says them (<see cref="CodeGraphLimit.Signs"/>): a value that never closes.</summary>
     internal const string Unclosed = "unclosed";
 
+    /// <summary>The kind of the marks the reading makes, the sign of the limit of its help that says them: tests pytest collects outside the configuration's directory.</summary>
+    internal const string Outside = "tests-outside";
+
     /// <inheritdoc/>
     public string Language => "pyproject";
 
@@ -63,12 +68,13 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "Python projects (pyproject.toml and setup.cfg), and pytest's own configuration (pytest.ini, .pytest.ini, tox.ini, pytest.toml, .pytest.toml), which is no project: a project node for each project's file, named by its name, and the roots of the layout a file names - setuptools' package-dir root and packages.find's where, a setup.cfg's first entry of it, Poetry's packages' from, the directory of each of Hatch's wheel packages, PDM's package-dir and pytest's pythonpath - in a pyproject.toml's [tool.pytest.ini_options] or [tool.pytest], a pytest.toml's [pytest], a setup.cfg's [tool:pytest], a pytest.ini's or a tox.ini's [pytest] or [tool:pytest] - a string of it split into its words as pytest splits it - each a directory beside the file under which Python's bare imports are looked for. What a project is built and tested with it imports: beside it setup.py, MANIFEST.in, requirements.txt, pylock.toml, noxfile.py, toxfile.py, the lock files and settings of Poetry, PDM, Hatch, Pixi and conda, and hatch_build.py and pdm_build.py; in its directory and each above it pytest's and tox's configuration, the lock files and settings of uv and pipenv, and .python-version; and what it names itself: the files setuptools takes its dynamic version and dependencies from (a setup.cfg's file:), the build scripts of Poetry, Hatch and PDM, and, wherever pytest's options are, the modules pytest loads before any test - a plugin its addopts names with -p, but one -p no: turns off, and pytest-django's settings module (DJANGO_SETTINGS_MODULE, --ds) - each found as Python finds a module, its file or its package's __init__.py, from the file's directory and then under each root of the layout. What it says it is packed with besides its packages it takes in: setuptools' package-data, below any directory of the package's name, and data-files, Poetry's include, Hatch's include, artifacts, only-include and force-include - the last where it puts each file - Flit's external-data and its sdist's include, and PDM's includes, source-includes and wheel-data",
+        "Python projects (pyproject.toml and setup.cfg), and pytest's own configuration (pytest.ini, .pytest.ini, tox.ini, pytest.toml, .pytest.toml), which is no project and which every test below its directory runs with, whatever project holds them, or none - a change of it, or of what it loads, is a change of those tests: a project node for each project's file, named by its name, and the roots of the layout a file names - setuptools' package-dir root and packages.find's where, a setup.cfg's first entry of it, Poetry's packages' from, the directory of each of Hatch's wheel packages, PDM's package-dir and pytest's pythonpath - in a pyproject.toml's [tool.pytest.ini_options] or [tool.pytest], a pytest.toml's [pytest], a setup.cfg's [tool:pytest], a pytest.ini's or a tox.ini's [pytest] or [tool:pytest] - a string of it split into its words as pytest splits it - each a directory beside the file under which Python's bare imports are looked for. What a project is built and tested with it imports: beside it setup.py, MANIFEST.in, requirements.txt, pylock.toml, noxfile.py, toxfile.py, the lock files and settings of Poetry, PDM, Hatch, Pixi and conda, and hatch_build.py and pdm_build.py; in its directory and each above it pytest's and tox's configuration, the lock files and settings of uv and pipenv, and .python-version; and what it names itself: the files setuptools takes its dynamic version and dependencies from (a setup.cfg's file:), the build scripts of Poetry, Hatch and PDM, and, wherever pytest's options are, the modules pytest loads before any test - a plugin its addopts names with -p, but one -p no: turns off, and pytest-django's settings module (DJANGO_SETTINGS_MODULE, --ds) - each found as Python finds a module, its file or its package's __init__.py, from the file's directory and then under each root of the layout. What it says it is packed with besides its packages it takes in: setuptools' package-data, below any directory of the package's name, and data-files, Poetry's include, Hatch's include, artifacts, only-include and force-include - the last where it puts each file - Flit's external-data and its sdist's include, and PDM's includes, source-includes and wheel-data",
         [
             ("other-keys", "dependencies, optional dependencies, the build backend, scripts and entry points, and every tool's configuration but the roots, the build's files and what the project is packed with: not read - no key of the file is a node and no value a literal, so the sites operation searches the file by its text"),
             ("computed-roots", "a root a value computes - a setup.cfg's interpolation, a setup.py's code - and a directory package-dir maps one package to, which is no root and not where its package-data is looked for"),
             ("packed-files", "what include-package-data and MANIFEST.in, or a setup.py's code, pack, and what any tool's exclude leaves out"),
             ("other-configurations", "a requirements file of another name than requirements.txt, unless the project's dynamic dependencies name it, and those one takes in with -r; a build backend of the project's own (backend-path); what pytest's options name but those modules and its pythonpath, such as another configuration; a configuration under any other name no tool looks for; and what only checks, formats or measures code, such as Ruff's, mypy's and coverage.py's configurations"),
+            new CodeGraphLimit("tests-outside", "a testpaths entry that leaves the configuration's directory - by .., or written from the root of the disk: pytest collects tests there that run with what the configuration loads, which the file's place does not tell, so the line is marked dynamic, a doubt of every change below the file's projects - the tree's root, where it is in none") { Signs = [Outside] },
             new CodeGraphLimit("unclosed-values", "a value whose bracket or string never closes: the rest of the file is read as that value - a one-line string's, the rest of its line - and the line it begins on is marked dynamic, where it is the rest of the file a doubt of every change below the file's projects, for pytest's options there, which may load any file of them, are not read") { Signs = [Unclosed] },
         ]);
 
@@ -90,6 +96,10 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
         var roots = new List<string>();
         var files = new ProjectFiles(input.Path, lines.Count);
         var options = new List<(string Word, int Line)>();
+
+        // pytest takes a pytest.ini or a pytest.toml as its configuration even where it sets nothing, a tox.ini where it holds
+        // pytest's section; a project's file is its project's.
+        var configuration = !project && claimed is not "tox.ini";
         (string Value, int Line)? name = null;
 
         foreach (var entry in entries)
@@ -97,7 +107,14 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
             // Cleaned, "/ /" is a blank, which names nothing.
             if (PytestOption(entry, tables) is { } option)
             {
+                configuration |= !project;
                 roots.AddRange(PytestRoots(option, entry).Where(root => !string.IsNullOrWhiteSpace(root)).Select(root => ExtractText.Whole(root)));
+
+                if (PytestOutside(option, entry))
+                {
+                    dynamic.Add(new ExtractDynamic(entry.Line, "a testpaths entry outside the configuration's directory, whose tests run with what it loads", Outside) { ProjectWide = true });
+                }
+
                 options.AddRange(PytestWords(option, entry).Select(word => (word, entry.Line)));
                 continue;
             }
@@ -143,6 +160,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
             LayoutRoots = roots.Count > 0 ? [.. roots.Distinct(StringComparer.Ordinal)] : null,
             Imports = files.Imports,
             Dynamic = dynamic,
+            TestsBelow = configuration,
             Items = files.Items,
         };
     }
@@ -200,6 +218,17 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     /// </summary>
     private static IEnumerable<string> PytestRoots(string option, Entry entry)
         => option == "pythonpath" ? ((entry.Element ? [entry.Value] : ShellWords(entry.Value)) ?? []).Select(Root).OfType<string>() : [];
+
+    /// <summary>
+    /// Whether pytest's option <paramref name="option"/> is its <c>testpaths</c> and <paramref name="entry"/> names a directory
+    /// outside the configuration's own - one whose <c>..</c> climbs above it, or one written from the root of a disk - where
+    /// pytest collects tests that run with what the configuration loads: an element of an array as written, and each word a
+    /// string writes (<see cref="ShellWords"/>). A path inside it, a pattern's among them, is a place of the tests below it.
+    /// </summary>
+    private static bool PytestOutside(string option, Entry entry)
+        => option == "testpaths"
+            && ((entry.Element ? [entry.Value] : ShellWords(entry.Value)) ?? []).Any(path => path.Trim() is { Length: > 0 } written
+                && (written[0] is '/' or '\\' || (written.Length > 1 && written[1] == ':') || CodeGraphIds.Normalize(written) is null));
 
     /// <summary>
     /// The words of pytest's option <paramref name="option"/>, as pytest reads them by <paramref name="entry"/>: of its

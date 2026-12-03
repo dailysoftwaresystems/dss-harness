@@ -163,6 +163,14 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     public bool FolderUnit { get; init; }
 
     /// <summary>
+    /// Whether every test below the file's directory runs with what the file says, though no test names it and it is no project:
+    /// a test runner's configuration the runner finds by where the tests are - pytest's own, whose directory is the root pytest
+    /// runs the tests under it from. A change of the file's text, or of a file it loads, is then a change of each test below its
+    /// directory, whatever project holds them, or none.
+    /// </summary>
+    public bool TestsBelow { get; init; }
+
+    /// <summary>
     /// What is wrong with this extract of a file of <paramref name="lineCount"/> lines made by
     /// <paramref name="language"/>; <see langword="null"/> where nothing is. The shape alone: a node's digest is checked
     /// against the file's lines where the lines are at hand.

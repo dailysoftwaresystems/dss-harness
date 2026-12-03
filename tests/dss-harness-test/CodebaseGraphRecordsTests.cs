@@ -356,6 +356,7 @@ public sealed class CodebaseGraphRecordsTests
             KindsApart = true,
             WrittenWhole = true,
             FolderUnit = true,
+            TestsBelow = true,
             LayoutRoots = ["src", "."],
             Dynamic =
             [
@@ -406,7 +407,7 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal([false, false, false, false, false, true, false, false], back.Imports.Select(import => import.EveryLevel));
         Assert.Equal([(true, false), (false, true)], back.References.Select(reference => (reference.Probe, reference.Around)));
         Assert.Equal(["A", "b"], back.Published!);
-        Assert.Equal((true, true, true), (back.PublishesTaken, back.BoundWithin, back.FolderUnit));
+        Assert.Equal((true, true, true, true), (back.PublishesTaken, back.BoundWithin, back.FolderUnit, back.TestsBelow));
         Assert.Equal((true, true), (back.KindsApart, back.WrittenWhole));
         Assert.Equal(["src", "."], back.LayoutRoots!);
         Assert.Equal(

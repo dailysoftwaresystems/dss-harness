@@ -7148,7 +7148,11 @@ Python finds a module, its file or its package's `__init__.py`, from the file's 
 layout. pytest's options are read by one owner (`PyprojectExtractor.PytestTables`) wherever pytest reads them - a
 pyproject.toml's `[tool.pytest.ini_options]` and native `[tool.pytest]`, a pytest.toml's `[pytest]`, a setup.cfg's
 `[tool:pytest]`, a pytest.ini's and a tox.ini's `[pytest]` or `[tool:pytest]` - with no interpolation, as pytest reads them;
-a change of what one of pytest's own files loads reaches the project that looks for that file. A string's value is TOML's: a basic one's escapes decoded, a multi-line one's line break right
+a change of what one of pytest's own files loads reaches the project that looks for that file, and every test below the
+file's directory, the root pytest runs them from (`FileExtract.TestsBelow`, which the walk of what changes affect follows
+from the file's text to the tests below its folder) - whatever project holds them, or none - but a `testpaths` entry
+outside that directory, by `..` or written from a disk's root, whose tests the file's place does not tell: its line is
+marked dynamic, a doubt of every change below the file's projects. A string's value is TOML's: a basic one's escapes decoded, a multi-line one's line break right
 after its opener none of it, one or two quotes before its closer its own and a backslash that ends a line's text taking the
 blanks and line breaks after it. An INI file's options are configparser's: a line indented deeper than the last line that
 continued none continues its option, a comment or a blank line ends none, and a section's name is the text from its `[` to

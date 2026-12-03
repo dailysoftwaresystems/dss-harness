@@ -121,12 +121,48 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
             Assert.Empty(extract.Nodes);
             Assert.Equal(roots, string.Join(' ', extract.LayoutRoots ?? []));
             Assert.Equal(imports, string.Join(' ', extract.Imports.Select(import => import.Target)));
+            Assert.True(extract.TestsBelow);
         }
 
         var native = Read("pyproject.toml", "[project]\nname = \"lab\"\n\n[tool.pytest]\naddopts = [\"-p\", \"lab_plugin\"]\n");
 
         Assert.Equal("lab", Assert.Single(native.Nodes).Name);
         Assert.Contains(native.Imports, import => import.Target == "lab_plugin.py");
+
+        // pytest takes a pytest.ini or a pytest.toml that sets nothing, and a tox.ini only where it holds pytest's section; a
+        // project's file is its project's, whose tests are those below it.
+        (string Path, string Text)[] files =
+        [
+            ("pytest.ini", "# pytest's\n"), ("pytest.toml", string.Empty), ("tox.ini", "[tox]\nenvlist = py3\n"),
+            ("pyproject.toml", "[tool.pytest.ini_options]\naddopts = \"-q\"\n"), ("setup.cfg", "[tool:pytest]\naddopts = -q\n"),
+        ];
+
+        Assert.Equal([true, true, false, false, false], files.Select(file => Read(file.Path, file.Text).TestsBelow));
+    }
+
+    /// <summary>
+    /// A testpaths entry outside the configuration's directory - one whose <c>..</c> climbs above it, or one written from a
+    /// disk's root - is marked a doubt of every change below the file's projects, for pytest collects tests there that run
+    /// with what the file loads; an entry inside it, a pattern's among them, is marked nothing.
+    /// </summary>
+    [Fact]
+    public void ATestpathsEntryOutsideTheDirectory_IsMarkedProjectWide()
+    {
+        (string Path, string Text, int[] Lines)[] read =
+        [
+            ("pytest.ini", "[pytest]\ntestpaths = tests ../suites\n", [2]),
+            ("tox.ini", "[pytest]\ntestpaths =\n    tests\n    /srv/suites\n", [2]),
+            ("pytest.toml", "[pytest]\ntestpaths = [\"tests\", \"C:/suites\"]\n", [2]),
+            ("pyproject.toml", "[project]\nname = \"shop\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests/*/unit\", \"a/../b\", \".\"]\n", []),
+        ];
+
+        foreach (var (path, text, lines) in read)
+        {
+            var marks = Read(path, text).Dynamic;
+
+            Assert.Equal(lines, marks.Select(mark => mark.Line));
+            Assert.All(marks, mark => Assert.Equal((PyprojectExtractor.Outside, true), (mark.Kind, mark.ProjectWide)));
+        }
     }
 
     /// <summary>

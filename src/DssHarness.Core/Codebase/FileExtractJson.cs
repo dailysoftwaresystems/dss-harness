@@ -127,6 +127,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         public bool FolderUnit { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool TestsBelow { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool PublishesTaken { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -263,6 +266,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 KindsApart = extract.KindsApart,
                 WrittenWhole = extract.WrittenWhole,
                 FolderUnit = extract.FolderUnit,
+                TestsBelow = extract.TestsBelow,
                 PublishesTaken = extract.PublishesTaken,
                 LayoutRoots = extract.LayoutRoots,
             };
@@ -471,6 +475,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 KindsApart = KindsApart,
                 WrittenWhole = WrittenWhole,
                 FolderUnit = FolderUnit,
+                TestsBelow = TestsBelow,
                 PublishesTaken = PublishesTaken,
                 LayoutRoots = LayoutRoots,
             };

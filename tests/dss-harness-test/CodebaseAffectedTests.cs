@@ -1382,6 +1382,61 @@ public sealed class CodebaseAffectedTests
     }
 
     /// <summary>
+    /// pytest's own configuration is given to every test below its directory, the root pytest runs them from, whether a
+    /// project holds it or none does: a change of it, of a module its options load or of a conftest.py there is a change of
+    /// each of those tests, and of no test outside it - a pytest.ini below a project's folder, which the project does not
+    /// look for, among them. A testpaths entry outside the directory collects tests the file's place does not tell, so a change
+    /// of what the file loads is in doubt for every test.
+    /// </summary>
+    [Fact]
+    public void APytestConfigurationWithNoProject_IsAChangeOfTheTestsBelowIt()
+    {
+        var tree = AffectedTree.Of(
+            ("ci/pytest.ini", "[pytest]\naddopts = -p ci_hooks\n"),
+            ("ci/ci_hooks.py", "READY = True\n"),
+            ("ci/conftest.py", "def helper():\n    return 1\n"),
+            ("ci/tests/test_ci.py", "def test_ci():\n    assert True\n"),
+            ("web/tox.ini", "[tox]\nenvlist = py3\n\n[pytest]\nDJANGO_SETTINGS_MODULE = site.settings\n"),
+            ("web/site/__init__.py", ""),
+            ("web/site/settings.py", "DEBUG = True\n"),
+            ("web/tests/test_web.py", "def test_web():\n    assert True\n"),
+            ("lib/pyproject.toml", "[project]\nname = \"lib\"\n"),
+            ("lib/pkg/pytest.toml", "[pytest]\naddopts = [\"-p\", \"pkg_hooks\"]\n"),
+            ("lib/pkg/pkg_hooks.py", "READY = True\n"),
+            ("lib/pkg/tests/test_pkg.py", "def test_pkg():\n    assert True\n"),
+            ("lib/tests/test_lib.py", "def test_lib():\n    assert True\n"),
+            ("other/tests/test_other.py", "def test_other():\n    assert True\n"));
+
+        (string Changed, string Test)[] reached =
+        [
+            ("ci/pytest.ini", "ci/tests/test_ci.py"), ("ci/ci_hooks.py", "ci/tests/test_ci.py"), ("ci/conftest.py", "ci/tests/test_ci.py"),
+            ("web/tox.ini", "web/tests/test_web.py"), ("web/site/settings.py", "web/tests/test_web.py"),
+            ("lib/pkg/pytest.toml", "lib/pkg/tests/test_pkg.py"), ("lib/pkg/pkg_hooks.py", "lib/pkg/tests/test_pkg.py"),
+        ];
+
+        foreach (var (changed, test) in reached)
+        {
+            var affected = tree.Affected(changed);
+
+            Assert.Equal([test], affected.Tests.Select(one => one.Path));
+            Assert.Empty(affected.Unbounded);
+        }
+
+        var outside = AffectedTree.Of(
+            ("e2e/pytest.ini", "[pytest]\ntestpaths = tests ../suites\naddopts = -p e2e_hooks\n"),
+            ("e2e/e2e_hooks.py", "READY = True\n"),
+            ("e2e/tests/test_e2e.py", "def test_e2e():\n    assert True\n"),
+            ("suites/test_flow.py", "def test_flow():\n    assert True\n"));
+        var doubted = outside.Affected("e2e/e2e_hooks.py");
+        var doubt = Assert.Single(doubted.Doubts);
+
+        Assert.Equal(["e2e/tests/test_e2e.py"], doubted.Tests.Select(one => one.Path));
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "e2e/pytest.ini"), (doubt.Kind, doubt.Path));
+        Assert.Equal([doubt], doubted.Unbounded);
+        Assert.Empty(outside.With(("e2e/pytest.ini", "[pytest]\ntestpaths = tests\naddopts = -p e2e_hooks\n")).Affected("e2e/e2e_hooks.py").Doubts);
+    }
+
+    /// <summary>
     /// What PHPUnit's configuration has it load before any test - its bootstrap - is a change of the package that looks for
     /// it, under each name PHPUnit looks for it by, phpunit.xml.dist among them; where the file stops reading as XML, what it
     /// loads may be any file below the package's folder, so a change of any of them is in doubt for its tests.
