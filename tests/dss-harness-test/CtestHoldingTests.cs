@@ -225,7 +225,119 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
         entries[0]!["command"] = new JsonArray("D:/a/app/app/build/boost_units.exe", "--log_level=test_suite", "--run_test=shop/removes");
         entries[1]!["command"] = new JsonArray("D:/a/app/app/build/boost_units.exe", "--log_level=test_suite", "--run_test=other");
 
-        var tests = Shards.Tests(
+        var listing = await _strategy.ListAsync(BoostLeg(document, []), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["doc_one"], _strategy.Holding(listing, Boost("shop", "adds")).Select(unit => unit.Name));
+        Assert.Equal(["doc_none"], _strategy.Holding(listing, Boost("other", "one")).Select(unit => unit.Name));
+        Assert.Empty(_strategy.Holding(listing, Boost(null, "top")));
+    }
+
+    /// <summary>
+    /// Entries that each write a report of their own where no shard's results are - as <c>doctest_discover_tests</c>'
+    /// <c>JUNIT_OUTPUT_DIR</c> has each give <c>--reporters=junit</c> and an <c>--out</c> of its own - are refused by no
+    /// listing, which writes none of them: their program is listed once, its filters and their reports taken off, and each
+    /// holds what its filter chooses of it. Entries whose filter is not read here, alike but for their reports, are listed
+    /// once by their own command, their reports taken off too, and each holds what that lists - a test of a suite where
+    /// those listings say the unit is in it, for each says doctest's suites of each unit.
+    /// </summary>
+    [Fact]
+    public async Task Entries_that_each_write_their_own_report_list_their_program_once()
+    {
+        var asked = new List<TestCommand>();
+        var document = JsonDepth.ParseNode(Kept(ShardFixtures.Text("ctest", "programs-show-only.json"), "doc_one", "doc_none", "fails", "will_fail"))!;
+        var entries = document["tests"]!.AsArray();
+
+        foreach (var name in new[] { "beyond", "beyond_too" })
+        {
+            var beyond = entries[2]!.DeepClone();
+
+            beyond["name"] = name;
+            beyond["command"] = new JsonArray("D:/a/app/app/build/doc_units.exe", "--test-case=caf\u00e9");
+            entries.Add(beyond);
+        }
+
+        foreach (var entry in entries)
+        {
+            entry!["command"]!.AsArray().Add("--reporters=junit");
+            entry["command"]!.AsArray().Add($"--out=D:/a/app/app/build/junit/{entry["name"]!.GetValue<string>()}.xml");
+        }
+
+        var listing = await _strategy.ListAsync(Tests(document.ToJsonString(), asked) with { Platform = PlatformNames.Windows }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["4.3.2"], listing.About);
+        Assert.Equal(
+            ["--list-test-cases --reporters=xml", "--test-case=caf\u00e9 --list-test-cases --reporters=xml"],
+            asked.Where(command => Path.GetFileName(command.Program) == "doc_units.exe")
+                .Select(command => string.Join(' ', command.Arguments.Where(argument => !argument.StartsWith("--out=", StringComparison.Ordinal)))));
+        Assert.Equal(["fails", "will_fail", "beyond", "beyond_too"], _strategy.Holding(listing, Doctest("fails")).Select(unit => unit.Name));
+        Assert.Equal(["doc_one", "beyond", "beyond_too"], _strategy.Holding(listing, Doctest("in a suite")).Select(unit => unit.Name));
+        Assert.Equal(["doc_one", "beyond", "beyond_too"], _strategy.Holding(listing, Doctest("in a suite", suite: "math")).Select(unit => unit.Name));
+        Assert.Empty(_strategy.Holding(listing, Doctest("in a suite", suite: "other")));
+    }
+
+    /// <summary>
+    /// Where an entry has its log and its report written refuses no listing, which writes neither, though it refuses the
+    /// leg's shards: Boost.Test entries that each name a log of their own where no shard's results are, in a leg whose
+    /// environment names its report's format, list their program once - its log taken off with the filters, the report its
+    /// listing is written to its own - and each holds what its filter chooses.
+    /// </summary>
+    [Fact]
+    public async Task Where_an_entry_writes_its_log_and_its_report_refuses_no_listing()
+    {
+        var asked = new List<TestCommand>();
+        var document = JsonDepth.ParseNode(Kept(ShardFixtures.Text("ctest", "programs-show-only.json"), "doc_one", "doc_none"))!;
+        var entries = document["tests"]!.AsArray();
+
+        entries[0]!["command"] = new JsonArray("D:/a/app/app/build/boost_units.exe", "--log_sink=D:/a/app/app/build/one.log", "--run_test=shop/removes");
+        entries[1]!["command"] = new JsonArray("D:/a/app/app/build/boost_units.exe", "--log_sink=D:/a/app/app/build/none.log", "--run_test=other");
+
+        var tests = BoostLeg(document, asked) with { Variable = name => name == "BOOST_TEST_REPORT_FORMAT" ? "XML" : null };
+        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+        var program = tests with { Command = new TestCommand("D:/a/app/app/build/boost_units.exe", [], tests.Command.Environment) };
+
+        Assert.Equal(
+            (null, "its environment sets BOOST_TEST_REPORT_FORMAT, which each shard would read over the report and the choice it is given: unset it, or give the option in args"),
+            (new BoostTestShards().ListingProblem(program), new BoostTestShards().Problem(program)));
+        Assert.Equal(
+            ["--list_content", "--list_content=DOT"],
+            asked.Select(command => string.Join(' ', command.Arguments.Where(argument => !argument.StartsWith("--report_sink=", StringComparison.Ordinal)))));
+        Assert.Equal(["doc_one"], _strategy.Holding(listing, Boost("shop", "adds")).Select(unit => unit.Name));
+        Assert.Equal(["doc_none"], _strategy.Holding(listing, Boost("other", "one")).Select(unit => unit.Name));
+    }
+
+    /// <summary>
+    /// The listings of one strategy's programs, made one, keep what each says of each unit only where each says that it says
+    /// one thing a unit (<see cref="TestListing.AboutEachUnit"/>), never where its count of words happens to be its count of
+    /// units: doctest's suites of a unit are read where its listing says them so, and a listing of one word said of the
+    /// whole, whatever that word is, says no unit's suites - so a test of a suite it holds is answered by none of its units.
+    /// </summary>
+    [Fact]
+    public void A_programs_words_of_each_unit_are_kept_where_its_listing_says_it_has_one_a_unit()
+    {
+        var doctest = new DoctestShards();
+        var listing = new TestListing([new TestUnit("a", []), new TestUnit("b", [])], "4.3.2")
+        {
+            Programs = new Dictionary<string, IReadOnlyList<ProgramListing>>(StringComparer.Ordinal)
+            {
+                ["a"] = [new ProgramListing(doctest, new TestListing([new TestUnit("in a suite", [])], "suite=math") { AboutEachUnit = true })],
+                ["b"] = [new ProgramListing(doctest, new TestListing([new TestUnit("in a suite", [])], "suite=math"))],
+            },
+        };
+
+        Assert.Equal(["a"], _strategy.Holding(listing, new AffectedTest("units.cpp:in a suite", "in a suite", "tests/units.cpp", 1, 2, ["doctest"]) { Name = "in a suite", Groups = ["math"] }).Select(unit => unit.Name));
+    }
+
+    /// <summary>A graph test of Boost.Test's, of <paramref name="suite"/> where one is named.</summary>
+    private static AffectedTest Boost(string? suite, string name)
+        => new($"units.cpp:{name}", name, "tests/units.cpp", 1, 2, ["boost"]) { Groups = suite is null ? [] : [suite], Name = name };
+
+    /// <summary>
+    /// ctest's leg listed for the selection, answering ctest as 4.3.2 did with <paramref name="document"/>'s entries, and their
+    /// Boost.Test program as it lists and draws itself, written where it is asked to; each of the program's commands told to
+    /// <paramref name="asked"/>.
+    /// </summary>
+    private SplitTests BoostLeg(JsonNode document, List<TestCommand> asked)
+        => Shards.Tests(
             _temp.Path,
             Ctest.Program,
             _ => ["--test-dir", "build"],
@@ -238,20 +350,13 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
                         : new ShardAnswer(0, document.ToJsonString(), string.Empty);
                 }
 
+                asked.Add(command);
+
                 var sink = command.Arguments.Single(argument => argument.StartsWith("--report_sink=", StringComparison.Ordinal))["--report_sink=".Length..];
 
                 File.WriteAllText(sink, command.Arguments.Contains("--list_content=DOT") ? BoostTestShardsTests.Drawn : BoostTestShardsTests.Listed);
                 return new ShardAnswer(0, string.Empty, string.Empty);
             })) with { ForSelection = true };
-        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
-
-        Assert.Equal(["doc_one"], _strategy.Holding(listing, Boost("shop", "adds")).Select(unit => unit.Name));
-        Assert.Equal(["doc_none"], _strategy.Holding(listing, Boost("other", "one")).Select(unit => unit.Name));
-        Assert.Empty(_strategy.Holding(listing, Boost(null, "top")));
-
-        static AffectedTest Boost(string? suite, string name)
-            => new($"units.cpp:{name}", name, "tests/units.cpp", 1, 2, ["boost"]) { Groups = suite is null ? [] : [suite], Name = name };
-    }
 
     /// <summary>
     /// Entries that start one xUnit.net program, each with a filter of its own runner's, list the program once, those
@@ -326,9 +431,9 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
     /// <inheritdoc/>
     IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(CtestShards));
 
-    /// <summary>A graph test of doctest's of no suite the graph names.</summary>
-    private static AffectedTest Doctest(string name, bool cases = false)
-        => new($"units.cpp:{name}", name, "tests/units.cpp", 1, 2, ["doctest"]) { Name = name, Cases = cases };
+    /// <summary>A graph test of doctest's, of the suite <paramref name="suite"/> names, or of none the graph names.</summary>
+    private static AffectedTest Doctest(string name, bool cases = false, string? suite = null)
+        => new($"units.cpp:{name}", name, "tests/units.cpp", 1, 2, ["doctest"]) { Name = name, Cases = cases, Groups = suite is null ? null : [suite] };
 
     /// <summary>The entries of the capture among <paramref name="names"/>, in their order there.</summary>
     private static IEnumerable<string> Entries(IEnumerable<string> names)

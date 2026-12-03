@@ -97,13 +97,28 @@ internal static class TestApplications
 
         IReadOnlyList<string> directories = [.. DotnetOptions.Values(own, DotnetOptions.ResultsDirectory), .. DotnetTest.OptionValues(handed, DotnetOptions.ResultsDirectoryName)];
 
+        return ListingProblem(own, handed)
+            ?? directories.Select(directory => ShardReports.Apart(tests, directory))
+                .Concat(ReportNamesIn(handed).Select(name => ShardReports.Apart(tests, name, directories.LastOrDefault() ?? tests.Results)))
+                .FirstOrDefault(problem => problem is not null);
+    }
+
+    /// <summary>
+    /// Why the applications cannot be listed as they are given their arguments, to say which tests they hold: what refuses
+    /// their shards (<see cref="Problem"/>) but where their reports are written, which a listing writes none of; null where
+    /// they can.
+    /// </summary>
+    /// <param name="own">What the program that starts the applications keeps of its arguments; none where each is started by itself.</param>
+    /// <param name="handed">What each application reads, each word as it reads it (<see cref="DotnetTest.ApplicationGiven"/>).</param>
+    public static string? ListingProblem(IReadOnlyList<string> own, IReadOnlyList<string> handed)
+    {
+        ArgumentNullException.ThrowIfNull(own);
+
         return Asks(handed, ById) ? $"its args give '{ById}', which is how each shard is given its tests"
             : Asks(handed, ByTree) ? $"its args give '{ByTree}', beside which the platform takes no test by its id, as a shard may be given its tests"
             : own.Any(argument => DotnetOptions.Is(argument, DotnetOptions.MinimumExpected)) || Asks(handed, DotnetOptions.MinimumExpected)
                 ? $"its args give '{DotnetOptions.MinimumExpected}', a count of all the tests, of which each shard runs some"
-                : directories.Select(directory => ShardReports.Apart(tests, directory))
-                    .Concat(ReportNamesIn(handed).Select(name => ShardReports.Apart(tests, name, directories.LastOrDefault() ?? tests.Results)))
-                    .FirstOrDefault(problem => problem is not null);
+                : null;
     }
 
     /// <summary>

@@ -120,6 +120,21 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
 
     private const string Splits = "which splits its tests again in each shard";
 
+    /// <summary>What a Catch2 built with its Bazel support runs in place of the specs it is given, where it is set.</summary>
+    private const string BazelSpec = "TESTBRIDGE_TEST_ONLY";
+
+    /// <summary>What a Catch2 built with its Bazel support writes a JUnit report to, beside its other reports, where it is set.</summary>
+    private const string BazelReport = "XML_OUTPUT_FILE";
+
+    /// <summary>What a Catch2 built with its Bazel support splits its tests by, where all are set.</summary>
+    private static readonly string[] BazelShards = ["TEST_SHARD_INDEX", "TEST_TOTAL_SHARDS", "TEST_SHARD_STATUS_FILE"];
+
+    /// <summary>
+    /// How a file of specs is read: its bytes as UTF-8, as Catch2 reads them - a byte order mark kept, as the first line's
+    /// own - and none that is no UTF-8, which no name it lists can be.
+    /// </summary>
+    private static readonly UTF8Encoding SpecsText = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
     /// <inheritdoc/>
     public string Runner => "Catch2";
 
@@ -184,18 +199,55 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
 
         var words = Options.Read(tests.Command.Arguments);
 
-        return words.UnclearProblem
-            ?? words.Refused(Refused)
-            ?? (tests.Variable("BAZEL_TEST") is null ? null : "its environment sets BAZEL_TEST, with which Catch2 takes its tests and its shards from Bazel")
-            ?? (tests.Platform == PlatformNames.Windows && words.Targets.FirstOrDefault(target => target.StartsWith('/')) is { } slashed
-                ? $"its args give '{slashed}', which Catch2 reads as an option on Windows: put it in quotes of its own, as in '\"{slashed}\"'"
-                : null)
+        return ListingProblem(tests)
+            ?? (tests.Variable(BazelReport) is null
+                ? null
+                : $"its environment sets {BazelReport}, a JUnit report a Catch2 built with its Bazel support writes beside its own, which each shard would write over the others'")
             ?? words.Values(Reporter)
                 .Select(reporter => reporter.Split("::").FirstOrDefault(part => part.StartsWith("out=", StringComparison.Ordinal)) is { } named ? named["out=".Length..] : null)
                 .Concat(words.Values(Out))
                 .Where(path => path is { Length: > 0 } and not "-" && path[0] != '%')
                 .Select(path => ShardReports.Apart(tests, path!))
                 .FirstOrDefault(problem => problem is not null);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Its reports, in args or its environment, are none of a listing's, which names its own in their place. What a Catch2
+    /// built with its Bazel support (<c>CATCH_CONFIG_BAZEL_SUPPORT</c>) reads of its environment, as <c>readBazelEnvVars</c>
+    /// does, refuses it, for nothing says how it was built: <c>TESTBRIDGE_TEST_ONLY</c>, which it runs in place of the specs it
+    /// is given, and <c>TEST_SHARD_INDEX</c>, <c>TEST_TOTAL_SHARDS</c> and <c>TEST_SHARD_STATUS_FILE</c> all set, with which
+    /// it splits its tests again; <c>BAZEL_TEST</c> has any Catch2 read them.
+    /// </remarks>
+    public string? ListingProblem(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        var words = Options.Read(tests.Command.Arguments);
+
+        return words.UnclearProblem
+            ?? words.Refused(Refused)
+            ?? (tests.Variable("BAZEL_TEST") is null ? null : "its environment sets BAZEL_TEST, with which Catch2 takes its tests and its shards from Bazel")
+            ?? (tests.Variable(BazelSpec) is null
+                ? null
+                : $"its environment sets {BazelSpec}, which a Catch2 built with its Bazel support runs in place of the specs it is given, and nothing here says how it was built")
+            ?? (BazelShards.All(variable => tests.Variable(variable) is not null)
+                ? $"its environment sets {string.Join(", ", BazelShards)}, with which a Catch2 built with its Bazel support splits its tests again in each shard"
+                : null)
+            ?? (tests.Platform == PlatformNames.Windows && words.Targets.FirstOrDefault(target => target.StartsWith('/')) is { } slashed
+                ? $"its args give '{slashed}', which Catch2 reads as an option on Windows: put it in quotes of its own, as in '\"{slashed}\"'"
+                : null);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Its reporters and its <c>--out</c>, in any of their spellings, taken off.</remarks>
+    public TestCommand Unreported(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        var words = Options.Read(tests.Command.Arguments);
+
+        return words.UnclearProblem is null ? tests.Command with { Arguments = words.With([], null, Reporter, Out) } : tests.Command;
     }
 
     /// <inheritdoc/>
@@ -326,8 +378,8 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
     /// <inheritdoc/>
     /// <remarks>
     /// Its specs and its file of them taken off, and <c>*</c> in their place, which chooses every test, its hidden ones
-    /// among them; and its <c>--nothrow</c>, which would leave out a test tagged <c>[!throws]</c>, so the listing holds every
-    /// test any entry's specs may choose.
+    /// among them; its <c>--nothrow</c>, which would leave out a test tagged <c>[!throws]</c>, so the listing holds every
+    /// test any entry's specs may choose; and its reports (<see cref="Unreported"/>).
     /// </remarks>
     TestCommand? IReadsItsFilter.Unfiltered(SplitTests tests)
     {
@@ -335,7 +387,7 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
 
         var words = Options.Read(tests.Command.Arguments);
 
-        return words.UnclearProblem is null ? tests.Command with { Arguments = words.With([], ["*"], InputFile, NoThrow) } : null;
+        return words.UnclearProblem is null ? tests.Command with { Arguments = words.With([], ["*"], InputFile, NoThrow, Reporter, Out) } : null;
     }
 
     /// <inheritdoc/>
@@ -395,8 +447,11 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
 
     /// <summary>
     /// The specs a command gives, as Catch2 reads them: its targets; or, where it gives a file of them and no target, each line
-    /// of the file, its blanks cut, that is not empty nor begins with <c>#</c>, in quotes unless it begins with one, with a
-    /// <c>,</c> between each two (<c>loadTestNamesFromFile</c>). Null where both are given, or the file cannot be read.
+    /// of the file - its bytes as UTF-8, a byte order mark kept as the first line's own (<see cref="SpecsText"/>) - its blanks
+    /// cut, that is not empty nor begins with <c>#</c>, in quotes unless it begins with one, with a <c>,</c> between each two
+    /// (<c>loadTestNamesFromFile</c>). Null where both are given; where a second file is, which Catch2 refuses as a token it
+    /// does not know, the option binding one value (<c>Clara::Opt</c> of <c>--input-file</c>), and runs no test; and where
+    /// the file cannot be read, or is no UTF-8.
     /// </summary>
     private static IReadOnlyList<string>? SpecsOf(SplitTests tests, RunnerWords words)
     {
@@ -405,30 +460,28 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
             return words.Targets;
         }
 
-        if (words.Targets.Count > 0)
+        if (words.Targets.Count > 0 || files is not [var file])
         {
+            return null;
+        }
+
+        string text;
+
+        try
+        {
+            text = SpecsText.GetString(tests.Files.ReadAllBytes(Path.GetFullPath(file, tests.Start)));
+        }
+        catch (Exception unread) when (unread is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            // An ArgumentException among them: a byte that is no UTF-8 (DecoderFallbackException).
             return null;
         }
 
         var specs = new List<string>();
 
-        foreach (var file in files)
+        foreach (var line in text.Split('\n').Select(line => line.Trim(Blanks)).Where(line => line.Length > 0 && line[0] != '#'))
         {
-            string text;
-
-            try
-            {
-                text = tests.Files.ReadAllText(Path.GetFullPath(file, tests.Start));
-            }
-            catch (Exception unread) when (unread is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-            {
-                return null;
-            }
-
-            foreach (var line in text.Split('\n').Select(line => line.Trim(Blanks)).Where(line => line.Length > 0 && line[0] != '#'))
-            {
-                specs.AddRange([line[0] == '"' ? line : $"\"{line}\"", ","]);
-            }
+            specs.AddRange([line[0] == '"' ? line : $"\"{line}\"", ","]);
         }
 
         return specs.Count > 0 ? specs.GetRange(0, specs.Count - 1) : specs;

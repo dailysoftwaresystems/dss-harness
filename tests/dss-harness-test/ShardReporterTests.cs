@@ -170,6 +170,52 @@ public sealed class ShardReporterTests : IDisposable
     }
 
     /// <summary>
+    /// node:test's reporter writes each text as Unicode text: half of a surrogate pair in a test's name or its file's, which
+    /// JSON would write as an escape no Unicode text holds, as U+FFFD, a whole pair as it is - so its report is read whole.
+    /// </summary>
+    [Fact]
+    public async Task Nodes_reporter_writes_half_of_a_surrogate_pair_as_U_FFFD()
+    {
+        var harness = new HarnessFactory();
+
+        BuildTools.Need(harness.ProcessRunner, "a run of the reporter the harness gives Node", "node");
+
+        _temp.WriteFile("reporter.mjs", ShardReporters.TextOf(ShardReporters.Node));
+        _temp.WriteFile(
+            "driver.mjs",
+            """
+            import reporter from './reporter.mjs';
+            import { writeFileSync } from 'node:fs';
+
+            const events = [
+              { type: 'test:pass', data: { name: 'half \uD83D of a pair', file: '/w/test/a\uDE00.mjs', details: { duration_ms: 1 } } },
+              { type: 'test:fail', data: { name: 'whole 😀', file: '/w/test/b.mjs', details: { duration_ms: 1, error: { message: 'cut \uDE00' } } } },
+            ];
+            let written = '';
+
+            for await (const chunk of reporter((async function* () { yield* events; })())) {
+              written += chunk;
+            }
+
+            writeFileSync(process.argv[2], written);
+
+            """);
+
+        var ran = await harness.ProcessRunner.RunAsync(
+            new ProcessRequest { FileName = harness.ProcessRunner.FindExecutable("node")!, Arguments = ["driver.mjs", "report.json"], WorkingDirectory = _temp.Path },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, ran.ExitCode);
+
+        var tests = new List<ReportedTest>();
+
+        Assert.Null(ResultFiles.ReadTests(() => File.OpenRead(_temp.Combine("report.json")), tests.Add));
+        Assert.Equal(
+            [("half � of a pair", "/w/test/a�.mjs"), ("whole 😀", "/w/test/b.mjs")],
+            tests.Where(test => !test.Loaded).Select(test => (test.Name, test.Source)));
+    }
+
+    /// <summary>
     /// jasmine's reporter, run by Node over the events jasmine 7.0.0 was measured to tell it of a filtered run
     /// (<c>events-filter.jsonl</c>), writes a test of each spec the run ran or held pending, with its file, and names apart
     /// each spec the filter left out, which is no test of the run: a shard's report holds what it was dealt and no more.

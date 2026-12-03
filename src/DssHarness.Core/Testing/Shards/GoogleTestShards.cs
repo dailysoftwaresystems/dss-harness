@@ -89,22 +89,18 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Given after <c>--gtest_filter=</c>, a name that holds no wildcard (<c>*</c>, <c>?</c>), no <c>:</c> between patterns and
-    /// no <c>-</c> before those to leave out chooses the one test of that whole name, its case as written - GoogleTest's
-    /// <c>UnitTestOptions::MatchesFilter</c> - found by the listing's index of names. A name that holds one may choose several
-    /// tests, which is not read here; nor is a name given after another option.
+    /// Read as an entry's own filter is (<see cref="NamedByFilter"/>): given alone after <c>--gtest_filter=</c>, a name chooses
+    /// what GoogleTest's filter of it does, its wildcards among it (<see cref="Choice"/>). Not read where it holds a <c>:</c>
+    /// or a <c>-</c>: the names given together are one filter with <c>:</c> between them, in which either parts it otherwise
+    /// than it alone.
     /// </remarks>
     public NamedChoice Named(SplitTests tests, TestListing listing, string name)
     {
-        ArgumentNullException.ThrowIfNull(tests);
-        ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(name);
 
-        return tests.Invocation.FilterArg != $"{Filter}="
-            ? NamedChoice.Unread($"its names are given after '{tests.Invocation.FilterArg}', which is not GoogleTest's own {Filter}=")
-            : name.AsSpan().IndexOfAny("*?:-") >= 0
-                ? NamedChoice.Unread($"'{name}' holds a wildcard, a ':' or a '-', with which it may choose several tests, which is not read here")
-                : NamedChoice.Of(ListingIndex.Named(listing, name));
+        return name.AsSpan().IndexOfAny(':', '-') >= 0
+            ? NamedChoice.Unread($"'{name}' holds a ':' or a '-', which part the names given together otherwise than it alone, so what it chooses is not read here")
+            : NamedByFilter.Of(this, tests, listing, name);
     }
 
     /// <inheritdoc/>
@@ -168,6 +164,24 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
     {
         ArgumentNullException.ThrowIfNull(tests);
 
+        return ListingProblem(tests)
+            ?? OutputOf(tests.Command) switch
+            {
+                null => Outputs.FirstOrDefault(variable => tests.Variable(variable) is { Length: > 0 }) is { } written
+                    ? $"its environment sets {written}, a report that each shard would write over the others': name it in args, as '{Output}={Xml}' and a path under '{{resultsDir}}'"
+                    : null,
+                { } output when !output.StartsWith(Xml, StringComparison.Ordinal) || output.EndsWith('/') || output.EndsWith('\\')
+                    => $"its report is '{output}', and each shard is read by one that is XML, in a file it names: give it as '{Xml}' and a path under '{{resultsDir}}'",
+                { } output => ShardReports.Apart(tests, output[Xml.Length..]),
+            };
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Its report, in args or its environment, is none of a listing's: the listing names its own after it.</remarks>
+    public string? ListingProblem(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
         var args = tests.Command.Arguments;
 
         if (args.FirstOrDefault(Joined.Contains) is { } apart)
@@ -188,15 +202,16 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
 
         return Splits.FirstOrDefault(variable => tests.Variable(variable) is { Length: > 0 }) is { } set
             ? $"its environment sets {set}, with which GoogleTest splits its tests again in each shard"
-            : OutputOf(tests.Command) switch
-            {
-                null => Outputs.FirstOrDefault(variable => tests.Variable(variable) is { Length: > 0 }) is { } written
-                    ? $"its environment sets {written}, a report that each shard would write over the others': name it in args, as '{Output}={Xml}' and a path under '{{resultsDir}}'"
-                    : null,
-                { } output when !output.StartsWith(Xml, StringComparison.Ordinal) || output.EndsWith('/') || output.EndsWith('\\')
-                    => $"its report is '{output}', and each shard is read by one that is XML, in a file it names: give it as '{Xml}' and a path under '{{resultsDir}}'",
-                { } output => ShardReports.Apart(tests, output[Xml.Length..]),
-            };
+            : null;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Each <c>--gtest_output=</c> taken off.</remarks>
+    public TestCommand Unreported(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        return tests.Command with { Arguments = [.. tests.Command.Arguments.Where(argument => !argument.StartsWith($"{Output}=", StringComparison.Ordinal))] };
     }
 
     /// <inheritdoc/>
@@ -311,8 +326,9 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
     /// <inheritdoc/>
     /// <remarks>
     /// Its <c>--gtest_filter=</c> in its place <c>--gtest_filter=*</c>, which chooses every test whatever its environment's
-    /// <c>GTEST_FILTER</c> or <c>TESTBRIDGE_TEST_ONLY</c> says; none where it reads its options from a file
-    /// (<c>--gtest_flagfile</c>), which only a program built with Abseil's flags reads, so what it chooses is not read here.
+    /// <c>GTEST_FILTER</c> or <c>TESTBRIDGE_TEST_ONLY</c> says, and its report taken off (<see cref="Unreported"/>); none
+    /// where it names a file of its options (<c>--gtest_flagfile</c>), which every program but one built with Abseil's flags
+    /// reads - GoogleTest's own flag, where <c>GTEST_USE_OWN_FLAGFILE_FLAG_</c> is set - so what it chooses is not read here.
     /// </remarks>
     TestCommand? IReadsItsFilter.Unfiltered(SplitTests tests)
     {
@@ -320,7 +336,7 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
 
         return tests.Command.Arguments.Any(argument => argument.StartsWith(FlagFile, StringComparison.Ordinal))
             ? null
-            : tests.Command with { Arguments = [.. tests.Command.Arguments.Where(argument => !IsFilter(argument)), $"{Filter}=*"] };
+            : tests.Command with { Arguments = [.. Unreported(tests).Arguments.Where(argument => !IsFilter(argument)), $"{Filter}=*"] };
     }
 
     /// <inheritdoc/>

@@ -15,7 +15,10 @@ namespace DssHarness.Core.Testing.Shards;
 /// pytest's root directory - a function's <c>path::name</c>, a method's <c>path::Class::name</c>, a parameterized one's with
 /// its id in brackets - and ends with a warnings summary where there are warnings and a count. It is asked with
 /// <c>--verbosity=-1</c> last, which sets what any <c>-q</c> or <c>-v</c> before it - the command's own, or its configuration's
-/// <c>addopts</c> - would count, so that is what it prints whatever they say. A node id given as an argument selects exactly
+/// <c>addopts</c> - would count. pytest prints its collection by its configuration's <c>verbosity_test_cases</c> where that
+/// sets one, over the verbosity (read in its source): a tree, or a count of each file, with no node id. A listing that ended
+/// well and named none is so asked again, with <c>--override-ini=verbosity_test_cases=-1</c> last, which pytest reads over
+/// the configuration's and every override before it; one that names none still is refused. A node id given as an argument selects exactly
 /// that test, in every form its id takes, read from where pytest starts: one whose file is not below there - a root directory
 /// above it - would be found by no shard, and the listing is refused; one pytest does not know is a usage error (4), and a
 /// run or a listing that collects nothing ends 5 (<see cref="NoTests"/>). <c>-k</c>, <c>-m</c>, <c>--ignore</c> and
@@ -27,9 +30,10 @@ namespace DssHarness.Core.Testing.Shards;
 /// pytest names each test of its JUnit report by its node id, whatever family it writes (<c>mangle_test_address</c>): its
 /// file's path with dots and without <c>.py</c>, then its classes, is the class, and the rest - the name and its brackets - the
 /// name. So each listed test is named so, and a reported one is told its unit by that alone, whichever file declares the
-/// function - a base class's in another module as much as its own. <c>--basetemp</c> is refused: each pytest empties it as it
-/// starts, under the shards that run beside it, and without it each has a directory of its own. A run leaves
-/// <c>.pytest_cache/</c> below where it starts, as the whole run would.
+/// function - a base class's in another module as much as its own. Each pytest empties its <c>--basetemp</c> as it starts, so
+/// each shard is given one of its own beside its results directory, last on its line, which pytest reads over any the
+/// command, its configuration's <c>addopts</c> or <c>PYTEST_ADDOPTS</c> gives: none is emptied under the shards beside it. A
+/// run leaves <c>.pytest_cache/</c> below where it starts, as the whole run would.
 /// </para>
 /// </remarks>
 public sealed class PytestShards : ITestShardStrategy
@@ -44,6 +48,22 @@ public sealed class PytestShards : ITestShardStrategy
     private const string Report = "--junitxml";
     private const string Alternative = "--junit-xml";
     private const string Separator = "::";
+
+    /// <summary>
+    /// The directory every pytest empties as it starts and its tests' temporary paths are made in: each shard is given one of
+    /// its own, last on its line, so that none the command, its configuration's <c>addopts</c> or <c>PYTEST_ADDOPTS</c> gives
+    /// is emptied under the shards beside it.
+    /// </summary>
+    private const string BaseTemp = "--basetemp";
+
+    /// <summary>What is beside a shard's results directory that is its own <see cref="BaseTemp"/>.</summary>
+    private const string BaseTempEnding = ".basetemp";
+
+    /// <summary>
+    /// The configuration's key pytest reads over <c>--verbosity</c> for how it prints its collection
+    /// (<c>Config.get_verbosity(VERBOSITY_TEST_CASES)</c> in <c>_printcollecteditems</c>, read in 9.2.0's source).
+    /// </summary>
+    private const string TestCasesVerbosity = "verbosity_test_cases";
 
     /// <summary>What has Python write its output in UTF-8, whatever the system's encoding is.</summary>
     private const string OutputEncoding = "PYTHONIOENCODING";
@@ -110,7 +130,6 @@ public sealed class PytestShards : ITestShardStrategy
         ["--numprocesses"] = Workers,
         ["--dist"] = Workers,
         ["--maxprocesses"] = Workers,
-        ["--basetemp"] = "which each pytest empties as it starts, under the shards that run beside it: leave it out, and each has a directory of its own",
     };
 
     private const string Stops = "with which it stops before its last test, and a shard would report fewer than it was dealt";
@@ -168,9 +187,14 @@ public sealed class PytestShards : ITestShardStrategy
 
         var start = StartOf(tests.Command)!;
         var environment = new Dictionary<string, string>(tests.Command.Environment, StringComparer.OrdinalIgnoreCase) { [OutputEncoding] = "utf-8" };
-        var listing = start.Giving(tests.Command, Options.Read(start.Own).With(["--collect-only", "--verbosity=-1"], null, Report, Alternative)) with { Environment = environment };
-        var answer = await tests.Ask(listing, cancellationToken).ConfigureAwait(false);
-        var ids = answer.Output.Split('\n').Select(line => line.TrimEnd('\r')).TakeWhile(line => line.Length > 0).Where(line => line.Contains(Separator, StringComparison.Ordinal)).ToList();
+        var (answer, ids) = await ListedAsync([]).ConfigureAwait(false);
+
+        // A configuration that sets verbosity_test_cases has pytest print its collection by that, over --verbosity: a tree, or a
+        // count of each file. It is then asked again with the key set where it reads it, last of its overrides.
+        if (answer.ExitCode == 0 && ids.Count == 0)
+        {
+            (answer, ids) = await ListedAsync([$"--override-ini={TestCasesVerbosity}=-1"]).ConfigureAwait(false);
+        }
 
         if (answer.ExitCode == NoTests && ids.Count == 0)
         {
@@ -201,6 +225,15 @@ public sealed class PytestShards : ITestShardStrategy
         return new TestListing([.. ids.Select(id => new TestUnit(id, [new ListedTest(Reported(id), id)]) { Source = sources.Name(FileOf(id)) })]);
 
         static string FileOf(string id) => id[..id.IndexOf(Separator, StringComparison.Ordinal)];
+
+        // The collection asked with what is given last, and the node ids it printed before its first blank line.
+        async Task<(ShardAnswer Answer, List<string> Ids)> ListedAsync(IReadOnlyList<string> last)
+        {
+            var listing = start.Giving(tests.Command, Options.Read(start.Own).With(["--collect-only", "--verbosity=-1", .. last], null, Report, Alternative)) with { Environment = environment };
+            var said = await tests.Ask(listing, cancellationToken).ConfigureAwait(false);
+
+            return (said, [.. said.Output.Split('\n').Select(line => line.TrimEnd('\r')).TakeWhile(line => line.Length > 0).Where(line => line.Contains(Separator, StringComparison.Ordinal))]);
+        }
     }
 
     /// <summary>
@@ -244,7 +277,7 @@ public sealed class PytestShards : ITestShardStrategy
 
                 return run with
                 {
-                    Command = start.Giving(run.Command, Options.Read(start.Own).With([$"{Report}={report}"], [.. ids], Report, Alternative)),
+                    Command = start.Giving(run.Command, Options.Read(start.Own).With([$"{Report}={report}", $"{BaseTemp}={run.Results}{BaseTempEnding}"], [.. ids], Report, Alternative, BaseTemp)),
                     Report = ShardReports.At(tests, report, tests.Start),
                 };
             });

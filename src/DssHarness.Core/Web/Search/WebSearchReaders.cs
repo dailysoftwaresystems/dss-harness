@@ -203,13 +203,13 @@ public sealed record JsonSearchItems(JsonPath Items, WebItemTemplate Title, IRea
         => total?.Select(root) is [{ ValueKind: JsonValueKind.Number } number] && number.TryGetInt64(out var count) && count >= 0 ? count : null;
 
     /// <summary>
-    /// A source's JSON <paramref name="body"/>, read whole, at any depth (<see cref="Json.JsonDepth"/>): one that spells half a character (<see cref="Json.JsonHalfCharacter"/>)
+    /// A source's JSON <paramref name="body"/>, read whole, at any depth (<see cref="Json.JsonDepth"/>): one that spells half a character (<see cref="Json.JsonDepth.NoUnicodeIn"/>)
     /// is no JSON a reader can use, refused here, before any of its texts is read.
     /// </summary>
     /// <exception cref="JsonException">It is no JSON, or one of its texts spells half a character.</exception>
     internal static JsonDocument AnswerOf(string body)
     {
-        if (Json.JsonHalfCharacter.Find(body) is var (line, spelt))
+        if (Json.JsonDepth.NoUnicodeIn(body) is var (line, spelt))
         {
             throw new JsonException($"line {line}: '{spelt}' spells half a character, an escape of a lone surrogate that no text can hold");
         }

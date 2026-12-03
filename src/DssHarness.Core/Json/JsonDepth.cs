@@ -8,7 +8,9 @@ namespace DssHarness.Core.Json;
 /// The one owner of how deep JSON is read and written: at any depth. Left to itself, System.Text.Json reads 64 levels of
 /// nesting and writes 1,000, and refuses a document past either for its depth alone - a number no standard sets (RFC 8259
 /// §9 leaves it to the reader) - so an agent's answer, a page from the web or a record nested deeper would be refused, or
-/// thrown on, though nothing in it is wrong. Every reading and every writing of JSON takes its options from here.
+/// thrown on, though nothing in it is wrong. Every reading and every writing of JSON takes its options from here. It is
+/// the one owner too of what a string of JSON that is no Unicode text is (<see cref="TextOf"/>), and of where the first
+/// such string of a text stands (<see cref="NoUnicodeIn"/>).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -168,33 +170,77 @@ public static class JsonDepth
     }
 
     /// <summary>
+    /// The first string or member name of <paramref name="json"/> that is no Unicode text (<see cref="TextOf"/>) - half of a
+    /// surrogate pair escaped alone, an escape no text can hold - as it is written there, with the line it is on;
+    /// <see langword="null"/> where every one is text, or <paramref name="json"/> is no JSON at all, which its parser then says
+    /// as it says any text it cannot read. What a configuration file and an answer from the web are held to before they are
+    /// read, so each says where.
+    /// </summary>
+    /// <param name="json">The JSON text.</param>
+    /// <param name="options">
+    /// How it is read: comments and trailing commas where its reader allows them. It is read at any depth whatever depth
+    /// these say, as its parser reads it, so a string nested past a depth of the reader's own is looked at too.
+    /// </param>
+    public static (int Line, string Spelt)? NoUnicodeIn(string json, JsonReaderOptions options = default)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+
+        var bytes = Encoding.UTF8.GetBytes(json);
+
+        return FirstNoUnicode(bytes, options) is { } first ? (bytes.AsSpan(0, (int)first.Start).Count((byte)'\n') + 1, first.Spelt) : null;
+    }
+
+    /// <summary>
     /// Reads every string and member name of the UTF-8 JSON <paramref name="utf8Json"/> as its text would be taken
-    /// (<see cref="TextOf"/>), once, before a node or a document is made of it: those of ASCII alone that escape nothing are
-    /// text as they stand, and are passed by. A break of its syntax is the parse's to say, as ever.
+    /// (<see cref="TextOf"/>), once, before a node or a document is made of it (<see cref="FirstNoUnicode"/>).
     /// </summary>
     /// <param name="utf8Json">The JSON's UTF-8 bytes.</param>
     /// <exception cref="JsonException">A string of it is no Unicode text.</exception>
     private static void Unicode(ReadOnlySpan<byte> utf8Json)
     {
-        var reader = new Utf8JsonReader(utf8Json, Reader);
-        var taking = false;
+        if (FirstNoUnicode(utf8Json, default) is { } first)
+        {
+            throw first.Thrown;
+        }
+    }
+
+    /// <summary>
+    /// The first string or member name of the UTF-8 JSON <paramref name="utf8Json"/> whose text cannot be taken
+    /// (<see cref="TextOf"/>): where its token begins, as it is written, and what taking it threw; <see langword="null"/>
+    /// where every one is text. Those of ASCII alone that escape nothing are text as they stand, and are passed by. A break of
+    /// its syntax before such a string ends the reading with none: it is the parse's to say, with its own place.
+    /// </summary>
+    /// <param name="utf8Json">The JSON's UTF-8 bytes.</param>
+    /// <param name="options">Whether comments and trailing commas are read; at any depth whatever these say.</param>
+    private static (long Start, string Spelt, JsonException Thrown)? FirstNoUnicode(ReadOnlySpan<byte> utf8Json, JsonReaderOptions options)
+    {
+        var reader = new Utf8JsonReader(utf8Json, Reader with { CommentHandling = options.CommentHandling, AllowTrailingCommas = options.AllowTrailingCommas });
 
         try
         {
             while (reader.Read())
             {
-                if (reader.TokenType is JsonTokenType.String or JsonTokenType.PropertyName && (reader.ValueIsEscaped || !Ascii.IsValid(reader.ValueSpan)))
+                if (reader.TokenType is not (JsonTokenType.String or JsonTokenType.PropertyName) || (!reader.ValueIsEscaped && Ascii.IsValid(reader.ValueSpan)))
                 {
-                    taking = true;
+                    continue;
+                }
+
+                try
+                {
                     TextOf(ref reader);
-                    taking = false;
+                }
+                catch (JsonException ex)
+                {
+                    return (reader.TokenStartIndex, Encoding.UTF8.GetString(reader.ValueSpan), ex);
                 }
             }
         }
-        catch (JsonException) when (!taking)
+        catch (JsonException)
         {
             // A break of the syntax: the parse that follows says it, with its own place.
         }
+
+        return null;
     }
 
     /// <summary>

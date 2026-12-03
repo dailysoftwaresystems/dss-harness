@@ -1,6 +1,9 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using DssHarness.Core.Agents.Http;
+using DssHarness.Core.Codebase;
+using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Json;
 
 namespace DssHarness.Tests;
@@ -147,8 +150,8 @@ public sealed class JsonDepthTests
     /// <summary>
     /// A string or member name of JSON that is no Unicode text - half of a surrogate pair escaped alone, as JavaScript writes
     /// a lone one, either half, before another character or at the end - is a break of its document, said as one wherever
-    /// the document is read: as a node, a document, a value's bytes or a stream. Every reader of the tool's reads it so, for
-    /// every one reads JSON here: its runners' listings and reports, Dart's lines, an agent's stream and the flows' records.
+    /// the document is read: as a node, a document, a value's bytes or a stream. Each reader that parses through here reads
+    /// it so: the runners' listings and reports, Dart's lines, an agent's stream and the flows' records.
     /// </summary>
     [Theory]
     [InlineData("""{"a":"x\ud800"}""")]
@@ -182,5 +185,44 @@ public sealed class JsonDepthTests
         Assert.Throws<JsonException>(() => JsonDepth.ParseUtf8(bad));
         Assert.Equal("\ud83d\ude00", JsonDepth.ParseNode("""{"a":"\ud83d\ude00"}""")!["a"]!.GetValue<string>());
         Assert.Equal("é", JsonDepth.ParseStream(new MemoryStream([0xEF, 0xBB, 0xBF, .. "{\"a\":\"é\"}"u8]))!["a"]!.GetValue<string>());
+    }
+
+    /// <summary>
+    /// Where the first string of a text that is no Unicode text stands is the one owner's to say too - what a configuration
+    /// file and a web source's answer are held to - with its line and as it is written: comments and trailing commas read
+    /// where its reader allows them, at any depth; none where every string is text, or a break of the syntax comes first,
+    /// which the parser says.
+    /// </summary>
+    [Fact]
+    public void The_first_string_that_is_no_unicode_text_is_found_with_its_line()
+    {
+        var lenient = new JsonReaderOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
+
+        Assert.Equal<(int Line, string Spelt)?>((2, "x\\ud800"), JsonDepth.NoUnicodeIn("{\"a\": \"ok\",\n \"b\": \"x\\ud800\", \"c\": \"\\udc00\"}"));
+        Assert.Equal<(int Line, string Spelt)?>((3, "\\udc00"), JsonDepth.NoUnicodeIn("// a comment\n{\"a\": [1,],\n \"\\udc00\": 1,}", lenient));
+        Assert.Equal<(int Line, string Spelt)?>((1, "\\ud800"), JsonDepth.NoUnicodeIn(new string('[', 200) + "\"\\ud800\"" + new string(']', 200)));
+        Assert.Null(JsonDepth.NoUnicodeIn("{\"a\": \"\\ud83d\\ude00\", \"b\": \"\\u00e9\"}"));
+        Assert.Null(JsonDepth.NoUnicodeIn("{\"a\": , \"\\ud800\"}"));
+    }
+
+    /// <summary>
+    /// A reader that streams JSON a token at a time reads each string through the one owner, so one that is no Unicode text
+    /// is the break of the text it is, said where that reader says any break, and never thrown from where it is used: a
+    /// project file's outline stops reading as JSON at its line in the owner's words, and an API's error says nothing whole
+    /// of itself, as a body that is no JSON does.
+    /// </summary>
+    [Fact]
+    public void A_streamed_reader_meets_a_string_that_is_no_unicode_text_as_a_break()
+    {
+        using var text = CodeText.Of("{\n  \"name\": \"p\",\n  \"description\": \"\\ud800\"\n}");
+
+        Assert.Null(JsonOutline.LoadAny(text, lenient: false, out var stop));
+        Assert.Equal((3, "the file stops reading as JSON here", JsonDepth.NoUnicode), (stop!.Line, stop.Why, stop.Detail));
+
+        using var refused = new MemoryStream(Encoding.UTF8.GetBytes("{\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy \\ud800\"},\"request_id\":\"r1\"}"));
+        using var named = new MemoryStream(Encoding.UTF8.GetBytes("{\"\\udc00\":1,\"error\":{\"type\":\"overloaded_error\"}}"));
+
+        Assert.Empty(ApiAnswers.Members(refused, [["error", "type"], ["error", "message"], ["request_id"]]));
+        Assert.Empty(ApiAnswers.Members(named, [["error", "type"]]));
     }
 }

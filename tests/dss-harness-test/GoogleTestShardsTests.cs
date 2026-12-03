@@ -247,6 +247,29 @@ public sealed class GoogleTestShardsTests : IDisposable
     public void What_would_not_be_the_shards_own_is_refused(string command, string variable, string? problem)
         => Assert.Equal(problem, _strategy.Problem(Tests(command) with { Variable = name => name == variable ? "1" : null }));
 
+    /// <summary>
+    /// A listing writes none of a shard's reports: where the command's report is written, in args or its environment, refuses
+    /// its shards and never its listing; what has GoogleTest run nothing or split its tests again refuses both. A listing of
+    /// its program starts it with every <c>--gtest_output=</c> taken off.
+    /// </summary>
+    [Theory]
+    [InlineData("./unit|--gtest_output=xml:r.xml", "", null)]
+    [InlineData("./unit|--gtest_output=json:r.json", "", null)]
+    [InlineData("./unit|--gtest_shuffle", "GTEST_OUTPUT", null)]
+    [InlineData("./unit|--gtest_shuffle", "XML_OUTPUT_FILE", null)]
+    [InlineData("./unit|--gtest_list_tests", "", "its args give '--gtest_list_tests', with which GoogleTest lists its tests and runs none")]
+    [InlineData("./unit|--gtest_shuffle", "GTEST_TOTAL_SHARDS", "its environment sets GTEST_TOTAL_SHARDS, with which GoogleTest splits its tests again in each shard")]
+    public void Where_its_report_is_written_refuses_no_listing(string command, string variable, string? problem)
+    {
+        var tests = Tests(command) with { Variable = name => name == variable ? "1" : null };
+
+        Assert.Equal(problem, _strategy.ListingProblem(tests));
+        Assert.NotNull(_strategy.Problem(tests));
+        Assert.Equal(
+            "./unit --gtest_shuffle --gtest_filter=A.*",
+            Line(_strategy.Unreported(Tests("./unit|--gtest_output=xml:r.xml|--gtest_shuffle|--gtest_output=json:o.json|--gtest_filter=A.*"))));
+    }
+
     /// <summary>A program is known by any of GoogleTest's options, as its filter or among its args; ctest and <c>dotnet test</c>, which may hand one on, never are.</summary>
     [Theory]
     [InlineData("./unit|--gtest_color=no", null, true)]
@@ -441,12 +464,13 @@ public sealed class GoogleTestShardsTests : IDisposable
     }
 
     /// <summary>
-    /// Of the units named for a work item, listed together, each name with no wildcard, ':' or '-', given after GoogleTest's
-    /// own filter option, chose the test of its whole name, its case as written - none where the listing holds none; a name
-    /// that may choose several, or one given after another option, is not read, and says why.
+    /// Of the units named for a work item, listed together, each name given after GoogleTest's own filter option chose what
+    /// its filter of that name alone chooses, as an entry's own filter is read: the test of its whole name, its case as
+    /// written - none where the listing holds none - and each test its wildcards match. A name that holds ':' or '-', which
+    /// part the names given together otherwise than it alone, and one given after another option, are not read, and say why.
     /// </summary>
     [Fact]
-    public void A_name_given_after_its_filter_option_chose_the_test_of_its_whole_name()
+    public void A_name_given_after_its_filter_option_chose_what_its_filter_of_it_alone_chooses()
     {
         TestUnit adds = new("Math.Adds", []), lower = new("Math.adds", []);
         var listing = new TestListing([adds, lower]);
@@ -455,12 +479,14 @@ public sealed class GoogleTestShardsTests : IDisposable
 
         Assert.Same(adds, Assert.Single(_strategy.Named(tests, listing, "Math.Adds").Units!));
         Assert.Empty(_strategy.Named(tests, listing, "Math.Gone").Units!);
+        Assert.Equal([adds, lower], _strategy.Named(tests, listing, "Math.*").Units!);
+        Assert.Same(lower, Assert.Single(_strategy.Named(tests, listing, "Math.a?ds").Units!));
         Assert.Equal(
-            "'Math.*' holds a wildcard, a ':' or a '-', with which it may choose several tests, which is not read here",
-            _strategy.Named(tests, listing, "Math.*").Untold);
-        Assert.Null(_strategy.Named(tests, listing, "Math.Adds:Math.Subs").Units);
+            "'Math.Adds:Math.Subs' holds a ':' or a '-', which part the names given together otherwise than it alone, so what it chooses is not read here",
+            _strategy.Named(tests, listing, "Math.Adds:Math.Subs").Untold);
+        Assert.Null(_strategy.Named(tests, listing, "Math.*-Math.Adds").Units);
         Assert.Equal(
-            "its names are given after '--only', which is not GoogleTest's own --gtest_filter=",
+            "its names are given after '--only', which is not the filter GoogleTest is read here by",
             _strategy.Named(other, listing, "Math.Adds").Untold);
     }
 

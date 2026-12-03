@@ -61,17 +61,20 @@ internal interface IOwnOptions
 internal interface IReadsItsFilter : ITestShardStrategy
 {
     /// <summary>
-    /// The command of <paramref name="tests"/> without what of it chooses among its program's tests; null where it holds
-    /// nothing of that, or holds what is not read here.
+    /// The command of <paramref name="tests"/> without what of it chooses among its program's tests, and without its reports
+    /// (<see cref="ITestShardStrategy.Unreported"/>), so the entries that start one program alike, each choosing its own
+    /// tests and writing its own report, list it once; null where it holds what is not read here.
     /// </summary>
     /// <param name="tests">An entry's tests, as its own command runs them.</param>
     TestCommand? Unfiltered(SplitTests tests);
 
     /// <summary>
-    /// What a command that starts the program <paramref name="listing"/> lists chooses of it, by its units' names: made once
-    /// for the listing, in steps linear in its names, and asked of each such command in steps linear in its filter; null
-    /// where that filter cannot be read here - a wildcard that may choose more than one name - so it is listed by its own
-    /// command.
+    /// What a command that starts the program <paramref name="listing"/> lists chooses of it, by its units' names, as its
+    /// framework matches its filter: made once for the listing, in steps linear in its names. A filter of whole names is
+    /// looked up, in steps linear in it; one with a wildcard is matched against every name of the listing, as the program
+    /// itself matches it, each pair in the steps its framework's own matching takes - a glob's at most the product of the
+    /// two lengths - so entries that each give a wildcard cost what the programs themselves would. Null where that filter
+    /// cannot be read here, so the entry is listed by its own command.
     /// </summary>
     /// <param name="program">The program's tests, its command unfiltered (<see cref="Unfiltered"/>).</param>
     /// <param name="listing">What the program listed (<see cref="ProgramAsync"/>).</param>

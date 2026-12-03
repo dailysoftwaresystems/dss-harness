@@ -1,3 +1,4 @@
+using DssHarness.Core.Json;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -111,20 +112,49 @@ public sealed class MochaShardsTests : IDisposable, IListsItsFixture<MochaShards
     public void What_mocha_would_do_otherwise_is_refused(string command, string? problem)
         => Assert.Equal(problem, _strategy.Problem(Tests(command)));
 
-    /// <summary>A dry run that is no JSON document of tests is refused, and no test is read as none.</summary>
+    /// <summary>
+    /// A dry run that is no JSON document of tests is refused, naming the listing it wrote and why it is none, and no test is
+    /// read as none.
+    /// </summary>
     [Fact]
     public async Task A_dry_run_that_is_no_json_of_tests_is_refused()
     {
-        var refused = await Assert.ThrowsAsync<HarnessException>(
-            () => _strategy.ListAsync(Tests("mocha", new Answers((command, _) =>
-            {
-                File.WriteAllText(command.Arguments.Last()["output=".Length..], "{\"stats\": {}}");
+        var tests = Tests("mocha", new Answers((command, _) =>
+        {
+            File.WriteAllText(command.Arguments.Last()["output=".Length..], "{\"stats\": {}}");
 
-                return new ShardAnswer(0, string.Empty, string.Empty);
-            })), TestContext.Current.CancellationToken));
+            return new ShardAnswer(0, string.Empty, string.Empty);
+        }));
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(tests, TestContext.Current.CancellationToken));
 
         Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
-        Assert.Equal("mocha did not list the tests it would run as one JSON document: it exited 0 and said nothing. No test was run.", refused.Message);
+        Assert.Equal(
+            $"mocha's listing '{Path.Combine(tests.Results, "mocha-list.json")}' could not be read: it holds no list of tests, each with its full title. No test was run.",
+            refused.Message);
+    }
+
+    /// <summary>
+    /// Which listed test is pending is read as its report is read (<see cref="ResultFiles.MochaNotRun"/>): by its file and its
+    /// full title, so of two tests of one full title in two files the one of the file the pending list names is the one not run.
+    /// </summary>
+    [Fact]
+    public async Task A_pending_test_is_told_by_its_file_and_its_full_title()
+    {
+        const string Listed = "{\"stats\": {}, \"tests\": ["
+            + "{\"title\": \"adds\", \"fullTitle\": \"cart adds\", \"file\": \"D:\\\\a\\\\app\\\\app\\\\test\\\\a.spec.js\"}, "
+            + "{\"title\": \"adds\", \"fullTitle\": \"cart adds\", \"file\": \"D:\\\\a\\\\app\\\\app\\\\test\\\\b.spec.js\"}], "
+            + "\"pending\": [{\"title\": \"adds\", \"fullTitle\": \"cart adds\", \"file\": \"D:\\\\a\\\\app\\\\app\\\\test\\\\b.spec.js\"}]}";
+        var tests = Tests("mocha|--recursive", new Answers((command, _) =>
+        {
+            File.WriteAllText(command.Arguments.Last()["output=".Length..], Listed);
+
+            return new ShardAnswer(0, string.Empty, string.Empty);
+        })) with { Start = Root, Tree = Root };
+
+        var unit = Assert.Single((await _strategy.ListAsync(tests, TestContext.Current.CancellationToken)).Units);
+
+        Assert.Equal([false, true], unit.Tests.Select(test => test.Off));
+        Assert.Equal(["test/a.spec.js", "test/b.spec.js"], unit.Sources);
     }
 
     /// <summary>A test was listed by its full title.</summary>
@@ -164,7 +194,8 @@ public sealed class MochaShardsTests : IDisposable, IListsItsFixture<MochaShards
 
     /// <summary>
     /// A dry run whose JSON names a test by a string that is no Unicode text - half of a surrogate pair escaped alone, as
-    /// JavaScript writes a lone one - is no listing, refused as any listing that is no JSON is, and nothing is thrown.
+    /// JavaScript writes a lone one - is no listing, refused as any listing that is no JSON is, naming the listing and why in
+    /// the words of the one owner of JSON's reading, and nothing is thrown.
     /// </summary>
     [Fact]
     public async Task A_listing_that_names_a_test_by_no_unicode_text_is_refused()
@@ -176,10 +207,12 @@ public sealed class MochaShardsTests : IDisposable, IListsItsFixture<MochaShards
             return new ShardAnswer(0, string.Empty, string.Empty);
         });
 
-        var refused = await Assert.ThrowsAsync<HarnessException>(
-            () => _strategy.ListAsync(Tests("mocha|--recursive", answers) with { Start = Root, Tree = Root }, TestContext.Current.CancellationToken));
+        var tests = Tests("mocha|--recursive", answers) with { Start = Root, Tree = Root };
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(tests, TestContext.Current.CancellationToken));
 
-        Assert.Equal("mocha did not list the tests it would run as one JSON document: it exited 0 and said nothing. No test was run.", refused.Message);
+        Assert.Equal(
+            $"mocha's listing '{Path.Combine(tests.Results, "mocha-list.json")}' could not be read: it is no JSON: {JsonDepth.NoUnicode}. No test was run.",
+            refused.Message);
     }
 
     /// <summary>Says what mocha says of its dry run: writes the capture where it is asked to, exits 0, and keeps the command's line with the listing's path taken out.</summary>

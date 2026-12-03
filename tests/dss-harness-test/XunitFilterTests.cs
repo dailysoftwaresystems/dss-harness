@@ -1,3 +1,4 @@
+using System.Text;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -34,12 +35,13 @@ public sealed class XunitFilterTests : IDisposable
     /// <summary>
     /// A ctest entry's own filters are taken off its program with their values, as its runner pairs an option and its value -
     /// the next argument, unless it begins with a dash - the names read ignoring case, the hidden <c>-no</c> spellings among
-    /// them, and a seed and a file of configuration before them kept. None is taken off where the entry gives its tests by
-    /// their ids, in its file of arguments or by a VSTest filter, or reads the testing platform's command line: those are
-    /// not read here.
+    /// them, and a seed and a file of configuration before them kept; its report is taken off too, with its file, which no
+    /// listing writes. None is taken off where the entry gives its tests by their ids, in its file of arguments or by a VSTest
+    /// filter, or reads the testing platform's command line: those are not read here.
     /// </summary>
     [Theory]
     [InlineData("suite|-class|A.B|-noLogo", "suite -noLogo")]
+    [InlineData("suite|-class|A.B|-trx|/elsewhere/a.trx|-noLogo|-result-trx|b.trx", "suite -noLogo")]
     [InlineData("suite|:12|my.json|-CLASS|A|-trait-|x=y|-parallelMode|none", "suite :12 my.json -parallelMode none")]
     [InlineData("dotnet|bin/T.dll|-method|A.B.C|-explicit|on", "dotnet bin/T.dll -explicit on")]
     [InlineData("suite|-class|-noLogo", "suite -noLogo")]
@@ -78,8 +80,8 @@ public sealed class XunitFilterTests : IDisposable
     /// end or both and ignoring case; several of one option choosing what any does, of several options what all do, and
     /// each exclusion leaving out what it matches - and its query language, <c>/assembly/namespace/class/method[trait]</c>
     /// with <c>!</c>, <c>|</c>, <c>&amp;</c> and parentheses, several queries choosing what any does, chooses the classes
-    /// of the tests its runner would run. A trait's brackets begin a segment of their own, as its parser reads them: within a
-    /// method's segment they are of the method's name. <c>&amp;#x</c>, hexadecimal digits and <c>;</c> stand for the character they
+    /// of the tests its runner would run. A trait's brackets begin a segment of their own, as its parser reads them.
+    /// <c>&amp;#x</c>, hexadecimal digits and <c>;</c> stand for the character they
     /// number, read again until none is left; a seed and a file of configuration may stand first, and other options among
     /// the filters.
     /// </summary>
@@ -116,7 +118,6 @@ public sealed class XunitFilterTests : IDisposable
     [InlineData("-filter~//Shop", "Shop.Cart Shop.Cart+Line")]
     [InlineData("-filter~/*/*/*/*/[Category=Fast]", "Shop.Cart Shop.Cart+Line")]
     [InlineData("-filter~/*/*/*/*/[Category!=Fast]", "Global Other.Ledger Shop.Billing.Invoice Shop.Cart")]
-    [InlineData("-filter~/*/*/*/*[Category=Fast]", "")]
     [InlineData("-filter~/*/Shop/*/*/[Category=Slow]", "Shop.Cart+Line")]
     [InlineData("-filter~/[(Category=Slow)|(Owner=Ann)]", "Other.Ledger Shop.Billing.Invoice Shop.Cart+Line")]
     [InlineData("-filter~/*/*/*/(Adds)|(Runs)", "Global Other.Ledger Shop.Cart")]
@@ -138,8 +139,10 @@ public sealed class XunitFilterTests : IDisposable
     /// A filter its runner refuses - queries beside other filters, a trait that is no <c>name=value</c>, a misplaced or lone
     /// wildcard, a missing value, a query that does not begin with <c>/</c>, has too many segments, mixes <c>|</c> and
     /// <c>&amp;</c>, negates every test, leaves a bracket open or joins what is not in parentheses - is not read here, and
-    /// neither is a pattern beyond ASCII, a choice by ids, by a VSTest filter or in a file of arguments, nor the testing
-    /// platform's filter options: the entry lists itself by its own command, and fails where its runner refuses it.
+    /// neither is a segment that holds a <c>[</c> after its start, which 4.0.2's parser reads as part of a name and its help
+    /// as a trait's after a method's name, a pattern beyond ASCII, a choice by ids, by a VSTest filter or in a file of
+    /// arguments, nor the testing platform's filter options: the entry lists itself by its own command, and fails where its
+    /// runner refuses it.
     /// </summary>
     [Theory]
     [InlineData("-class~Shop.Cart~-filter~/*")]
@@ -156,6 +159,8 @@ public sealed class XunitFilterTests : IDisposable
     [InlineData("-filter~/*/*/*/(Adds)|xRuns)")]
     [InlineData("-filter~/*/*/*/!*")]
     [InlineData("-filter~/[Category=Slow")]
+    [InlineData("-filter~/*/*/*/*[Category=Fast]")]
+    [InlineData("-filter~/*/*/*/(Adds)|(Runs[Category=Fast])")]
     [InlineData("-class~Café")]
     [InlineData("-class~Caf&#xE9;")]
     [InlineData("-id~1")]
@@ -232,6 +237,46 @@ public sealed class XunitFilterTests : IDisposable
             },
             100,
             "xUnit's filters of whole names");
+
+    /// <summary>
+    /// A query whose groups nest tens of thousands deep - each pair of parentheses around the last group and joined to one
+    /// more, by <c>|</c> and <c>&amp;</c> in turn, so no group folds into the one around it - is read, and chooses each test,
+    /// with no recursion, in steps linear in its depth: each group still open is kept on a stack of its own, as the query is
+    /// read. Counted by its steps, never by a clock; a recursion that deep ends the process.
+    /// </summary>
+    [Fact]
+    public void A_query_nested_any_depth_is_read_and_chooses_in_steps_linear_in_its_depth()
+    {
+        XunitCase[] tests =
+        [
+            new("Tests", "Shop.Cart", "Adds", "Shop.Cart.Adds", []),
+            new("Tests", "Shop.Cart", "Removes", "Shop.Cart.Removes", []),
+        ];
+
+        LinearWork.Holds(
+            depth =>
+            {
+                // ((Adds)|(Removes))&(Removes) and on: Adds is left out by the second group, Removes chosen by the first.
+                var query = new StringBuilder("/*/*/*/").Append('(', depth).Append("Adds");
+
+                for (var level = 1; level <= depth; level++)
+                {
+                    query.Append(level % 2 == 1 ? ")|(" : ")&(").Append("Removes)");
+                }
+
+                string[] own = ["-filter", query.ToString()];
+
+                return () =>
+                {
+                    var filter = XunitFilter.Read(own, 4);
+
+                    Assert.NotNull(filter);
+                    Assert.Equal([false, true], tests.Select(filter.Chooses));
+                };
+            },
+            20_000,
+            "a query nested deep");
+    }
 
     /// <summary>What an xUnit program answers: <paramref name="listed"/> as its listing, and its version as its assembly's.</summary>
     private static Answers Answer(string listed, string version)
