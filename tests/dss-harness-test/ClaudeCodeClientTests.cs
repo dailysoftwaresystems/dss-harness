@@ -3105,8 +3105,8 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// The run's reporter is given the engine's tool server's tools that read and no other, whatever capabilities its ground
-    /// names, and none of Claude Code's own.
+    /// The run's reporter is given the engine's tool server's tools that read inside its one root and no other, whatever
+    /// capabilities its ground names, and none of Claude Code's own.
     /// </summary>
     [Fact]
     public async Task TheRunsReporter_IsGivenTheToolsThatReadAlone()
@@ -3120,7 +3120,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.Equal(AgentRunStatus.Completed, result.Status);
         Assert.Equal(string.Empty, Value(Assert.Single(kit.Launches()).Arguments, "--tools"));
         Assert.Equal(
-            ["mcp__dssharness__find_files", "mcp__dssharness__git_history", "mcp__dssharness__harness_read", "mcp__dssharness__read_result", "mcp__dssharness__search_files", ViewFile],
+            ["mcp__dssharness__find_files", "mcp__dssharness__read_result", "mcp__dssharness__search_files", ViewFile],
             JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!["permissions"]!["ask"]!.AsArray().Select(rule => rule!.GetValue<string>()));
     }
 

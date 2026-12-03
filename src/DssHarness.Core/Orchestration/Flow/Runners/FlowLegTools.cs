@@ -57,9 +57,10 @@ public sealed class FlowLegTools(IFileSystem fileSystem, IHarnessOutput output, 
     private readonly FlowStepLegs _legs = new(fileSystem, output, children, isolation);
 
     /// <summary>
-    /// The leg tools an agent on <paramref name="at"/> is given: none where its ground does not run
-    /// (<see cref="AgentLegs.OfferedOn"/>) or the repository declares no leg - there is nothing to build or run on; else
-    /// <c>measure</c> and <c>build_leg</c>, and <c>run_runner</c> where the repository declares a runner.
+    /// The leg tools an agent on <paramref name="at"/> is given: each one whose row of the registry gives it to the agent's
+    /// ground (<see cref="Agents.Runtime.AgentTools.GivenOn(AgentPolicyGround, string)"/>, the one rule of where a tool is offered) -
+    /// <c>measure</c> and <c>build_leg</c> where the repository declares a leg, and <c>run_runner</c> where it declares a
+    /// runner too; none where the repository declares no leg, for there is nothing to build or run on.
     /// </summary>
     /// <param name="at">Where the agent works, and how its calls are named.</param>
     public AgentLegs? Of(FlowLegToolsGround at)
@@ -67,17 +68,20 @@ public sealed class FlowLegTools(IFileSystem fileSystem, IHarnessOutput output, 
         ArgumentNullException.ThrowIfNull(at);
 
         var config = at.Context.Config;
+        var measures = Agents.Runtime.AgentTools.GivenOn(at.Ground, AgentMeasureSupport.ToolName);
+        var builds = Agents.Runtime.AgentTools.GivenOn(at.Ground, AgentLegCalls.BuildToolName);
+        var runs = config.PredefinedRunners.Count > 0 && Agents.Runtime.AgentTools.GivenOn(at.Ground, AgentLegCalls.RunRunnerToolName);
 
-        if (!AgentLegs.OfferedOn(at.Ground) || config.Legs.Count == 0)
+        if (config.Legs.Count == 0 || !(measures || builds || runs))
         {
             return null;
         }
 
         return new AgentLegs
         {
-            Measure = (call, token) => MeasuredAsync(at, call, token),
-            Build = (call, token) => BuiltAsync(at, call, token),
-            RunRunner = config.PredefinedRunners.Count == 0 ? null : (call, token) => RanAsync(at, call, token),
+            Measure = measures ? (call, token) => MeasuredAsync(at, call, token) : null,
+            Build = builds ? (call, token) => BuiltAsync(at, call, token) : null,
+            RunRunner = runs ? (call, token) => RanAsync(at, call, token) : null,
             Runners = [.. config.PredefinedRunners.Keys.Order(StringComparer.Ordinal)],
         };
     }

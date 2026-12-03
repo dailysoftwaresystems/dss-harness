@@ -1,5 +1,6 @@
 using DssHarness.Core.Agents;
 using DssHarness.Core.Agents.Policy;
+using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Application.Legs;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
@@ -12,8 +13,9 @@ namespace DssHarness.Tests;
 public sealed partial class LegStepRunnerTests
 {
     /// <summary>
-    /// The leg tools an agent is given (<see cref="FlowLegTools"/>): none to a ground that does not run, nor where the
-    /// repository declares no leg; else measure and build_leg, and run_runner with the runners declared, by name. A
+    /// The leg tools an agent is given (<see cref="FlowLegTools"/>): each where its row of the registry gives it to the
+    /// ground, as the runtime offers it - none to a ground that does not run - and none where the repository declares no
+    /// leg; else measure and build_leg, and run_runner with the runners declared, by name. A
     /// build_leg call runs as a build step does - the agent's tree, the legs it names, keep_going, the run's priority, each
     /// leg's isolation, under the step's process scope - its ledger kept in the call's records, and is answered with the
     /// step's output: each red leg's entry by its one owner, its log named only where the agent may read it and its last
@@ -39,6 +41,23 @@ public sealed partial class LegStepRunnerTests
 
         Assert.Null(tools.Of(at with { Ground = Ground(repository.Path, [AgentCapability.Read, AgentCapability.Write]) }));
         Assert.Null(tools.Of(at with { Context = context with { Config = new HarnessConfig() } }));
+
+        // Each leg tool is built exactly where the runtime offers it, on every ground - every set of capabilities, and the
+        // run's reporter's: one rule, its row of the registry.
+        var offer = new AgentToolOffer { Measure = true, BuildLeg = true, Runners = ["probe", "writer"] };
+        var grounds = Enumerable.Range(0, 1 << AgentPolicyGround.EveryCapability.Count)
+            .Select(set => Ground(repository.Path, [.. AgentPolicyGround.EveryCapability.Where((_, index) => (set & (1 << index)) != 0)]))
+            .Append(Ground(repository.Path) with { ReporterRoot = repository.Path });
+
+        foreach (var ground in grounds)
+        {
+            var built = tools.Of(at with { Ground = ground });
+            var offered = AgentTools.Offered(ground, offer).Select(tool => tool.Name).ToList();
+
+            Assert.Equal(
+                (offered.Contains(AgentMeasureSupport.ToolName), offered.Contains(AgentLegCalls.BuildToolName), offered.Contains(AgentLegCalls.RunRunnerToolName)),
+                (built?.Measure is not null, built?.Build is not null, built?.RunRunner is not null));
+        }
 
         var given = tools.Of(at)!;
 

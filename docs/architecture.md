@@ -3670,8 +3670,12 @@ stream tells; `ClaudeCodeTools.ServerTools`, `Served`): the
 tools are the one
 registry `AgentTools.Registry` holds - the runtime's own and the run's graph and leg tools
 (`AgentToolDefinition.OfTheRun`, offered only where the run gives them) - and a step's are chosen
-from it in one place, `AgentTools.Offered`, by the step's capabilities and what its run gives
-(`AgentToolOffer`): what a step is offered, what the server serves, what help prints, what runs and
+from it in one place, `AgentTools.Offered`, by each row's one rule of the ground it is given on
+(`AgentTools.GivenOn`: its capability among the step's - the graph's on any ground,
+`AgentToolDefinition.ByCapability` - and never one that reads past a root, `PastARoot`, to the run's
+reporter and its report analyst, `AgentTools.ReportersTools`) and what its run gives
+(`AgentToolOffer`) - the engine building the run's leg tools by the same rule (`FlowLegTools`): what a
+step is offered, what the server serves, what help prints, what runs and
 what `docs/tools.md` says, which `ToolsDocumentTests` holds to the registry; each call is
 held to its tool's schema (`JsonSchemaSubset`), each path to the agent's roots by `ConfinedPaths` -
 its spelling, its links followed, a write through no link below its root - before the policy is
@@ -3693,12 +3697,23 @@ through `git_history` (`GitHistoryTool`: each operation's members alone, `GitHis
 answered by the harness's own git - its settings, pins and mirror - over typed questions of
 `IGitClient` (`LogAsync`, `ReadCommitAsync`, `ListChangesAsync`, `DiffAsync`, `BlameAsync`,
 `ReadBlobsAtCommitAsync`, `EmptyTreeAsync`, in `GitClient.Reading.cs`), every value a commit id
-resolved first (`ResolveCommitAsync`, a name that begins with `-` refused before git reads it) or a
+resolved first (`ResolveCommitAsync`, of a name `GitRefName.CommitProblem` holds to a ref's name or a
+hash and its steps to an ancestor, so no search of the messages, reflog entry, range or word that
+begins with `-` reaches git) or a
 literal pathspec from the root, every answer as large as the repository written by git to a file of
-the question's own and read from it a piece at a time, a diff's parts handed on by the name each is
+the question's own and read from it a piece at a time - a commit's file handed on as a stream that reads it from
+there a block at a time as it is read, its size read as git's whole number however large (`GitBatchAnswers`), so
+no file is held whole - a diff's parts handed on by the name each is
 of so a file the agent may not read is left out and counted, never shown, and no program the
 configuration names to show a change run (`GitOwnSettings.NoDiffPrograms`, given in
-`GitOwnSettings.Arguments` to every diff, log, show, blame and annotate of the tool's own);
+`GitOwnSettings.Arguments` to every diff, log, show, blame and annotate of the tool's own), nor any
+filter: the tools' host asks through a client that runs none (`GitClient`'s `filtersRun` false,
+composed so in `ServiceRegistration`), which gives every git it runs but the read of the drivers
+(`GitOwnSettings.ConfiguredFilters`, `FilterDrivers`) each configured driver's clean, smudge and
+process set empty and none required (`GitOwnSettings.NoFilters`, given whole through
+`GIT_CONFIG_COUNT` by `GitOwnSettings.Counted`) - linear in the drivers, so no name a planted
+`.gitattributes` gives runs anything, and a file one would convert is compared as its bytes stand;
+as does every git of a process that carries the agent's mark, `harness_read`'s child among them;
 this tool's own reading verbs through `harness_read` (`HarnessReadVerbs`: the verbs served, each with the members
 it takes - written from each command's own options, `HarnessReadVerbsTests` holding the two equal - the verbs left
 out and the options withheld, each with why), each run as a child of this tool started as it starts itself
@@ -4106,9 +4121,9 @@ class, invariant, home, sites before and after, searches citing the tool calls t
 the pin, the arm, each neighbour and its measurement, the closing claim), each class's arm in its own entry; where the
 repository declares legs, each reason step - and each side-task - whose agent runs is given the leg tools (`AgentLegs`
 on the step's request and run, each standing alone in its turn): `measure`, `build_leg` and, where the repository
-declares runners, `run_runner`, by one rule - `AgentLegs.OfferedOn`, the ground's tools given `run` - that the engine
-gives them by, the tool runtime offers them by and the Claude Code client serves them by, so no launch is told to take
-a tool its server does not list. One builder makes them for every ground (`FlowLegTools`, over `ITestLegs`,
+declares runners, `run_runner`, each by its row of the registry - `AgentTools.GivenOn`, the ground's tools given `run`
+- the one rule the engine gives them by, the tool runtime offers them by and the Claude Code client serves them by, so
+no launch is told to take a tool its server does not list. One builder makes them for every ground (`FlowLegTools`, over `ITestLegs`,
 `IBuildLegs` and `IRunnerLegs`): a reason step's (`ReasonStepRunner`) and a side-task's turn by turn, by the ground the
 turn runs on (`SideTaskService`, over the main tree); every call runs as a leg step's legs are (`FlowStepLegs`, the one
 owner of a step's legs: the isolation decided first, the process scope over the step's directory, the ledger kept),

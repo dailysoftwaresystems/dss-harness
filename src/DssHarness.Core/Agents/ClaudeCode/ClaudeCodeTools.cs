@@ -116,10 +116,10 @@ public static class ClaudeCodeTools
     private const string ServedPrefix = "mcp__" + Server + "__";
 
     /// <summary>
-    /// What the run's reporter is given, whose reads are narrowed: the engine's tool server's tools of
-    /// <see cref="Policy.AgentPolicyGround.ReporterCapabilities"/>, as Claude Code names them.
+    /// What the run's reporter is given, whose reads are narrowed: the engine's tool server's tools the registry gives it
+    /// (<see cref="Runtime.AgentTools.ReportersTools"/>), as Claude Code names them.
     /// </summary>
-    public static IReadOnlyList<string> Reporter { get; } = [.. Policy.AgentPolicyGround.ReporterCapabilities.SelectMany(capability => ServedOf(capability))];
+    public static IReadOnlyList<string> Reporter { get; } = [.. Runtime.AgentTools.ReportersTools.Select(tool => tool.Name).Where(name => ServerTools.Contains(name, StringComparer.Ordinal)).Select(ServedName)];
 
     /// <summary>
     /// Claude Code's own tool for an answer held to the launch's <c>--json-schema</c>: the way an answer arrives, never a

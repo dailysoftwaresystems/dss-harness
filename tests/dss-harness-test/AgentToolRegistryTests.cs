@@ -50,6 +50,42 @@ public sealed class AgentToolRegistryTests
     }
 
     /// <summary>
+    /// The run's graph is offered wherever the run gives it, whatever the step's capabilities - the operations it is given
+    /// chosen by them already - as before there was one registry; every other tool on a ground of its capability alone.
+    /// </summary>
+    [Fact]
+    public void TheGraph_IsOfferedWhereverTheRunGivesIt_WhateverTheStepsCapabilities()
+    {
+        using var root = new TempDirectory();
+        var graph = new AgentToolOffer { Graph = CodebaseGraphTool.Operations(write: false, narrow: false) };
+
+        foreach (var capability in AgentPolicyGround.EveryCapability)
+        {
+            var ground = PolicyGrounds.Of(root.Path, [root.Path], [root.Path], [], [], [], capabilities: [capability]);
+
+            Assert.Contains(AgentGraphSupport.ToolName, AgentTools.Offered(ground, graph).Select(tool => tool.Name));
+            Assert.DoesNotContain(AgentGraphSupport.ToolName, AgentTools.Offered(ground, new AgentToolOffer()).Select(tool => tool.Name));
+            Assert.All(AgentTools.Offered(ground, graph).Where(tool => !tool.OfTheRun), tool => Assert.Equal(capability, tool.Needs));
+        }
+    }
+
+    /// <summary>
+    /// A step whose reads are held to one root - the run's reporter and its report analyst, which run no command at all -
+    /// is offered the reads a decision of a path holds alone: never git_history nor harness_read, which read a repository's
+    /// history and this tool's own state past that root.
+    /// </summary>
+    [Fact]
+    public void AStepHeldToOneRoot_IsOfferedNoToolThatReadsPastIt()
+    {
+        using var root = new TempDirectory();
+        var reporter = PolicyGrounds.Of(root.Path, [root.Path], [root.Path], [], [], [], reporterRoot: root.Path);
+
+        Assert.Equal(
+            [AgentTools.FindFiles, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile],
+            AgentTools.Offered(reporter, new AgentToolOffer()).Select(tool => tool.Name));
+    }
+
+    /// <summary>
     /// A run whose graph was built is offered reads that say how the graph is in their answers, its narrowed reads saying
     /// a whole read is answered with the file's outline - the one place a step's tools are chosen says it, for every client.
     /// </summary>

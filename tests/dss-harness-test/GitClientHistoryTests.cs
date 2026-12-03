@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using System.Text;
 using DssHarness.Core.Git;
 using DssHarness.Core.Output;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using NSubstitute;
 
@@ -54,7 +55,7 @@ public sealed class GitClientHistoryTests
             between = await DiffAsync(client, tree, first!, head, _ => true);
             worked = await DiffAsync(client, tree, head!, null, _ => true);
             logged = await LogAsync(client, tree, null, head!, ["a.txt"]);
-            blamed = await client.BlameAsync(tree, head!, "a.txt", null, null, Token);
+            blamed = await BlameAsync(client, tree, head!, "a.txt", null, null);
             changed = await client.ListChangesAsync(tree, head!, null, [], Token);
             await client.ReadBlobsAtCommitAsync(tree, head!, ["a.txt"], async (path, stream, token) => read.Add(await new StreamReader(stream).ReadToEndAsync(token)), Token);
             _ = await client.ReadStatusAsync(tree, Token);
@@ -115,7 +116,7 @@ public sealed class GitClientHistoryTests
 
         var between = await DiffAsync(harness.GitClient, temp.Path, first!, head, _ => true);
         var worked = await DiffAsync(harness.GitClient, temp.Path, head!, null, _ => true);
-        var blamed = await harness.GitClient.BlameAsync(temp.Path, head!, "a.txt", null, null, Token);
+        var blamed = await BlameAsync(harness.GitClient, temp.Path, head!, "a.txt", null, null);
 
         Assert.Equal(["-one", "+two"], Changed(between));
         Assert.Equal(["-two", "+three"], Changed(worked));
@@ -159,7 +160,7 @@ public sealed class GitClientHistoryTests
         Assert.Equal("adds é", (await harness.GitClient.ReadCommitAsync(temp.Path, first!, Token)).Subject);
         Assert.Equal(["new.txt", "old.txt"], asked);
         Assert.Equal(["diff --git a/new.txt b/new.txt", "diff --git a/old.txt b/old.txt"], lines.Where(line => line.StartsWith("diff ", StringComparison.Ordinal)));
-        var blamed = Assert.Single(await harness.GitClient.BlameAsync(temp.Path, third!, "new.txt", 1, 1, Token));
+        var blamed = Assert.Single(await BlameAsync(harness.GitClient, temp.Path, third!, "new.txt", 1, 1));
         Assert.Equal((third!, "changes é"), (blamed.Commit, blamed.Summary));
     }
 
@@ -308,8 +309,10 @@ public sealed class GitClientHistoryTests
         await harness.CommitAllAsync(temp.Path, "second", Token);
         var second = await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", Token);
 
-        var whole = await harness.GitClient.BlameAsync(temp.Path, second!, "a.txt", null, null, Token);
-        var ranged = await harness.GitClient.BlameAsync(temp.Path, second!, "a.txt", 2, 2, Token);
+        var processes = new CountingProcesses(harness.ProcessRunner);
+        var git = new GitClient(processes, harness.Output, localVariables: harness.LocalVariables);
+        var whole = await BlameAsync(git, temp.Path, second!, "a.txt", null, null);
+        var ranged = await BlameAsync(git, temp.Path, second!, "a.txt", 2, 2);
 
         Assert.Equal(
             [(1L, first, "first", "one"), (2L, second, "second", "TWO"), (3L, second, "second", "three")],
@@ -317,6 +320,11 @@ public sealed class GitClientHistoryTests
         Assert.Equal("Harness Test", whole[0].Author);
         Assert.Matches(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$", whole[0].Date);
         Assert.Equal([(2L, "TWO")], ranged.Select(line => (line.Line, line.Text)));
+
+        // Each blame written by git to a file of the question's own and read back from it, never kept whole as it is told.
+        var blames = processes.Started.Where(request => request.Arguments.Contains("blame")).ToList();
+        Assert.Equal(2, blames.Count);
+        Assert.All(blames, request => Assert.Equal((true, StreamKept.Tail), (request.OutputLog is not null, request.OutputKept)));
     }
 
     /// <summary>
@@ -352,6 +360,17 @@ public sealed class GitClientHistoryTests
         Assert.Equal(Encoding.UTF8.GetBytes("a\r\nb\r\n"), handed[2].Item2);
         Assert.Equal(["cat-file"], processes.Started.Select(request => request.Arguments[0]));
 
+        // A reader that reads a file only in part, or none of it, leaves the next file whole: what it left is skipped.
+        var begun = new List<byte[]>();
+
+        await git.ReadBlobsAtCommitAsync(temp.Path, head!, ["data.bin", "crlf.txt", "src/naïve name.txt"], async (path, stream, token) =>
+        {
+            var first = new byte[path == "crlf.txt" ? 0 : 2];
+            begun.Add(first[..await stream.ReadAsync(first, token)]);
+        }, Token);
+
+        Assert.Equal(["00FF", "", Convert.ToHexString(Encoding.UTF8.GetBytes("日本語\n")[..2])], begun.Select(Convert.ToHexString));
+
         var refused = await Assert.ThrowsAsync<HarnessException>(() => git.ReadBlobsAtCommitAsync(temp.Path, head!, ["absent.txt"], (_, _, _) => Task.CompletedTask, Token));
         Assert.Equal($"git lists 'absent.txt' at {head} but could not read it. Check the repository with 'git fsck'.", refused.Message);
 
@@ -359,6 +378,142 @@ public sealed class GitClientHistoryTests
         var unknown = new string('1', head!.Length);
         var unread = await Assert.ThrowsAsync<HarnessException>(() => git.ReadBlobsAtCommitAsync(temp.Path, unknown, ["crlf.txt"], (_, _, _) => Task.CompletedTask, Token));
         Assert.Equal($"Could not read {DssHarness.Core.Output.ReportText.Counted(1, "file")} at {unknown}: git cannot read that commit.", unread.Message);
+    }
+
+    /// <summary>
+    /// A client that runs no filter compares a work tree whose attributes - a file of the tree, planted - name the drivers
+    /// the configuration holds, one cleaning and one serving every file, each required and each failing were it run: its
+    /// status, its comparison with the work tree and its list of the tree's changes all answer, as no driver runs, where
+    /// the same questions of a client that runs them fail on the driver that ran.
+    /// </summary>
+    [Fact]
+    public async Task AClientThatRunsNoFilter_ComparesATreeWhoseAttributesNameDrivers_RunningNone()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeGitRepositoryAsync(temp.Path, Token);
+        temp.WriteFile("a.txt", "one\n");
+        temp.WriteFile("b.txt", "one\n");
+        await harness.CommitAllAsync(temp.Path, "one", Token);
+        var head = await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", Token);
+        File.AppendAllText(
+            Path.Combine(temp.Path, ".git", "config"),
+            "[filter \"boom\"]\n\tclean = false\n\trequired = true\n[filter \"a.b=c\"]\n\tprocess = false\n\trequired = true\n");
+        temp.WriteFile(".gitattributes", "a.txt filter=boom\nb.txt filter=a.b=c\n");
+
+        // Changed to as many bytes, at another time: git reads each through its filter to tell whether it changed.
+        foreach (var file in new[] { "a.txt", "b.txt" })
+        {
+            temp.WriteFile(file, "two\n");
+            File.SetLastWriteTimeUtc(temp.Combine(file), new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        }
+
+        var running = await Assert.ThrowsAsync<HarnessException>(() => harness.GitClient.ReadStatusAsync(temp.Path, Token));
+        Assert.Matches("clean filter '(boom|a.b=c)' failed", running.Message);
+
+        var none = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, filtersRun: false);
+        var status = await none.ReadStatusAsync(temp.Path, Token);
+
+        Assert.Equal(
+            [(' ', 'M', "a.txt"), (' ', 'M', "b.txt"), ('?', '?', ".gitattributes")],
+            status.Select(entry => (entry.Index, entry.WorkTree, entry.Path.Text)).OrderBy(entry => entry.Item1).ThenBy(entry => entry.Text, StringComparer.Ordinal));
+        Assert.Equal(["-one", "+two", "-one", "+two"], Changed(await DiffAsync(none, temp.Path, head!, null, _ => true)));
+        Assert.Equal([('M', "a.txt"), ('M', "b.txt")], (await none.ListChangesAsync(temp.Path, head!, null, [], Token)).Select(change => (change.Kind, change.Path.Text)));
+    }
+
+    /// <summary>
+    /// An object git says holds more bytes than one text can is read as one - never taken for a name of nothing, which a
+    /// caller reports as a damaged repository - and its bytes are handed on as they are read, synchronously or not, never
+    /// more of the answer asked for at once than a block however much the reader asks, and none read ahead of what was
+    /// handed on: a file costs a buffer, not its size.
+    /// </summary>
+    [Fact]
+    public async Task AnObjectPastWhatOneTextHolds_IsReadAsOne_AndHandedOnABlockAtATime()
+    {
+        const long size = 3L * int.MaxValue;
+        var header = $"{new string('0', 40)} blob {size}";
+        var answer = new MadeAnswer(header, size);
+        var answers = new GitBatchAnswers(answer);
+        var stop = new InvalidOperationException("read enough");
+        var handed = 0L;
+        var reads = 0;
+
+        Assert.Equal<(string, long)?>(("blob", size), await answers.NextAsync(Token));
+
+        var stopped = await Assert.ThrowsAsync<InvalidOperationException>(() => answers.StreamAsync(size, async content =>
+        {
+            var buffer = new byte[4 * GitBatchAnswers.Block];
+
+            for (; reads < 4; reads++)
+            {
+                var got = reads % 2 == 0 ? content.Read(buffer) : await content.ReadAsync(buffer, Token);
+
+                Assert.Equal(GitBatchAnswers.Block, got);
+                Assert.All(buffer[..got], value => Assert.Equal((byte)'a', value));
+                handed += got;
+            }
+
+            throw stop;
+        }, Token));
+
+        Assert.Same(stop, stopped);
+        Assert.Equal(4, reads);
+        Assert.Equal(GitBatchAnswers.Block, answer.LargestAsked);
+        Assert.Equal(header.Length + 1 + handed, answer.Given);
+    }
+
+    /// <summary>
+    /// An answer of git's batch made as it is read, its bytes never held: a header line, then as many <c>a</c> as it says,
+    /// then a line break - counting how many characters it gave and the most any one read asked for.
+    /// </summary>
+    private sealed class MadeAnswer(string header, long size) : TextReader
+    {
+        /// <summary>How many characters were given.</summary>
+        public long Given { get; private set; }
+
+        /// <summary>The most characters one read asked for, a character at a time aside.</summary>
+        public int LargestAsked { get; private set; }
+
+        public override int Peek() => At(Given);
+
+        public override int Read()
+        {
+            var next = At(Given);
+            Given += next < 0 ? 0 : 1;
+            return next;
+        }
+
+        public override int Read(char[] buffer, int index, int count) => Read(buffer.AsSpan(index, count));
+
+        public override int Read(Span<char> buffer)
+        {
+            var got = 0;
+
+            LargestAsked = Math.Max(LargestAsked, buffer.Length);
+
+            while (got < buffer.Length && At(Given) is var next and >= 0)
+            {
+                buffer[got++] = (char)next;
+                Given++;
+            }
+
+            return got;
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(Read(buffer.Span));
+
+        public override Task<string?> ReadLineAsync() => Task.FromResult(ReadLine());
+
+        public override ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken) => ValueTask.FromResult(ReadLine());
+
+        /// <summary>The character at <paramref name="at"/>, or -1 past the answer's end.</summary>
+        private int At(long at)
+            => at < header.Length ? header[(int)at]
+                : at == header.Length ? '\n'
+                : at <= header.Length + size ? 'a'
+                : at == header.Length + size + 1 ? '\n'
+                : -1;
     }
 
     /// <summary>The lines of a diff that remove or add a line: not its parts' headers.</summary>
@@ -373,6 +528,19 @@ public sealed class GitClientHistoryTests
         {
             lines.Add(line);
             return ValueTask.CompletedTask;
+        }, Token);
+
+        return lines;
+    }
+
+    private static async Task<List<GitBlameLine>> BlameAsync(IGitClient git, string directory, string commit, string path, long? start, long? end)
+    {
+        var lines = new List<GitBlameLine>();
+
+        await git.BlameAsync(directory, commit, path, start, end, (line, _) =>
+        {
+            lines.Add(line);
+            return Task.CompletedTask;
         }, Token);
 
         return lines;

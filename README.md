@@ -2296,7 +2296,8 @@ the `claude-code` client every one of them through the engine's tool server: `vi
 `search_files`, `read_result`, `git_history` and `harness_read` (read), `create_file`, `replace_in_file`, `insert_in_file`, `create_directory`, `delete_file`,
 `delete_directory` and `move_path` (write), `run_command` (run) and `web_fetch` and `web_search` (web), each under
 the capability that gives it, and the run's own `graph` (read) and leg tools `measure`, `build_leg` and `run_runner`
-(run), offered only where the run gives them; the run's reporter is given those that read and no other.
+(run), offered only where the run gives them - `graph` whatever the step's capabilities; the run's reporter is
+given those that read inside its one root and no other.
 [Agent tools](docs/tools.md) says each tool: its name on each client, its input, what it answers and
 may touch, and what it refuses. Each
 call is decided before it runs and recorded: a tool the step was not given, or an input its schema
@@ -2328,9 +2329,11 @@ checkout holds the tool's own) is searched with the slot's files left out
 and counted, never read; its `max_results` is refused, naming `page`. `git_history` reads the
 history of the git repository the agent's working directory is in through the harness's own git -
 `log`, `diff`, `show`, `file`, `grep`, `blame`, `status`, each operation taking its own members
-alone - every commit a call names resolved to its id before git reads it, a name that begins with
-`-` refused, every file an answer would show decided as its own read, one the agent may not read
-left out and counted, never shown, and no external diff, text conversion or hook run.
+alone - every commit a call names, a ref's name or a hash with steps to an ancestor and no other
+form of git's revision grammar, resolved to its id before git reads it, every file an answer would
+show decided as its own read, one the agent may not read
+left out and counted, never shown, and no filter the configuration names - whatever the tree's
+attributes ask of it - external diff, text conversion or hook run.
 `harness_read` runs one of this tool's own verbs that read local state alone - `queue`,
 `read-orchestrator-report`, `read-anchor`, `read-anchors`, `check-anchor-balance`, `check-anchor-arms`,
 `check-anchor-citations`, `validate-workflow`, `check-root-litter`, `list-worktree`,
@@ -2338,7 +2341,8 @@ left out and counted, never shown, and no external diff, text conversion or hook
 working directory, run as a phase is, with the environment every child of an agent has, and answers
 with what the verb answers, its JSON document where it has one; each of the verb's options is a
 member of its own, a text that begins with `-` or `@` is refused, and so are every other verb and an
-option that reaches GitHub or a host with the person's own access, each with why. In a step
+option that reaches GitHub or a host with the person's own access, each with why; no git the verb
+runs runs a filter the configuration names. In a step
 that has a codebase
 graph the reads answer from it, so the step learns the structure in the calls it makes anyway: each
 hit `search_files` finds inside a declaration of a file the graph parsed is given under that

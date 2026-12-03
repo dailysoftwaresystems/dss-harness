@@ -5,10 +5,11 @@ namespace DssHarness.Core.Agents;
 /// <summary>
 /// A run's leg tools: how its agent builds, tests and runs what the repository declares - <c>measure</c>, <c>build_leg</c>
 /// and <c>run_runner</c> - each call run as a leg step's legs are, where the agent works, its records kept under the
-/// call's own id in the step's directory (<see cref="AgentLegCalls.RecordsOf"/>). Given by one rule
-/// (<see cref="OfferedOn"/>), the one the engine builds them by for a reason step and a side-task alike, the tool runtime
-/// offers them by and the Claude Code client serves them by; each tool is given where there is something for it to run -
-/// legs for <c>measure</c> and <c>build_leg</c>, runners for <c>run_runner</c>.
+/// call's own id in the step's directory (<see cref="AgentLegCalls.RecordsOf"/>). Each is given where its row of the
+/// registry gives it to the agent's ground (<see cref="Runtime.AgentTools.GivenOn(Policy.AgentPolicyGround, string)"/>),
+/// the one rule the engine builds them by for a reason step and a side-task alike, the tool runtime offers them by and the
+/// Claude Code client serves them by; and where there is something for it to run - legs for <c>measure</c> and
+/// <c>build_leg</c>, runners for <c>run_runner</c>.
 /// </summary>
 public sealed record AgentLegs
 {
@@ -24,19 +25,6 @@ public sealed record AgentLegs
     /// <summary>The runners the repository declares, by name, in its order: what <c>run_runner</c>'s schema takes.</summary>
     public IReadOnlyList<string> Runners { get; init; } = [];
 
-    /// <summary>
-    /// Whether an agent on <paramref name="ground"/> is given the leg tools: its tools are given the <c>run</c> capability,
-    /// for each builds and runs what it is asked. The one rule of it - the engine gives a run the tools by it, and the tool
-    /// runtime offers them and the Claude Code client serves them by it alone - so no client serves a tool its runtime does
-    /// not offer, and no agent that may not run is given one.
-    /// </summary>
-    /// <param name="ground">The agent's ground, whose capabilities its tools are given by.</param>
-    public static bool OfferedOn(Policy.AgentPolicyGround ground)
-    {
-        ArgumentNullException.ThrowIfNull(ground);
-
-        return ground.Given.Contains(AgentCapability.Run);
-    }
 }
 
 /// <summary>One call of <c>build_leg</c>: its id, the legs it builds, whether each goes on past its failing units, and where the call keeps its records.</summary>

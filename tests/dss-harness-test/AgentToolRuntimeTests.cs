@@ -74,7 +74,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         _temp.Dispose();
     }
 
-    /// <summary>A step is offered the tools of its capabilities, by name; the run's reporter those that read and no other.</summary>
+    /// <summary>A step is offered the tools of its capabilities, by name; the run's reporter those that read inside its one root and no other.</summary>
     [Fact]
     public void TheToolsOffered_AreThoseOfTheStepsCapabilities()
     {
@@ -84,7 +84,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
             Names(Open()));
         Assert.Equal([AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile], Names(Open(capabilities: [AgentCapability.Read])));
         Assert.Equal([AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch], Names(Open(capabilities: [AgentCapability.Read, AgentCapability.Web])));
-        Assert.Equal([AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile], Names(Open(reporterRoot: _worktree)));
+        Assert.Equal([AgentTools.FindFiles, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile], Names(Open(reporterRoot: _worktree)));
 
         static IEnumerable<string> Names(AgentToolRuntime runtime) => runtime.Tools.Select(tool => tool.Name);
     }
@@ -2168,7 +2168,8 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
 
     /// <summary>
     /// The runtime's host and the harness's fetch are registered in AddDssHarness, each built from what it registers - the
-    /// host's process slots among them, so an agent's heavy command holds one of this machine's.
+    /// host's process slots among them, so an agent's heavy command holds one of this machine's; the host's git runs no
+    /// filter the configuration names, while the process's own runs them but where it carries the agent's mark.
     /// </summary>
     [Fact]
     public void TheHostAndTheFetch_AreRegistered_InAddDssHarness()
@@ -2176,6 +2177,10 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         using var provider = TestRegistrations.Of(new SessionOptions { Command = "test" }, OperationId.New())
             .BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true });
 
+        Assert.False(Assert.IsType<DssHarness.Core.Git.GitClient>(provider.GetRequiredService<AgentToolHost>().Git).FiltersRun);
+        Assert.Equal(
+            Environment.GetEnvironmentVariable(AgentChildEnvironment.AgentMarker) is null,
+            Assert.IsType<DssHarness.Core.Git.GitClient>(provider.GetRequiredService<DssHarness.Core.Git.IGitClient>()).FiltersRun);
         Assert.Same(provider.GetRequiredService<HarnessFetch>(), provider.GetRequiredService<AgentToolHost>().Fetch);
         Assert.Same(provider.GetRequiredService<DssHarness.Core.Web.Search.HarnessWebSearch>(), provider.GetRequiredService<AgentToolHost>().Search);
         Assert.Same(provider.GetRequiredService<PhaseRunner>(), provider.GetRequiredService<AgentToolHost>().Phases);

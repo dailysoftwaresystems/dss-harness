@@ -22,6 +22,20 @@ public sealed record AgentToolDefinition(string Name, AgentCapability Needs, boo
     /// its capability alone, as the runtime's own tools are.
     /// </summary>
     public bool OfTheRun { get; init; }
+
+    /// <summary>
+    /// Whether the tool is offered by its capability (<see cref="Needs"/>) - every tool but the run's graph, which is
+    /// offered wherever the run gives it, whatever the step's capabilities: the operations it is given are chosen by them
+    /// already, its <c>edit</c> where the step writes.
+    /// </summary>
+    public bool ByCapability { get; init; } = true;
+
+    /// <summary>
+    /// Whether the tool reads what no decision of a path holds - this tool's own state, a repository's history - so a step
+    /// whose reads are held to one root (<see cref="AgentPolicyGround.ReporterRoot"/>: the run's reporter and its report
+    /// analyst, which run no command at all) is never offered it.
+    /// </summary>
+    public bool PastARoot { get; init; }
 }
 
 /// <summary>
@@ -194,8 +208,8 @@ public static class AgentTools
                 Schema(
                     ("id", "string", "The call's id, as the call was made; or a message's, or the continuation record's, as a record names it.", true),
                     ("page", "integer", "Which page of the result to give, from 1; the first where it is left out.", false))),
-            new(GitHistory, AgentCapability.Read, false, GitHistoryTool.Description, GitHistoryTool.Schema),
-            new(HarnessRead, AgentCapability.Read, false, HarnessReadVerbs.Description, HarnessReadVerbs.Schema),
+            new(GitHistory, AgentCapability.Read, false, GitHistoryTool.Description, GitHistoryTool.Schema) { PastARoot = true },
+            new(HarnessRead, AgentCapability.Read, false, HarnessReadVerbs.Description, HarnessReadVerbs.Schema) { PastARoot = true },
             new(CreateFile, AgentCapability.Write, true,
                 "Writes a new file holding content as it is given, in UTF-8 with no byte order mark, the directories on its way made. A file that is there already is written over only with overwrite: true.",
                 Schema(
@@ -246,8 +260,9 @@ public static class AgentTools
             new(WebSearch, AgentCapability.Web, false, WebSearchDescription(search), WebSearchSchema(search)),
 
             // The run's graph: no barrier by its name - of its operations an edit, which writes, stands alone and holds a
-            // side-task's lock, and a wholeFile, which changes what the reads beside it are answered, stands alone.
-            new(AgentGraphSupport.ToolName, AgentCapability.Read, false, CodebaseGraphTool.Description(graph), CodebaseGraphTool.Schema(graph)) { OfTheRun = true },
+            // side-task's lock, and a wholeFile, which changes what the reads beside it are answered, stands alone. Offered
+            // wherever the run gives it, its operations chosen by the step's capabilities already.
+            new(AgentGraphSupport.ToolName, AgentCapability.Read, false, CodebaseGraphTool.Description(graph), CodebaseGraphTool.Schema(graph)) { OfTheRun = true, ByCapability = false },
 
             // The run's measure tool: a build and a test run, never a read beside others, so alone in its turn and holding a
             // side-task's lock.
@@ -274,6 +289,44 @@ public static class AgentTools
     /// <summary>What <c>run_command</c> says of the time a command runs for where its call names none: the configured one, where one is.</summary>
     private static string TimedBy(AgentCommandSettings commands)
         => commands.CommandTimeoutSeconds is { } seconds ? $", else for {seconds.ToString(CultureInfo.InvariantCulture)} s" : string.Empty;
+
+    /// <summary>
+    /// Whether the registry's row of <paramref name="tool"/> gives it to a step whose ground is <paramref name="ground"/>,
+    /// whatever the run gives (<see cref="GivenOn(AgentPolicyGround, AgentToolDefinition)"/>): what the engine builds a
+    /// run's own tools by - its leg tools - so a run is never given a tool its runtime does not offer, nor offered one it
+    /// was not given.
+    /// </summary>
+    /// <param name="ground">The step's ground.</param>
+    /// <param name="tool">The tool, by its name in the registry.</param>
+    /// <exception cref="ArgumentException"><paramref name="tool"/> is no tool of the registry.</exception>
+    public static bool GivenOn(AgentPolicyGround ground, string tool)
+        => GivenOn(ground, Registry.FirstOrDefault(row => row.Name == tool) ?? throw new ArgumentException($"'{tool}' is no tool of the registry", nameof(tool)));
+
+    /// <summary>Whether <paramref name="tool"/>'s row gives it to a step whose ground is <paramref name="ground"/> (<see cref="RowGives"/>).</summary>
+    private static bool GivenOn(AgentPolicyGround ground, AgentToolDefinition tool)
+    {
+        ArgumentNullException.ThrowIfNull(ground);
+
+        return RowGives(tool, ground.Given, heldToARoot: ground.ReporterRoot is not null);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="tool"/>'s row gives it to a step whose tools are given <paramref name="given"/>, its reads
+    /// held to one root or not: the one rule of it. A tool offered by its capability where it is among
+    /// <paramref name="given"/> (<see cref="AgentPolicyGround.Given"/> - the run's reporter's, reading alone), the graph on
+    /// any ground (<see cref="AgentToolDefinition.ByCapability"/>); and never one that reads past a root to a step held to
+    /// one (<see cref="AgentToolDefinition.PastARoot"/>).
+    /// </summary>
+    private static bool RowGives(AgentToolDefinition tool, IReadOnlyList<AgentCapability> given, bool heldToARoot)
+        => (!tool.ByCapability || given.Contains(tool.Needs)) && !(tool.PastARoot && heldToARoot);
+
+    /// <summary>
+    /// The runtime's own tools the run's reporter and its report analyst are given, in the registry's order: those its rule
+    /// gives a step of <see cref="AgentPolicyGround.ReporterCapabilities"/> whose reads are held to one root - what help
+    /// says of them, on each client.
+    /// </summary>
+    public static IReadOnlyList<AgentToolDefinition> ReportersTools { get; } =
+        [.. Registry.Where(tool => !tool.OfTheRun && RowGives(tool, AgentPolicyGround.ReporterCapabilities, heldToARoot: true))];
 
     /// <summary>What a tool whose answer may pass a page says of it: how its first page and every page after it are given.</summary>
     internal const string PagedAnswer ="An answer longer than a page is given a page at a time: its first page says how many pages it holds, and read_result with this call's id and page gives each of the rest.";
@@ -319,11 +372,11 @@ public static class AgentTools
 
     /// <summary>
     /// The tools a step whose ground is <paramref name="ground"/> is offered: the one place they are chosen, every client's
-    /// runtime and server alike. Each tool of a capability its tools are given by (<see cref="AgentPolicyGround.Given"/>) -
-    /// the run's reporter's, those that read - and of those the ones <paramref name="offer"/> gives: <c>web_search</c> where
-    /// the step has a source to search, the graph where the run has one, <c>measure</c> where the run measures. The
-    /// runtime's own come first, by name, then the run's in the registry's order; where the run's graph was built, the
-    /// reads say how it is in their answers (<see cref="InAGraphStep"/>).
+    /// runtime and server alike. Each tool its row gives the ground (<see cref="GivenOn(AgentPolicyGround, AgentToolDefinition)"/>)
+    /// and of those the ones <paramref name="offer"/> gives: <c>web_search</c> where the step has a source to search, the
+    /// graph where the run has one, each leg tool where the run gives it. The runtime's own come first, by name, then the
+    /// run's in the registry's order; where the run's graph was built, the reads say how it is in their answers
+    /// (<see cref="InAGraphStep"/>).
     /// </summary>
     /// <param name="ground">What the step's policy is decided against: its capabilities, and whether it is the reporter.</param>
     /// <param name="offer">What the step's run gives its tools.</param>
@@ -332,7 +385,7 @@ public static class AgentTools
         ArgumentNullException.ThrowIfNull(ground);
         ArgumentNullException.ThrowIfNull(offer);
 
-        var given = Rows(offer).Where(tool => ground.Given.Contains(tool.Needs) && Gives(offer, tool)).ToList();
+        var given = Rows(offer).Where(tool => GivenOn(ground, tool) && Gives(offer, tool)).ToList();
         IReadOnlyList<AgentToolDefinition> ordered =
         [
             .. given.Where(tool => !tool.OfTheRun).OrderBy(tool => tool.Name, StringComparer.Ordinal),

@@ -618,9 +618,9 @@ public sealed record AgentStepRequest(
 
     /// <summary>
     /// The run's leg tools, where it is given them - a repository that declares legs gives them to each reason step and
-    /// each side-task whose agent runs (<see cref="AgentLegs.OfferedOn"/>): <c>measure</c>, <c>build_leg</c> and, where it
-    /// declares runners too, <c>run_runner</c>, which the runtime offers among the harness's own, each run as a leg step's
-    /// legs are, where the agent works. Null where none is given.
+    /// each side-task whose ground their rows of the registry give them to (<see cref="Runtime.AgentTools.GivenOn(Policy.AgentPolicyGround, string)"/>):
+    /// <c>measure</c>, <c>build_leg</c> and, where it declares runners too, <c>run_runner</c>, which the runtime offers
+    /// among the harness's own, each run as a leg step's legs are, where the agent works. Null where none is given.
     /// </summary>
     public AgentLegs? Legs { get; init; }
 
@@ -889,9 +889,10 @@ public sealed record AgentRun(
 
     /// <summary>
     /// The run's leg tools, where it is given them - a repository that declares legs gives them to each reason step and
-    /// each side-task whose agent runs: <c>measure</c>, <c>build_leg</c> and, where it declares runners too,
-    /// <c>run_runner</c>, which the runtime offers among the harness's own, and the Claude Code client serves from it, on a ground that runs alone
-    /// (<see cref="AgentLegs.OfferedOn"/>), each run as a leg step's legs are, where the agent works. Null where none is given.
+    /// each side-task whose ground their rows of the registry give them to (<see cref="Runtime.AgentTools.GivenOn(Policy.AgentPolicyGround, string)"/>):
+    /// <c>measure</c>, <c>build_leg</c> and, where it declares runners too, <c>run_runner</c>, which the runtime offers
+    /// among the harness's own and the Claude Code client serves from it, each run as a leg step's legs are, where the
+    /// agent works. Null where none is given.
     /// </summary>
     public AgentLegs? Legs { get; init; }
 
@@ -1067,7 +1068,7 @@ public sealed record AgentGraphSupport(
 /// <summary>
 /// The run's measure tool: how an agent measures a neighbour of a class it closes - one cell of the universe, on one of
 /// the run's legs - through the test service, as a leg step's legs are run, where the agent works; one of the run's leg
-/// tools (<see cref="AgentLegs.Measure"/>), given by their one rule (<see cref="AgentLegs.OfferedOn"/>). Each call is a
+/// tools (<see cref="AgentLegs.Measure"/>), given where its row of the registry gives it (<see cref="Runtime.AgentTools.GivenOn(Policy.AgentPolicyGround, string)"/>). Each call is a
 /// tool call of the run's stored stream, kept under the call's own id in the step's directory (<see cref="RecordsOf"/>)
 /// with what it answered (<see cref="RecordOf"/>) - and that id is what a closure record's <c>measuredBy</c> cites, on
 /// every client alike.

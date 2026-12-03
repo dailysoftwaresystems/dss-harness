@@ -164,6 +164,82 @@ public static class GitOwnSettings
     };
 
     /// <summary>
+    /// The question that lists the name of every filter setting the configuration git reads holds, NUL after each:
+    /// <c>filter.&lt;driver&gt;.&lt;setting&gt;</c>, each driver's name as it was written (<see cref="FilterDrivers"/>).
+    /// </summary>
+    public static IReadOnlyList<string> ConfiguredFilters { get; } = ["config", "-z", "--name-only", "--get-regexp", @"^filter\."];
+
+    /// <summary>
+    /// Each filter driver <paramref name="answer"/> - git's answer to <see cref="ConfiguredFilters"/> - names, once, in the
+    /// order it first names it: the part of each setting's name between <c>filter.</c> and the setting's own, a dot it
+    /// holds among it, read in one pass.
+    /// </summary>
+    /// <param name="answer">What git answered.</param>
+    public static IReadOnlyList<string> FilterDrivers(string answer)
+    {
+        ArgumentNullException.ThrowIfNull(answer);
+
+        var drivers = new List<string>();
+        var met = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var name in answer.Split('\0'))
+        {
+            var (from, to) = (name.IndexOf('.', StringComparison.Ordinal) + 1, name.LastIndexOf('.'));
+
+            if (from > 0 && to > from && met.Add(name[from..to]))
+            {
+                drivers.Add(name[from..to]);
+            }
+        }
+
+        return drivers;
+    }
+
+    /// <summary>
+    /// The settings that keep git from running any of <paramref name="drivers"/> - the programs a repository's attributes, a
+    /// file of the tree an agent writes, choose to clean each file into the store as it is compared or added, and to smudge
+    /// it out as it is checked out - and from failing where one it requires does not run: each command set empty, which
+    /// git reads as none, and none required. Given for every driver the configuration names (<see cref="FilterDrivers"/>),
+    /// so no name the attributes give runs anything: one no configuration names runs nothing already. A file one would
+    /// convert is then compared, stored and written as its bytes stand.
+    /// </summary>
+    /// <param name="drivers">The drivers, by their names.</param>
+    public static IReadOnlyList<(string Name, string Value)> NoFilters(IEnumerable<string> drivers)
+    {
+        ArgumentNullException.ThrowIfNull(drivers);
+
+        return [.. drivers.Distinct(StringComparer.Ordinal).SelectMany(driver => new[]
+        {
+            ($"filter.{driver}.required", "false"),
+            ($"filter.{driver}.clean", string.Empty),
+            ($"filter.{driver}.smudge", string.Empty),
+            ($"filter.{driver}.process", string.Empty),
+        })];
+    }
+
+    /// <summary>
+    /// Sets <paramref name="settings"/> in <paramref name="environment"/> as git reads settings from its environment - the
+    /// count (<c>GIT_CONFIG_COUNT</c>) and each name and value in a pair of its own (<c>GIT_CONFIG_KEY_n</c>,
+    /// <c>GIT_CONFIG_VALUE_n</c>) - each whole: <c>-c</c>, and <see cref="ParametersVariable"/> as older gits read it, end a
+    /// name at its first equals sign, which a filter's name or command may hold. Each outranks every configuration file.
+    /// </summary>
+    /// <param name="environment">The command's environment, whose inherited settings of this form are gone.</param>
+    /// <param name="settings">The settings, each a name and its value.</param>
+    internal static void Counted(IDictionary<string, string?> environment, IReadOnlyList<(string Name, string Value)> settings)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        ArgumentNullException.ThrowIfNull(settings);
+
+        environment["GIT_CONFIG_COUNT"] = settings.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        for (var at = 0; at < settings.Count; at++)
+        {
+            environment[FormattableString.Invariant($"GIT_CONFIG_KEY_{at}")] = settings[at].Name;
+            environment[FormattableString.Invariant($"GIT_CONFIG_VALUE_{at}")] = settings[at].Value;
+        }
+    }
+
+    /// <summary>
     /// The arguments a command of the tool's runs with: <paramref name="arguments"/>, a comparison of a work tree
     /// (<see cref="Comparisons"/>) given <see cref="SubmoduleCommits"/> right after its subcommand where it names none,
     /// and one that hides submodules altogether left as it is; and a command that would run a program the configuration
