@@ -279,8 +279,9 @@ public sealed class HeldDirectory : IDisposable
     internal bool TellsHolds => _native.TellsHolds;
 
     /// <summary>
-    /// Opens the file <paramref name="name"/> of this directory to read: opened as itself - a link refused, and anything but
-    /// a regular file refused before a byte is read, a pipe never waited on.
+    /// Opens the file <paramref name="name"/> of this directory to read: opened as itself - a link refused, a pipe, a socket
+    /// or a device refused before anything opens it, as an open acts on one, and one put there meanwhile before a byte is
+    /// read, a pipe never waited on.
     /// </summary>
     /// <param name="name">One name.</param>
     /// <returns>The file, opened to read; a <see cref="FileStream"/>, whose handle tells its mode (<see cref="CopyInto(string, HeldDirectory, string)"/>).</returns>
@@ -289,6 +290,14 @@ public sealed class HeldDirectory : IDisposable
     /// <exception cref="IOException">It is no regular file, or could not be opened.</exception>
     public FileStream OpenRead(string name)
         => new FileStream(_native.OpenFile(_handle, name, Child(name)), FileAccess.Read, 4096);
+
+    /// <summary>
+    /// Opens the regular file <paramref name="name"/> of this directory as itself to hold a lock on, made where nothing is
+    /// there (<see cref="IHeldNative.OpenLock"/>): what a mirror's lock is held by (<see cref="MirrorLock"/>).
+    /// </summary>
+    /// <param name="name">One name.</param>
+    /// <exception cref="IOException">It could not be opened or made, or what stands there is no regular file.</exception>
+    internal SafeFileHandle OpenLock(string name) => _native.OpenLock(_handle, name, Child(name));
 
     /// <summary>
     /// Writes the file <paramref name="name"/> of this directory whole: <paramref name="write"/> writes a file made new
@@ -304,7 +313,11 @@ public sealed class HeldDirectory : IDisposable
     /// to run - in place of the replaced file's; null to keep that.
     /// </param>
     /// <param name="check">Reads the file written back before it is put in place, raising where it is not what was meant; null for none.</param>
-    public void Write(string name, Action<Stream> write, Func<UnixFileMode, UnixFileMode>? mode = null, Action<Stream>? check = null)
+    /// <param name="durable">
+    /// Whether the file is to outlive a machine that stops once this returns: its bytes made durable before it is put in
+    /// place, and this directory's entries after (<see cref="IHeldNative.Synced"/>) - as a journal is, before what it plans.
+    /// </param>
+    public void Write(string name, Action<Stream> write, Func<UnixFileMode, UnixFileMode>? mode = null, Action<Stream>? check = null, bool durable = false)
     {
         ArgumentNullException.ThrowIfNull(write);
 
@@ -317,6 +330,11 @@ public sealed class HeldDirectory : IDisposable
         {
             write(stream);
             stream.Flush();
+
+            if (durable)
+            {
+                _native.Synced(stream.SafeFileHandle, Child(temporary));
+            }
 
             if (check is not null)
             {
@@ -335,6 +353,11 @@ public sealed class HeldDirectory : IDisposable
 
             _native.Replace(_handle, temporary, stream.SafeFileHandle, name, path);
             placed = true;
+
+            if (durable)
+            {
+                _native.Synced(_handle, Path);
+            }
         }
         finally
         {
@@ -829,8 +852,9 @@ public sealed class HeldDirectory : IDisposable
     }
 
     /// <summary>
-    /// What tells the entry <paramref name="name"/> of this directory from every other file on this machine, without opening
-    /// it: its device and inode. Null where nothing is there, or this system cannot say.
+    /// What tells the entry <paramref name="name"/> of this directory from every other file this machine holds or held,
+    /// without opening it (<see cref="IHeldNative.EntryIdentityOf(SafeFileHandle, string, string)"/>). Null where nothing is
+    /// there, or this system cannot say.
     /// </summary>
     /// <param name="name">One name.</param>
     internal byte[]? IdentityOf(string name) => _native.EntryIdentityOf(_handle, Checked(name), Child(name));
@@ -1289,7 +1313,10 @@ internal interface IHeldNative
     /// <summary>Every entry of the directory <paramref name="directory"/> holds.</summary>
     IReadOnlyList<HeldName> Entries(SafeFileHandle directory, string path);
 
-    /// <summary>Opens the regular file <paramref name="name"/> of <paramref name="parent"/> to read, as itself.</summary>
+    /// <summary>
+    /// Opens the regular file <paramref name="name"/> of <paramref name="parent"/> to read, as itself: where it stands as a
+    /// pipe, a socket or a device, refused before anything opens it (<see cref="HeldDirectory.OpenRead"/>).
+    /// </summary>
     SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path);
 
     /// <summary>Makes the file <paramref name="name"/> of <paramref name="parent"/>, new, to write.</summary>
@@ -1300,6 +1327,33 @@ internal interface IHeldNative
 
     /// <summary>Renames the file written, <paramref name="temporary"/>, over <paramref name="name"/> in <paramref name="parent"/>.</summary>
     void Replace(SafeFileHandle parent, string temporary, SafeFileHandle written, string name, string path);
+
+    /// <summary>
+    /// Makes what <paramref name="handle"/> holds durable - a file's bytes, or a directory's entries, a name renamed into it
+    /// among them - before this returns, so a machine that stops after it keeps it.
+    /// </summary>
+    /// <param name="handle">A file or a directory, held.</param>
+    /// <param name="path">What it is, for a refusal.</param>
+    /// <exception cref="IOException">The system could not make it durable.</exception>
+    void Synced(SafeFileHandle handle, string path);
+
+    /// <summary>
+    /// Opens the regular file <paramref name="name"/> of <paramref name="parent"/> as itself to read and write, made where
+    /// nothing is there - a link never followed, and a pipe, a socket or a device refused before anything opens it - for a
+    /// lock to be held on (<see cref="Lock"/>).
+    /// </summary>
+    /// <exception cref="IOException">It could not be opened or made, or what stands there is no regular file.</exception>
+    SafeFileHandle OpenLock(SafeFileHandle parent, string name, string path);
+
+    /// <summary>
+    /// Takes the lock of the file <paramref name="file"/> holds, <paramref name="shared"/> or exclusive, for as long as that
+    /// handle is open: each handle opened of the file is a holder of its own, in this process as in another, so two opens
+    /// exclude each other as two processes do; and a process that ends lets go of what it held by the system's own hand.
+    /// Where <paramref name="wait"/>, it waits for the holders it cannot be held beside; else it answers false at once where one
+    /// holds the file so.
+    /// </summary>
+    /// <exception cref="IOException">The system could not take the lock.</exception>
+    bool Lock(SafeFileHandle file, bool shared, bool wait, string path);
 
     /// <summary>Renames an entry as itself from one held directory into another, replacing only where asked.</summary>
     void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, string from, string to);
@@ -1317,9 +1371,10 @@ internal interface IHeldNative
     bool IsMountedOn(SafeFileHandle parent, SafeFileHandle child, string path);
 
     /// <summary>
-    /// What tells the directory <paramref name="directory"/> holds from every other on this machine, read by its handle, so
-    /// it can be held again as itself once its handle is let go (<see cref="OpenAbove"/>); null where this system cannot
-    /// tell it, and its handle is then kept.
+    /// What tells the directory <paramref name="directory"/> holds from every other this machine holds or held, read by its
+    /// handle, so it can be held again as itself once its handle is let go (<see cref="OpenAbove"/>) - on Linux its device,
+    /// its inode and the handle its file system names it by, which tells one given an inode another had; null where this
+    /// system cannot tell it, and its handle is then kept.
     /// </summary>
     byte[]? IdentityOf(SafeFileHandle directory, string path);
 
@@ -1424,9 +1479,10 @@ internal interface IHeldNative
     void CopyLink(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path);
 
     /// <summary>
-    /// What tells the entry <paramref name="name"/> of <paramref name="parent"/> from every other file on this machine, read
-    /// without opening it - its device and inode (<see cref="HeldDirectory.IdentityOf(string)"/>); null where nothing is
-    /// there, or this system cannot say.
+    /// What tells the entry <paramref name="name"/> of <paramref name="parent"/> from every other file this machine holds or
+    /// held, read without opening it - its device and inode, and on Linux the handle its file system names it by, so a file
+    /// made anew under an inode the system gave again is told from the one that had it
+    /// (<see cref="HeldDirectory.IdentityOf(string)"/>); null where nothing is there, or this system cannot say.
     /// </summary>
     byte[]? EntryIdentityOf(SafeFileHandle parent, string name, string path);
 }

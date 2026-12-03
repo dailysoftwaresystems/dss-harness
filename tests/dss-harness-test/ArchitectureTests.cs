@@ -458,6 +458,7 @@ public sealed class ArchitectureTests
         [@"DssHarness.Core\Codebase\Languages\MarkdownInlines.cs|MostLabel"] = "CommonMark: a link label holds at most 999 characters between its brackets",
         [@"DssHarness.Core\Execution\ILineMask.cs|MostReference"] = "E6: WHATWG's longest named character reference is 32 characters with its semicolon",
         [@"DssHarness.Core\Git\GitMerge.cs|MostConflictsCounted"] = "E5: git-merge-file's exit code is truncated at 127, so the conflicts are counted in the text",
+        [@"DssHarness.Core\FileSystem\TreeMirror.cs|MaximumIncludeDepth"] = "git's own MAX_INCLUDE_DEPTH: it follows configuration includes ten deep and refuses the eleventh",
         [@"DssHarness.Core\Json\JsonPathParser.cs|MostInteger"] = "E7: JSON and JSONPath integers are exact only up to 2^53-1 (I-JSON)",
         [@"DssHarness.Core\Mutations\PristineJudge.cs|LongestBound"] = "E8: .NET's timer maximum of uint.MaxValue-1 milliseconds",
         [@"DssHarness.Core\Platform\HostPlatform.cs|WindowsMaxPath"] = "E9: Windows MAX_PATH is 260",

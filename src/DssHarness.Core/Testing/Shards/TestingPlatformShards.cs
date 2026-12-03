@@ -71,7 +71,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(tests);
 
         return DotnetOptions.Parts(tests.Command.Arguments).Own.Contains(DotnetTest.NoBuild, StringComparer.Ordinal)
-            ? TestApplications.Problem(tests, Own(tests), Handed(tests))
+            ? TestApplications.Problem(tests, Own(tests), Handed(tests), DotnetTest.ResultsDirectoryGiven(tests.Command.Arguments, tests.Files, tests.Start, tests.ApplicationsStart))
             : DotnetOptions.Builds;
     }
 
@@ -118,10 +118,10 @@ public sealed class TestingPlatformShards : ITestShardStrategy
         var run = next();
         var arguments = run.Command.Arguments;
         var handed = DotnetTest.ApplicationsRead(arguments, tests.Files, tests.Start, tests.ApplicationsStart);
-        IReadOnlyList<string> own = [.. DotnetTest.Given(arguments, tests.Files, tests.Start, applicationsStart: null).Where(word => word.Own).Select(word => word.Text)];
 
-        // Where neither dotnet test's own arguments nor what the applications read give one, in any spelling they read it by.
-        if (DotnetOptions.Values(own, DotnetOptions.ResultsDirectory).Count == 0 && DotnetTest.OptionValues(handed, DotnetOptions.ResultsDirectoryName).Count == 0)
+        // Where neither dotnet test's own arguments nor what the applications read give one - a property's, what follows
+        // --, a response file's, in any spelling they read it by - as the one owner of where they write reads it.
+        if (DotnetTest.ResultsDirectoryGiven(arguments, tests.Files, tests.Start, tests.ApplicationsStart) is null)
         {
             arguments = DotnetTest.Added(arguments, tests.Files, tests.Start, DotnetOptions.ResultsDirectory, run.Results);
         }
@@ -138,11 +138,12 @@ public sealed class TestingPlatformShards : ITestShardStrategy
 
     /// <summary>
     /// How an application is started by itself: an assembly by the program that runs <c>dotnet test</c>, anything else as it
-    /// is; where <c>dotnet test</c> starts it (<see cref="SplitTests.ApplicationsStart"/>), or else where the leg's tests start.
+    /// is; where <c>dotnet test</c> starts it - where its own project says (<see cref="SplitTests.StartOf"/>) - or else where
+    /// the leg's tests start.
     /// </summary>
     private static TestCommand Starting(SplitTests tests, string application)
     {
-        var command = tests.Command with { WorkingDirectory = tests.ApplicationsStart ?? tests.Start };
+        var command = tests.Command with { WorkingDirectory = tests.StartOf(application) ?? tests.Start };
 
         return application.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
             ? command with { Arguments = [application] }
