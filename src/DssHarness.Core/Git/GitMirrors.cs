@@ -1088,7 +1088,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         string[] given = ["add", .. commit ? ["-u"] : Array.Empty<string>(), $"--pathspec-from-file={file}", "--pathspec-file-nul"];
 
         return commit
-            ? new Staging([.. arguments.Take(at), "commit", .. kept], [.. own, .. given], null)
+            ? new Staging([.. arguments.Take(at), "commit", .. kept], given, null)
             : new Staging([.. own, .. given, .. kept], null, null);
     }
 

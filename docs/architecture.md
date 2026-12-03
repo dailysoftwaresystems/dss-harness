@@ -4597,7 +4597,10 @@ named - the tree's own by its inode, so what it stages is the tree's - the mirro
 command that stages from the work tree is given every path
 but those the mirror leaves out, each a name and never a pattern (`TreeMirror.Pathspecs`, `--pathspec-from-file` with
 `:(top)` and `:(top,literal,exclude)<path>`, NUL-ended, so no name needs quoting and none is too long for a command
-line), `commit -a` runs as `add -u` so given and then `commit` without it, and one that names an entry left out, a
+line), `commit -a` runs as `add -u` so given and then `commit` without it - both over a copy of the index beside it
+(`GitClient.StagedIndex`), as git's own `commit -a` stages into an index of its own, put in the index's place only once
+the commit is made and removed before the sync back, so a commit that fails leaves the index as it was; the first half's
+own options are the command's, its words from its subcommand (`GitMet.Before`) - and one that names an entry left out, a
 directory above one or a path below one is refused, said (`GitMirrors.Staged`, `update-index`, `rm` and `mv` weighed by
 the paths they name, `NamedAlone`) - an entry left out reads as gone to git over the mirror, and would be staged as
 removed; a stash (but its forms that read a stash), `update-index --again` or `--stdin`, and an interactive `add` or

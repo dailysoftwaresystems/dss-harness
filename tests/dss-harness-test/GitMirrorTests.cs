@@ -961,6 +961,11 @@ public sealed class GitMirrorTests
         Assert.Equal(Encoding.UTF8.GetBytes(":(top)\0:(top,literal,exclude)p\0"), File.ReadAllBytes(Path.Combine(place, "pathspecs")));
         output.Received(1).Warn("git", $"git met none of the 1 entries of '{tree}' its mirror leaves out, which stay as they are: 'p' (a pipe, a socket or a device, which an open would wait on or that would act as it is opened)");
 
+        // Both halves over a copy of the index beside it, gone once the commit is made.
+        var staged = Path.Combine(place, "git", "index.dssharness-all");
+        Assert.Equal([staged, staged], requests.Select(request => request.Environment!["GIT_INDEX_FILE"]).ToArray());
+        Assert.False(File.Exists(staged));
+
         requests.Clear();
         var said = "'p', which 'git --literal-pathspecs add -- p' names, is or may hold an entry the mirror of the tree leaves out, which git over it would stage as removed: it is refused";
 
@@ -971,6 +976,42 @@ public sealed class GitMirrorTests
         output.Received(1).Warn("git", said);
         Assert.Empty(requests);
         Assert.Equal(2, mirrors.LetGo(tree));
+    }
+
+    /// <summary>
+    /// <c>commit -a</c> over a mirror that leaves an entry out, split in two, stages and commits over a copy of the index, over
+    /// the real git: a commit that fails - an empty message - leaves the tree's index as it was, nothing staged, as git's own
+    /// <c>commit -a</c> does; one that is made leaves the index as the commit holds it.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task CommitDashA_OverAMirrorThatLeavesOut_ThatFails_LeavesTheIndexAsItWas_OverTheRealGit()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        File.WriteAllText(Path.Combine(tree, "a.txt"), "2");
+        TestLinks.Fifo(Path.Combine(tree, "p"));
+        var git = Path.Combine(tree, ".git");
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git);
+        var client = new GitClient(harness.ProcessRunner, Substitute.For<IHarnessOutput>(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
+
+        var failed = await client.RunAsync(tree, ["commit", "-a", "-m", ""], cancellationToken: token);
+
+        Assert.Equal(1, failed.ExitCode);
+        Assert.Empty((await harness.RunGitAsync(tree, ["diff", "--cached", "--name-only"], token)).OutputLines);
+        Assert.Equal(["a.txt"], (await harness.RunGitAsync(tree, ["diff", "--name-only"], token)).OutputLines);
+
+        var made = await client.RunAsync(tree, ["commit", "-a", "-m", "x"], cancellationToken: token);
+
+        Assert.True(made.Succeeded, made.StandardError);
+        Assert.Equal(["x"], (await harness.RunGitAsync(tree, ["log", "-1", "--format=%s"], token)).OutputLines);
+        Assert.Empty((await harness.RunGitAsync(tree, ["diff", "HEAD", "--name-only"], token)).OutputLines);
+        Assert.False(File.Exists(Path.Combine(git, "index.dssharness-all")));
     }
 
     /// <summary>
@@ -1092,6 +1133,7 @@ public sealed class GitMirrorTests
         Same(new Staging(["commit", "-vm", "x"], ["add", "-u", .. given], null), GitMirrors.Staged(["commit", "-avm", "x"], leftOut, "", Written));
         Same(new Staging(["commit", "-ma"], null, null), GitMirrors.Staged(["commit", "-ma"], leftOut, "", Written));
         Same(new Staging(["commit", "--author", "-a", "-m", "x"], ["add", "-u", .. given], null), GitMirrors.Staged(["commit", "--all", "--author", "-a", "-m", "x"], leftOut, "", Written));
+        Same(new Staging(["-c", "a=b", "--literal-pathspecs", "commit", "-m", "x"], ["add", "-u", .. given], null), GitMirrors.Staged(["-c", "a=b", "--literal-pathspecs", "commit", "-am", "x"], leftOut, "", Written));
 
         foreach (var (arguments, below, named) in new (string[], string, string)[]
         {
