@@ -6712,7 +6712,8 @@ project's tests are run with it - an assembly's fixture or attribute, a module i
 PHP's `(script)`, a sheet's `(sheet)`, C#'s `<Main>$`, which is a member of the `Program` the compiler makes of those
 statements unless the file declares that itself, so `WebApplicationFactory<Program>` reaches them. `Textual`: text that
 takes its name's place, a C or C++ macro. `Entry`: a program begins at it, a C or C++ `main`, named by its file's path
-so that two programs' are two nodes. `Found`: code that does not name it may find it - an attribute, a decorator or an
+so that two programs' are two nodes; a C# `Main` the compiler takes for one - static, with a body, of no type parameter,
+taking nothing or a `string[]` alone, returning nothing, an `int`, a `Task` or a `Task<int>` - and C#'s `<Main>$`. `Found`: code that does not name it may find it - an attribute, a decorator or an
 annotation hands it over, but one that only describes it; a view or a page a framework finds by where it stands. A
 dynamic mark says whether the code there finds declarations as it runs (`Reflects`: reflection, `eval`, a member by a
 computed name) and whether it stands for text nothing read (`Unread`), and a file whose code is in a language no

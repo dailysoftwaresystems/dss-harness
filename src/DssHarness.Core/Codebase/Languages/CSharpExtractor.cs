@@ -111,7 +111,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     public string Language => Name;
 
     /// <inheritdoc/>
-    public int Version => 5;
+    public int Version => 6;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".cs");
@@ -1500,6 +1500,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                     var node = Callable(method, type, identifier, $"{Explicit(method.ExplicitInterfaceSpecifier)}{Generic(identifier, method.TypeParameterList?.Parameters.Count ?? 0)}({ParameterTypes(method.ParameterList)})", "method", method.Body, method.ExpressionBody, Arity(method.ParameterList, extension ? 1 : 0, received ? 1 : 0), typeParameters, node => node with
                     {
                         Extends = extension ? Extended(first!.Type, method.ConstraintClauses, typeParameters) : received ? ValueKey(type.Receiver!, typeParameters) : null,
+                        Entry = type.Receiver is null && IsEntry(method, typeParameters),
                     });
 
                     if (node is not null)
@@ -1759,10 +1760,50 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                 Scope = Program,
                 Parent = type?.Id,
                 Top = true,
+                Entry = true,
             });
 
             Walk(node, type: null, statements, new HashSet<string>(StringComparer.Ordinal));
         }
+
+        /// <summary>
+        /// Whether the compiler may take <paramref name="method"/> for where its program begins: a static <c>Main</c> with a
+        /// body, of no type parameter of its own or of a type around it, taking nothing or a <c>string[]</c> alone, and
+        /// returning nothing, an <c>int</c>, a <c>Task</c> or a <c>Task&lt;int&gt;</c> - by the names written, so one a
+        /// using alias names otherwise is taken too: more programs, never fewer.
+        /// </summary>
+        /// <param name="method">The method.</param>
+        /// <param name="typeParameters">The type parameters in its scope: its own and those of the types around it.</param>
+        private static bool IsEntry(MethodDeclarationSyntax method, IReadOnlySet<string> typeParameters)
+        {
+            var parameters = method.ParameterList.Parameters;
+
+            return method.Identifier.ValueText == "Main"
+                && method.Modifiers.Any(SyntaxKind.StaticKeyword)
+                && (method.Body is not null || method.ExpressionBody is not null)
+                && typeParameters.Count == 0
+                && (parameters.Count == 0
+                    || (parameters.Count == 1
+                        && parameters[0].Type is ArrayTypeSyntax { RankSpecifiers.Count: 1 } strings
+                        && strings.RankSpecifiers[0].Sizes.Count == 1
+                        && WrittenName(strings.ElementType) is "string" or "String"))
+                && WrittenName(method.ReturnType) is "void" or "int" or "Int32" or "Task" or "Task<int>" or "Task<Int32>";
+        }
+
+        /// <summary>
+        /// A type as its last name writes it - <c>Task&lt;int&gt;</c> of <c>System.Threading.Tasks.Task&lt;int&gt;</c> - or
+        /// <see langword="null"/> where it is written as no name.
+        /// </summary>
+        /// <param name="type">The type as written.</param>
+        private static string? WrittenName(TypeSyntax type) => type switch
+        {
+            PredefinedTypeSyntax predefined => predefined.Keyword.ValueText,
+            QualifiedNameSyntax qualified => WrittenName(qualified.Right),
+            AliasQualifiedNameSyntax alias => WrittenName(alias.Name),
+            GenericNameSyntax generic => $"{generic.Identifier.ValueText}<{string.Join(',', generic.TypeArgumentList.Arguments.Select(WrittenName))}>",
+            SimpleNameSyntax simple => simple.Identifier.ValueText,
+            _ => null,
+        };
 
         /// <summary>
         /// The node of a namespace or a type whose id <paramref name="idName"/> makes, declared by <paramref name="declared"/>: a
