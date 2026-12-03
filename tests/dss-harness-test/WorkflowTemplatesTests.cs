@@ -9,7 +9,14 @@ using DssHarness.Core.Results;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Schemas;
+using AgentPolicyGround = DssHarness.Core.Agents.Policy.AgentPolicyGround;
+using AgentStepGround = DssHarness.Core.Agents.Policy.AgentStepGround;
+using AgentToolOffer = DssHarness.Core.Agents.Runtime.AgentToolOffer;
+using AgentTools = DssHarness.Core.Agents.Runtime.AgentTools;
+using CodebaseGraphTool = DssHarness.Core.Agents.Runtime.CodebaseGraphTool;
+using HarnessConfig = DssHarness.Core.Configuration.HarnessConfig;
 using NamedFiles = DssHarness.Core.Orchestration.Flow.WorkflowFiles;
+using SideTaskService = DssHarness.Core.Agents.SideTasks.SideTaskService;
 
 namespace DssHarness.Tests;
 
@@ -789,7 +796,7 @@ public sealed class WorkflowTemplatesTests
     public void APinsTable_RangesOverTheAxesATestCanRangeOver_AndRunsOnEachLegAndConfiguration()
     {
         const string Table = "every value of each axis it says applies that a test can range over: its kinds, formats, entry points, tiers, forms and directions, and each further axis a test can - not over the reported case";
-        const string Runs = "The targets and the configurations it says apply are no rows of a table: the pin covers them by running on each leg and in each configuration, as the gate runs it on the legs and the measure tool on a leg in a variant.";
+        const string Runs = "The targets and the configurations it says apply are no rows of a table: the pin covers them by running on each leg and in each configuration, as the gate runs it on the legs and `measure` on a leg in a variant.";
 
         foreach (var builder in new[] { "item-pipeline/agents/implementer.md", "item-pipeline/prompts/implement.md", "item-pipeline/prompts/remedy.md" })
         {
@@ -1209,6 +1216,220 @@ public sealed class WorkflowTemplatesTests
         // A file of a workflow the shipped one uses is named under that workflow's place, as the embedded set holds it.
         static string Below(string? owner, string named)
             => NamedFiles.PlaceOf(WorkflowTemplates.ShippedWorkflowName, owner) is { Length: > 0 } place ? $"{place}/{named}" : named;
+    }
+
+    /// <summary>
+    /// Every tool a shipped text names is one the registry offers the agent that reads it (<see cref="AgentTools.Offered"/>,
+    /// the one place a step's tools are chosen), so no text sends its agent to a tool it does not have. A text names a tool
+    /// by a code span that is the tool's name, or - as a schema's description says one - by a name of the registry's that
+    /// holds an underscore, standing as a word. Read by each reason step of both shipped workflows - its prompts, each file
+    /// a use fills an input that gives one with, the texts they read, its answer's schema and the agent its conversation
+    /// began with (<see cref="ResumeChain.Root"/>) - on that agent's ground (<see cref="AgentStepGround.Of"/>), with its
+    /// graph as the run resolves it and every leg tool a repository can give, so only a tool the agent is never given
+    /// fails; by the advisor, which reads where the asking step works and is given no leg and no graph, as its runner asks
+    /// it; and by the reporter and the report analyst, whose tools read alone.
+    /// </summary>
+    [Fact]
+    public void EveryToolAShippedTextNames_IsOneTheRegistryOffersTheAgentThatReadsIt()
+    {
+        var workspace = new AgentWorkspace("C:/trees/w1", "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/trees/w1", "C:/source/repo/.orchestrators/r1");
+        var legs = new AgentToolOffer { Measure = true, BuildLeg = true, Runners = ["units"] };
+        var named = new SortedSet<string>(StringComparer.Ordinal);
+
+        foreach (var workflow in WorkflowTemplates.ShippedWorkflows)
+        {
+            var definition = WorkflowTemplates.ShippedDefinition(workflow);
+
+            foreach (var (path, step) in NamedFiles.Steps(definition).Where(entry => entry.Step.Type == "reason"))
+            {
+                // The agent a step runs as is its conversation's: the step its chain of work began with, by that step's agent.
+                var root = ResumeChain.Root(definition, path, step);
+                var agent = root.Agent is { } name ? AgentOf(workflow, Below(workflow, root.WorkflowOf, $"agents/{name}.md"), name) : null;
+                var ground = AgentStepGround.Of(new HarnessConfig(), agent, root, workspace, webSearchGiven: true, [], []);
+                var offer = legs with
+                {
+                    Graph = WorkflowStep.GraphOf(root, agent, graphUpstream: true) == "tools" ? CodebaseGraphTool.Operations(write: true, narrow: true) : null,
+                };
+                List<string> files = [.. new[] { step.Prompt, step.ResumePrompt }.OfType<string>().SelectMany(prompt => PromptsOf(workflow, definition, step, prompt))];
+
+                if (root.Agent is { } own)
+                {
+                    files.Add(Below(workflow, root.WorkflowOf, $"agents/{own}.md"));
+                }
+
+                if (step.Outputs is { } outputs)
+                {
+                    files.Add(Below(workflow, step.WorkflowOf, outputs));
+                }
+
+                Holds($"step '{path}' of {workflow}", workflow, definition, files, ground, offer, named);
+            }
+
+            // The advisor reads where the asking step works and is given no leg and no graph; the reporter reads the run's
+            // records alone - each on the ground its runner builds.
+            var advisor = definition.Advisor!;
+            var advises = AgentStepGround.Of(
+                new HarnessConfig(),
+                AgentOf(workflow, $"agents/{advisor.Agent}.md", advisor.Agent),
+                new WorkflowStep { Name = "advisor", Type = "reason" },
+                workspace,
+                webSearchGiven: false,
+                [],
+                [],
+                readsOnly: true);
+
+            Holds($"the advisor of {workflow}", workflow, definition, [advisor.Prompt, $"agents/{advisor.Agent}.md"], advises, new AgentToolOffer(), named);
+
+            var reporter = definition.Reporter!;
+
+            Holds(
+                $"the reporter of {workflow}",
+                workflow,
+                definition,
+                [reporter.StatusPrompt, reporter.AskPrompt, $"agents/{reporter.Agent}.md"],
+                RecordsReader(AgentOf(workflow, $"agents/{reporter.Agent}.md", reporter.Agent), workspace),
+                new AgentToolOffer(),
+                named);
+        }
+
+        Holds(
+            "the report analyst",
+            WorkflowTemplates.ShippedWorkflowName,
+            WorkflowTemplates.ShippedDefinition(),
+            WorkflowTemplates.ToolOwnFiles,
+            RecordsReader(AgentOf(WorkflowTemplates.ShippedWorkflowName, $"agents/{WorkflowTemplates.AnalystAgent}.md", WorkflowTemplates.AnalystAgent), workspace),
+            new AgentToolOffer(),
+            named);
+
+        // The tools the shipped texts name today, so a text that names one is held as it comes and none is lost unseen.
+        Assert.Equal(["build_leg", "find_files", "git_history", "harness_read", "measure", "run_runner", "search_files", "view_file", "web_fetch"], [.. named]);
+
+        // The run's reporter and its report analyst, on the ground their runner builds: reads alone, narrowed to the run's records.
+        static AgentPolicyGround RecordsReader(AgentDefinition? agent, AgentWorkspace workspace)
+            => AgentStepGround.Of(new HarnessConfig(), agent, new WorkflowStep { Name = "reporter", Type = "reason" }, workspace, webSearchGiven: false, [], [], readsOnly: true) with
+            {
+                ReporterRoot = workspace.RunDirectory,
+            };
+    }
+
+    /// <summary>
+    /// Holds each tool <paramref name="files"/> name - and each text they read, <c>{text.&lt;name&gt;}</c> and
+    /// <c>{recommendations}</c> - to those the registry offers on <paramref name="ground"/> with <paramref name="offer"/>,
+    /// adding each tool named to <paramref name="named"/>.
+    /// </summary>
+    private static void Holds(string reader, string workflow, WorkflowDefinition definition, IReadOnlyList<string> files, AgentPolicyGround ground, AgentToolOffer offer, ISet<string> named)
+    {
+        var offered = AgentTools.Offered(ground, offer).Select(tool => tool.Name).ToHashSet(StringComparer.Ordinal);
+        var read = files.ToList();
+
+        foreach (var file in files)
+        {
+            foreach (Match placeholder in Regex.Matches(Shipped(file), @"\{text\.(\w+)\}|\{(recommendations)\}"))
+            {
+                read.Add(definition.Texts![placeholder.Groups[1].Success ? placeholder.Groups[1].Value : placeholder.Groups[2].Value]);
+            }
+        }
+
+        foreach (var file in read.Distinct(StringComparer.Ordinal))
+        {
+            foreach (var tool in ToolsNamed(Shipped(file)))
+            {
+                named.Add(tool);
+                Assert.True(
+                    offered.Contains(tool),
+                    $"'{file}' names the tool '{tool}', which {reader} is not offered; it is offered {string.Join(", ", offered.Order(StringComparer.Ordinal))}");
+            }
+        }
+
+        string Shipped(string file)
+            => WorkflowTemplates.TextOf(file, workflow) ?? throw new InvalidOperationException($"{reader} reads '{file}', which the {workflow} workflow does not ship");
+    }
+
+    /// <summary>
+    /// The tools of the registry <paramref name="text"/> names: each whose name stands in a code span by itself, or - as a
+    /// schema's description says one - whose name holds an underscore and stands as a word.
+    /// </summary>
+    private static IReadOnlyList<string> ToolsNamed(string text)
+        => [.. AgentTools.Registry.Select(tool => tool.Name).Where(name =>
+            text.Contains($"`{name}`", StringComparison.Ordinal)
+            || (name.Contains('_', StringComparison.Ordinal) && Regex.IsMatch(text, $@"(?<!\w){Regex.Escape(name)}(?!\w)")))];
+
+    /// <summary>A shipped agent file of <paramref name="workflow"/>, read by the agent definition's own reader.</summary>
+    private static AgentDefinition AgentOf(string workflow, string file, string name)
+        => AgentDefinitionParser.Parse(WorkflowTemplates.TextOf(file, workflow)!, name).Definition
+            ?? throw new InvalidOperationException($"the {workflow} workflow's '{file}' does not read as an agent definition");
+
+    /// <summary>A file of a workflow <paramref name="workflow"/> uses, under that workflow's place, as the embedded set holds it.</summary>
+    private static string Below(string workflow, string? owner, string file)
+        => NamedFiles.PlaceOf(workflow, owner) is { } place
+            ? place.Length > 0 ? $"{place}/{file}" : file
+            : throw new InvalidOperationException($"the workflow '{owner}' is outside the {workflow} workflow's directory");
+
+    /// <summary>
+    /// The prompt files <paramref name="prompt"/> of <paramref name="step"/> stands for: the file it names, or, for a prompt
+    /// an input gives, each file a use of the step's workflow fills that input with - its with value, else the input's
+    /// default.
+    /// </summary>
+    private static IEnumerable<string> PromptsOf(string workflow, WorkflowDefinition definition, WorkflowStep step, string prompt)
+    {
+        if (!prompt.StartsWith('{'))
+        {
+            return [Below(workflow, step.WorkflowOf, prompt)];
+        }
+
+        var input = prompt["{input.".Length..^1];
+
+        return [.. NamedFiles.Steps(definition)
+            .Select(entry => entry.Step)
+            .Where(use => use.Use is { } used && used.Name == step.WorkflowOf)
+            .Select(use => use.With.TryGetValue(input, out var with) ? with : use.Use!.Inputs.Single(declared => declared.Name == input).Default!)
+            .Select(file => Below(workflow, step.WorkflowOf, file))];
+    }
+
+    /// <summary>
+    /// No shipped text asks its agent for a command line: a flow agent acts through this tool's own tools alone - the
+    /// history read with <c>git_history</c>, the legs built, measured and run with <c>build_leg</c>, <c>measure</c> and
+    /// <c>run_runner</c> - so no file of either shipped workflow, none of the report analyst's own and not the side-task's
+    /// system prompt holds a git command line, or the words an agent was once asked to run a command in; the side-task's
+    /// says its agent runs none, and the files that read the history name its tool.
+    /// </summary>
+    [Fact]
+    public void NoShippedText_AsksItsAgentForACommandLine()
+    {
+        // The words each way an agent was asked to run a command was said in, before the tool's own took its place.
+        string[] asks =
+        [
+            "run_command", "Bash", "command you ran", "you ran a command", "a command that reads", "tools let you", "run what shows it",
+            "run what you may run", "show what you ran instead", "the measure tool", "its program exited",
+        ];
+        List<(string Name, string Text)> texts =
+        [
+            .. WorkflowTemplates.ShippedWorkflows.SelectMany(workflow => WorkflowTemplates.FilesOf(workflow).Select(file => ($"{workflow}: {file}", WorkflowTemplates.TextOf(file, workflow)!))),
+            .. WorkflowTemplates.ToolOwnFiles.Select(file => ($"the tool's own {file}", WorkflowTemplates.TextOf(file)!)),
+            ("the side-task's system prompt", SideTaskService.AgentSystemPrompt),
+        ];
+
+        foreach (var (name, text) in texts)
+        {
+            var words = Prose.Words(text);
+
+            Assert.False(Regex.IsMatch(text, "`git [^`]*`"), $"{name} holds a git command line");
+            Assert.Equal([], asks.Where(ask => words.Contains(ask, StringComparison.Ordinal)).Select(ask => $"{name}: {ask}"));
+        }
+
+        Assert.Contains("with the DssHarness tools you are given - never a shell or a program of your own.", SideTaskService.AgentSystemPrompt, StringComparison.Ordinal);
+
+        // The files that read the history name its tool, so none goes back to a command for it.
+        Assert.Equal(
+            [
+                "agents/advisor.md", "agents/auditor.md", "agents/pre-existing-triage.md", "agents/prioritizer.md",
+                "item-pipeline/prompts/review-scope.md", "item-pipeline/prompts/review.md", "item-pipeline/prompts/undo.md",
+                "item-pipeline/schemas/implement.schema.json",
+                "prompts/pre-existing.md", "prompts/priority.md", "prompts/self-audit.md",
+                "schemas/pre-existing.schema.json",
+            ],
+            [.. WorkflowTemplates.Files.Where(file => ToolsNamed(WorkflowTemplates.TextOf(file)!).Contains(AgentTools.GitHistory)).Order(StringComparer.Ordinal)]);
+        Assert.Contains(AgentTools.GitHistory, ToolsNamed(WorkflowTemplates.TextOf("prompts/pre-existing.md", DssHarness.Core.Testing.Shards.UnshardedLegs.Workflow)!));
     }
 
     /// <summary>
