@@ -94,8 +94,8 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     /// commands - one that does not is not offered it, nor is the run's reporter, by the one rule the Claude Code client
     /// serves it by - standing alone in its turn (Barrier), for a measurement is a build and a test run, never a read
     /// beside others. Its call is handed its own id, as the stored stream records it, and where its records go - the
-    /// call's own folder of the step's directory, by that id - and is answered with what the cell showed, the leg, the
-    /// variant, the filter and the cell said back with where the run's records and the call's are, so a record's
+    /// call's own folder of the step's directory, by that id - and is answered with what the cell showed - a red leg's entry
+    /// among it - the leg, the variant, the filter and the cell said back with where the run's records and the call's are, so a record's
     /// <c>measuredBy</c> cites a call whose input the run's stored stream holds whole; what it answered is kept, masked,
     /// in the call's own records, read back by the id alone. A cell that could not be measured is a failed call carrying
     /// the reason, which the agent names unmeasured; a call of another tool, or an id no measure call made, has no record,
@@ -107,17 +107,24 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         AgentMeasureCall? asked = null;
         var runtime = Open(
             mask: new Masking("s3cr3t-value", "***"),
-            measure: new((call, _) =>
+            legs: Measuring((call, _) =>
             {
                 asked = call;
-                return Task.FromResult(call.Cell == "the good cell"
-                    ? new AgentMeasureAnswer(Measured: true, Passed: true, "passed", "the tests passed with s3cr3t-value", null) { RunDirectory = "/runs/r1" }
-                    : new AgentMeasureAnswer(false, false, string.Empty, null, "the tree's lock was held"));
+                return Task.FromResult(call.Cell switch
+                {
+                    "the good cell" => new AgentMeasureAnswer(Measured: true, Passed: true, "passed", "the tests passed with s3cr3t-value", null) { RunDirectory = "/runs/r1" },
+                    "the red cell" => new AgentMeasureAnswer(Measured: true, Passed: false, "failed", "a test failed", null)
+                    {
+                        RunDirectory = "/runs/r2",
+                        Red = new JsonObject { ["leg"] = "windows", ["phase"] = "test", ["tail"] = new JsonArray("boom with s3cr3t-value") },
+                    },
+                    _ => new AgentMeasureAnswer(false, false, string.Empty, null, "the tree's lock was held"),
+                });
             }));
 
         Assert.Contains(AgentMeasureSupport.ToolName, runtime.Tools.Select(tool => tool.Name));
-        Assert.DoesNotContain(AgentMeasureSupport.ToolName, Open(capabilities: [AgentCapability.Read], measure: new((_, _) => Task.FromResult(new AgentMeasureAnswer(true, true, "passed", null, null)))).Tools.Select(tool => tool.Name));
-        Assert.DoesNotContain(AgentMeasureSupport.ToolName, Open(reporterRoot: _worktree, measure: new((_, _) => Task.FromResult(new AgentMeasureAnswer(true, true, "passed", null, null)))).Tools.Select(tool => tool.Name));
+        Assert.DoesNotContain(AgentMeasureSupport.ToolName, Open(capabilities: [AgentCapability.Read], legs: Measuring((_, _) => Task.FromResult(new AgentMeasureAnswer(true, true, "passed", null, null)))).Tools.Select(tool => tool.Name));
+        Assert.DoesNotContain(AgentMeasureSupport.ToolName, Open(reporterRoot: _worktree, legs: Measuring((_, _) => Task.FromResult(new AgentMeasureAnswer(true, true, "passed", null, null)))).Tools.Select(tool => tool.Name));
 
         // It stands alone: after every call before it and before every call after.
         Assert.True(runtime.Alone(new AgentToolCallRequest("call_2", AgentMeasureSupport.ToolName, """{"leg":"windows","variant":"debug","filter":"","cell":"x"}""")));
@@ -127,7 +134,11 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var records = Path.Combine(_step, AgentMeasureSupport.RecordsDirectoryName, AgentCallRecords.NameOf("toolu_01:A"));
 
         Assert.True(passed.Ok, passed.Text);
-        Assert.Equal(new AgentMeasureCall("toolu_01:A", "windows", "debug", "Shape", "the good cell", records), asked);
+        Assert.Equal(new AgentMeasureCall("toolu_01:A", "windows", "debug", "Shape", "the good cell", records) { Reads = asked!.Reads }, asked);
+
+        // The call is handed what the agent may read, by which a red leg's log is named in its answer or left out of it.
+        Assert.True(asked.Reads(Path.Combine(_worktree, "build", "test.log")));
+        Assert.False(asked.Reads(Path.Combine(Path.GetDirectoryName(_main)!, "elsewhere", "test.log")));
         Assert.Equal(records, AgentMeasureSupport.RecordsOf(_step, "toolu_01:A"));
         Assert.Equal(Path.Combine(records, AgentMeasureSupport.RecordFileName), AgentMeasureSupport.RecordFileOf(_step, "toolu_01:A"));
 
@@ -162,6 +173,29 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.Equal("the tree's lock was held", held["reason"]!.GetValue<string>());
         Assert.Null(held["runDirectory"]);
         Assert.Equal("unmeasured", AgentMeasureSupport.RecordOf(_harness.FileSystem, _step, "call_2")!["result"]!.GetValue<string>());
+
+        // A red leg's answer holds its entry as a leg step hands it, under red - what the agent reads of the phase that did
+        // not pass, its digest among it - masked as the rest of the answer, and kept so in the call's records.
+        var red = await Call(runtime, AgentMeasureSupport.ToolName, "call_3", ("leg", "windows"), ("variant", "debug"), ("filter", "Shape"), ("cell", "the red cell"));
+        var redSaid = JsonNode.Parse(red.Text)!;
+
+        Assert.False(red.Ok);
+        Assert.Equal(
+            new JsonObject
+            {
+                ["leg"] = "windows",
+                ["variant"] = "debug",
+                ["filter"] = "Shape",
+                ["cell"] = "the red cell",
+                ["result"] = "failed",
+                ["verdict"] = "failed",
+                ["detail"] = "a test failed",
+                ["red"] = new JsonObject { ["leg"] = "windows", ["phase"] = "test", ["tail"] = new JsonArray("boom with ***") },
+                ["runDirectory"] = "/runs/r2",
+                ["records"] = AgentMeasureSupport.RecordsOf(_step, "call_3"),
+            }.ToJsonString(),
+            redSaid.ToJsonString());
+        Assert.Equal(redSaid.ToJsonString(), AgentMeasureSupport.RecordOf(_harness.FileSystem, _step, "call_3")!.ToJsonString());
 
         // A call of another tool, and an id no call made, leave no measure's record.
         _ = await View(runtime, "nothing-here.txt");
@@ -1107,7 +1141,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.Contains("The pattern a file's path relative to the directory must match.", tools.Single(tool => tool.Name == AgentTools.FindFiles).Schema, StringComparison.Ordinal);
         Assert.Contains("every one of this step's where it is left out", tools.Single(tool => tool.Name == AgentTools.WebSearch).Schema, StringComparison.Ordinal);
 
-        var runtime = Open(measure: new((_, _) => Task.FromResult(new AgentMeasureAnswer(Measured: true, Passed: true, "passed", null, null))));
+        var runtime = Open(legs: Measuring((_, _) => Task.FromResult(new AgentMeasureAnswer(Measured: true, Passed: true, "passed", null, null))));
         var measured = await Call(runtime, AgentMeasureSupport.ToolName, "toolu_02", ("leg", "windows"), ("variant", "debug"), ("filter", ""), ("cell", "keep <List<T>> & the 'café'"));
 
         Assert.True(measured.Ok, measured.Text);
@@ -2799,7 +2833,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         bool sideTask = false,
         Func<string?>? liveRun = null,
         AgentGraphSupport? graph = null,
-        AgentMeasureSupport? measure = null,
+        AgentLegs? legs = null,
         Func<string, CancellationToken, Task<DssHarness.Core.Platform.MachineWideHold?>>? treeLock = null,
         IReadOnlyList<string>? slots = null,
         AgentStepStart? stepStart = null,
@@ -2834,13 +2868,16 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
             // This test process is no such program as the tool: a verb harness_read runs is the build's own tool, as a host runs it.
             Self = self ?? (() => (TestHost.DotnetExecutable, ["exec", CliRunner.CliAssemblyPath])),
         };
-        var runtime = host.Open(AgentRuns.Of(_step, working, mask, ground, limits, commands, withheld, webSearch) with { NativeSearch = native is null ? null : new NoWire(), Isolation = isolation?.Processes, Graph = graph, Measure = measure }, _events, native);
+        var runtime = host.Open(AgentRuns.Of(_step, working, mask, ground, limits, commands, withheld, webSearch) with { NativeSearch = native is null ? null : new NoWire(), Isolation = isolation?.Processes, Graph = graph, Legs = legs }, _events, native);
 
         _opened.Add(fetch);
         _opened.Add(runtime);
 
         return runtime;
     }
+
+    /// <summary>A run's leg tools that measure alone, by <paramref name="measure"/>.</summary>
+    private static AgentLegs Measuring(Func<AgentMeasureCall, CancellationToken, Task<AgentMeasureAnswer>> measure) => new() { Measure = measure };
 
     /// <summary>The harness's own search over <paramref name="fetch"/>, its pace kept beside the step's records.</summary>
     private DssHarness.Core.Web.Search.HarnessWebSearch Search(HarnessFetch fetch, TimeProvider clock)

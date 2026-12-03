@@ -579,7 +579,7 @@ and macOS a bound child starts as any other: an interrupt or a termination signa
 harness ends it with the harness's stop, a hang-up of its terminal reaches it as it reaches the
 harness, and a kill of the harness alone does not reach it - `stop-run --now` ends the harness with
 its whole tree. Save under a **process scope** (`ProcessScope`), which a run's machine step and a
-reason step's measure call open around their legs (`FlowStepLegs`), flowing with the operation and seen by nothing outside it: there
+agent's leg tool call open around their legs (`FlowStepLegs`), flowing with the operation and seen by nothing outside it: there
 every child but a contained one is started apart from the terminal, so the engine's first Ctrl+C -
 a safe pause - leaves the builds running, and a bound child's group is recorded in the step's
 directory as a contained child's session is, while anything is in it, so a killed engine leaves
@@ -3668,7 +3668,7 @@ the `claude-code` client every one of them through the engine's tool server (`Ag
 `AgentCallRecords`, each call answered by `AgentToolRuntime.ServeAsync`, whose end the launch's
 stream tells; `ClaudeCodeTools.ServerTools`, `Served`): the
 tools are the one
-registry `AgentTools.Registry` holds - the runtime's own and the run's graph and measure tools
+registry `AgentTools.Registry` holds - the runtime's own and the run's graph and leg tools
 (`AgentToolDefinition.OfTheRun`, offered only where the run gives them) - and a step's are chosen
 from it in one place, `AgentTools.Offered`, by the step's capabilities and what its run gives
 (`AgentToolOffer`): what a step is offered, what the server serves, what help prints, what runs and
@@ -3890,7 +3890,7 @@ left right, and the run ends with it as given, for the check to record. Every JS
 or a letter past ASCII reads as it was written: the envelope, a value a problem quotes, a template's JSON value
 (`FlowValue.AsTemplateText`, `{run.closure}` among them), the engine's account of the work a piece starts from
 (`{piece.before}`), a red leg's digest in the continuation record, a handoff given as the whole answer
-(`AgentHandoffSignal.AnswerOf`), each tool's input schema and a measure call's answer. The runner writes
+(`AgentHandoffSignal.AnswerOf`), each tool's input schema and each leg tool call's answer. The runner writes
 the notes as `notes.md` (`OrchestratorLayout.StepNotesFileName`) before `result.json`, and removes an earlier attempt's
 before an attempt begins, for the step's directory is every attempt's; it writes the first user message as sent, masked,
 as `user.md` (`OrchestratorLayout.StepUserFileName`) before the client is taken - the parts the attempt was given, held
@@ -4104,16 +4104,30 @@ undo - reads the item's classes and the record so far (`{input.item.classes}`, `
 "The class you are closing", and the implement step's answer schema requires the record of each class (`closure`:
 class, invariant, home, sites before and after, searches citing the tool calls that made them, the universe covered,
 the pin, the arm, each neighbour and its measurement, the closing claim), each class's arm in its own entry; where the
-repository declares legs, each reason step whose agent runs commands is given the `measure` tool (`AgentMeasureSupport`
-on the step's request and run, standing alone in its turn), by one rule - `AgentMeasureSupport.OfferedOn`, the ground's
-tools given `run` - that the engine gives it by, the tool runtime offers it by and the Claude Code client serves it by,
-so no launch is told to take a tool its server does not list; its every call - a leg, its variant, a filter, the cell
-measured - runs through `ITestLegs` as a leg step's legs are (`FlowStepLegs`, the one owner of a step's legs: the
-isolation decided first, the process scope over the step's directory, the ledger kept), in the agent's worktree where
-it has one - an agent that only reads measures its own tree, at the main checkout's HEAD or the commit its step names,
-which no fold moves and the
-start of its next step takes back - and in a local copy of the main tree where it does not
-(`ReasonStepRunner.MeasuredAsync`), read by
+repository declares legs, each reason step - and each side-task - whose agent runs is given the leg tools (`AgentLegs`
+on the step's request and run, each standing alone in its turn): `measure`, `build_leg` and, where the repository
+declares runners, `run_runner`, by one rule - `AgentLegs.OfferedOn`, the ground's tools given `run` - that the engine
+gives them by, the tool runtime offers them by and the Claude Code client serves them by, so no launch is told to take
+a tool its server does not list. One builder makes them for every ground (`FlowLegTools`, over `ITestLegs`,
+`IBuildLegs` and `IRunnerLegs`): a reason step's (`ReasonStepRunner`) and a side-task's turn by turn, by the ground the
+turn runs on (`SideTaskService`, over the main tree); every call runs as a leg step's legs are (`FlowStepLegs`, the one
+owner of a step's legs: the isolation decided first, the process scope over the step's directory, the ledger kept),
+asking the machine's queue at the run's priority (`FlowLegToolsGround.Priority`; a side-task's at the least, for it
+belongs to no run), in the agent's worktree where it has one - an agent that only reads measures its own tree, at the
+main checkout's HEAD or the commit its step names, which no fold moves and the start of its next step takes back - in a
+local copy of the main tree where it does not, and a side-task's in the main tree itself, as the person's own build
+there, each of its calls holding the main tree's lock. A `build_leg` call builds the legs
+it names, as a build step does; a `run_runner` call runs a runner the configuration declares, as a run step does, on
+its legs and with the values of its action's inputs - one that writes the tree (`HarnessConfig.WritingRunners`) in the
+agent's tree itself, refused where the agent writes no file, its step's `writes` narrow what it writes, or it has no
+tree of its own, and followed as every write is (`AfterWrites`); each answers a leg step's own output
+(`LegStepRunner.Output`) with the run's summary and its isolation, its records in `builds/<call id>/` or
+`runner-runs/<call id>/` of the step's directory (`AgentLegCalls.RecordsOf`, `call.json` holding the answer). A red
+leg's entry - in a leg step's output, a `measure` answer's `red` and the other leg tools' answers alike - is made by one
+owner (`LegRedEntry.Of`), its log named only where the agent may read it (the call's `Reads`, the runtime's own decision
+of a read) and its last lines beside its digest where it may not. A leg tool's call holding a secret of the run is
+refused before anything runs. A `measure` call - a leg, its variant, a filter, the cell measured - runs through
+`ITestLegs`, read by
 `FlowLegVerdicts.ClassOf` - a red leg failed, a leg that passed passed, every other verdict unmeasured with the leg's
 words as why - and answered with the verdict as the ledger spells it, the run's directory and the call's own records,
 `measures/<call id>/` of the step's directory (`AgentMeasureSupport.RecordsOf`: the ledger, a red leg's log in an
@@ -4906,9 +4920,9 @@ x509 reaches no gpg agent hidden with the runtime directory, and fails there; on
 `user.signingKey` names a file under `~/.ssh` reads no such file, and fails too, where `key::` and the public key's line
 sign through the agent. Its refusal, notice and record are a
 launch's, from one base (`IsolationDecision`),
-with words of their own. A run's leg step (`LegStepRunner`), and a reason step's measure call, ask it for their tree
+with words of their own. A run's leg step (`LegStepRunner`), and an agent's leg tool call, ask it for their tree
 before anything starts, through the one owner of a step's legs (`FlowStepLegs`) - none here under `required` ends the
-step 14, and answers the call unmeasured, nothing run - and hand the leg service an `ILegIsolation`
+step 14, and answers the call unmeasured or refused, nothing run - and hand the leg service an `ILegIsolation`
 (`LegRunRequest.Isolation`, carried by each leg command's request) that asks it again for each leg this machine runs,
 of its own ground (`ExecutionGrounds.OfLeg`: the tree it works in, what `LegStepRunner.WritesBeside` names - a
 sweep's workers - and the build directory of the leg's run of each runner action its work runs, its runner's and its
@@ -5457,8 +5471,9 @@ turn gave none, a limit ended its run, or a resume found the attempt cut off by 
 one from the stored stream of the step (`FlowCoordinator.EngineHandoffOf` over `IFlowStreamAccount`, routed by
 `FlowStepRunners` to the reason step runner): its first line says why (`FlowHandoff.ByEngine`), and its body is
 `Agents\AgentStreamAccount.cs`'s account of the newest attempt's events alone, every run of it - the files the attempt
-wrote (its write-tool calls, paths as their inputs name them), every command it ran
-and how each ended, in order, and its last `AgentCompactionBounds.LastIterations` messages
+wrote (its write-tool calls, paths as their inputs name them), every call it ran - each tool of the run capability
+in the one registry: a command by its program and arguments, a leg tool by its name and typed input - and how each
+ended, in order, and its last `AgentCompactionBounds.LastIterations` messages
 word for word - beside the steps before it that left notes, named by step and
 never by path; where the stream holds nothing the handoff stands on its first line alone. A reason step's `writes` given
 as an expression is read where the step starts (`ReadAtStart`'s `writes` key, `FlowList` replaced by the names it
@@ -5800,8 +5815,8 @@ line is kept), each leg's verdict read on its own and `red` holding the red legs
 `--json` says them (`FailedUnits.Document`; `{run.red}` says their line's words, `FlowChecks`), and for a leg whose
 tests ran in shards each shard that did not pass, with what it did not report and what it reported and was not dealt
 (`shards`) - or, where each passed and the whole command they were held to ran other tests, that (`whole`); the ledger (`LegRunResult.ToDocument`) and, in an agent's
-worktree, each red leg's failing phase logs - its own, then each other red shard's (`LedgerLine.FailingLogs`), and a red whole command's - are kept in the step's directory, by the one owner of a step's legs (`FlowStepLegs`), which a
-reason step's measure call runs its leg through too. A leg run something other than its legs ended - refused, or
+worktree, each red leg's failing phase logs - its own, then each other red shard's (`LedgerLine.FailingLogs`), and a red whole command's - are kept in the step's directory, by the one owner of a step's legs (`FlowStepLegs`), which an
+agent's leg tool call runs its legs through too; each red entry is made by `LegRedEntry.Of`, which the leg tools' answers read as well. A leg run something other than its legs ended - refused, or
 stopped (`FlowStepLegs.EndedOutsideItsLegs`) - ends the step with its own code. `ShardFormStepRunner` answers such a
 result itself, refused and with its legs, where none failed and its form was not shown to hold, so that a form never
 passes for one that was (*Tests in shards* below). The checks that run no legs answer `FlowStepResult.Red` where they found red,
@@ -6815,7 +6830,7 @@ agent's `shared/`, `rows/`, `evidence/` (`AgentEvidence`'s copies of its worktre
 `sessions/` (the provider's messages as they came)), and in each attempt's directory
 (`OrchestratorLayout.AttemptDirectories`: every step's, each advice's, ask's and analysis's), what
 `OrchestratorLayout.AttemptPlacesKeptAsTheyCame` names - the red legs' and red CI jobs' `logs/`, which
-the runner's values alone masked, a measure call's `logs/`, `handed/`, a side agent's `work/` and
+the runner's values alone masked, a leg tool call's `logs/` (`AgentLegCalls.Directories`), `handed/`, a side agent's `work/` and
 `sessions/`, and the continuation record, which quotes red legs' lines as they came. A command line the
 parser refuses writes none: no command began.
 

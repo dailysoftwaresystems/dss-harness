@@ -617,12 +617,12 @@ public sealed record AgentStepRequest(
     public AgentGraphSupport? Graph { get; init; }
 
     /// <summary>
-    /// The run's measure tool, where it is given one - a repository that declares legs gives one to each reason step whose
-    /// agent runs commands (<see cref="AgentMeasureSupport.OfferedOn"/>): the <c>measure</c> tool the runtime offers among
-    /// the harness's own, which runs the tests it is asked of one of the run's legs through the test service, as a leg
-    /// step's legs are run, where the agent works. Null where none is given.
+    /// The run's leg tools, where it is given them - a repository that declares legs gives them to each reason step and
+    /// each side-task whose agent runs (<see cref="AgentLegs.OfferedOn"/>): <c>measure</c>, <c>build_leg</c> and, where it
+    /// declares runners too, <c>run_runner</c>, which the runtime offers among the harness's own, each run as a leg step's
+    /// legs are, where the agent works. Null where none is given.
     /// </summary>
-    public AgentMeasureSupport? Measure { get; init; }
+    public AgentLegs? Legs { get; init; }
 
     /// <summary>
     /// The run's codebase section, the <c>&lt;codebase&gt;</c> part of the first user message of each launch that begins a
@@ -888,13 +888,12 @@ public sealed record AgentRun(
     public AgentGraphSupport? Graph { get; init; }
 
     /// <summary>
-    /// The run's measure tool, where it is given one - a repository that declares legs gives one to each reason step whose
-    /// agent runs commands: the <c>measure</c> tool the runtime offers among the harness's own, and the Claude Code client
-    /// serves from it, on a ground that runs commands alone (<see cref="AgentMeasureSupport.OfferedOn"/>), which runs the
-    /// tests it is asked of one of the run's legs through the test service, as a leg step's legs are run, where the agent
-    /// works. Null where none is given.
+    /// The run's leg tools, where it is given them - a repository that declares legs gives them to each reason step and
+    /// each side-task whose agent runs: <c>measure</c>, <c>build_leg</c> and, where it declares runners too,
+    /// <c>run_runner</c>, which the runtime offers among the harness's own, and the Claude Code client serves from it, on a ground that runs alone
+    /// (<see cref="AgentLegs.OfferedOn"/>), each run as a leg step's legs are, where the agent works. Null where none is given.
     /// </summary>
-    public AgentMeasureSupport? Measure { get; init; }
+    public AgentLegs? Legs { get; init; }
 
     /// <summary>
     /// The run's codebase section, the <c>&lt;codebase&gt;</c> part of the first user message of each launch that begins a
@@ -1066,15 +1065,14 @@ public sealed record AgentGraphSupport(
 }
 
 /// <summary>
-/// The run's measure tool, where it is given one: how an agent measures a neighbour of a class it closes - one cell of
-/// the universe, on one of the run's legs - through the test service, as a leg step's legs are run, where the agent
-/// works. Given only to an agent that runs commands (<see cref="OfferedOn"/>, the one rule the engine gives it by, the
-/// tool runtime offers it by and the Claude Code client serves it by); each call is a tool call of the run's stored
-/// stream, kept under the call's own id in the step's directory (<see cref="RecordsOf"/>) with what it answered
-/// (<see cref="RecordOf"/>) - and that id is what a closure record's <c>measuredBy</c> cites, on every client alike.
+/// The run's measure tool: how an agent measures a neighbour of a class it closes - one cell of the universe, on one of
+/// the run's legs - through the test service, as a leg step's legs are run, where the agent works; one of the run's leg
+/// tools (<see cref="AgentLegs.Measure"/>), given by their one rule (<see cref="AgentLegs.OfferedOn"/>). Each call is a
+/// tool call of the run's stored stream, kept under the call's own id in the step's directory (<see cref="RecordsOf"/>)
+/// with what it answered (<see cref="RecordOf"/>) - and that id is what a closure record's <c>measuredBy</c> cites, on
+/// every client alike.
 /// </summary>
-/// <param name="Measure">Answers one call: runs what it asks and says what it showed, or why it could not be measured.</param>
-public sealed record AgentMeasureSupport(Func<AgentMeasureCall, CancellationToken, Task<AgentMeasureAnswer>> Measure)
+public static class AgentMeasureSupport
 {
     /// <summary>The tool's name, as the runtime offers it and an agent calls it.</summary>
     public const string ToolName = "measure";
@@ -1091,7 +1089,8 @@ public sealed record AgentMeasureSupport(Func<AgentMeasureCall, CancellationToke
         + "as its variant says - the build configuration the leg's configuration declares - where this run works, and answers what they showed: "
         + "passed where the leg passed, failed where its build or its tests failed. Anything else is answered unmeasured, with the reason - "
         + "a leg that is not declared, a configuration the leg does not build, a leg refused, skipped or stopped, a filter that matched no test - "
-        + "for nothing of the cell was measured. The answer names where the run's records are. The id of the call is what your record's measuredBy cites.";
+        + "for nothing of the cell was measured. A failed leg's answer holds red: the phase that did not pass, the digest of what it printed with the "
+        + "lines it does not hold, and its log where you may read it. The answer names where the run's records are. The id of the call is what your record's measuredBy cites.";
 
     /// <summary>What the tool asks, as its input schema says it.</summary>
     public const string Asked =
@@ -1104,20 +1103,6 @@ public sealed record AgentMeasureSupport(Func<AgentMeasureCall, CancellationToke
         """;
 
     /// <summary>
-    /// Whether an agent on <paramref name="ground"/> is given the tool: its tools are given the <c>run</c> capability, for
-    /// a measurement builds and runs what it measures. The one rule of it - the engine gives a run the tool by it, and the
-    /// tool runtime offers it and the Claude Code client serves it by it alone - so no client serves the tool its runtime
-    /// does not offer, and no agent that may run no command is given it.
-    /// </summary>
-    /// <param name="ground">The agent's ground, whose capabilities its tools are given by.</param>
-    public static bool OfferedOn(Policy.AgentPolicyGround ground)
-    {
-        ArgumentNullException.ThrowIfNull(ground);
-
-        return ground.Given.Contains(AgentCapability.Run);
-    }
-
-    /// <summary>
     /// Where the measure call <paramref name="callId"/> of the step kept at <paramref name="stepDirectory"/> keeps its
     /// records: <c>measures/&lt;call id&gt;/</c> of the step's directory, the id spelt as a call's records are named
     /// (<see cref="AgentCallRecords.NameOf"/>) - the ledger of the leg run it made, the failing log of each red leg where
@@ -1127,12 +1112,7 @@ public sealed record AgentMeasureSupport(Func<AgentMeasureCall, CancellationToke
     /// </summary>
     /// <param name="stepDirectory">The step's own directory.</param>
     /// <param name="callId">The call's id, as the run's stored stream records it.</param>
-    public static string RecordsOf(string stepDirectory, string callId)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(stepDirectory);
-
-        return Path.Combine(stepDirectory, RecordsDirectoryName, AgentCallRecords.NameOf(callId));
-    }
+    public static string RecordsOf(string stepDirectory, string callId) => AgentLegCalls.RecordsOf(stepDirectory, ToolName, callId);
 
     /// <summary>
     /// The file in the measure call <paramref name="callId"/>'s own records (<see cref="RecordsOf"/>) that keeps what it
@@ -1146,7 +1126,8 @@ public sealed record AgentMeasureSupport(Func<AgentMeasureCall, CancellationToke
     /// <summary>
     /// What <paramref name="call"/> answered, as the agent is given it and its records keep it: the call's leg, variant,
     /// filter and cell said back with its result (<see cref="AgentMeasureAnswer.Result"/>), the verdict, detail and reason
-    /// where there are any, where the run's records are where a run was made, and where the call's own are.
+    /// where there are any, a red leg's entry as a leg step hands it (<see cref="AgentMeasureAnswer.Red"/>), where the run's
+    /// records are where a run was made, and where the call's own are.
     /// </summary>
     /// <param name="call">The call, as the agent made it.</param>
     /// <param name="answer">What it showed.</param>
@@ -1177,6 +1158,11 @@ public sealed record AgentMeasureSupport(Func<AgentMeasureCall, CancellationToke
         if (answer.Reason is { Length: > 0 } reason)
         {
             said["reason"] = reason;
+        }
+
+        if (answer.Red is { } red)
+        {
+            said["red"] = red.DeepClone();
         }
 
         if (answer.RunDirectory is { Length: > 0 } run)
@@ -1233,7 +1219,11 @@ public sealed record AgentMeasureSupport(Func<AgentMeasureCall, CancellationToke
 /// <param name="Filter">The tests to run, as the leg's runner takes it; empty for all of them.</param>
 /// <param name="Cell">The cell of the universe being measured, as the record will name it.</param>
 /// <param name="Records">Where the call keeps its records (<see cref="AgentMeasureSupport.RecordsOf"/>): the ledger of its leg run among them.</param>
-public sealed record AgentMeasureCall(string Id, string Leg, string Variant, string Filter, string Cell, string Records);
+public sealed record AgentMeasureCall(string Id, string Leg, string Variant, string Filter, string Cell, string Records)
+{
+    /// <summary>Whether the agent may read a file, by its path: a red leg's log is named in the answer only where it may - none where no reader is given (<see cref="AgentLegCalls.ReadsNothing"/>).</summary>
+    public Func<string, bool> Reads { get; init; } = AgentLegCalls.ReadsNothing;
+}
 
 /// <summary>
 /// What one measure call showed: the verdict of the tests it ran, with their detail - or, where the cell could not be
@@ -1242,7 +1232,7 @@ public sealed record AgentMeasureCall(string Id, string Leg, string Variant, str
 /// <param name="Measured">Whether the cell was measured at all: its leg passed, or its build or its tests failed.</param>
 /// <param name="Passed">Whether the tests it ran passed.</param>
 /// <param name="Verdict">The leg run's verdict, as the ledger spells it (<see cref="Verdicts.Display"/>); empty where no leg reached one.</param>
-/// <param name="Detail">What the leg's line said - the phase that did not pass and its last lines, where it did not; null where none.</param>
+/// <param name="Detail">What the leg's line said of the phase that did not pass, where it did not; null where none.</param>
 /// <param name="Reason">Why the cell could not be measured, where it could not; null where it was.</param>
 public sealed record AgentMeasureAnswer(bool Measured, bool Passed, string Verdict, string? Detail, string? Reason)
 {
@@ -1251,6 +1241,13 @@ public sealed record AgentMeasureAnswer(bool Measured, bool Passed, string Verdi
 
     /// <summary>Where the leg run the call made keeps its records; null where none was made.</summary>
     public string? RunDirectory { get; init; }
+
+    /// <summary>
+    /// A red leg's entry, as a leg step hands it (<see cref="Orchestration.Flow.LegRedEntry"/>): the phase that did not pass,
+    /// the digest of what it printed with the lines it does not hold, and the log where the agent may read it; null where
+    /// the leg is not red.
+    /// </summary>
+    public System.Text.Json.Nodes.JsonObject? Red { get; init; }
 
     /// <summary>The call's result, as its answer and its record spell it: <c>unmeasured</c>, <c>passed</c> or <c>failed</c>.</summary>
     public string Result => !Measured ? Results[2] : Passed ? Results[0] : Results[1];

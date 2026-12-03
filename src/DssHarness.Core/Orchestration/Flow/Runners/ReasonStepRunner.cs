@@ -38,7 +38,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="fileSystem">The file system the step's files are read on.</param>
 /// <param name="keys">The slot the entry's keys are read from.</param>
 /// <param name="gh">Runs <c>gh</c>, for a web-search source the machine's login reads.</param>
-/// <param name="harnessOutput">Writes output the copies of a continuation record name, and says a write of a measure call's ledger the file system refused as its legs' run went.</param>
+/// <param name="harnessOutput">Writes output the copies of a continuation record name.</param>
 /// <param name="clock">Tells the week a balanced key's spend is counted for, and when the machine's gh login's expiry has come.</param>
 /// <param name="isolation">Decides the operating system's isolation the step's agent runs under.</param>
 /// <param name="gitClient">
@@ -57,8 +57,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// (<see cref="FlowGraphSyncs.ReadiedAsync"/>); null where none is given, and no such view is synced.
 /// </param>
 /// <param name="itemChanges">What the step's work item changed itself, for a pack that starts from it; given with <paramref name="graphService"/>.</param>
-/// <param name="tests">Tests the legs, for the measure tool the step's agent is given where the repository declares legs and the agent runs commands.</param>
-/// <param name="children">Records in the step's directory the group of what a measure call's legs start bound, while anything is in it.</param>
+/// <param name="legTools">Builds the leg tools the step's agent is given where the repository declares legs and the agent runs.</param>
 public sealed class ReasonStepRunner(
     IHarnessContextLoader contextLoader,
     IHostPlatform platform,
@@ -71,8 +70,7 @@ public sealed class ReasonStepRunner(
     Output.IHarnessOutput harnessOutput,
     TimeProvider clock,
     Agents.Isolation.IAgentIsolation isolation,
-    Application.Legs.ITestLegs tests,
-    ChildSessions children,
+    FlowLegTools legTools,
     Git.IGitClient gitClient,
     ClaudeCodeUpdateService? updates = null,
     Codebase.ICodebaseGraphService? graphService = null,
@@ -479,9 +477,22 @@ public sealed class ReasonStepRunner(
             Graph = stepGraph?.Support,
             CodebaseGiven = stepGraph is null ? null : stepGraph.Given,
 
-            // The measure tool, where the repository declares legs and the step's agent runs commands: what it measures a
-            // neighbour of a class with, served on every client and answered by the test service as a leg step's legs are.
-            Measure = Measured(context, place, workspace, ground, run.Instance, StepDirectoryOf(layout, run.Instance, agent)),
+            // The leg tools, where the repository declares legs and the step's agent runs: measure, build_leg and run_runner,
+            // served on every client and each run where the agent works as a leg step's legs are - for an agent that only
+            // reads, in a local copy of the main checkout, so no fold in flight changes what it builds.
+            Legs = legTools.Of(
+                new FlowLegToolsGround(
+                    context,
+                    workspace.Worktree ?? place.Repository,
+                    LocalCopy: workspace.Worktree is null,
+                    ground,
+                    StepDirectoryOf(layout, run.Instance, agent),
+                    $"'{run.Instance}'",
+                    Type,
+                    RedLogs: workspace.Worktree is not null)
+                {
+                    Priority = FlowUse.PriorityOf(place.Definition, run.DeclarationPath),
+                }),
 
             // What the engine tells the attempt's agent while it works - a plan update's message into the
             // conversation, its handoff where one ends the step in order - and what a plan update that told this
@@ -537,120 +548,6 @@ public sealed class ReasonStepRunner(
     }
 
     /// <summary>
-    /// The step's measure tool, where the repository declares legs and the step's agent runs commands
-    /// (<see cref="AgentMeasureSupport.OfferedOn"/>, the one rule the tool runtime and the Claude Code client serve it by
-    /// too): each call answered through the test service, as a leg step's legs are run (<see cref="MeasuredAsync"/>).
-    /// Null where the repository declares no leg - there is nothing to measure on - where the agent may run no command,
-    /// and for a run held in memory alone.
-    /// </summary>
-    /// <param name="context">The repository and its configuration.</param>
-    /// <param name="place">The run's place; null for a run held in memory alone.</param>
-    /// <param name="workspace">Where the step's agent works.</param>
-    /// <param name="ground">What the step's agent is decided against, whose capabilities say whether it runs commands.</param>
-    /// <param name="instance">The step's instance, as a refusal of a call names it.</param>
-    /// <param name="stepDirectory">The step's own directory, where what a call's legs start bound is recorded.</param>
-    private AgentMeasureSupport? Measured(HarnessContext context, FlowRunPlace? place, AgentWorkspace workspace, Agents.Policy.AgentPolicyGround ground, string instance, string stepDirectory)
-        => place is null || context.Config.Legs.Count == 0 || !AgentMeasureSupport.OfferedOn(ground)
-            ? null
-            : new((call, token) => MeasuredAsync(context, place, workspace, instance, stepDirectory, call, token));
-
-    /// <summary>
-    /// One measure call answered: the leg it names, built as the variant it names - the build configuration the leg's
-    /// own configuration declares, the only one a measurement of the leg runs - tested with the filter it names through
-    /// the test service, in the tree the agent works in where it has one of its own - an agent that only reads has its tree
-    /// at the main checkout's HEAD, or at the commit its step names, which the start of its next step takes back with
-    /// whatever the measurement built - else
-    /// in a local copy of the main tree the leg makes as a leg's local copy is, so no fold in flight changes what it
-    /// measures; run as every step
-    /// of the engine runs legs (<see cref="FlowStepLegs"/>) - the isolation decided first, under the step's process scope,
-    /// the ledger kept in the call's own records. What it showed is read by the one owner of what a leg's verdict means
-    /// (<see cref="FlowLegVerdicts.ClassOf"/>): a red leg - its build or its tests failed - is measured and failed, a leg
-    /// that passed is measured and passed, and every other verdict - a leg that reached none of its own (refused by a
-    /// lock, skipped, not admitted, stopped, its inputs moved) or a failure that is no finding about the code (a filter
-    /// that matched no test, a log another run's, no verdict reached) - measured nothing of the cell, and is answered
-    /// unmeasured with the leg's own words as why. A leg that is not declared, a configuration the leg does not build, a
-    /// run its isolation or its use case refused, or one that ended before its leg said anything, is answered unmeasured
-    /// too, with the reason.
-    /// </summary>
-    /// <param name="context">The repository and its configuration.</param>
-    /// <param name="place">The run's place.</param>
-    /// <param name="workspace">Where the step's agent works.</param>
-    /// <param name="instance">The step's instance, as a refusal of the call names it.</param>
-    /// <param name="stepDirectory">The step's own directory, where what the call's legs start bound is recorded.</param>
-    /// <param name="call">The call: its id, leg, variant, filter and cell, and where it keeps its records.</param>
-    /// <param name="cancellationToken">The hard stop.</param>
-    private async Task<AgentMeasureAnswer> MeasuredAsync(HarnessContext context, FlowRunPlace place, AgentWorkspace workspace, string instance, string stepDirectory, AgentMeasureCall call, CancellationToken cancellationToken)
-    {
-        if (!context.Config.Legs.TryGetValue(call.Leg, out var leg))
-        {
-            return Unmeasured(context.Config.Legs.Count == 0
-                ? "this repository declares no leg"
-                : $"no leg '{call.Leg}' is declared: the run's legs are {string.Join(", ", context.Config.Legs.Keys.Order(StringComparer.Ordinal))}");
-        }
-
-        if (!string.Equals(call.Variant, leg.Config, StringComparison.Ordinal))
-        {
-            return Unmeasured($"the leg '{call.Leg}' builds the configuration '{leg.Config}'");
-        }
-
-        var tree = workspace.Worktree ?? place.Repository;
-        FlowStepLegsRan ran;
-
-        try
-        {
-            ran = await new FlowStepLegs(fileSystem, harnessOutput, children, isolation).RunAsync(
-                new FlowStepLegsRequest(context.Config, context.Layout.MainCheckoutRoot, tree, stepDirectory, call.Records, RedLogs: workspace.Worktree is not null, $"the measure call '{call.Id}' of '{instance}'", Type),
-                watch: null,
-                (legIsolation, kept) => tests.RunAsync(
-                    new TestLegsRequest
-                    {
-                        Directory = tree,
-                        LegNames = [call.Leg],
-                        Filters = call.Filter.Length > 0 ? [call.Filter] : [],
-                        LocalCopy = workspace.Worktree is null,
-                        Watch = kept,
-                        Isolation = legIsolation,
-                    },
-                    RunId.New(),
-                    cancellationToken),
-                cancellationToken).ConfigureAwait(false);
-        }
-        catch (HarnessException refused)
-        {
-            return Unmeasured(refused.Message);
-        }
-
-        if (ran.Result is not { } result)
-        {
-            return Unmeasured(ran.Refusal!);
-        }
-
-        var line = result.Report.Lines.FirstOrDefault(one => one.Leg == call.Leg);
-
-        if (FlowStepLegs.EndedOutsideItsLegs(result, [call.Leg]) || line is null)
-        {
-            return Unmeasured(result.Message) with { RunDirectory = result.RunDirectory };
-        }
-
-        var verdict = Verdicts.Display(line.Verdict);
-        var detail = line.LogTail is { Count: > 0 } tail ? $"{line.Detail}\n{string.Join("\n", tail)}" : line.Detail;
-
-        return (FlowLegVerdicts.ClassOf(line.Verdict) switch
-        {
-            FlowLegClass.Red => new AgentMeasureAnswer(Measured: true, Passed: false, verdict, detail, Reason: null),
-            FlowLegClass.None when line.Verdict == LegVerdict.Passed => new AgentMeasureAnswer(Measured: true, Passed: true, verdict, detail, Reason: null),
-            _ => new AgentMeasureAnswer(
-                Measured: false,
-                Passed: false,
-                verdict,
-                detail,
-                $"the leg '{call.Leg}' came to {verdict}, which measures nothing of the cell{(line.Detail is { Length: > 0 } said ? $": {said}" : string.Empty)}"),
-        }) with { RunDirectory = result.RunDirectory };
-
-        static AgentMeasureAnswer Unmeasured(string why) => new(Measured: false, Passed: false, Verdict: string.Empty, Detail: null, Reason: why);
-    }
-
-    /// <summary>
     /// The handoff turn's answer of a step a pause stopped: what the agent answered where it answered, read of the
     /// step's own record - the engine raised the handoff in the attempt's own conversation and waited for the runner,
     /// whose run, ended by the turn, holds it - and null where it gave none, for the engine to write the handoff itself.
@@ -683,7 +580,7 @@ public sealed class ReasonStepRunner(
 
     /// <summary>
     /// The engine's account of the step's stored stream - the body of the handoff it writes where the agent gave none:
-    /// what the newest attempt's events show (the files it wrote, the last commands it ran and how each ended, its last
+    /// what the newest attempt's events show (the files it wrote, every command and leg tool call it ran and how each ended, its last
     /// messages word for word, as many as the continuation record keeps) beside the steps before it that left notes,
     /// named by step and not by path. Null where the stream holds nothing to say, or a whole line of it does not read.
     /// </summary>
@@ -1506,7 +1403,7 @@ public interface IFlowStreamAccount
 {
     /// <summary>
     /// The engine's account of the step's stored stream, or null where it holds nothing to say: the files the newest
-    /// attempt wrote, the last commands it ran and how each ended, its last messages word for word, and the steps
+    /// attempt wrote, every command and leg tool call it ran and how each ended, its last messages word for word, and the steps
     /// before it that left notes.
     /// </summary>
     /// <param name="run">The step, the instance and its scope, as it was last asked.</param>

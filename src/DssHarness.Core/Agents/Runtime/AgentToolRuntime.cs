@@ -198,8 +198,8 @@ public sealed partial class AgentToolRuntime : IDisposable
         _ownsRecords = records is null;
         _results = KeptResults.Of(host.FileSystem, run.StepDirectory);
         // The step's tools, chosen by the one owner every client's are (AgentTools.Offered): the runtime's own by the
-        // step's capabilities, and the run's graph and measure tools where the run gives them - a graph's edit and
-        // wholeFile stand alone in their turn by their operation (Locks, Alone), the measure tool by its row (Barrier).
+        // step's capabilities, and the run's graph and leg tools where the run gives them - a graph's edit and
+        // wholeFile stand alone in their turn by their operation (Locks, Alone), each leg tool by its row (Barrier).
         var tools = AgentTools.Offered(ground, AgentToolOffer.Of(run)).Where(tool => only?.Contains(tool.Name) != false).ToList();
 
         Tools = tools;
@@ -541,6 +541,8 @@ public sealed partial class AgentToolRuntime : IDisposable
             AgentTools.WebSearch => await WebSearchAsync(input, cancellationToken).ConfigureAwait(false),
             AgentGraphSupport.ToolName => await GraphAsync(input, cancellationToken).ConfigureAwait(false),
             AgentMeasureSupport.ToolName => await MeasureAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
+            AgentLegCalls.BuildToolName => await BuildLegAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
+            AgentLegCalls.RunRunnerToolName => await RunRunnerAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             _ => throw new InvalidOperationException($"the runtime offers '{tool.Name}' and runs no such tool"),
         };
     }
@@ -615,9 +617,14 @@ public sealed partial class AgentToolRuntime : IDisposable
     {
         string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : string.Empty;
 
+        if (SecretIn(input) is { } secret)
+        {
+            return secret;
+        }
+
         var records = AgentMeasureSupport.RecordsOf(_run.StepDirectory, callId);
-        var asked = new AgentMeasureCall(callId, Text(input["leg"]), Text(input["variant"]), Text(input["filter"]), Text(input["cell"]), records);
-        var answer = await _run.Measure!.Measure(asked, cancellationToken).ConfigureAwait(false);
+        var asked = new AgentMeasureCall(callId, Text(input["leg"]), Text(input["variant"]), Text(input["filter"]), Text(input["cell"]), records) { Reads = Readable };
+        var answer = await _run.Legs!.Measure!(asked, cancellationToken).ConfigureAwait(false);
         var said = AgentMeasureSupport.Said(asked, answer).ToJsonString(AgentEnvelope.Written);
 
         _host.FileSystem.CreateDirectory(records);

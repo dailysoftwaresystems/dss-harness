@@ -116,6 +116,7 @@ internal sealed record SideTaskSetUp(
 /// <param name="ancestry">Tells, by the process tree, whether a process of this tool's started this one - the engine an agent's child runs under.</param>
 /// <param name="isolation">Decides the operating system's isolation the side-task's agent runs under.</param>
 /// <param name="graph">The one graph service every codebase graph is read and written by, the side-task's own among them.</param>
+/// <param name="legTools">Builds the leg tools the side-task's agent is given where the repository declares legs and the agent runs, as a reason step's are.</param>
 /// <param name="clock">Tells when each turn began and what the balancing of keys reads.</param>
 /// <param name="environment">Reads this process's environment, where the mark of an agent's child is looked for.</param>
 public sealed class SideTaskService(
@@ -134,6 +135,7 @@ public sealed class SideTaskService(
     AgentAncestry ancestry,
     Isolation.IAgentIsolation isolation,
     Codebase.ICodebaseGraphService graph,
+    FlowLegTools legTools,
     TimeProvider? clock = null,
     Func<string, string?>? environment = null) : ISideTaskService
 {
@@ -192,6 +194,7 @@ public sealed class SideTaskService(
     private readonly OrchestrationStore _store = store ?? throw new ArgumentNullException(nameof(store));
     private readonly WebSearchKeys _webKeys = webKeys ?? throw new ArgumentNullException(nameof(webKeys));
     private readonly IFileSystem _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
+    private readonly FlowLegTools _legTools = legTools ?? throw new ArgumentNullException(nameof(legTools));
 
     // This machine's limit on a path's length - the one owner of it - which a new side-task's records are held to.
     private readonly IPathBudget _paths = new PathBudget(platform ?? throw new ArgumentNullException(nameof(platform)));
@@ -544,7 +547,20 @@ public sealed class SideTaskService(
                 (runsOn, form, token) => SetUpAsync(common, runsOn, layout.Name, form, token),
                 spend.RecordingIn(common.Context.Layout),
                 own,
-                withoutGraph);
+                withoutGraph,
+
+                // The leg tools, by the ground each turn runs on, as a reason step's: run in the main tree the side-task works
+                // over, as the person's own build there would - its writes held by the lock on the main tree every call that
+                // moves it takes - each call's records kept in the side-task's own.
+                ground => _legTools.Of(new FlowLegToolsGround(
+                    common.Context,
+                    common.Context.Layout.MainCheckoutRoot,
+                    LocalCopy: false,
+                    ground,
+                    layout.Directory,
+                    $"the side-task '{layout.Name}'",
+                    "side-task",
+                    RedLogs: false)));
 
             return prompt is null
                 ? await working.ChatAsync(cancellationToken, command).ConfigureAwait(false)
