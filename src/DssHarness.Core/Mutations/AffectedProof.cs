@@ -169,6 +169,27 @@ public sealed class AffectedProof(
             new[] { $"arm '{entry.Arm}' on leg '{leg}': {entry.Verdict}", entry.Detail, chosen, timed }.Where(part => !string.IsNullOrEmpty(part)));
     }
 
+    /// <summary>
+    /// The tests <paramref name="whole"/> says reddened that <paramref name="selected"/> did not run, each once, in the order
+    /// the whole run named them: the judge of an arm. A test counts as run where the selected run ran it - a unit chosen
+    /// runs every test of it - and a source file whose loading the form says red (<see cref="ReportedTest.Red"/>) where the
+    /// selected run loaded it; names are held to each other with a nested class's '+' read as the '.' the graph writes.
+    /// </summary>
+    /// <param name="whole">Every test and loaded file the reports of the leg's whole run named.</param>
+    /// <param name="selected">Every test and loaded file the reports of the run of what the arm selected named.</param>
+    public static IReadOnlyList<string> RedOutside(IEnumerable<ReportedTest> whole, IEnumerable<ReportedTest> selected)
+    {
+        ArgumentNullException.ThrowIfNull(whole);
+        ArgumentNullException.ThrowIfNull(selected);
+
+        var ran = selected.Where(test => test.Ran || test.Loaded).Select(test => Comparable(test.Full)).ToHashSet(StringComparer.Ordinal);
+
+        return [.. whole.Where(test => test.Red).Select(test => test.Full).Distinct(StringComparer.Ordinal).Where(test => !ran.Contains(Comparable(test)))];
+    }
+
+    /// <summary>A test's name as a report and the graph both say it: a nested class's '+' read as the '.' the graph writes.</summary>
+    internal static string Comparable(string test) => test.Replace('+', '.');
+
     /// <summary>Seconds as a line says them.</summary>
     private static string Seconds(double seconds) => $"{seconds.ToString("0.0", CultureInfo.InvariantCulture)} s";
 
@@ -414,9 +435,8 @@ public sealed class AffectedProof(
                 });
             }
 
-            // Whatever reddened ran where the selected run ran it: a unit chosen runs every test of it.
-            var selectedRan = ran.Where(test => test.Ran).Select(test => Comparable(test.Full)).ToHashSet(StringComparer.Ordinal);
-            List<string> outside = chose.Whole ? [] : [.. proved.Red.Where(test => !selectedRan.Contains(Comparable(test)))];
+            // Whatever reddened ran where the selected run ran it: a run of the leg whole ran them all.
+            IReadOnlyList<string> outside = chose.Whole ? [] : RedOutside(reported, ran);
 
             if (!chose.Whole && ran.Count == 0 && ranUnread is { } unreadSelected && chose.Names.Count > 0)
             {
@@ -459,7 +479,10 @@ public sealed class AffectedProof(
             }
         }
 
-        /// <summary>Every test the reports a run of the leg wrote name, each file read whole as far as it reads; and why none read, where none did.</summary>
+        /// <summary>
+        /// Every test the reports a run of the leg wrote name, and every source file they say was loaded, each report read
+        /// whole as far as it reads; and why none read, where none did.
+        /// </summary>
         private (IReadOnlyList<ReportedTest> Tests, string? Why) Reported(string runDirectory, string leg)
         {
             var directory = new LegRecords(runDirectory, leg).Under(TestResults.DirectoryName);
@@ -487,13 +510,10 @@ public sealed class AffectedProof(
                     problems.Add($"'{file}': {ex.Message}");
                 }
 
-                told.AddRange(tests.Where(test => !test.Loaded));
+                told.AddRange(tests);
             }
 
             return (told, problems.Count > 0 ? string.Join("; ", problems) : told.Count == 0 ? $"no file under '{directory}' names a test" : null);
         }
-
-        /// <summary>A test's name as a report and the graph both say it: a nested class's '+' read as the '.' the graph writes.</summary>
-        private static string Comparable(string test) => test.Replace('+', '.');
     }
 }

@@ -106,7 +106,7 @@ public static partial class ResultFiles
                     {
                         var (_, name, owner) = Named(@case);
 
-                        each(new ReportedTest(name, owner, @case.Time, !@case.Skipped) { Source = @case.File, Red = @case is { Ran: true, Red: true } });
+                        each(new ReportedTest(name, owner, @case.Time, !@case.Skipped) { Source = @case.File, Red = @case.RanRed });
                     });
 
                     return null;
@@ -164,7 +164,7 @@ public static partial class ResultFiles
                 case "testsuites" or "testsuite":
                     JUnitReport.CasesOf(reader, @case =>
                     {
-                        if (@case is { Ran: true, Red: true })
+                        if (@case.RanRed)
                         {
                             JUnitFailures(@case, parsers, into);
                         }
@@ -337,14 +337,13 @@ public static partial class ResultFiles
                         waiting[id] = results = [];
                     }
 
+                    var outcome = (string?)element.Attribute("outcome");
+
                     results.Add(new ReportedTest(
                         (string?)element.Attribute("testName") ?? string.Empty,
                         null,
                         SecondsOf(element),
-                        (string?)element.Attribute("outcome") is not ("NotExecuted" or "NotRunnable"))
-                    {
-                        Red = (string?)element.Attribute("outcome") is "Failed" or "Error" or "Timeout" or "Aborted" or "Disconnected",
-                    });
+                        outcome is not ("NotExecuted" or "NotRunnable")) { Red = TrxFailedAs(outcome) is not null });
                 }
                 else if (element.Elements().FirstOrDefault(child => child.Name.LocalName == "TestMethod") is { } method
                     && (string?)method.Attribute("name") is { Length: > 0 } name
@@ -372,6 +371,23 @@ public static partial class ResultFiles
             ? took.TotalSeconds
             : null;
 
+    /// <summary>
+    /// How a TRX result whose <c>outcome</c> is <paramref name="outcome"/> failed - <c>Failed</c>, <c>Error</c>,
+    /// <c>Timeout</c>, <c>Aborted</c> or <c>Disconnected</c> - as a failure says it; <see langword="null"/> where it did not
+    /// fail. The one rule a result of the form is red by, which its failures and its tests are both read by: a result with
+    /// rows says the worst of them.
+    /// </summary>
+    /// <param name="outcome">The result's <c>outcome</c>, as the file writes it.</param>
+    private static string? TrxFailedAs(string? outcome)
+        => outcome switch
+        {
+            "Failed" => "failed",
+            "Error" => "errored",
+            "Timeout" => "timedOut",
+            "Aborted" or "Disconnected" => "crashed",
+            _ => null,
+        };
+
     /// <summary>One TRX result's failures: its own where it holds no rows, else each row's.</summary>
     private static IEnumerable<TestFailure> TrxFailures(XElement result)
     {
@@ -389,16 +405,7 @@ public static partial class ResultFiles
             yield break;
         }
 
-        var outcome = (string?)result.Attribute("outcome") switch
-        {
-            "Failed" => "failed",
-            "Error" => "errored",
-            "Timeout" => "timedOut",
-            "Aborted" or "Disconnected" => "crashed",
-            _ => null,
-        };
-
-        if (outcome is null)
+        if (TrxFailedAs((string?)result.Attribute("outcome")) is not { } outcome)
         {
             yield break;
         }
@@ -670,6 +677,14 @@ public static partial class ResultFiles
     private static partial class DartStream
     {
         /// <summary>
+        /// Whether a test whose <c>testDone</c> says <paramref name="result"/> failed: any result but <c>success</c>, a
+        /// missing one among them. With an error the stream names after a test ended in success, which fails it too, the one
+        /// rule the stream's failures and its tests are both read by.
+        /// </summary>
+        /// <param name="result">The <c>result</c> of its <c>testDone</c>.</param>
+        public static bool Failed(string? result) => (result ?? "error") != "success";
+
+        /// <summary>
         /// Reads the stream from its <paramref name="first"/> event on through <paramref name="text"/>: every test that did
         /// not pass with the error event its own as its message and its stack, in the order each was found failed, and the
         /// errors no test owns - a compilation, a harness failure - as diagnostics. Answers what could not be read of it.
@@ -735,7 +750,7 @@ public static partial class ResultFiles
                         var outcome = TextOf(held["result"]) ?? "error";
                         ended[done] = outcome;
 
-                        if (outcome != "success")
+                        if (Failed(outcome))
                         {
                             failed.Add(done);
                         }

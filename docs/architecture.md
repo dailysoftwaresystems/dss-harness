@@ -13961,10 +13961,11 @@ chooses. The ask is kept beside the arm's records.
 
 **The runs and the judge.** The leg is built and its tests run as `test` runs a leg (`TestLegs.RunLegAsync`): first the
 units the ask selects, chosen among what the leg's runner lists of the build, then every test of that build. Which
-tests reddened, and which ran, is read from every report each run wrote (`ResultFiles.ReadTests`, `ReportedTest.Red`,
-each form by its own word for an ending), never from a digest's first failures. The arm is `caught` where every test it
-reddened in the whole run ran in the selected one - a unit chosen runs every test of it, and a selection that ran the
-leg whole runs them all - and `missed` otherwise: each such test is named with where the graph knows a test of its name,
+tests reddened, and which ran, is read from every report each run wrote (`ResultFiles.ReadTests`, `ReportedTest.Red`:
+each form's test red by the one rule the form's failures are read by, every one named however many), never from a
+digest's first failures. The arm is `caught` where every test it reddened in the whole run ran in the selected one - a
+unit chosen runs every test of it, a selection that ran the leg whole runs them all, and a source file the form says
+could not be loaded, red as its loading, counts as run where the selected run loaded it - and `missed` otherwise: each such test is named with where the graph knows a test of its name,
 or that it knows none, and each test the change reached with the walk's path to it (`AffectedReach.Path`), so the fix
 starts there. A miss is fixed in the graph, the walk or the unit match, with a fixture, and never added to a list of
 exceptions. An arm is `unjudged` where its texts do not apply in the copy, its mutant does not build, a run wrote no

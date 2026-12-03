@@ -1,1 +1,1 @@
-                Red = TextOf(Member(test, "status")) == "failed",
+{ Source = source, Red = status == "failed" });

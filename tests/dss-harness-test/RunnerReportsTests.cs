@@ -39,7 +39,8 @@ public sealed class RunnerReportsTests
 
     /// <summary>
     /// doctest's report names each test case once, under its suites; one that ran is told as one, whatever it came to - a
-    /// failure among them - and one marked to skip, named with no results, as loaded, not run.
+    /// failure among them - and one marked to skip, named with no results, as loaded, not run. The one whose results say it
+    /// did not pass is red, and the expected failure, which passed so, is not.
     /// </summary>
     [Fact]
     public void A_doctest_report_names_each_test_case_once_and_one_that_did_not_run_from_one_that_did()
@@ -49,6 +50,7 @@ public sealed class RunnerReportsTests
         Assert.Equal(Doctest, tests.Select(test => test.Name));
         Assert.Equal([.. Doctest.Where(name => name != "skips")], tests.Where(test => test.Ran).Select(test => test.Name));
         Assert.Equal([new ReportedTest("skips", null, null, Ran: false) { Loaded = true }], tests.Where(test => test.Loaded));
+        Assert.Equal(["fails"], tests.Where(test => test.Red).Select(test => test.Name));
         Assert.All(tests, test => Assert.Null(test.Class));
         Assert.All(tests, test => Assert.Null(test.Seconds));
         Assert.All(tests, test => Assert.Null(test.Source));
@@ -132,13 +134,16 @@ public sealed class RunnerReportsTests
         }
     }
 
-    /// <summary>Boost.Test's report names each test case that ran once, by its path from the master suite, with no class and no time.</summary>
+    /// <summary>
+    /// Boost.Test's report names each test case that ran once, by its path from the master suite, with no class and no time;
+    /// the one whose result is <c>failed</c> is red, and the one that passed with its expected failure is not.
+    /// </summary>
     [Fact]
     public void A_boost_report_names_each_test_case_that_ran_once_by_its_path()
     {
         var tests = Read(ShardFixtures.Text("boost", "whole-report.xml"));
 
-        Assert.Equal([.. Boost.Select(path => new ReportedTest(path, null, null))], tests);
+        Assert.Equal([.. Boost.Select(path => new ReportedTest(path, null, null) { Red = path == "fails" })], tests);
     }
 
     /// <summary>
@@ -165,7 +170,7 @@ public sealed class RunnerReportsTests
 
     /// <summary>
     /// Mocha's report names each test once by its full title, with its file and what it took; the ones its pending list names
-    /// again did not run and took nothing, and one that failed ran.
+    /// again did not run and took nothing, and one that failed ran, and is red: each its failures list names again.
     /// </summary>
     [Fact]
     public void A_mocha_report_names_each_test_once_by_its_full_title_with_its_file()
@@ -179,7 +184,7 @@ public sealed class RunnerReportsTests
                 new ReportedTest("cart adds", null, 0) { Source = Cart },
                 new ReportedTest("cart removes", null, 0) { Source = Cart },
                 new ReportedTest("cart waits", null, 0) { Source = Cart },
-                new ReportedTest("cart fails", null, 0.001) { Source = Cart },
+                new ReportedTest("cart fails", null, 0.001) { Source = Cart, Red = true },
                 new ReportedTest("cart when empty counts nothing", null, 0) { Source = Cart },
                 new ReportedTest("cart when empty deeply counts nothing", null, 0) { Source = Cart },
                 new ReportedTest("order adds", null, 0) { Source = Cart },
@@ -187,7 +192,7 @@ public sealed class RunnerReportsTests
                 new ReportedTest(special + "adds", null, 0) { Source = Cart },
                 new ReportedTest(special + "adds more", null, 0) { Source = Cart },
                 new ReportedTest(special + "café ✓", null, 0) { Source = Cart },
-                new ReportedTest("pending is pending by name", null, 0) { Source = Sub },
+                new ReportedTest("pending is pending by name", null, 0) { Source = Sub, Red = true },
                 new ReportedTest("pending is pending by xit", null, 0, Ran: false) { Source = Sub },
                 new ReportedTest("pending skips itself", null, 0, Ran: false) { Source = Sub },
                 new ReportedTest("pending multiplies", null, 0) { Source = Sub },
@@ -221,6 +226,25 @@ public sealed class RunnerReportsTests
                 """));
 
     /// <summary>
+    /// A test of Mocha's is red where its failures list names one of its file and full title, as many as it names: of two
+    /// alike in one file, one failed, one is red; of two alike in two files, the one of the file the list names. A hook's
+    /// failure, whose full title is the hook's, names no test.
+    /// </summary>
+    [Fact]
+    public void A_mocha_test_is_red_as_often_as_its_failures_list_names_its_file_and_full_title()
+        => Assert.Equal(
+            [("cart adds", "a.spec.js", true), ("cart adds", "a.spec.js", false), ("cart adds", "b.spec.js", false), ("cart keeps", "b.spec.js", false)],
+            Read("""
+                {"stats":{"tests":4},"tests":[
+                {"title":"adds","fullTitle":"cart adds","file":"a.spec.js","duration":1},
+                {"title":"adds","fullTitle":"cart adds","file":"a.spec.js","duration":1},
+                {"title":"adds","fullTitle":"cart adds","file":"b.spec.js","duration":1},
+                {"title":"keeps","fullTitle":"cart keeps","file":"b.spec.js","duration":1}],
+                "pending":[],
+                "failures":[{"title":"adds","fullTitle":"cart adds","file":"a.spec.js"},{"title":"\"before all\" hook","fullTitle":"cart \"before all\" hook","file":"b.spec.js"}]}
+                """).Select(test => (test.Name, test.Source, test.Red)));
+
+    /// <summary>
     /// A Mocha report a crash cut short gives the tests its list held before the break - as far as its pending ones were read -
     /// and says the break.
     /// </summary>
@@ -237,7 +261,7 @@ public sealed class RunnerReportsTests
 
     /// <summary>
     /// Catch2 3.16.1's XML report of its whole run names each test case that ran once, in the order it ran them, with what each
-    /// took; one that skipped itself as one that did not run, and one that failed as one that did. A name written across two
+    /// took; one that skipped itself as one that did not run, and one that failed as one that did, and red. A name written across two
     /// lines comes back with a blank in place of the break, for the report writes it in an attribute; a hidden test is nowhere.
     /// </summary>
     [Fact]
@@ -248,7 +272,7 @@ public sealed class RunnerReportsTests
                 new ReportedTest("Anonymous test case 1", null, 8.7e-05), new ReportedTest("café ✓", null, 0.000512),
                 new ReportedTest("with * stars? and", null, 4.6e-05), new ReportedTest("fills - std::vector<int>", null, 4.2e-05),
                 new ReportedTest("adds by itself", null, 4.2e-05), new ReportedTest("with a, comma", null, 4.2e-05),
-                new ReportedTest("over two lines", null, 4.2e-05), new ReportedTest("fails", null, 0.000273),
+                new ReportedTest("over two lines", null, 4.2e-05), new ReportedTest("fails", null, 0.000273) { Red = true },
                 new ReportedTest("two [brackets] in the name", null, 4.4e-05), new ReportedTest("counts - 2", null, 4.2e-05),
                 new ReportedTest("Scenario: a cart empties", null, 0.000241), new ReportedTest("fills - std::list<int>", null, 4.3e-05),
                 new ReportedTest("a \"quoted\" \\ backslash", null, 6.5e-05), new ReportedTest("checks", null, 7.2e-05),
