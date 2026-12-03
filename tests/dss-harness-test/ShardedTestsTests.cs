@@ -1805,7 +1805,8 @@ public sealed class ShardedTestsTests
     /// <summary>
     /// A runner whose own filter is read here, given the names as that filter: what they choose together and each alone is
     /// read of its program's whole listing, listed once with no name - Boost.Test's tree, which no listing of a filter holds -
-    /// so each name is known, and one that chose nothing is one it lists nothing for.
+    /// so each name is known, and one that chose nothing is one it lists nothing for. The program is listed with the leg's
+    /// own filter taken off too - one the command writes beside the names (its --suite) - for the names are read of it whole.
     /// </summary>
     [Fact]
     public async Task TheUnitsNamedForTheItem_AreReadOfTheWholeProgram_WhereItsRunnersFilterIsReadHere()
@@ -1813,6 +1814,7 @@ public sealed class ShardedTestsTests
         using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1)))
         {
             Affected = Ask(Reached("A")) with { Named = [new AffectedNamed("C", AffectedNamers.Plan), new AffectedNamed("Q", AffectedNamers.Check)] },
+            Args = ["{resultsDir}", "--suite", "S"],
         };
 
         kit.Strategy.ReadsOwnFilter = true;
@@ -2420,13 +2422,13 @@ public sealed class ShardedTestsTests
         public const string WholeProgram = "the program whole";
 
         /// <summary>
-        /// Whether its own filter - each --only - is read here, as Boost.Test's is: what a name chooses then read only of its
+        /// Whether its own filter - each --only, and a --suite - is read here, as Boost.Test's is: what a name chooses then read only of its
         /// program's whole listing (<see cref="WholeProgram"/>), as Boost.Test's tree is in no other.
         /// </summary>
         public bool ReadsOwnFilter { get; set; }
 
         TestCommand? IReadsItsFilter.Unfiltered(SplitTests tests)
-            => ReadsOwnFilter ? tests.Command with { Arguments = OptionValues.Without(tests.Command.Arguments, "--only") } : null;
+            => ReadsOwnFilter ? tests.Command with { Arguments = OptionValues.Without(OptionValues.Without(tests.Command.Arguments, "--only"), "--suite") } : null;
 
         async Task<TestListing> IReadsItsFilter.ProgramAsync(SplitTests program, CancellationToken cancellationToken)
             => (await ListAsync(program, cancellationToken)) with { About = [WholeProgram] };
