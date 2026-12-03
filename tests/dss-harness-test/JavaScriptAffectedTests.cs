@@ -515,7 +515,8 @@ public sealed class JavaScriptAffectedTests
     /// one code makes, so a runner that names a test by its titles takes it for any, and a group made so lists what it holds
     /// so. One made in the function a test or a group is given, or a list's repeat is, stands where it is written. One a
     /// function declares refers to the function, and is run with it, so what reaches the test leads on to the function and
-    /// to whatever calls it.
+    /// to whatever calls it. A script's function is the script's global, and a test it makes is named under it, as a Pest
+    /// function's is.
     /// </summary>
     [Fact]
     public void ATestMadeInAFunctionItsCallerCalls_IsListedInTheGroupsTheCallerMakes()
@@ -547,18 +548,19 @@ public sealed class JavaScriptAffectedTests
             });
             """;
         var extract = Read("test/stack.test.js", Text);
-        var stack = "javascript:test/stack.test.js.behavesLikeAStack";
+        const string Stack = "javascript:behavesLikeAStack";
 
         Assert.Equal(
             [
+                new($"{Stack}.'pushes'", Frameworks, "pushes", "?"), new($"{Stack}.'when empty'.'is empty'", Frameworks, "is empty", "? > when empty"),
                 Row("'Array'.'each'", "each", "Array", cases: true), Row("'Array'.'peeks'", "peeks", "Array > ?"), Row("'Array'.'pops'", "pops", "Array > ?"),
-                Row("'Array'.'sizes'", "sizes", "Array"), Row("behavesLikeAStack.'pushes'", "pushes", "?"), Row("behavesLikeAStack.'when empty'.'is empty'", "is empty", "? > when empty"),
+                Row("'Array'.'sizes'", "sizes", "Array"),
             ],
             RunnerTestRow.Of(extract).OrderBy(row => row.Id, StringComparer.Ordinal));
-        Assert.Equal([$"{stack}.'pushes'", $"{stack}.'when empty'"], extract.Nodes.Where(node => node.WithHolder).Select(node => node.Id.Whole()).Order(StringComparer.Ordinal));
+        Assert.Equal([$"{Stack}.'pushes'", $"{Stack}.'when empty'"], extract.Nodes.Where(node => node.WithHolder).Select(node => node.Id.Whole()).Order(StringComparer.Ordinal));
         Assert.Equal(
-            [($"{stack}.'pushes'", 2), ($"{stack}.'when empty'", 3)],
-            Link(("test/stack.test.js", Text)).Edges.Where(edge => edge is { Kind: CodeEdgeKinds.References } && edge.To == stack).Select(edge => (edge.From, edge.Line)).Order());
+            [($"{Stack}.'pushes'", 2), ($"{Stack}.'when empty'", 3)],
+            Link(("test/stack.test.js", Text)).Edges.Where(edge => edge is { Kind: CodeEdgeKinds.References } && edge.To == Stack).Select(edge => (edge.From, edge.Line)).Order());
         Assert.Null(extract.Problem("javascript", CodeFileText.Lines(Text).Count));
 
         static RunnerTestRow Row(string id, string name, string groups, bool cases = false)

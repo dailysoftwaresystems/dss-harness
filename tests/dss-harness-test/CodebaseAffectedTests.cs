@@ -1547,7 +1547,7 @@ public sealed class CodebaseAffectedTests
 
         var doubt = Assert.Single(affected.Doubts);
         Assert.Equal((GraphAffectedDoubts.Unlinked, "test/shared.js"), (doubt.Kind, doubt.Path));
-        Assert.EndsWith("never", doubt.Id, StringComparison.Ordinal);
+        Assert.EndsWith(".unused.'never'", doubt.Id, StringComparison.Ordinal);
 
         // A change of the group that calls the helper - itself, or through a function - runs what the helper makes in it.
         Assert.Contains(tree.Affected("test/cart.test.js").Tests, test => test.Path == "test/shared.js");

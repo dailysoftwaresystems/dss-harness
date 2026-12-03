@@ -791,7 +791,7 @@ public sealed class CodebaseGraphChangesTests
     public async Task ASideOfAChange_IsReadWithTheSettingsTheTreesFileWasReadWith()
     {
         using var tree = await CodebaseContextPackTests.TreeAsync(
-            ("pytest.ini", "[pytest]\npython_files = check_*.py\n"),
+            ("pytest.ini", "[pytest]\npython_files = check_*.py\npython_functions = check\n"),
             ("cart.py", "def total():\n    return 1\n"),
             ("check_cart.py", "from cart import total\n\n\ndef check_total():\n    assert total()\n\n\ndef check_more():\n    assert total()\n"));
         var blob = (await tree.RunGitAsync("rev-parse", "HEAD:check_cart.py")).Trim();

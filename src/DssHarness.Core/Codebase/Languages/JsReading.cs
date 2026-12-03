@@ -6553,8 +6553,16 @@ internal sealed class JsReading
         var untitled = IsFunction(scan, first);
         var marks = (test.Marks && !IsText(scan, first)) || (IsMember(scan, scan.Previous(at)) && !untitled);
 
+        // A group given no title - Playwright's test.describe(() => { ... }) - is none, and runs its function where it is
+        // written: what that function makes stands there, in no caller's groups.
+        if (untitled && group)
+        {
+            RunHere(scan, pieces);
+            return null;
+        }
+
         // What may be no test is one by the function it is given: t.test('part', () => {}) is, and pattern.test(text) is not.
-        if ((untitled && group) || (marks && !pieces.Skip(1).Any(piece => IsFunction(scan, piece.Start))))
+        if (marks && !pieces.Skip(1).Any(piece => IsFunction(scan, piece.Start)))
         {
             return null;
         }

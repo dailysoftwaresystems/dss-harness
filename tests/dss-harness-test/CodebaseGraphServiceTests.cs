@@ -162,7 +162,7 @@ public sealed class CodebaseGraphServiceTests
     {
         using var graph = await Graph.CreateAsync();
         graph.Over(new PythonExtractor(), new PyprojectExtractor(), new ListedExtractor(), new MarkdownExtractor());
-        graph.Write("shop/pytest.ini", "[pytest]\npython_files = check_*.py\n");
+        graph.Write("shop/pytest.ini", "[pytest]\npython_files = check_*.py\npython_functions = check\n");
         graph.Write("shop/tests/check_cart.py", "def check_total():\n    assert True\n");
         graph.Write("web/test_page.py", "def test_page():\n    assert True\n");
         await graph.CommitAsync();
@@ -177,7 +177,7 @@ public sealed class CodebaseGraphServiceTests
         graph.Write("shop/tests/check_cart.py", "def check_total():\n    assert 1\n");
         Assert.Equal(1, (await graph.SyncAsync()).Extracted);
 
-        graph.Write("shop/pytest.ini", "[pytest]\npython_files = check_*.py\naddopts = -q\n");
+        graph.Write("shop/pytest.ini", "[pytest]\npython_files = check_*.py\npython_functions = check\naddopts = -q\n");
         var same = await graph.SyncAsync();
 
         Assert.Equal(1, same.Extracted);

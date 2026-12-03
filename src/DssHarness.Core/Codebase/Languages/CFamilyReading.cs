@@ -348,7 +348,8 @@ internal sealed class CFamilyReading
     /// <summary>
     /// Whether <paramref name="probe"/>, a file's text as its claim is tested, holds in its code a mark only C++ writes: <c>class</c>,
     /// <c>namespace</c>, <c>template</c>, an access label, <c>::</c> before a name, or an <c>#include</c> of a standard
-    /// header with no extension (<c>&lt;vector&gt;</c>, <c>&lt;cstdio&gt;</c>) - an attribute's contents and what a
+    /// header with no extension (<c>&lt;vector&gt;</c>, <c>&lt;cstdio&gt;</c>) or of a test framework's that only C++ has
+    /// (<see cref="CFamilyTests.IncludedBy"/>: GoogleTest's, Catch2's, doctest's) - an attribute's contents and what a
     /// conditional on <c>__cplusplus</c> holds, which a C header writes for C++'s includers, left out.
     /// </summary>
     public static bool HasCppMark(CodeText probe)
@@ -372,8 +373,9 @@ internal sealed class CFamilyReading
                         break;
                 }
 
-                if (name is "include" && !(forCpp.TryPeek(out var held) && held) && Included(scan.Source, rest, scan[at].End) is (false, var target)
-                    && !target.Contains('.') && !target.Contains('/'))
+                // A standard header in angles with no extension, or a header of a test framework only C++ has.
+                if (name is "include" && !(forCpp.TryPeek(out var held) && held) && Included(scan.Source, rest, scan[at].End) is (var quoted, var target)
+                    && ((!quoted && !target.Contains('.') && !target.Contains('/')) || CFamilyTests.IncludedBy(target) is not null))
                 {
                     return true;
                 }
@@ -1547,7 +1549,9 @@ internal sealed class CFamilyReading
     /// </summary>
     private int Macro(int at, int end, int past, ScanFrame frame)
     {
-        if (_cpp && (!_macros.Contains(_scan.Text(at)) || _testMacros.ContainsKey(_scan.Text(at))) && _scan.Is(_scan.Next(at), "(") && !_conditional[at])
+        // A framework's own macro in a form the reader does not read (TEST(a) {}, TEST(a, b);) is no project's macro: unread.
+        if (_cpp && ((!_macros.Contains(_scan.Text(at)) && CFamilyTests.Find(_scan.Text(at)) is null) || _testMacros.ContainsKey(_scan.Text(at)))
+            && _scan.Is(_scan.Next(at), "(") && !_conditional[at])
         {
             return MacroUse(at, end, past, frame);
         }
