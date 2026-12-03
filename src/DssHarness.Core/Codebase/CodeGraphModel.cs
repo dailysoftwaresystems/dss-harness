@@ -648,7 +648,7 @@ public static class CodeGraphIds
     /// <param name="path">The file's path, relative to the tree with forward separators.</param>
     /// <param name="language">The implementation that made it.</param>
     /// <param name="version">Its version.</param>
-    /// <param name="settings">The digest of the settings it was read with (<see cref="CodeGraphSettings.Digest"/>); <see langword="null"/> where it was read with none.</param>
+    /// <param name="settings">The digest of the settings it was read with (<see cref="GivenSettings.Digest"/>); <see langword="null"/> where it was read with none.</param>
     public static string ExtractName(string blob, string path, string language, int version, string? settings = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(blob);

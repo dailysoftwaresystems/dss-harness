@@ -276,7 +276,10 @@ internal sealed class PythonReading
     /// </summary>
     private readonly bool _pytestFile;
 
-    /// <summary>What pytest collects tests by, as the configuration above the file names it (<see cref="PytestNaming"/>).</summary>
+    /// <summary>
+    /// What pytest collects tests by in the file: of the runs that collect it, of every configuration above it a run may take - of
+    /// every such run where none collects it (<see cref="PytestNaming.Within"/>).
+    /// </summary>
     private readonly PytestNaming _naming;
 
     /// <summary>
@@ -527,7 +530,7 @@ internal sealed class PythonReading
         var name = CodeGraphIds.FileName(path);
         _package = name is "__init__.py" or "__init__.pyi";
         _conftest = name == "conftest.py";
-        _naming = naming;
+        _naming = naming.Within(path);
         _pytestFile = naming.CollectsFile(path);
         _collectedFile = _pytestFile || UnittestFile(name);
         _paths = new PythonPaths(_extract, path, _pytestFile, Words, names => _reading is { } run ? Named(names, run) : null, declared => _classes.Contains(declared) || _functions.Contains(declared));

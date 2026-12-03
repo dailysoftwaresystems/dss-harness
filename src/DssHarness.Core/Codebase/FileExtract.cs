@@ -173,8 +173,8 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// <summary>
     /// The settings the file gives the reading of every file below its directory, as a tool's configuration does - pytest's,
     /// which says what names it collects tests by - where it is such a configuration: a file of an implementation that takes
-    /// their kind (<see cref="ICodeGraphExtractor.Takes"/>) is read with them where this is the nearest file above it that gives
-    /// the kind (<see cref="CodeGraphSettings"/>). <see langword="null"/> where it gives none.
+    /// their kind (<see cref="ICodeGraphExtractor.Takes"/>) below it is read with them, beside those of every other
+    /// configuration above it a run may take (<see cref="CodeGraphSettings"/>). <see langword="null"/> where it gives none.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ExtractSettings? Gives { get; init; }
@@ -1531,13 +1531,17 @@ public static class CodeQualifierKinds
 
 /// <summary>
 /// The settings of one kind a configuration file gives the reading of every file below its directory (<see cref="FileExtract.Gives"/>):
-/// a file of an implementation that takes the kind (<see cref="ICodeGraphExtractor.Takes"/>) is read with those of the nearest
-/// directory above it, its own first, that holds a file giving the kind - of the files there, the one of the lowest rank alone, as a
-/// tool takes one configuration and no other; one that sets none of them gives the tool's defaults (<see cref="CodeGraphSettings"/>).
+/// a file of an implementation that takes the kind (<see cref="ICodeGraphExtractor.Takes"/>) is read with those of each directory
+/// above it, its own first, that holds a file giving the kind - of the files there, the one of the lowest rank alone, as a tool
+/// takes one configuration of a directory and no other - each whole, for a run takes the first it finds from where it starts; a
+/// setting one of them does not set is the tool's default where a run takes it (<see cref="CodeGraphSettings"/>).
 /// </summary>
 /// <param name="Kind">The kind, which what reads them names: lower-case letters, digits and dashes.</param>
 /// <param name="Rank">Its place among the files of one directory that give the kind, the lowest the one taken: zero or more.</param>
-/// <param name="Values">Each setting it sets, by its name, with its words in the order the file writes them; one it does not set is absent.</param>
+/// <param name="Values">
+/// Each setting it sets, by its name, with its words in the order the file writes them - none where it sets an empty list; one it
+/// does not set is absent.
+/// </param>
 public sealed record ExtractSettings(string Kind, int Rank, IReadOnlyDictionary<string, IReadOnlyList<string>> Values)
 {
     /// <summary>

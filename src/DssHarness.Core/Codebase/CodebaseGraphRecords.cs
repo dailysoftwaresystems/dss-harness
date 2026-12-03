@@ -158,7 +158,7 @@ public sealed record CodeGraphFileEntry([property: JsonIgnore(Condition = JsonIg
     public string? Extract { get; init; }
 
     /// <summary>
-    /// The digest of the settings it was read with, which its extract's name holds (<see cref="CodeGraphSettings.Digest"/>); null
+    /// The digest of the settings it was read with, which its extract's name holds (<see cref="GivenSettings.Digest"/>); null
     /// where it was read with none.
     /// </summary>
     public string? Settings { get; init; }
@@ -189,7 +189,7 @@ public sealed record CodeGraphFileEntry([property: JsonIgnore(Condition = JsonIg
 /// <param name="Extract">The extract, every node's digest set.</param>
 public sealed record CodeGraphStoredExtract(int Schema, string Language, int Version, string Blob, string Path, int Lines, FileExtract Extract)
 {
-    /// <summary>The digest of the settings it was read with (<see cref="CodeGraphSettings.Digest"/>); null where it was read with none.</summary>
+    /// <summary>The digest of the settings it was read with (<see cref="GivenSettings.Digest"/>); null where it was read with none.</summary>
     public string? Settings { get; init; }
 
     /// <summary>What is wrong with this extract; <see langword="null"/> where nothing is.</summary>

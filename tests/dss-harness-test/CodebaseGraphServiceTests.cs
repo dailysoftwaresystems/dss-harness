@@ -153,8 +153,8 @@ public sealed class CodebaseGraphServiceTests
     }
 
     /// <summary>
-    /// A file is read with the settings the nearest configuration above it gives - what pytest collects tests by, for a Python
-    /// file - its entry and its extract's name holding their digest: a configuration whose settings changed has each file below
+    /// A file is read with the settings every configuration above it a run may take gives - what pytest collects tests by, for a
+    /// Python file - its entry and its extract's name holding their digest: a configuration whose settings changed has each file below
     /// it that takes them read again, its blob as it was, and no other; one changed otherwise has none read again but itself.
     /// </summary>
     [Fact]

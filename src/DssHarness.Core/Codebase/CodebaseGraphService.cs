@@ -2422,7 +2422,7 @@ public sealed class CodebaseGraphService(
             foreach (var (path, entry) in entries)
             {
                 if (entry.Extract is not null && entry.Language is { } language && _service._extractors.Find(language) is { } reader && reader.Takes.Count > 0
-                    && CodeGraphSettings.Digest(settings.For(path, reader.Takes)) != entry.Settings)
+                    && settings.For(path, reader.Takes).Digest != entry.Settings)
                 {
                     unsettled.Add((path, entry.Blob!));
                 }
@@ -3234,12 +3234,12 @@ public sealed class CodebaseGraphService(
 
         var extractor = shape.Uses(claimant.Language) ? claimant : _extractors.Fallback;
         var given = settings.For(path, extractor.Takes);
-        var digest = CodeGraphSettings.Digest(given);
+        var digest = given.Digest;
         FileExtract extract;
 
         try
         {
-            extract = extractor.Extract(new CodeFileInput(path, text) { Settings = given }).WithDigests(text);
+            extract = extractor.Extract(new CodeFileInput(path, text) { Settings = given.Settings }).WithDigests(text);
         }
         catch (Exception ex) when (ex is not (OperationCanceledException or CodeTextChangedException))
         {

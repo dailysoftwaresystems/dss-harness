@@ -144,7 +144,10 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
     /// A configuration of pytest's gives the Python files below it what pytest collects tests by - its python_files, python_classes
     /// and python_functions, each word as pytest reads it - with its rank among pytest's files of one directory, the first pytest
     /// takes the lowest, a file of another name a workflow's claims give the reader after them all; one that sets none gives none
-    /// of them, and a file that is no configuration of pytest's gives nothing. A
+    /// of them, and a file that is no configuration of pytest's gives nothing. A table or section of pytest's a file heads makes it
+    /// pytest's though it sets nothing in it, as a key there does that sets no string - but a pyproject.toml's bare
+    /// <c>[tool.pytest]</c>, which pytest takes only where something is set in it - and a naming option set to an empty list sets
+    /// no pattern, not pytest's default. A
     /// value the reader cannot read or apply - a quote that never closes, a python_files pattern written from a disk's root or
     /// holding a backslash - is marked a doubt of every change below the file's projects.
     /// </summary>
@@ -161,6 +164,14 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
             ("tox.ini", "[pytest]\npython_classes = Check\n", 5, "python_classes:Check"),
             ("setup.cfg", "[tool:pytest]\npython_files =\n    check_*.py\n", 6, "python_files:check_*.py"),
             ("ci/pytest-ci.toml", "[pytest]\npython_classes = [\"Check\"]\n", 7, "python_classes:Check"),
+            ("pyproject.toml", "[project]\nname = \"shop\"\n\n[tool.pytest.ini_options]\npython_files = []\n", 4, "python_files:"),
+            ("pytest.toml", "[pytest]\npython_classes = []\npython_functions = []\n", 0, "python_classes: python_functions:"),
+            ("pytest.ini", "[pytest]\npython_functions =\n", 2, "python_functions:"),
+            ("pyproject.toml", "[project]\nname = \"shop\"\n\n[tool.pytest.ini_options]\n", 4, string.Empty),
+            ("pyproject.toml", "[tool.pytest]\nminversion = 9\n", 4, string.Empty),
+            ("pyproject.toml", "[project]\nname = \"shop\"\n\n[tool.pytest]\n", null, string.Empty),
+            ("tox.ini", "[pytest]\n", 5, string.Empty),
+            ("setup.cfg", "[metadata]\nname = shop\n\n[tool:pytest]\n", 6, string.Empty),
             ("tox.ini", "[tox]\nenvlist = py3\n", null, string.Empty),
             ("pyproject.toml", "[project]\nname = \"shop\"\n", null, string.Empty),
         ];
@@ -187,6 +198,13 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
         }
 
         Assert.Empty(Read("pytest.ini", "[pytest]\npython_files = suites/*/check_*.py\npython_functions = 'check'\n").Dynamic);
+
+        // A value never closed sets nothing pytest reads: its setting is pytest's default where a run takes the file, not none.
+        Assert.False(Read("pytest.ini", "[pytest]\npython_files = 'check_*.py\n").Gives!.Values.ContainsKey(PytestNaming.Files));
+        Assert.False(Read("pytest.toml", "[pytest]\npython_files = [\n").Gives!.Values.ContainsKey(PytestNaming.Files));
+
+        // A tox.ini that heads pytest's section is pytest's configuration, which every test below it runs with.
+        Assert.True(Read("tox.ini", "[pytest]\n").TestsBelow);
     }
 
     /// <summary>

@@ -1,13 +1,18 @@
 namespace DssHarness.Core.Codebase.Languages;
 
 /// <summary>
-/// What pytest collects tests by, as the settings of its kind (<see cref="Kind"/>) name it - those the nearest configuration of
-/// pytest's above a file gives (<see cref="CodeGraphSettings"/>), read where pytest reads its options (PyprojectExtractor's
-/// PytestTables): <c>python_files</c>, the patterns a module is matched to - its name, or its whole path where a pattern holds a
-/// <c>/</c>; <c>python_classes</c> and <c>python_functions</c>, each a prefix of a class's or a function's name, or a pattern of it
-/// where it holds a <c>*</c>, a <c>?</c> or a <c>[</c>. Each pattern is matched as Python's fnmatch matches one, as pytest matches it
-/// (<see cref="Matches"/>), letters' case as written; a setting the configuration does not set is pytest's default - test_*.py and
-/// *_test.py, Test, test - and so is each where no configuration above the file is pytest's.
+/// What pytest collects tests by, as the settings of its kind (<see cref="Kind"/>) name it - of every configuration of pytest's a
+/// run may take for a file (<see cref="CodeGraphSettings"/>, <see cref="FileSettings"/>), each read where pytest reads its options
+/// (PyprojectExtractor's PytestTables) and each whole, for pytest takes the first it finds from where a run starts and reads all
+/// of it: <c>python_files</c>, the patterns a module is matched to - its name, or its whole path where a pattern holds a <c>/</c>;
+/// <c>python_classes</c> and <c>python_functions</c>, each a prefix of a class's or a function's name, or a pattern of it where it
+/// holds a <c>*</c>, a <c>?</c> or a <c>[</c>. An empty list is no pattern, which collects nothing by it; a setting a configuration
+/// does not set is pytest's default - test_*.py and *_test.py, Test, test - and so is each of a run that finds none. A module is
+/// a test module where one of the runs collects it, and its classes and functions tests where one of those runs names them. Each
+/// pattern is matched as pytest matches it (pytest 9.2.0's <c>path_matches_patterns</c>, <c>fnmatch_ex</c> and
+/// <c>_matches_prefix_or_glob_option</c>): by Python's <c>fnmatch.fnmatch</c>, which keeps letters' case as written on Linux and
+/// macOS and ignores it on Windows - one tree is tested on either, so a pattern matches either way (<see cref="Fnmatch"/>) - and a
+/// prefix by <c>startswith</c>, case as written everywhere.
 /// </summary>
 internal sealed class PytestNaming
 {
@@ -23,56 +28,72 @@ internal sealed class PytestNaming
     /// <summary>The setting of the prefixes and patterns of the functions and methods pytest collects as tests.</summary>
     public const string Functions = "python_functions";
 
+    // pytest's defaults of each, set before Default, which is made of them.
+    private static readonly string[] DefaultFiles = ["test_*.py", "*_test.py"];
+    private static readonly string[] DefaultClasses = ["Test"];
+    private static readonly string[] DefaultFunctions = ["test"];
+
     /// <summary>The settings pytest's configuration says its naming by, each a word list.</summary>
     public static IReadOnlyList<string> Settings { get; } = [Files, Classes, Functions];
 
     /// <summary>pytest's own naming, where its configuration sets none.</summary>
-    public static PytestNaming Default { get; } = new(["test_*.py", "*_test.py"], ["Test"], ["test"]);
+    public static PytestNaming Default { get; } = new([new Run(DefaultFiles, DefaultClasses, DefaultFunctions)]);
 
-    private readonly IReadOnlyList<string> _files;
-    private readonly IReadOnlyList<string> _classes;
-    private readonly IReadOnlyList<string> _functions;
+    /// <summary>The naming of each run that may collect the file, each whole.</summary>
+    private readonly IReadOnlyList<Run> _runs;
 
-    private PytestNaming(IReadOnlyList<string> files, IReadOnlyList<string> classes, IReadOnlyList<string> functions)
-    {
-        _files = files;
-        _classes = classes;
-        _functions = functions;
-    }
+    private PytestNaming(IReadOnlyList<Run> runs) => _runs = runs;
 
-    /// <summary>The naming <paramref name="settings"/> say - those of pytest's kind, each setting they set in place of the default.</summary>
+    /// <summary>
+    /// The naming <paramref name="settings"/> say - of pytest's kind, of each configuration a run may take, each setting it does
+    /// not set its default; pytest's defaults alone where they hold none of pytest's kind.
+    /// </summary>
     /// <param name="settings">The settings a file is read with (<see cref="CodeFileInput.Settings"/>).</param>
-    public static PytestNaming Of(IReadOnlyList<ExtractSettings> settings)
+    public static PytestNaming Of(IReadOnlyList<FileSettings> settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
-        return settings.FirstOrDefault(one => one.Kind == Kind)?.Values is { } values
-            ? new PytestNaming(values.GetValueOrDefault(Files) ?? Default._files, values.GetValueOrDefault(Classes) ?? Default._classes, values.GetValueOrDefault(Functions) ?? Default._functions)
+        return settings.FirstOrDefault(one => one.Kind == Kind) is { Runs.Count: > 0 } given
+            ? new PytestNaming([.. given.Runs.Select(values => new Run(values.GetValueOrDefault(Files) ?? DefaultFiles, values.GetValueOrDefault(Classes) ?? DefaultClasses, values.GetValueOrDefault(Functions) ?? DefaultFunctions))])
             : Default;
     }
 
     /// <summary>
-    /// Whether pytest collects tests from the module at <paramref name="path"/>, by its <c>python_files</c>: a pattern with no
+    /// Whether a run collects tests from the module at <paramref name="path"/>, by its <c>python_files</c>: a pattern with no
     /// <c>/</c> matched to the file's name, one with a <c>/</c> to the end of its path that begins a directory, as pytest matches it
-    /// to the whole path below any directory; one the reader cannot match (<see cref="Unmatchable"/>) matches none, its
-    /// configuration's line marked a doubt. A file pytest is handed by its path it collects whatever its name, which no file says.
+    /// to the whole path below any directory, either way as fnmatch matches it on any system (<see cref="Fnmatch"/>); one the reader
+    /// cannot match (<see cref="Unmatchable"/>) matches none, its configuration's line marked a doubt. A file pytest is handed by its
+    /// path it collects whatever its name, which no file says.
     /// </summary>
     /// <param name="path">The module's path, relative to the tree with forward separators.</param>
     public bool CollectsFile(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        return path.EndsWith(".py", StringComparison.Ordinal)
-            && _files.Any(pattern => !Unmatchable(pattern) && (pattern.Contains('/', StringComparison.Ordinal) ? Matches("/" + path, "*/" + pattern) : Matches(CodeGraphIds.FileName(path), pattern)));
+        return _runs.Any(run => run.CollectsFile(path));
     }
 
-    /// <summary>Whether pytest collects a class named <paramref name="name"/> as a test class, by its <c>python_classes</c>, where it is none of unittest's.</summary>
-    /// <param name="name">The class's name.</param>
-    public bool CollectsClass(string name) => Named(_classes, name);
+    /// <summary>
+    /// The naming of the file at <paramref name="path"/>: of the runs that collect it (<see cref="CollectsFile"/>), whose classes
+    /// and functions name its tests; of every run where none does, for a class of it another file's class is built on is run by
+    /// whichever run collects that file.
+    /// </summary>
+    /// <param name="path">The module's path, relative to the tree with forward separators.</param>
+    public PytestNaming Within(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
 
-    /// <summary>Whether pytest collects a function, or a method of a class it collects, named <paramref name="name"/> as a test, by its <c>python_functions</c>.</summary>
+        List<Run> collecting = [.. _runs.Where(run => run.CollectsFile(path))];
+        return collecting.Count == 0 || collecting.Count == _runs.Count ? this : new PytestNaming(collecting);
+    }
+
+    /// <summary>Whether a run collects a class named <paramref name="name"/> as a test class, by its <c>python_classes</c>, where it is none of unittest's.</summary>
+    /// <param name="name">The class's name.</param>
+    public bool CollectsClass(string name) => _runs.Any(run => Named(run.Classes, name));
+
+    /// <summary>Whether a run collects a function, or a method of a class it collects, named <paramref name="name"/> as a test, by its <c>python_functions</c>.</summary>
     /// <param name="name">The function's name.</param>
-    public bool CollectsFunction(string name) => Named(_functions, name);
+    public bool CollectsFunction(string name) => _runs.Any(run => Named(run.Functions, name));
 
     /// <summary>
     /// Whether <paramref name="pattern"/>, a <c>python_files</c> pattern, is one the reader cannot match to a path of the tree:
@@ -141,12 +162,43 @@ internal sealed class PytestNaming
         return from == pattern.Length;
     }
 
-    /// <summary>Whether <paramref name="name"/> begins with one of <paramref name="options"/>, or matches one that holds a pattern's character, as pytest reads each.</summary>
+    /// <summary>
+    /// Whether <paramref name="text"/> matches <paramref name="pattern"/> as Python's <c>fnmatch.fnmatch</c> matches it on some system:
+    /// letters' case as written (<see cref="Matches"/>), as on Linux and macOS, or each side in lower case first, as
+    /// <c>os.path.normcase</c> makes it on Windows - which also makes each <c>/</c> a <c>\</c> on both sides alike.
+    /// </summary>
+    /// <param name="text">The name or the path.</param>
+    /// <param name="pattern">The pattern.</param>
+    public static bool Fnmatch(string text, string pattern)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(pattern);
+
+        return Matches(text, pattern) || Matches(text.ToLowerInvariant(), pattern.ToLowerInvariant());
+    }
+
+    /// <summary>What one run collects tests by: each setting as its configuration sets it, else pytest's default.</summary>
+    /// <param name="Files">The patterns of its modules.</param>
+    /// <param name="Classes">The prefixes and patterns of its classes.</param>
+    /// <param name="Functions">The prefixes and patterns of its functions and methods.</param>
+    private sealed record Run(IReadOnlyList<string> Files, IReadOnlyList<string> Classes, IReadOnlyList<string> Functions)
+    {
+        /// <summary>Whether the run collects the module at <paramref name="path"/>, by <see cref="Files"/> (<see cref="PytestNaming.CollectsFile"/>).</summary>
+        public bool CollectsFile(string path)
+            => path.EndsWith(".py", StringComparison.Ordinal)
+                && Files.Any(pattern => !Unmatchable(pattern) && (pattern.Contains('/', StringComparison.Ordinal) ? Fnmatch("/" + path, "*/" + pattern) : Fnmatch(CodeGraphIds.FileName(path), pattern)));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="name"/> begins with one of <paramref name="options"/>, letters' case as written, or matches one that
+    /// holds a pattern's character as fnmatch matches it on some system (<see cref="Fnmatch"/>), as pytest reads each; none where
+    /// <paramref name="options"/> is empty.
+    /// </summary>
     private static bool Named(IReadOnlyList<string> options, string name)
     {
         ArgumentNullException.ThrowIfNull(name);
 
-        return options.Any(option => name.StartsWith(option, StringComparison.Ordinal) || (option.AsSpan().IndexOfAny('*', '?', '[') >= 0 && Matches(name, option)));
+        return options.Any(option => name.StartsWith(option, StringComparison.Ordinal) || (option.AsSpan().IndexOfAny('*', '?', '[') >= 0 && Fnmatch(name, option)));
     }
 
     /// <summary>

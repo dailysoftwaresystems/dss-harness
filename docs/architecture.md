@@ -7165,10 +7165,12 @@ file's directory, the root pytest runs them from (`FileExtract.TestsBelow`, whic
 from the file's text to the tests below its folder) - whatever project holds them, or none - but a `testpaths` entry
 outside that directory, by `..` or written from a disk's root, whose tests the file's place does not tell: its line is
 marked dynamic, a doubt of every change below the file's projects - of every test where it is in none, which never leaves a
-test out. A configuration of pytest's - one of pytest's own files, or a project's file that holds pytest's options - gives the
-Python files below it what pytest collects tests by (`FileExtract.Gives`: kind `pytest`, its `python_files`, `python_classes`
-and `python_functions`, each word as pytest reads it), ranked as pytest takes the first of one directory - `pytest.toml`,
-`.pytest.toml`, `pytest.ini`, `.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`. A string's value is TOML's: a basic one's escapes decoded, a multi-line one's line break right
+test out. A configuration of pytest's - one of pytest's own files, or a project's file that heads pytest's table or section,
+even one that sets nothing in it, or sets anything there, a string or not, as pytest 9.2.0's `config/findpaths.py` takes one,
+but a `pyproject.toml`'s bare `[tool.pytest]` - gives the Python files below it what pytest collects tests by
+(`FileExtract.Gives`: kind `pytest`, its `python_files`, `python_classes` and `python_functions`, each word as pytest reads
+it, an empty list none), ranked as pytest takes the first of one directory - `pytest.toml`, `.pytest.toml`, `pytest.ini`,
+`.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`. A string's value is TOML's: a basic one's escapes decoded, a multi-line one's line break right
 after its opener none of it, one or two quotes before its closer its own and a backslash that ends a line's text taking the
 blanks and line breaks after it. An INI file's options are configparser's: a line indented deeper than the last line that
 continued none continues its option, a comment or a blank line ends none, and a section's name is the text from its `[` to
@@ -7300,12 +7302,20 @@ class's own marks pytest applies to every class built on it too, so the class sa
 levels up along the bases it found, each type once: the reference is none, counted nowhere and signed nothing.
 A test is what a runner collects: a pytest file - one its `python_files` names, `test_*.py` or `*_test.py` where pytest's
 configuration sets none - holds tests in the functions its `python_functions` names and the classes its `python_classes` names,
-`test*` and `Test*` by default, each a prefix or a pattern matched as Python's fnmatch matches it (`PytestNaming`), and no
-other file's names make one, so by default a `testing.py` or a `testclient.py` holds none of them. The naming is what the
-nearest configuration of pytest's above the file gives (`ExtractSettings`, `CodeGraphSettings`), which the file is read with
-(`CodeFileInput.Settings`): a `python_files` pattern holds a `/` to be matched to the file's path, else its name, and one
-written from a disk's root or holding a backslash, as a value whose quote never closes, the reader cannot apply - its line of
-the configuration a `ProjectWide` doubt; a `TestCase` subclass - built on a class an import reaches by a name ending in `TestCase`, or on a class
+`test*` and `Test*` by default, each a prefix or a pattern, and no other file's names make one, so by default a `testing.py`
+or a `testclient.py` holds none of them; an empty list is no pattern, which collects nothing by it. A pattern is matched as
+pytest 9.2.0 matches it (`path_matches_patterns`, `fnmatch_ex`, `_matches_prefix_or_glob_option`): by `fnmatch.fnmatch`, which
+keeps letters' case on Linux and macOS and ignores it on Windows, so - one tree tested on either - matched either way
+(`PytestNaming.Fnmatch`); a prefix by `startswith`, case as written everywhere. pytest takes the first configuration of its own
+it finds from where a run starts, and reads all of it, and nothing says where a run starts: the file is read with every
+configuration of pytest's above it a run may take, each whole (`CodeFileInput.Settings`, `FileSettings`, `ExtractSettings`,
+`CodeGraphSettings`) - a setting one does not set its default - and with pytest's defaults where none stands at the tree's
+root, so a run started there finds none. A module is a test module where one of those runs collects it, and its classes and
+functions tests where one of the runs that collect it names them: never a test one run collects left out, and none listed
+that no run collects but where two runs collect one module. What a directory's files are read with is made once, of its
+parent's and its own configuration's. A `python_files` pattern holds a `/` to be matched to the file's
+path, else its name, and one written from a disk's root or holding a backslash, as a value whose quote never closes, the
+reader cannot apply - its line of the configuration a `ProjectWide` doubt; a `TestCase` subclass - built on a class an import reaches by a name ending in `TestCase`, or on a class
 of the file that is one - is a test class wherever it is declared, as unittest runs it by its type, and a type tests are built
 on (`ExtractNode.TestBase`); and a test class's methods so named are tests - a pytest class's by `python_functions`, a
 `TestCase`'s by unittest's `test*` whatever pytest's naming says. A class of a file a runner collects by its name -
@@ -7667,9 +7677,9 @@ hashed, read, reused and removed, the references it found, how many files it cou
 that failed or a view a moved base could not be held against, why (`Failed`); the store's appends
 to it take turns within the process. An extract is named by its path too: an implementation's answer may read the path - its generated
 names, its test directories, a file's own names - so a renamed file is read again. And by the settings it was read with:
-a file of an implementation that takes settings (`ICodeGraphExtractor.Takes`) is read with those the nearest configuration
-above it gives (`ICodeGraphExtractor.Gives`, `FileExtract.Gives`, `CodeGraphSettings`) - pytest's naming, for Python - as this
-process last linked the tree; once every extract is at hand, as the tree is linked, the settings are known as they stand, and
+a file of an implementation that takes settings (`ICodeGraphExtractor.Takes`) is read with those every configuration above
+it a run may take gives (`ICodeGraphExtractor.Gives`, `FileExtract.Gives`, `CodeGraphSettings`, `FileSettings`) - pytest's
+naming, for Python - as this process last linked the tree; once every extract is at hand, as the tree is linked, the settings are known as they stand, and
 each file read with others - one kept whose configuration changed, in any sync and whether or not it was asked of - is read
 again with them, its blob as it was. One pass is whole, for an implementation that gives settings takes none - the
 registry refuses one that does both, and a kind that is no name of lower-case letters, digits and dashes

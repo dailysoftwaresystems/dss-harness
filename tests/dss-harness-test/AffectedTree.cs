@@ -109,18 +109,18 @@ internal sealed class AffectedTree
         return files.ToDictionary(
             file => file.Key,
             file => file.Value.Text is { } text && file.Value.Entry.Language is { } language && CodeGraphExtractors.OfThisBuild.Find(language) is { } reader
-                && settings.For(file.Key, reader.Takes) is var given && CodeGraphSettings.Digest(given) != file.Value.Entry.Settings
+                && settings.For(file.Key, reader.Takes) is var given && given.Digest != file.Value.Entry.Settings
                     ? Made(file.Key, text, reader, given)
                     : file.Value,
             StringComparer.Ordinal);
     }
 
-    private static File Made(string path, string text, ICodeGraphExtractor? reader = null, IReadOnlyList<ExtractSettings>? settings = null)
+    private static File Made(string path, string text, ICodeGraphExtractor? reader = null, GivenSettings? settings = null)
     {
         CodeText held = text;
         var extractor = reader ?? CodeGraphExtractors.OfThisBuild.Route(path, held).Extractor ?? throw new InvalidOperationException($"Nothing reads {path}.");
-        var input = new CodeFileInput(path, held) { Settings = settings ?? [] };
-        var digest = CodeGraphSettings.Digest(input.Settings);
+        var input = new CodeFileInput(path, held) { Settings = settings?.Settings ?? [] };
+        var digest = settings?.Digest;
         var extract = extractor.Extract(input).WithDigests(held);
 
         Assert.Null(extract.Problem(extractor.Language, input.Lines.Count));

@@ -1438,11 +1438,13 @@ public sealed class CodebaseAffectedTests
 
     /// <summary>
     /// The Python files below a configuration of pytest's are read with what it says pytest collects tests by - python_files,
-    /// python_classes, python_functions - so a change of what such a test calls reaches it, and a test pytest's defaults name and
-    /// the configuration does not is none; the nearest configuration above a file is the one it is read with, though it sets
-    /// none, as pytest takes the first it finds. A change of the configuration's naming reads the files below it again. A
-    /// pattern the reader cannot apply is a doubt of every change below the configuration's projects - of every test where it
-    /// is in none.
+    /// python_classes, python_functions - so a change of what such a test calls reaches it, and a test only pytest's defaults
+    /// name in a module only the configuration collects is none. pytest takes the first configuration it finds from where a run
+    /// starts, which nothing says: a file is read with every configuration above it a run may take, each whole - one that sets
+    /// nothing pytest's defaults - and with pytest's defaults where none stands at the tree's root, so what one run collects is a
+    /// test; a configuration at the root leaves no run to the defaults. A change of the configuration's naming reads the files
+    /// below it again. A pattern the reader cannot apply is a doubt of every change below the configuration's projects - of every
+    /// test where it is in none.
     /// </summary>
     [Fact]
     public void WhatPytestsNamingNames_IsATestOfTheFilesBelowItsConfiguration()
@@ -1452,6 +1454,7 @@ public sealed class CodebaseAffectedTests
             ("shop/pytest.ini", Naming),
             ("shop/cart.py", "def total():\n    return 1\n"),
             ("shop/tests/check_cart.py", "from cart import total\n\n\nclass CheckCart:\n    def check_total(self):\n        assert total()\n\n\ndef check_free():\n    assert total()\n\n\ndef test_old():\n    assert total()\n"),
+            ("shop/tests/test_more.py", "from cart import total\n\n\ndef test_more():\n    assert total()\n"),
             ("shop/legacy/pytest.ini", "[pytest]\n"),
             ("shop/legacy/check_old.py", "from cart import total\n\n\ndef check_old():\n    assert total()\n"),
             ("shop/legacy/test_kept.py", "from cart import total\n\n\ndef test_kept():\n    assert total()\n"),
@@ -1461,8 +1464,11 @@ public sealed class CodebaseAffectedTests
             ("api/pytest.ini", "[pytest]\n"),
             ("api/check_api.py", "def check_api():\n    assert True\n"));
 
+        // shop's run collects check_cart.py by check, and legacy's check_old.py too, a run started in shop/ taking shop's
+        // configuration; a run that finds none - none stands at the root - and legacy's, which sets nothing, collect
+        // test_more.py and test_kept.py by pytest's defaults. test_old, a test of no run, is none.
         Assert.Equal(
-            ["python:shop.legacy.test_kept.test_kept", "python:shop.tests.check_cart.CheckCart.check_total", "python:shop.tests.check_cart.check_free"],
+            ["python:shop.legacy.check_old.check_old", "python:shop.legacy.test_kept.test_kept", "python:shop.tests.check_cart.CheckCart.check_total", "python:shop.tests.check_cart.check_free", "python:shop.tests.test_more.test_more"],
             AffectedTree.Named(tree.Affected("shop/cart.py").Tests));
         Assert.Empty(tree.Affected("web/tests/check_page.py").Tests);
         Assert.Equal(["python:web.tests.test_page.test_page"], AffectedTree.Named(tree.Affected("web/tests/test_page.py").Tests));
@@ -1473,7 +1479,15 @@ public sealed class CodebaseAffectedTests
         // pytest's defaults again: the files below the configuration are read again, and what only its naming named is no test -
         // check_cart.py no module pytest collects, so its test_old none either.
         var defaults = tree.With(("shop/pytest.ini", "[pytest]\n"));
-        Assert.Equal(["python:shop.legacy.test_kept.test_kept"], AffectedTree.Named(defaults.Affected("shop/cart.py").Tests));
+        Assert.Equal(["python:shop.legacy.test_kept.test_kept", "python:shop.tests.test_more.test_more"], AffectedTree.Named(defaults.Affected("shop/cart.py").Tests));
+
+        // A configuration at the root is taken by every run below it: none is left to pytest's defaults.
+        var closed = AffectedTree.Of(
+            ("pytest.ini", "[pytest]\npython_files = check_*.py\n"),
+            ("lib/cart.py", "def total():\n    return 1\n"),
+            ("lib/test_lib.py", "from cart import total\n\n\ndef test_lib():\n    assert total()\n"),
+            ("lib/check_lib.py", "from cart import total\n\n\ndef test_checked():\n    assert total()\n"));
+        Assert.Equal(["python:lib.check_lib.test_checked"], AffectedTree.Named(closed.Affected("lib/cart.py").Tests));
 
         var unread = AffectedTree.Of(
             ("lab/pytest.ini", "[pytest]\npython_files = /srv/check_*.py\n"),
