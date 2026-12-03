@@ -21,8 +21,9 @@ namespace DssHarness.Core.Agents.Policy;
 /// program stay the command's own, its environment, and <c>env</c>'s, <c>cross-env</c>'s and <c>cmake -E env</c>'s pairs
 /// become them; wrappers (<c>env</c>, <c>cross-env</c>, <c>nohup</c>, <c>time</c>, <c>timeout</c>, <c>nice</c>,
 /// <c>xargs</c>, <c>command</c>, <c>builtin</c>, <c>exec</c>, <c>busybox</c> and <c>cmake -E</c>) are stripped with their own
-/// options, each read by its own grammar - an option a whole grammar does not name refused, never read as the program -
-/// a directory one starts its command in - <c>env -C</c>, as pwsh's
+/// options, each read by its own grammar - an option a whole grammar does not name refused, never read as the program, and a
+/// word cross-env rewrites before it runs it refused - <c>cross-env-shell</c>'s words are the one command line it hands a
+/// shell, read as a script is; a directory one starts its command in - <c>env -C</c>, as pwsh's
 /// <c>-WorkingDirectory</c> - read as the <c>cd</c> before the command it is; <c>eval</c>'s words
 /// are joined into the one script it runs, read as a script is; it goes into
 /// <c>sh</c>/<c>bash</c>/<c>zsh -c</c> - and reads the words after the script as scripts too, for
@@ -1074,6 +1075,9 @@ public static partial class CommandAnalysis
         // Each wrapper's words as they stood before it was stripped, outermost first: what it does to the environment.
         var wrapped = new List<IReadOnlyList<string>>(outerWrappers ?? []);
 
+        // Whether the words a cross-env runs were read for what it rewrites: each wrapper after it runs a part of them.
+        var rewritesRead = false;
+
         // Each wrapper is stripped in turn, here rather than by going into it, so no length of wrappers overflows the
         // stack, however many there are.
         while (true)
@@ -1119,9 +1123,32 @@ public static partial class CommandAnalysis
                 yield return Step.Of(Moved(directory) with { Level = level });
             }
 
+            // cross-env-shell's pairs are the environment of the command line it hands a shell, as env's are its command's.
+            if (Is(name, "cross-env-shell"))
+            {
+                foreach (var pair in CrossEnvSetters(words).Pairs)
+                {
+                    given.Add(pair);
+                    assignments.Add(pair);
+                }
+            }
+
+            // cross-env rewrites the words of the command it runs (CrossEnvRewrites), which this does not read: a word it would
+            // rewrite is refused - read once for every cross-env the command stands in, the words after the first one's a
+            // part of those it read.
+            if (!rewritesRead && Is(name, "cross-env"))
+            {
+                if (LastCrossEnvRewrites(words, CrossEnvSetters(words).At) is { } rewritten)
+                {
+                    throw new NotSupportedException($"cross-env rewrites '{words[rewritten]}' before it runs it - a quote or a backslash taken away, a variable's value put in place - which this does not read");
+                }
+
+                rewritesRead = true;
+            }
+
             // A script the command names, gone into: sh -c 'a && b' and the words after its script, a
             // here-string or here-document a shell reads, cmd /c a & b, powershell -Command and a
-            // decoded -EncodedCommand, trap's, watch's, script's and flock's command line.
+            // decoded -EncodedCommand, trap's, watch's, script's and flock's command line, and cross-env-shell's.
             if (Into(name, words, masks, redirects, program: true, inputGiven: inputGiven) is { } scripts)
             {
                 if (redirects.Count > 0)
@@ -1241,6 +1268,9 @@ public static partial class CommandAnalysis
             yield return Step.Into(GoneInto([script], environment, [.. wrapped, words], scriptsInput, inner));
         }
 
+        // The last word a cross-env a runner starts would rewrite, read once for every such cross-env (CrossEnvRewrites).
+        int? rewrittenAt = null;
+
         // A shell another program runs with its script among the command's words - find -exec,
         // ssh, watch - is gone into too: what it runs is a command of its own. The words from each
         // word on are a view over the command's own, never a copy: a command of many words is read
@@ -1249,6 +1279,17 @@ public static partial class CommandAnalysis
         {
             var rest = CommandWords.From(words, at);
             var restMasks = CommandWords.From(masks, at);
+
+            // A cross-env a program that runs its words starts rewrites the words of its command as the command's own does.
+            if (RunsAt(words, at) && Is(Name(words[at]), "cross-env"))
+            {
+                rewrittenAt ??= LastCrossEnvRewrites(words, 1) ?? -1;
+
+                if (rewrittenAt > at)
+                {
+                    throw new NotSupportedException($"cross-env rewrites '{words[rewrittenAt.Value]}' before it runs it - a quote or a backslash taken away, a variable's value put in place - which this does not read");
+                }
+            }
 
             // A program a program that runs its words starts runs its command lines as well (setsid ssh host 'x').
             if (RunsAt(words, at))
@@ -2365,15 +2406,17 @@ public static partial class CommandAnalysis
             : ([], false);
 
     /// <summary>
-    /// The <c>NAME=value</c> pairs env, or cmake's <c>-E env</c>, as the program <paramref name="words"/> begin with, gives
-    /// the environment of the command it starts - each an assignment of it, as the one before a program is
-    /// (<see cref="EnvWords"/>, <see cref="CMakeRuns"/>); none where the program is neither.
+    /// The <c>NAME=value</c> pairs env, cross-env, cross-env-shell or cmake's <c>-E env</c>, as the program
+    /// <paramref name="words"/> begin with, gives the environment of the command it starts - each an assignment of it, as the
+    /// one before a program is (<see cref="EnvWords"/>, <see cref="CrossEnvSetters"/>, <see cref="CMakeRuns"/>); none where
+    /// the program is none of them.
     /// </summary>
     /// <param name="words">The words, the program's name first.</param>
     /// <exception cref="NotSupportedException">env or cmake's <c>-E env</c> is given what this does not read.</exception>
     internal static IReadOnlyList<string> EnvironmentGiven(IReadOnlyList<string> words)
         => words.Count == 0 ? []
             : Is(Name(words[0]), "env") ? EnvWords(words).Pairs
+            : Is(Name(words[0]), "cross-env", "cross-env-shell") ? CrossEnvSetters(words).Pairs
             : CMakeRuns(words) is { } cmake ? cmake.Pairs
             : [];
 
@@ -2488,6 +2531,23 @@ public static partial class CommandAnalysis
         if (Is(name, "fish"))
         {
             return FishScripts(name, words, redirects, program, scriptFile, inputGiven);
+        }
+
+        // cross-env-shell hands the words after its pairs (CrossEnvSetters) to a shell as one command line: each rewritten as
+        // cross-env rewrites its command's words (CrossEnvRewritten), joined with spaces as node joins what it hands a shell,
+        // read as a POSIX shell's and as cmd's, which runs it on Windows.
+        if (Is(name, "cross-env-shell"))
+        {
+            var command = CrossEnvSetters(words).At;
+
+            if (command >= words.Count)
+            {
+                return null;
+            }
+
+            var line = string.Join(' ', CommandWords.From(words, command).Select(CrossEnvRewritten));
+
+            return [.. new[] { line, CmdAsPosix(line) }.Distinct(StringComparer.Ordinal)];
         }
 
         // A help or a version runs nothing, where the program reads it as its own option: before what it runs, or, for a
@@ -3070,9 +3130,10 @@ public static partial class CommandAnalysis
     /// (<see cref="CMakeRuns"/>) - or null where <paramref name="name"/> wraps nothing. What <c>xargs</c> hands its command from its input
     /// stands as <see cref="InputWord"/>, an expansion: at its replace string, else after the
     /// command's words, so a rule its words would meet is not decided without it. How each word
-    /// stands to the shell is stripped with them, in step. env's and cmake <c>-E env</c>'s pairs are handed back apart, the
-    /// environment the command is given, and the words left are a view over the wrapper's own from where its command begins
-    /// (<see cref="CommandWords"/>), nothing copied; xargs alone makes its command's words anew, what it fills in among them.
+    /// stands to the shell is stripped with them, in step. env's, cross-env's and cmake <c>-E env</c>'s pairs are handed back
+    /// apart, the environment the command is given, and the words left are a view over the wrapper's own from where its
+    /// command begins (<see cref="CommandWords"/>), nothing copied - xargs' too, which reads what it fills in among them as
+    /// such (<see cref="CommandWords.Filled"/>).
     /// </summary>
     private static (IReadOnlyList<string> Pairs, IReadOnlyList<string> Words, IReadOnlyList<string> Quoted)? Stripped(string name, IReadOnlyList<string> words, IReadOnlyList<string> quoted)
     {
@@ -3087,15 +3148,11 @@ public static partial class CommandAnalysis
 
         if (name == "cross-env")
         {
-            // Its NAME=value pairs, the command's environment as env's are, then the command: it takes no option of its own.
-            var command = 1;
+            // Its pairs, the command's environment as env's are - spelled as cross-env sets them, made here, so their spelling
+            // is not kept - then the command: it takes no option of its own.
+            var (pairs, command) = CrossEnvSetters(words);
 
-            while (command < words.Count && IsAssignment(words[command]))
-            {
-                command++;
-            }
-
-            return ([.. CommandWords.From(words, 1).Take(command - 1)], CommandWords.From(words, command), CommandWords.From(quoted, command));
+            return (pairs, CommandWords.From(words, command), CommandWords.From(quoted, command));
         }
 
         if (name == "env")
@@ -3130,15 +3187,12 @@ public static partial class CommandAnalysis
 
             var (start, replace) = xargs;
 
-            IReadOnlyList<string> command = start < words.Count ? [.. words.Skip(start)] : ["echo"];
+            // What xargs fills from its input is an expansion, wherever it stands among these words: a view over them that
+            // reads each such word as one, nothing copied, so an xargs within xargs is read in the same pass. They are
+            // made as it runs, not read from the command line, so their spelling is not kept.
+            var filled = start < words.Count ? CommandWords.Filled(words, start, replace) : CommandWords.Filled(["echo"], 0, replace);
 
-            // What xargs fills from its input is an expansion, wherever it stands among these words: they are made
-            // here, not read from the command line, so their spelling is not kept.
-            IReadOnlyList<string> filled = replace is { Length: > 0 }
-                ? Filled(command, word => word.Contains(replace, StringComparison.Ordinal), adds: false)
-                : Filled(command, word => false, adds: true);
-
-            return ([], filled, [.. filled.Select(_ => string.Empty)]);
+            return ([], filled, CommandWords.Blank(filled));
         }
 
         // A word xargs fills from its input is an expansion wherever the shell would leave it alone, so the words a
@@ -3178,8 +3232,8 @@ public static partial class CommandAnalysis
     /// flock's lock, faketime's time, abduco's session - each as its own grammar reads them, by the one table of them
     /// (<see cref="WrapperReadings"/>), nice's <c>-n10</c>, <c>--adjustment=5</c> and <c>-5</c>, exec's <c>-a</c> and GNU
     /// time's <c>-f</c> and <c>-o</c> among them - the tool a .NET tool runner runs
-    /// (<see cref="ToolAt"/>), and the command cmake's <c>-E env</c>, <c>-E time</c> and <c>-E chdir</c> run
-    /// (<see cref="CMakeRuns"/>). Null where it runs no command of those
+    /// (<see cref="ToolAt"/>), cross-env's command past its pairs (<see cref="CrossEnvSetters"/>), and the command cmake's
+    /// <c>-E env</c>, <c>-E time</c> and <c>-E chdir</c> run (<see cref="CMakeRuns"/>). Null where it runs no command of those
     /// words on this machine - ssh's runs on its host; wsl's without <c>-e</c> and watch's without <c>-x</c> are command
     /// lines read as scripts of their own (<see cref="ScriptsItRuns"/>, <see cref="Into"/>), and flock's <c>-c</c> and
     /// runuser's without <c>-u</c> run a shell's - where it runs none (<c>command -v</c>, a process's settings by its id),
@@ -3219,6 +3273,11 @@ public static partial class CommandAnalysis
         if (Is(name, "cmake"))
         {
             return CMakeRuns(words)?.At;
+        }
+
+        if (Is(name, "cross-env"))
+        {
+            return CrossEnvSetters(words).At;
         }
 
         return WrapperReadings.TryGetValue(Name(name), out var reading) ? reading.Read(words).At : null;
@@ -3295,7 +3354,8 @@ public static partial class CommandAnalysis
     /// The words of <paramref name="command"/> that may be the program it runs in the end (<see cref="ProgramsAt"/>), in the
     /// order they stand: the one its last wrapper or runner runs - its own, where it has none - each that cmd's start may run
     /// where cmd's syntax leaves it open; and the first word, if any, whose own words this cannot read - a wrapper's or a
-    /// runner's option its grammar does not name (<see cref="WrapperReadings"/>) - past which any word may be the program.
+    /// runner's option its grammar does not name (<see cref="WrapperReadings"/>), a switch cmd's start names none of
+    /// (<see cref="StartOptionsEnd"/>) - past which any word may be the program.
     /// Each program of <see cref="ProgramsAt"/> runs one of these, or is one.
     /// </summary>
     /// <param name="command">A command's words, its environment before them.</param>
@@ -3328,24 +3388,21 @@ public static partial class CommandAnalysis
             {
                 var name = Name(command[at]);
                 var words = CommandWords.From(command, at);
-
-                if (Is(name, "start"))
-                {
-                    // cmd's start runs the program its own syntax names, walked on through it: one reading, or two where the
-                    // words no longer say whether one was its window's title.
-                    foreach (var program in StartPrograms(command, quoted, at))
-                    {
-                        walks.Push(program);
-                    }
-
-                    break;
-                }
-
-                int? next;
+                List<int>? started = null;
+                int? next = null;
 
                 try
                 {
-                    next = CommandAt(name, words);
+                    // cmd's start runs the program its own syntax names, walked on through it: one reading, or two where the
+                    // words no longer say whether one was its window's title.
+                    if (Is(name, "start"))
+                    {
+                        started = [.. StartPrograms(command, quoted, at)];
+                    }
+                    else
+                    {
+                        next = CommandAt(name, words);
+                    }
                 }
                 catch (NotSupportedException)
                 {
@@ -3358,6 +3415,16 @@ public static partial class CommandAnalysis
                     }
 
                     run.Add(at);
+                    break;
+                }
+
+                if (started is not null)
+                {
+                    foreach (var program in started)
+                    {
+                        walks.Push(program);
+                    }
+
                     break;
                 }
 
@@ -3414,43 +3481,50 @@ public static partial class CommandAnalysis
         }
     }
 
+    /// <summary>cmd's start's own switches that take the next word, as Windows' <c>start /?</c> names them: <c>/D</c>'s may be glued to it too.</summary>
+    private static readonly string[] StartValued = ["/d", "/node", "/affinity", "/machine"];
+
+    /// <summary>cmd's start's own switches that take no value, as Windows' <c>start /?</c> names them.</summary>
+    private static readonly string[] StartSwitches =
+        ["/i", "/min", "/max", "/separate", "/shared", "/low", "/normal", "/high", "/realtime", "/abovenormal", "/belownormal", "/wait", "/b"];
+
     /// <summary>
-    /// Where cmd's start's own options end, from <paramref name="at"/> on: each a word that begins with <c>/</c>,
-    /// <c>/d</c>'s, <c>/node</c>'s and <c>/affinity</c>'s with the value each takes.
+    /// Where cmd's start's own options end, from <paramref name="at"/> on, as Windows' <c>start /?</c> names them, in any
+    /// case: each a word that begins with <c>/</c> - <c>/D</c>'s, <c>/NODE</c>'s, <c>/AFFINITY</c>'s and <c>/MACHINE</c>'s with
+    /// the word each takes, <c>/D</c>'s glued to it alike.
     /// </summary>
+    /// <exception cref="NotSupportedException">A word with a <c>/</c> names none of start's switches.</exception>
     private static int StartOptionsEnd(IReadOnlyList<string> words, int at)
     {
         while (at < words.Count && words[at].StartsWith('/'))
         {
-            at += words[at].ToLowerInvariant() is "/d" or "/node" or "/affinity" && at + 1 < words.Count ? 2 : 1;
+            var word = words[at].ToLowerInvariant();
+
+            if (StartValued.Contains(word, StringComparer.Ordinal))
+            {
+                at += at + 1 < words.Count ? 2 : 1;
+            }
+            else if (StartSwitches.Contains(word, StringComparer.Ordinal) || word.StartsWith("/d", StringComparison.Ordinal))
+            {
+                at++;
+            }
+            else
+            {
+                throw new NotSupportedException($"'{words[at]}' names none of cmd's start's switches, which start refuses or a later start may read as one of its own, which this does not read");
+            }
         }
 
         return at;
     }
 
     /// <summary>
-    /// Where the command watch runs begins among its words - past its own options, each with the value it takes - and
-    /// whether its <c>-x</c> runs those words as they are rather than as a shell's command line; null where it runs none,
-    /// its help or its version asked. The one reading of watch's own options.
+    /// Where the command watch runs begins among its words - past its own options, each with the value it takes, by its
+    /// grammar in the one table of them (<see cref="WrapperReadings"/>) - and whether its <c>-x</c> runs those words as they
+    /// are rather than as a shell's command line; null where it runs none, its help or its version asked.
     /// </summary>
+    /// <exception cref="NotSupportedException">A word names no option of watch's alone.</exception>
     private static (int At, bool Exec)? WatchCommandAt(IReadOnlyList<string> words)
-    {
-        var at = 1;
-        var exec = false;
-
-        while (at < words.Count && words[at].StartsWith('-'))
-        {
-            if (words[at] is "-h" or "--help" or "-v" or "--version")
-            {
-                return null;
-            }
-
-            exec |= words[at] is "-x" or "--exec";
-            at += words[at] is "-n" or "--interval" or "-q" or "--equexit" && at + 1 < words.Count ? 2 : 1;
-        }
-
-        return (at, exec);
-    }
+        => WrapperReadings["watch"].Read(words) is { At: { } at, Given: var given } ? (at, given.Any(option => option.Option is "x" or "--exec")) : null;
 
     /// <summary>Whether <paramref name="name"/> is one of <paramref name="programs"/>, without regard to case, as a program's name is read here.</summary>
     private static bool Is(string name, params string[] programs)

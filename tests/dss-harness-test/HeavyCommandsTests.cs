@@ -72,8 +72,9 @@ public sealed class HeavyCommandsTests : IDisposable
         => Assert.Equal("dotnet test on Microsoft.Testing.Platform", HeavyCommands.Of(["dotnet", "test"], Place(_temp.Combine("platform"))));
 
     /// <summary>
-    /// A command is read as the policy reads it - through sh -c, pwsh -c, cmd /c, env and timeout - so the first heavy program
-    /// it runs is found wherever it stands; this tool is told apart, never heavy, as spelt - by its command or its package's
+    /// A command is read as the policy reads it - through sh -c, pwsh -c, cmd /c and its start, env, cross-env's pairs and
+    /// cross-env-shell's command line, timeout, xargs within xargs, the commands ssh's options run, and each runner past its
+    /// options, read by its whole grammar - so the first heavy program it runs is found wherever it stands; this tool is told apart, never heavy, as spelt - by its command or its package's
     /// name, with a version after @, run by dotnet tool run, dotnet tool exec or dnx, or as dotnet runs a local tool; words a
     /// program is merely given are no program, and another tool a tool runner runs is judged as any program is.
     /// </summary>
@@ -121,6 +122,16 @@ public sealed class HeavyCommandsTests : IDisposable
     [InlineData(new[] { "cmd", "/c", "start setsid nohup ninja" }, "cmake", null)]
     [InlineData(new[] { "start", "setsid", "nohup", "ninja" }, "cmake", null)]
     [InlineData(new[] { "cmd", "/c", "start \"ninja\" /b git status" }, null, null)]
+    [InlineData(new[] { "cmd", "/c", "start /machine amd64 ninja" }, "cmake", null)]
+    [InlineData(new[] { "cross-env", "--inspect=1", "ctest" }, "ctest", null)]
+    [InlineData(new[] { "cross-env-shell", "CI=1", "ctest --ci" }, "ctest", null)]
+    [InlineData(new[] { "cross-env-shell", "echo 'x; ninja'" }, "cmake", null)]
+    [InlineData(new[] { "setsid", "cross-env-shell", "ninja" }, "cmake", null)]
+    [InlineData(new[] { "setsid", "cross-env", "CI=1", "ninja" }, "cmake", null)]
+    [InlineData(new[] { "ssh", "host", "-o", "ProxyCommand=ninja", "true" }, "cmake", null)]
+    [InlineData(new[] { "xargs", "xargs", "-I{}", "xargs", "ctest", "{}" }, "ctest", null)]
+    [InlineData(new[] { "runuser", "-u", "bob", "--", "ninja", "-j8" }, "cmake", null)]
+    [InlineData(new[] { "faketime", "-f", "--date-prog", "gdate", "+1d", "ninja" }, "cmake", null)]
     public void ACommand_IsReadAsThePolicyReadsIt(string[] argv, string? heavy, string? tool)
         => Assert.Equal(new CommandsRun(heavy, tool), HeavyCommands.Read(argv, Place(_temp.Path)));
 
@@ -191,7 +202,9 @@ public sealed class HeavyCommandsTests : IDisposable
     /// <summary>
     /// What the reading cannot tell is heavy by its program's name, a wait at most: a word the shell fills in among the words
     /// of a program the recognitions read - dotnet's, npm's, so any of its commands - and a command it cannot read at all,
-    /// a program named by such a word among them. A program none of them reads is not made heavy by such a word, nor is
+    /// a program named by such a word among them: a wrapper's, a runner's, ssh's, wsl's or cmd's start's option its grammar
+    /// does not name, a word with a dash among the command's words of a runner that reads its options there, a word
+    /// cross-env rewrites, an xargs that fills at another replace string within one. A program none of them reads is not made heavy by such a word, nor is
     /// this tool, which is never run in a slot.
     /// </summary>
     [Theory]
@@ -212,6 +225,16 @@ public sealed class HeavyCommandsTests : IDisposable
     [InlineData(new[] { "sh", "-c", "yarn $V" }, "yarn", null)]
     [InlineData(new[] { "sh", "-c", "fvm $V" }, "fvm", null)]
     [InlineData(new[] { "sh", "-c", "composer $V" }, "composer", null)]
+    [InlineData(new[] { "unshare", "--frob", "git", "status" }, "unshare", null)]
+    [InlineData(new[] { "runuser", "-u", "bob", "ls", "-l" }, "runuser", null)]
+    [InlineData(new[] { "torsocks", "-di", "git", "status" }, "torsocks", null)]
+    [InlineData(new[] { "flock", "/tmp/l", "-x", "git", "status" }, "flock", null)]
+    [InlineData(new[] { "wsl", "--frob", "git", "status" }, "wsl", null)]
+    [InlineData(new[] { "cmd", "/c", "start /frob git status" }, "start", null)]
+    [InlineData(new[] { "ssh", "-j", "host", "true" }, "ssh", null)]
+    [InlineData(new[] { "watch", "-j", "true" }, "watch", null)]
+    [InlineData(new[] { "cross-env", "c'test" }, "cross-env", null)]
+    [InlineData(new[] { "xargs", "-I{}", "xargs", "-I%", "echo" }, "xargs", null)]
     public void WhatTheReadingCannotTell_IsHeavyByItsName(string[] argv, string? heavy, string? tool)
         => Assert.Equal(new CommandsRun(heavy, tool), HeavyCommands.Read(argv, Place(_temp.Path)));
 
@@ -231,9 +254,10 @@ public sealed class HeavyCommandsTests : IDisposable
 
     /// <summary>
     /// The reading is one walk over a command's words, however many wrappers stand in it: each wrapper the reading strips -
-    /// nohup, env, env with a pair - stripped through a view of the words, never a copy of the rest; each runner's own words
-    /// read where it stands; and the program they run in the end asked of the recognitions once - the steps it takes linear
-    /// in the words.
+    /// nohup, env, env with a pair, cross-env, xargs within xargs, what each fills in among the words, at its replace string
+    /// or after them - stripped through a view of the words, never a copy of the rest, and what cross-env would rewrite read
+    /// once for them all; each runner's own words read where it stands; and the program they run in the end asked of the
+    /// recognitions once - the steps it takes linear in the words.
     /// </summary>
     [Fact]
     public void TheReading_IsLinearInTheWords_HoweverManyWrappersStandInIt()
@@ -245,6 +269,9 @@ public sealed class HeavyCommandsTests : IDisposable
         LinearWork.Holds(count => () => Assert.Equal(new CommandsRun("dotnet", null), HeavyCommands.Read([.. Enumerable.Repeat("nohup", count), "dotnet", "build"], place)), 50, "nohup");
         LinearWork.Holds(count => () => Assert.Equal(new CommandsRun("dotnet", null), HeavyCommands.Read([.. Enumerable.Repeat("env", count), "dotnet", "build"], place)), 50, "env");
         LinearWork.Holds(count => () => Assert.Equal(new CommandsRun("dotnet", null), HeavyCommands.Read([.. Enumerable.Range(0, count).SelectMany(_ => new[] { "env", "A=1" }), "dotnet", "build"], place)), 50, "env A=1");
+        LinearWork.Holds(count => () => Assert.Equal(new CommandsRun("dotnet", null), HeavyCommands.Read([.. Enumerable.Repeat("xargs", count), "dotnet", "build"], place)), 50, "xargs");
+        LinearWork.Holds(count => () => Assert.Equal(new CommandsRun("dotnet", null), HeavyCommands.Read([.. Enumerable.Range(0, count).SelectMany(_ => new[] { "xargs", "-i" }), "dotnet", "build", "{}"], place)), 50, "xargs -i");
+        LinearWork.Holds(count => () => Assert.Equal(new CommandsRun("dotnet", null), HeavyCommands.Read([.. Enumerable.Repeat("cross-env", count), "dotnet", "build"], place)), 50, "cross-env");
     }
 
     /// <summary>Each build adapter says what is a build of its kind, by its program's name in any case, and none of another's.</summary>

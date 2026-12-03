@@ -1462,11 +1462,17 @@ in the end at `CommandAnalysis.ProgramsRun` - every other program of it only run
 then its options, then the program, walked on through it; a word whose quoting is lost read both ways), `env`,
 `cross-env`, `nice`, `timeout`, cmake's `-E env`, `-E time` and `-E chdir` (`CommandAnalysis.CMakeRuns`, which the
 policy's rules read through too) and the runners it reads hide no heavy program. Each wrapper's and runner's own options
-are read by its own grammar, from the one table of them (`CommandAnalysis.WrapperReadings`, read from each tool's own
-documentation: GNU coreutils' nohup, nice, timeout and stdbuf, GNU time's, bash's exec, command and builtin, BusyBox's,
-util-linux's setsid, ionice, chrt and taskset), so `nice -n10`, `nice --adjustment=5`, `exec -a NAME`, `time -f FORMAT`
-or `timeout 1e3` is never read as the program it runs - by the policy's rules no more than by this; an option a whole
-grammar does not name is refused, as env's is, for another program of that name may take a value with it. A project's
+are read by its own whole grammar, from the one table of them (`CommandAnalysis.WrapperReadings`, each read from the
+tool itself where it is at hand - GNU coreutils 8.32's and findutils 4.11.0's as they run on Git for Windows, bash
+5.3.15's builtins by its help, util-linux's, procps' watch, strace's and BusyBox's by their help on Linux - and from its
+manual or its source where it is not, as the table's remarks record), ssh's by its own (`CommandAnalysis.SshCommand`,
+read again past its destination, as OpenSSH reads it), wsl's (`CommandAnalysis.WslCommandAt`) and cmd's start's
+(`CommandAnalysis.StartOptionsEnd`), so `nice -n10`, `nice --adjustment=5`, `exec -a NAME`, `time -f FORMAT` or
+`timeout 1e3` is never read as the program it runs - by the policy's rules no more than by this; an option a grammar
+does not name is refused, as env's is, for another program of that name may take a value with it. cross-env's pairs are
+read by its own pattern (`CommandAnalysis.CrossEnvSetters`), a word it rewrites before it runs it - a quote or a
+backslash it takes away, a variable it puts in place - refused, and cross-env-shell's words are the one command line it
+hands a shell, read as a script. A project's
 script that npm, pnpm or yarn runs (`RunnerStart.ScriptsRun`: `npm run`, `npm test`, `npm start`, pnpm's and yarn's
 scripts by name, with their `pre` and `post` scripts and what the command hands on after a `--`) is read by its text, as
 the shell the manager hands it to reads it (cmd's and a POSIX shell's on Windows, a POSIX shell's elsewhere), through the
@@ -1480,7 +1486,9 @@ view of its words tells (`CommandWords.Watched`) - a program a strategy cannot r
 `global.json` above where dotnet starts), and a project script its manager may run elsewhere (after a move, or given an
 option it may read as its own) or that runs scripts that run it again, round. A `package.json` that does not read is no
 script, as the package manager reads none from it either. Each command's words are walked once, through a view of them
-(`CommandWords`), wrappers stripped through views too, never a copy of the rest: each wrapper's and runner's own words
+(`CommandWords`), wrappers stripped through views too - what xargs fills in among its command's words read as such
+through a view as well (`CommandWords.Filled`), however deep xargs stands in xargs - never a copy of the rest: each
+wrapper's and runner's own words
 read where it stands, by its own grammar in one table (`CommandAnalysis.WrapperReadings`), and the program they run in
 the end asked of the recognitions once; each project script read once - linear in the words and the scripts read,
 however many wrappers stand in them, which the steps it takes pin.

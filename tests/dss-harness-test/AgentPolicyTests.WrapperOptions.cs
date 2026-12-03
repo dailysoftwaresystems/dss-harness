@@ -8,8 +8,11 @@ public sealed partial class AgentPolicyTests
     /// A wrapper's own options are read by its own grammar and never as the program it runs, so a push denied bare is denied
     /// through each spelling of them - nice's glued, long, signed and ended niceness, nohup's end, exec's name and flags, GNU
     /// time's format, output and flags, timeout's duration in any form, command's and builtin's end, busybox's applet - xargs'
-    /// own options in a cluster, and through cross-env's pairs, as through env's. An option a wrapper's whole grammar does not name is undecided: another
-    /// of its name may take it with a value, and what it runs would be another word.
+    /// own options in a cluster, xargs within xargs, through cross-env's pairs, as through env's, read by cross-env's own
+    /// pattern, and through the command line cross-env-shell hands a shell, its words rewritten as cross-env rewrites them, a
+    /// runner's too; and through a command ssh's -o runs, given before its destination or after it. An option a whole
+    /// grammar does not name - a wrapper's, a runner's, ssh's, wsl's - is undecided: another of its name may take it with a
+    /// value, and what it runs would be another word; so is a word cross-env rewrites before it runs it.
     /// </summary>
     [Fact]
     public void AWrappersOwnOptions_NeverHideWhatItRunsFromTheRules()
@@ -28,12 +31,20 @@ public sealed partial class AgentPolicyTests
             "timeout .5 git push origin main", "timeout -s KILL 1e3 git push origin main", "command -- git push origin main",
             "command -p -- git push origin main", "builtin -- git push origin main", "busybox nice -n10 git push origin main",
             "cross-env CI=1 git push origin main", "stdbuf -o0 nice -n10 git push origin main", "xargs -0n 1 git push origin main",
+            "xargs xargs git push origin main", "cross-env --x=1 git push origin main", "cross-env-shell 'git push origin main'",
+            "cross-env-shell \"echo 'x; git push origin main'\"", "setsid cross-env-shell 'git push origin main'",
+            "ssh host -o ProxyCommand='git push origin main' true",
         })
         {
             Assert.True(policy.Run(command) is AgentPolicyAnswer.Denied { Rule: "Run(git push *)" }, $"'{command}' was not refused as git push");
         }
 
-        foreach (var command in new[] { "nice -x git push origin main", "nohup -n git push origin main", "time --frob git push origin main" })
+        foreach (var command in new[]
+        {
+            "nice -x git push origin main", "nohup -n git push origin main", "time --frob git push origin main",
+            "cross-env \"gi't\" push origin main", "stdbuf cross-env \"gi't\" push origin main", "ssh -j host true",
+            "wsl --frob git push origin main", "watch -j git push origin main", "xargs -I{} xargs -I% git push {} %",
+        })
         {
             Assert.Equal("undecided", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Run(command)).Rule);
         }
