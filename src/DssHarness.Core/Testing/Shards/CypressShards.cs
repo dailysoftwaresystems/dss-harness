@@ -1,7 +1,6 @@
 using System.Text.RegularExpressions;
 using DssHarness.Core.Codebase;
-using DssHarness.Core.Codebase.Languages;
-using DssHarness.Core.Codebase.Languages.Scanning;
+using DssHarness.Core.Codebase.Lexing;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;

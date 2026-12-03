@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Codebase.Languages.Scanning;
+using DssHarness.Core.Codebase.Lexing;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Codebase.Languages;

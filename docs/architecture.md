@@ -6867,7 +6867,10 @@ claimants of its exact name, else of an ending `codebaseGraph.claims` maps, else
 several, and none or several saying yes lists it `ambiguous`. Everything else about the graph - `codebaseGraph.languages`,
 V52's names and `help codebase-graph-languages`, which says each implementation and each of its limits under its short
 name - is read from the registry. A test keeps the core from mentioning
-anything under `Codebase\Languages\`. Every span counts lines as `CodeFileText.Lines` cuts them - CR LF, LF and CR
+anything under `Codebase\Languages\`. The lexers, and the lexical layer they stand on - a token, a scan's brackets, a
+literal's reading, Unicode's names - live beside it in `Codebase\Lexing\`, which that test does not cover: each language's
+lexical rules have one owner there, which the implementations read through and which a reader outside the graph may name
+as well, as Cypress's configuration is read through `JsLexer`. Every span counts lines as `CodeFileText.Lines` cuts them - CR LF, LF and CR
 alone, as an editor and git count - and an implementation that reads a parser's positions turns each into a line by
 `CodeFileText.LineIndex`, since a parser may also break lines at NEL and the Unicode separators.
 An implementation reads its file's text by position (`CodeFileInput.Text`, a `CodeText`), never as
@@ -6908,8 +6911,8 @@ limit of each language a file it shows a place in was read by - each pinned, and
 node at its line saying the way the task says it decides, never any card that spans the line, so a change that drops a use, a
 literal's place, a key's join or a selector's reach from an answer, or leaves a place the graph reads to the text search, goes red.
 
-A language no parser this tool can carry reads goes through the structural scanner (`Codebase\Languages\Scanning\`),
-whose core knows no language: a language's lexer cuts the text into tokens (`ScanToken`), its comments apart and each
+A language no parser this tool can carry reads goes through the structural scanner (`Codebase\Languages\Scanning\`, over the lexical layer
+in `Codebase\Lexing\`), whose core knows no language: a language's lexer cuts the text into tokens (`ScanToken`), its comments apart and each
 conditional's directives marked as opening, alternative or closing - each lexer's run a `ScanLexing`, which holds what
 every language's reads alike: the tokens and comments it collects, a name's characters, a line break, a punctuator read
 alone, and the one reading of the language's comments (`CommentEnd`) its code and the code its literals hold are both
@@ -6922,7 +6925,7 @@ nothing, and ending its statement with the rest of its branch - and a stray pare
 brace so it never ends a body, a closer with nothing open it could close passed over at once, with no walk down what is
 open; it gives a group's bounds and the bracket that closes one (`CloseOf`), a statement's end - past a `;`,
 or the closer a language gives (`EndsStatement`) - the code between two indices, the comments above a declaration
-(`CommentsAbove`) and a header on one line (`Spelled`, and as a node's signature `Signature`). `ScanCalls` reads a call alike for every such
+(`CommentsAbove`) and a header on one line (`Spelled`, and as a node's signature `ExtractText.Signature`). `ScanCalls` reads a call alike for every such
 language by the rules it gives (`ScanCallRules`: its keywords, and how it writes type arguments - the punctuators a
 type holds and what may follow a list in an expression, which C++ gives a declaration's types more of than code's,
 where `<` compares too) - a name, type arguments, `(` - its arity counted by the commas at its own depth; splits a list

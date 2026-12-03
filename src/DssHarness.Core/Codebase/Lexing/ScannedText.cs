@@ -1,4 +1,4 @@
-namespace DssHarness.Core.Codebase.Languages.Scanning;
+namespace DssHarness.Core.Codebase.Lexing;
 
 /// <summary>
 /// A text a language's lexer has cut into tokens, with its comments apart and every bracket matched: what the structural
@@ -130,9 +130,6 @@ internal sealed class ScannedText
     /// <summary>The text from the token at <paramref name="first"/> to the one before <paramref name="end"/>, as written.</summary>
     public string Text(int first, int end)
         => first < end ? Source.Slice(Tokens[first].Start, Tokens[end - 1].End) : string.Empty;
-
-    /// <summary>The tokens from <paramref name="start"/> to the one before <paramref name="end"/> as a node's signature: spelled on one line, whole.</summary>
-    public string Signature(int start, int end) => ExtractText.Signature(ExtractText.Flat(Spelled(start, end)));
 
     /// <summary>The index of the token before <paramref name="past"/>, within the text.</summary>
     public int LastOf(int past) => Math.Clamp(past - 1, 0, Math.Max(Tokens.Count - 1, 0));
