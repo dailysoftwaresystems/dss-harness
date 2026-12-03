@@ -166,6 +166,40 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
             "which ctest entries hold each test");
 
     /// <summary>
+    /// Which entries hold each test is found in work linear in the programs too: a program an entry, a test a program, as a
+    /// leg of one test program a test makes them, is never the tests times the programs - the listings of one strategy are
+    /// asked as one.
+    /// </summary>
+    [Fact]
+    public void Which_entries_hold_each_test_is_found_in_work_linear_in_the_programs()
+        => LinearWork.Holds(
+            size =>
+            {
+                var names = Enumerable.Range(0, size).Select(at => $"Cart.Test{at}").ToList();
+                var googleTest = new GoogleTestShards();
+                var listing = new TestListing([.. names.Select(name => new TestUnit(name, []))], "4.3.2")
+                {
+                    Programs = names.ToDictionary(
+                        name => name,
+                        name => (IReadOnlyList<ProgramListing>)[new ProgramListing(googleTest, new TestListing([new TestUnit(name, [])])) { Chosen = new HashSet<string>([name], StringComparer.Ordinal) }],
+                        StringComparer.Ordinal),
+                };
+                var tests = Enumerable.Range(0, size)
+                    .Select(at => new AffectedTest($"units.cpp:{at}", $"Cart.Test{at}", "tests/units.cpp", at, at, ["googletest"]) { Groups = ["Cart"], Name = $"Test{at}" })
+                    .ToList();
+
+                return () =>
+                {
+                    foreach (var test in tests)
+                    {
+                        Assert.Equal([test.Qualified], _strategy.Holding(listing, test).Select(unit => unit.Name));
+                    }
+                };
+            },
+            100,
+            "which ctest entries of many programs hold each test");
+
+    /// <summary>
     /// An entry whose filter its strategy reads here is weighed as the program its filter leaves: Boost.Test's own
     /// <c>--run_test</c>, which that strategy refuses where it is to run shards, is read of its program's tree, and each
     /// entry holds what it chooses - a test it depends on among them.

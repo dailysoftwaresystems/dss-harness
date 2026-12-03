@@ -141,10 +141,10 @@ public sealed class CtestShards : ITestShardStrategy
     /// framework's own option, a script, an entry of an environment of its own - that entry may hold any test, so none is
     /// answered for any: a doubt, and the leg runs whole; which entries those are the listing keeps. So is every entry of a
     /// listing not made for the selection, which lists no program (<see cref="SplitTests.ForSelection"/>). The entries are
-    /// indexed once for the listing (<see cref="Entries"/>), so a test asks each listing several entries share once, and finds
-    /// the entries that hold what it answers by one lookup a name: an entry whose own filter was read holds the test where a
-    /// unit it chooses does (<see cref="ProgramListing.Chosen"/>). The work for a test is the programs and what holds it, never
-    /// the entries - one an entry a test, as <c>gtest_discover_tests</c> makes them, is linear in the tests.
+    /// indexed once for the listing (<see cref="Entries"/>): the programs' listings of one strategy and one place are asked
+    /// as one, so a test asks each strategy once, and the entries that hold what it answers are found by one lookup a unit:
+    /// an entry whose own filter was read holds the test where a unit it chooses does (<see cref="ProgramListing.Chosen"/>).
+    /// The work for a test is the strategies and what holds it, never the entries nor the programs.
     /// </remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
     {
@@ -160,22 +160,24 @@ public sealed class CtestShards : ITestShardStrategy
 
         var holding = new HashSet<TestUnit>(ReferenceEqualityComparer.Instance);
 
-        foreach (var program in entries.Programs)
+        foreach (var group in entries.Groups)
         {
             Work.Step();
 
-            var held = program.Strategy.Holding(program.Listing, test).Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal);
+            var reached = new HashSet<Program>(ReferenceEqualityComparer.Instance);
 
-            if (held.Count > 0)
-            {
-                holding.UnionWith(program.Whole);
-            }
-
-            foreach (var name in held)
+            foreach (var unit in group.Strategy.Holding(group.Listing, test))
             {
                 Work.Step();
 
-                if (program.Choosing.TryGetValue(name, out var choosing))
+                var program = entries.Owner[unit];
+
+                if (reached.Add(program))
+                {
+                    holding.UnionWith(program.Whole);
+                }
+
+                if (program.Choosing.TryGetValue(unit.Name, out var choosing))
                 {
                     holding.UnionWith(choosing);
                 }
@@ -238,15 +240,42 @@ public sealed class CtestShards : ITestShardStrategy
                 }
             }
 
-            Programs = [.. programs.Values];
+            var owner = new Dictionary<TestUnit, Program>(ReferenceEqualityComparer.Instance);
+
+            foreach (var program in programs.Values)
+            {
+                foreach (var unit in program.Listing.Units)
+                {
+                    Work.Step();
+                    owner[unit] = program;
+                }
+            }
+
+            // The listings of one strategy that start in one place are asked as one, their units together - and their words
+            // of each unit, where each listing has one a unit - so a test asks each strategy once, however many programs.
+            Groups =
+            [
+                .. programs.Values
+                    .GroupBy(program => (program.Strategy, program.Listing.StartsIn, Aligned: program.Listing.About.Count == program.Listing.Units.Count))
+                    .Select(same => new Group(
+                        same.Key.Strategy,
+                        new TestListing([.. same.SelectMany(program => program.Listing.Units)], same.Key.Aligned ? [.. same.SelectMany(program => program.Listing.About)] : [])
+                        {
+                            StartsIn = same.Key.StartsIn,
+                        })),
+            ];
+            Owner = owner;
             Place = place;
         }
 
         /// <summary>Whether every entry's program is known.</summary>
         public bool Known { get; } = true;
 
-        /// <summary>Each listing of a program the entries start, once.</summary>
-        public IReadOnlyList<Program> Programs { get; }
+        /// <summary>The listings of the programs the entries start, those of one strategy and one place as one.</summary>
+        public IReadOnlyList<Group> Groups { get; } = [];
+
+        /// <summary>The program each unit of those listings is of.</summary>
+        public IReadOnlyDictionary<TestUnit, Program> Owner { get; } = new Dictionary<TestUnit, Program>();
 
         /// <summary>Each entry's place in the listing, the first where it is listed twice.</summary>
         public IReadOnlyDictionary<TestUnit, int> Place { get; }
@@ -255,6 +284,11 @@ public sealed class CtestShards : ITestShardStrategy
         /// <param name="listing">A listing of ctest's.</param>
         public static Entries Of(TestListing listing) => new(listing);
     }
+
+    /// <summary>The listings of one strategy's programs that start in one place, as one listing.</summary>
+    /// <param name="Strategy">The strategy that listed them.</param>
+    /// <param name="Listing">Their units together.</param>
+    private sealed record Group(ITestShardStrategy Strategy, TestListing Listing);
 
     /// <summary>One program's listing, as several entries may start it, with the entries that start it.</summary>
     /// <param name="Strategy">The strategy that listed it.</param>
