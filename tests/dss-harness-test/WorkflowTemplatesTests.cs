@@ -1086,12 +1086,12 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
-    /// Every recovery a shipped workflow declares sends the run back to the step it took (failed-step), and ends by taking
-    /// what it put right into the tree of each step it sends the run back to: its last step a refresh of the recovery's
-    /// source, of every path the main tree moved, that waits for every other step of the recovery at its top - so it runs
-    /// after the remedies' folds, or after a person's answer - takes a clean merge of two changes of one path, fails a
-    /// conflict rather than asking a person, and is passed over where it fails, the step running again all the same. So a
-    /// step run again in an agent's worktree never runs on the tree that failed. Held over each workflow this build ships.
+    /// Every recovery a shipped workflow declares sends the run back to the step it took (failed-step), and takes what was
+    /// put right into the tree of each step it sends the run back to, as it sends it: its last step a refresh of the
+    /// recovery's source, of every path the main tree moved, raised by each step sent back and never scheduled - no
+    /// dependsOn, no when - takes a clean merge of two changes of one path, fails a conflict rather than asking a person,
+    /// and is passed over where it fails, the step running again all the same; no other step of the recovery waits for it.
+    /// So a step run again in an agent's worktree never runs on the tree that failed. Held over each workflow this build ships.
     /// </summary>
     [Fact]
     public void EveryShippedRecovery_TakesWhatItPutRightIntoTheTreeOfTheStepItRunsAgain()
@@ -1106,8 +1106,10 @@ public sealed class WorkflowTemplatesTests
                 ("take-in", "refresh", WorkflowStep.OfSource, (bool?)true, "continue", "merge", "fail"),
                 (takeIn.Name, takeIn.Type, takeIn.Of, takeIn.All, takeIn.OnFailure, takeIn.Answers["foldTwoChanges"].Answer, takeIn.Answers["foldConflicts"].Answer));
             Assert.True(takeIn.WorksOnTargets);
+            Assert.True(takeIn.IsRaised);
             Assert.Null(takeIn.When);
-            Assert.All(recover.Steps.SkipLast(1), step => Assert.True(Waits(recover.Steps, takeIn, step.Name), $"{workflow}'s take-in does not wait for '{step.Name}'"));
+            Assert.Empty(takeIn.DependsOn);
+            Assert.All(recover.Steps.SkipLast(1), step => Assert.False(Waits(recover.Steps, step, takeIn.Name), $"{workflow}'s '{step.Name}' waits for its take-in"));
         }
     }
 

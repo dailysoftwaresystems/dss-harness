@@ -4005,20 +4005,14 @@ public sealed class WorkflowValidatorTests
                 - name: move
                   type: rebase
                   of: source
-                  dependsOn: [take-in]
                 - name: carry
                   type: fold
                   of: source
-                  dependsOn: [move]
             steps:
-              - name: make
-                type: create-agent
-                agent: implementer
               - name: early
                 type: refresh
                 of: source
                 all: true
-                dependsOn: [make]
                 onFailure: recover
             """);
 
@@ -4026,6 +4020,46 @@ public sealed class WorkflowValidatorTests
             [
                 "step 'early' names 'source' as its of, and is no step of the recovery: 'source' is the agent of each step a visit of the recovery sends the run back to",
                 "step 'recover.carry' names 'source' as its of, which only a refresh or a rebase of the recovery may: it works on the agent of each step the visit sends the run back to, and a fold works on one agent a create-agent step made",
+            ],
+            problems);
+    }
+
+    /// <summary>
+    /// A refresh or a rebase of the recovery's source is raised by each step a visit sends back, at that moment, never
+    /// scheduled: it waits for nothing, nothing waits for it, and it takes no when - every step sent back takes in.
+    /// </summary>
+    [Fact]
+    public void ATakeInOfTheRecoverysSource_IsRaised_SoItWaitsForNothing_AndNothingWaitsForIt()
+    {
+        var problems = Problems(
+            """
+            name: default
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: mend
+                  type: orient
+                - name: take-in
+                  type: refresh
+                  of: source
+                  all: true
+                  dependsOn: [mend]
+                  when: "!empty(source.title)"
+                - name: after
+                  type: orient
+                  dependsOn: [take-in]
+            steps:
+              - name: look
+                type: orient
+                onFailure: recover
+            """);
+
+        Assert.Equal(
+            [
+                "step 'recover.take-in' names 'source' as its of and also depends on 'mend'; it is raised by each step a visit of the recovery sends back, once that visit has ended, and waits for nothing else",
+                "step 'recover.take-in' names 'source' as its of, and 'recover.after' depends on it; it is raised by each step a visit of the recovery sends back, never scheduled, so nothing waits for it",
+                "step 'recover.take-in' names 'source' as its of and says when; every step a visit of the recovery sends back to an agent's tree takes in what the main tree holds",
             ],
             problems);
     }

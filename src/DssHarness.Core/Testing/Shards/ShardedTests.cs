@@ -914,7 +914,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         Dictionary<Told, int>? told)
     {
         var dealt = shard.Dealt;
-        var (unreported, undealt, unread, red, came) = Read(leg, shard, listing, unitOf, dealtTo, shownHere, seconds, told);
+        var (unreported, undealt, unread, red, outcomes) = Read(leg, shard, listing, unitOf, dealtTo, shownHere, seconds, told);
         var took = shard.Ran.Aggregate(TimeSpan.Zero, (sum, ran) => sum + ran.Phase.Duration);
         var came = new List<ReachedVerdict>();
 
@@ -954,7 +954,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         return new ShardRan(fact, reached, processes)
         {
             Red = red,
-            Came = came,
+            Came = outcomes,
             RedUnread = unread ?? (unreported.Count == 0 ? null : $"{dealt.Name} did not report {ReportText.Counted(unreported.Count, "unit")} it was dealt whole: {string.Join(", ", unreported)}"),
         };
     }

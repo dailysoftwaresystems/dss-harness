@@ -989,11 +989,14 @@ the ending it answers, which waits on it - once: the visit's own record says wha
 became of that since, and nothing is sent back into a work item a plan update is bringing to rest - and a failure of
 the recovery's own
 work does what its `onFailure` says once its steps' retries are spent: `pause` or `stop` - never the recovery again, which would be it calling itself. A
-`refresh` or a `rebase` among the recovery's steps may say `of: source`, and no other step may: it works on the agent of
-each step the visit sends the run back to - the failed step's, or each reporter's whose blocking issue the visit fixed -
-each open one once, so a step that runs again in an agent's worktree runs on what was put right in the main tree, its
-remedies' folds or a person's own mending; where none works in an open agent it is done, having weighed nothing. The
-implementation workflow's recovery ends with one (`take-in`), and so does the shard-tests workflow's. A step
+`refresh` or a `rebase` among the recovery's steps may say `of: source`, and no other step may: it is never scheduled,
+but raised once for each step a visit sends the run back to, at the moment it is sent back - the failed step as the
+visit ends, or a reporter once the last issue that stops it is settled, whatever settled it, a duplicate's triage that
+ends later among them - and works on the agent that step works in, where that is open; the step runs again once it has
+ended. So a step that runs again in an agent's worktree runs on what was put right in the main tree, its remedies'
+folds or a person's own mending; one that works in the main tree raises none. It names no `dependsOn` and no `when`, and
+nothing depends on it. The implementation workflow's recovery declares one (`take-in`), and so does the shard-tests
+workflow's. A step
 that fails again comes back by its own `onFailure`, until it passes or a person is asked; past
 `maxVisits` the run asks, with the advisor's recommended fix - counted for each step's failures and
 each issue on its own, so the recovery takes any number of them. A loop stops at its own bound alone -
@@ -3108,7 +3111,7 @@ is a fold that dies inside its own hold, part way through its write: the next at
 under that lock, and marks it `readFromTree`, for a side-task's write made between the death and that read cannot be
 told from the fold's (an intent an earlier release left unsettled, which does not say `recordsWrite` - its verb recorded
 nothing of its write, so it may have written all of it - is read so too) - and, of `others`, work on each other open
-agent of the run in turn, or, of `source` in the recovery, on the agent of each step the visit sends the run back to; and `commit`, which commits
+agent of the run in turn, or, of `source` in the recovery, on the agent of the step sent back that raised it; and `commit`, which commits
 the folds upstream of it and no other work - each path they changed that no commit of the run took, held to what
 its fold left there (a path edited or restored since, a path the index marks assume-unchanged or skip-worktree, the
 main checkout off the branch the run started on, or a fold upstream whose intent nobody settled, fails it, and nothing

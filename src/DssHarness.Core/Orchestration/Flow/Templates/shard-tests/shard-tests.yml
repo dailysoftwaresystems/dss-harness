@@ -123,14 +123,14 @@ recover:
         The issues that share its cause, which its fix settles too: {source.joined}
         Answer retry once it is fixed, or abort.
       options: [retry]
-    # What the person put right in the main tree is taken into the tree of the step that runs
-    # again, where that works in an agent - an item's verify, its fold - so it never runs again on
-    # the tree that failed. What conflicts with the agent's own work is left, and passed over.
+    # Raised, never scheduled: what the person put right in the main tree is taken into the tree
+    # of each step the run is sent back to, at the moment it is sent back, where that works in an
+    # agent - an item's verify, its fold - so it never runs again on the tree that failed. What
+    # conflicts with the agent's own work is left, and passed over.
     - name: take-in
       type: refresh
       of: source
       all: true
-      dependsOn: [put-right, fix-issue]
       answers:
         foldTwoChanges: merge
         foldConflicts: fail

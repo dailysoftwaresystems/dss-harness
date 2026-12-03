@@ -160,9 +160,9 @@ public sealed class FlowRecoverTests
     }
 
     /// <summary>
-    /// A refresh of the recovery's source takes what the visit put right into the tree the step it sends the run back to
-    /// works in, before that step runs again: the failed step's own agent - one turn, never another open agent's - and,
-    /// where the failed step works in the main tree, nothing at all, the step done with no turn and no runner asked.
+    /// A refresh of the recovery's source is raised as the visit sends the run back to the failed step, and takes what the
+    /// visit put right into the tree that step works in before it runs again: its own agent - one turn, never another open
+    /// agent's. Where the failed step works in the main tree none is raised.
     /// </summary>
     [Fact]
     public async Task ARefreshOfTheSource_TakesTheFixIntoTheTreeOfTheStepThatRunsAgain_AndNothingWhereItWorksInTheMainTree()
@@ -180,7 +180,6 @@ public sealed class FlowRecoverTests
                   type: refresh
                   of: source
                   all: true
-                  dependsOn: [mend]
             steps:
               - name: one
                 type: create-agent
@@ -215,14 +214,14 @@ public sealed class FlowRecoverTests
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
 
-        // The check's agent took the fix in before the check ran again; the gate's visit asked no runner of its take-in.
+        // The check's agent took the fix in before the check ran again; the gate's visit raised no take-in.
         Assert.Equal(
             ["check", "recover.mend", "recover.take-in", "check+2", "gate", "recover+2.mend", "gate+2"],
             runner.Started.Where(instance => instance is not ("one" or "two")));
         Assert.Equal([("recover.take-in", "a2", null)], targets);
         Assert.Equal([new FlowTargetRecord("a2", FlowTargetRecord.Done, 1, HarnessExit.Success)], coordinator.Instances["recover.take-in"].Targets);
-        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["recover+2.take-in"].State);
-        Assert.Empty(coordinator.Instances["recover+2.take-in"].Targets!);
+        Assert.Same(coordinator.Instances["check"], coordinator.Instances["recover.take-in"].RaisedBy);
+        Assert.DoesNotContain("recover+2.take-in", coordinator.Instances.Keys);
     }
 
     /// <summary>The recovery reads the step whose failure it took as source: its code, its error, and the fix a person gave.</summary>

@@ -2321,7 +2321,8 @@ public sealed class FlowCoordinator
     /// (<see cref="RaisesOwedBy"/>) - what an ending owes the session that goes on, as its own record holds it and the
     /// resume makes it (<see cref="GoOnWhereTheRunStood"/>), never beside the visit it raised; then a step never drawn
     /// though its scope still draws - the top's from the moment the engine is made for a run that begins. A handler is
-    /// drawn by its source's ending and a triage step by an issue, never by the schedule, so neither is owed a drawing. The
+    /// drawn by its source's ending, a triage step by an issue and a take-in by a step sent back, never by the schedule
+    /// (<see cref="WorkflowStep.IsRaised"/>), so none is owed a drawing. The
     /// one owner of what keeps a run from done: a session never ends done over any of it (<see cref="Finish"/>), and the
     /// run's status is never done while any is left (<see cref="Status"/>) - in a session, and between two, where an engine
     /// built from a resume reads it before its session runs what a pause or a stop left, and one made for a run that begins
@@ -2333,7 +2334,7 @@ public sealed class FlowCoordinator
             .SelectMany(instance => (FlowInstance.IsUnended(instance.State, instance.EndedFor, instance.Failure) ? [instance.Id] : Enumerable.Empty<string>())
                 .Concat(RaisesOwedBy(instance)))
             .Concat(_scopes.SelectMany(scope => DeclarationsOf(scope)
-                .Where(declaration => declaration.On is null && declaration.Raised is null && !IsPlannerOf(scope, declaration) && !scope.Instantiated.Contains(declaration.Name) && ScopeDraws(scope, declaration))
+                .Where(declaration => !declaration.IsRaised && !IsPlannerOf(scope, declaration) && !scope.Instantiated.Contains(declaration.Name) && ScopeDraws(scope, declaration))
                 .Select(declaration => MemberId(scope, declaration))));
 
     /// <summary>
@@ -5041,10 +5042,9 @@ public sealed class FlowCoordinator
     /// <summary>
     /// The targets of a step of targets (<see cref="WorkflowStep.WorksOnTargets"/>): agents of the run that are open with a
     /// worktree - each create-agent's whose agent no deletion closed - each once, in the order of their names. Of
-    /// <c>others</c>, every one but the one <c>others</c> names; of the recovery's source, the one each step the visit
-    /// around it sends the run back to works in (<see cref="SentBackBy"/>), so what the visit put right in the main tree is
-    /// in the tree that step runs in again - none where none of them works in an open agent: one that works in the main
-    /// tree runs on it already, and an agent that only reads is brought to the main checkout's HEAD as its step starts.
+    /// <c>others</c>, every one but the one <c>others</c> names; of the recovery's source, the agent of the step whose
+    /// sending back raised it (<see cref="TakeInFor"/>), so what was put right in the main tree is in the tree that step
+    /// runs in again - none where that agent was closed since.
     /// </summary>
     private List<FlowTargetRecord> TargetsOf(FlowInstance instance)
     {
@@ -5061,9 +5061,7 @@ public sealed class FlowCoordinator
         }
         else
         {
-            agents = RecoveryAround(instance) is { RaisedBy: not null } visit
-                ? SentBackBy(visit).Select(WorksInOf).OfType<string>().Where(IsOpen)
-                : [];
+            agents = instance.RaisedBy is { } sentBack && TakenInto(sentBack) is { } agent ? [agent] : [];
         }
 
         return [.. agents
@@ -5073,23 +5071,51 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>
-    /// Every step <paramref name="visit"/>, a visit of the recovery, sends the run back to once it ends done, by what it was
-    /// taken for (<see cref="RecoveryOf"/>): the step whose failure it took, which runs again; or each reporter an issue it
-    /// fixes stops (<see cref="StoppedBy"/>). Whether and when each runs again is decided by their own rules
-    /// (<see cref="GoOnFromTheRecovery"/>, <see cref="RunTheReporterAgain"/>); what a refresh or a rebase of the recovery's
-    /// source works on reads this (<see cref="TargetsOf"/>), so the agents it takes the fix into are those steps' own.
+    /// The agent whose tree a take-in of the recovery's source takes the main tree into for <paramref name="sentBack"/>, a
+    /// step a visit of the recovery sends the run back to: the agent it works in, where that is still open - a create-agent
+    /// step's whose agent no deletion closed. None where it works in the main tree, which it runs on already, nor in an
+    /// agent that only reads, which is brought to the main checkout's HEAD as its step starts. The one reading of whether a
+    /// step sent back is owed a take-in (<see cref="TakeInFor"/>) and of what the take-in works on (<see cref="TargetsOf"/>).
     /// </summary>
-    private IEnumerable<FlowInstance> SentBackBy(FlowInstance visit)
-    {
-        var (rerun, issue, _) = RecoveryOf(visit.RaisedBy!);
+    private string? TakenInto(FlowInstance sentBack)
+        => WorksInOf(sentBack) is { } agent && IsOpen(agent) ? agent : null;
 
-        if (issue is not null)
+    /// <summary>
+    /// Raises, in the block of <paramref name="visit"/> - a visit of the recovery that sends <paramref name="sentBack"/>
+    /// back to run again - one visit of each take-in it declares (<see cref="WorkflowStep.RaisedBySendBack"/>), naming
+    /// <paramref name="sentBack"/> as what raised it, where that step works in an open agent (<see cref="TakenInto"/>) and
+    /// none is raised for it yet: so the step's agent takes in what the main tree holds at the moment it is sent back,
+    /// whatever sent it - the visit's end, or a triage that settled a reporter's last stopping issue later, a duplicate's
+    /// among them (<see cref="StoppedBy"/>) - and the redirect that sends it back is made once each has ended
+    /// (<see cref="TakenIn"/>). Called where the send-back is decided (<see cref="DecideRedirectOf"/>), before the write that
+    /// holds the redirect, so the run's records hold the two together or neither.
+    /// </summary>
+    /// <param name="visit">The redirect's handler: a visit of the recovery, or any other, which raises nothing.</param>
+    /// <param name="sentBack">The step the redirect sends back.</param>
+    private void TakeInFor(FlowInstance visit, FlowInstance sentBack)
+    {
+        if (!IsRecovery(visit) || TakenInto(sentBack) is null || visit.OwnScope is not { } block)
         {
-            return StoppedBy(TriagesFixedBy(visit));
+            return;
         }
 
-        return rerun is null ? [] : [rerun];
+        foreach (var takeIn in DeclarationsOf(block).Where(declaration => declaration.RaisedBySendBack))
+        {
+            if (RaisedFor(sentBack, takeIn.Name, block) is null)
+            {
+                _ = RaiseVisit(sentBack, sentBack.Attempt, takeIn, block, made: null);
+            }
+        }
     }
+
+    /// <summary>
+    /// Whether every take-in raised for the step <paramref name="redirect"/> sends back (<see cref="TakeInFor"/>) has ended,
+    /// so the redirect may be made: the step runs again on its agent's tree as the take-in left it. True for a redirect
+    /// that sends nothing back, and for a step none was raised for.
+    /// </summary>
+    private bool TakenIn(PendingRedirect redirect)
+        => redirect.SentBack is not { } sentBack
+            || _created.Where(visit => visit.Step.RaisedBySendBack && ReferenceEquals(visit.RaisedBy, sentBack)).All(Ended);
 
     /// <summary>Whether <paramref name="agent"/> is still open: made by a create-agent step whose agent no deletion closed.</summary>
     private bool IsOpen(string agent) => _agentsOpen.Values.Any(made => string.Equals(made.Made, agent, StringComparison.Ordinal));
@@ -7337,6 +7363,13 @@ public sealed class FlowCoordinator
                 continue;
             }
 
+            if (declaration.RaisedBySendBack)
+            {
+                // Nor is a take-in of the recovery's source: what brings it into being is each step a visit sends the run
+                // back to, one instance of it for each, at the moment it is sent back (TakeInFor).
+                continue;
+            }
+
             if (IsPlannerOf(scope, declaration))
             {
                 // The step that plans a plan update is never started in the course of its scope: what brings it into
@@ -9459,8 +9492,9 @@ public sealed class FlowCoordinator
 
     /// <summary>
     /// The redirect the run makes next, if one can be made now: the first it owes, in the order they were decided, once
-    /// nothing it resets is running. One still asking about an open agent holds the ones after it, as one waiting for
-    /// quiet does; while a plan update holds the run, one outside the scope it is planned in is passed over.
+    /// nothing it resets is running and the step it sends back has taken in the main tree (<see cref="TakenIn"/>). One
+    /// still asking about an open agent holds the ones after it, as one waiting for quiet or for a take-in does; while a
+    /// plan update holds the run, one outside the scope it is planned in is passed over.
     /// </summary>
     private PendingRedirect? RedirectToMake()
     {
@@ -9476,7 +9510,7 @@ public sealed class FlowCoordinator
                 continue;
             }
 
-            return RedirectQuiet(next) ? next : null;
+            return RedirectQuiet(next) && TakenIn(next) ? next : null;
         }
 
         return null;
@@ -11088,9 +11122,9 @@ public sealed class FlowCoordinator
     /// <summary>
     /// The reporters whose work <paramref name="settled"/>' issues stop: the reporter of each triage among them, and of each
     /// duplicate of one of them (<see cref="WithTheirDuplicates"/>), whose issue blocks it - in that order, each once. The
-    /// one owner of which reporters a settled issue may send the run back to, which their rerun
-    /// (<see cref="RunTheReportersAgain"/>) and a refresh or a rebase of the recovery's source (<see cref="SentBackBy"/>)
-    /// both read.
+    /// one owner of which reporters a settled issue may send the run back to (<see cref="RunTheReportersAgain"/>), whatever
+    /// settled it - a visit's end, a triage's, a duplicate's triage ending after the fix it repeats - and so of which
+    /// reporters' agents take in the main tree as each is sent back (<see cref="TakeInFor"/>).
     /// </summary>
     /// <param name="settled">Triages whose issue was settled further.</param>
     private IEnumerable<FlowInstance> StoppedBy(IReadOnlyList<FlowInstance> settled)
@@ -13090,6 +13124,9 @@ public sealed class FlowCoordinator
 
         if (sentBack is not null)
         {
+            // The step's agent takes in what the main tree holds now, before the redirect is made (TakenIn).
+            TakeInFor(handler, sentBack);
+
             // The rerun is decided: the visit's own record says it in the write that holds the redirect - or the question
             // it asks - so no session decides it again, whether it goes, is given up, dropped, or resets nothing. A visit
             // an older build's record holds kept none, and keeps this one from here.
@@ -15685,7 +15722,9 @@ public sealed class FlowCoordinator
     /// the group's ending (<see cref="RunsAfterItsGroup"/>) and has not started - not drawn yet, or drawn and waiting -
     /// is not waited on: it runs once the rest of the run is quiescent, and the group's ending is part of that rest -
     /// its failure decided and what depends on it run before any always step starts. The visit's scope still draws it
-    /// then (<see cref="ScopeDraws"/>). An always group's members are waited on as any group's are. A scope of an instance a
+    /// then (<see cref="ScopeDraws"/>). Nor is a take-in of the recovery's source (<see cref="WorkflowStep.RaisedBySendBack"/>):
+    /// a visit of the recovery raises it for each step it sends back, which it does once it has ended done
+    /// (<see cref="TakeInFor"/>). An always group's members are waited on as any group's are. A scope of an instance a
     /// plan update is bringing to rest, its own or one of a group nested in it, has not ended: the update ends each group
     /// of it once the instance has come to rest (<see cref="SettlePiecesEndingAsync"/>), never done over work it took back.
     /// </summary>
@@ -15693,7 +15732,7 @@ public sealed class FlowCoordinator
         => BeingEndedAround(scope) is null
             && !_redirects.Any(redirect => redirect.Set.Any(entry => ReferenceEquals(entry.Scope, scope)))
             && !(_heldPlanner is { } planner && ReferenceEquals(planner.DeclaredScope, scope))
-            && DeclarationsOf(scope).All(declaration => scope.Instantiated.Contains(declaration.Name) || RunsAfterItsGroup(declaration, scope) || IsPlannerOf(scope, declaration) || ResumedInstead(scope, declaration))
+            && DeclarationsOf(scope).All(declaration => scope.Instantiated.Contains(declaration.Name) || RunsAfterItsGroup(declaration, scope) || IsPlannerOf(scope, declaration) || ResumedInstead(scope, declaration) || declaration.RaisedBySendBack)
             && scope.Members.Values.All(member => member.State is FlowInstanceState.NotStarted && RunsAfterItsGroup(member.Step, scope)
                 || member.WaitingQuestion is null
                     && !member.Left

@@ -1949,6 +1949,23 @@ public static class WorkflowValidator
                         ? $"{where} names '{WorkflowStep.OfSource}' as its of, and the recovery whose source that is is beyond the workflow it is declared in: a step of a used workflow works on what its own recovery sends back"
                         : $"{where} names '{WorkflowStep.OfSource}' as its of, and is no step of the recovery: '{WorkflowStep.OfSource}' is the agent of each step a visit of the recovery sends the run back to");
                 }
+
+                // Raised by each step a visit sends back, at that moment, as a triage is by an issue: nothing schedules it,
+                // so nothing it waits for, nothing that waits for it, and no when - every step sent back takes in.
+                if (step.DependsOn is [var first, ..])
+                {
+                    _problems.Add($"{where} names '{WorkflowStep.OfSource}' as its of and also depends on '{first}'; it is raised by each step a visit of the recovery sends back, once that visit has ended, and waits for nothing else");
+                }
+
+                if (_entries.FirstOrDefault(other => other.Step.DependsOn.Any(name => ReferenceEquals(Sibling(other, name), entry))) is { } waiting)
+                {
+                    _problems.Add($"{where} names '{WorkflowStep.OfSource}' as its of, and '{waiting.Path}' depends on it; it is raised by each step a visit of the recovery sends back, never scheduled, so nothing waits for it");
+                }
+
+                if (step.When is not null)
+                {
+                    _problems.Add($"{where} names '{WorkflowStep.OfSource}' as its of and says when; every step a visit of the recovery sends back to an agent's tree takes in what the main tree holds");
+                }
             }
 
             foreach (var (key, named) in new[] { ("of", step.Of == WorkflowStep.OfSource ? null : step.Of), ("others", step.Others) })

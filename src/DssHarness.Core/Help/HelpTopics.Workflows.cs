@@ -157,10 +157,11 @@ public static partial class HelpTopics
         builder.AppendLine("with the advisor's recommendation of a fix:");
         builder.AppendLine("more, one more recovery; direct, with the fix in words, for the next one; skip, where the");
         builder.AppendLine("step is skippable; or abort. A refresh or a rebase among the recovery's steps may say");
-        builder.AppendLine("of: source, and nowhere else: it works on the agent of each step the visit sends the run");
-        builder.AppendLine("back to - the failed step's, or each reporter's whose blocking issue the visit fixed - each");
-        builder.AppendLine("open one once, so a step that runs again in an agent's worktree runs on what was put right");
-        builder.AppendLine("in the main tree; where none works in an open agent it is done, having weighed nothing.");
+        builder.AppendLine("of: source, and nowhere else: never scheduled, it is raised for each step the run is sent");
+        builder.AppendLine("back to, at the moment it is sent back - the failed step as the visit ends, or a reporter");
+        builder.AppendLine("once its last stopping issue is settled, however late - and works on that step's agent,");
+        builder.AppendLine("where it is open; the step runs again once it has ended, on what was put right in the main");
+        builder.AppendLine("tree. It names no dependsOn and no when, and nothing depends on it.");
         builder.AppendLine();
         builder.AppendLine("A step may be a whole workflow of its own: it says use - a path to the workflow's yml in a");
         builder.AppendLine("folder of its own, relative to the calling workflow's directory, written with forward");
@@ -848,8 +849,8 @@ public static partial class HelpTopics
             + "against its own tree, retried on its own and recorded in the step's directory "
             + $"({OrchestratorLayout.StepTargetsDirectoryName}/<agent>/), one closed before its turn passed over; a target that "
             + "fails ends its own turn, and the step ends done, or failed with the code of the first that failed, once each has "
-            + "had its turn. One of source - a step of the recovery's alone - takes its turns so on the agent of each step its "
-            + "visit sends the run back to, each open one once, and is done having weighed nothing where none is. Each step keeps "
+            + "had its turn. One of source - a step of the recovery's alone, raised for each step the run is sent back to - "
+            + "takes its turn so on that step's agent. Each step keeps "
             + $"what its dry run named and how its apply ended in its directory ({OrchestratorLayout.StepFoldFileName}).");
         builder.AppendLine();
         AppendWrapped(

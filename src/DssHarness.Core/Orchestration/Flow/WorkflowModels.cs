@@ -1182,10 +1182,11 @@ public sealed record WorkflowStep
     public string? Of { get; init; } = null;
 
     /// <summary>
-    /// What a refresh or a rebase among the recovery's steps says as its <c>of</c> to work on the agent of each step the
-    /// visit sends the run back to once it is done: the failed step's, or each reporter's whose blocking issue the visit
-    /// fixes - each on its own - so the step runs again on what the visit put right in the main tree. A reserved word, which
-    /// no step may be named (<see cref="WorkflowExpressions.ReservedRoots"/>), so it never names a create-agent step.
+    /// What a refresh or a rebase among the recovery's steps says as its <c>of</c> to work on the agent of each step a visit
+    /// sends the run back to: raised, never scheduled (<see cref="RaisedBySendBack"/>), once for each step sent back - the
+    /// failed step, or a reporter whose blocking issues are settled, whatever settled the last of them - at the moment it is
+    /// sent back, so that step runs again on what was put right in the main tree. A reserved word, which no step may be
+    /// named (<see cref="WorkflowExpressions.ReservedRoots"/>), so it never names a create-agent step.
     /// </summary>
     public const string OfSource = "source";
 
@@ -1210,6 +1211,23 @@ public sealed record WorkflowStep
     /// </summary>
     [JsonIgnore]
     public string? AgentStep => In ?? (Of == OfSource ? null : Of);
+
+    /// <summary>
+    /// Whether a visit of the recovery raises the step for each step it sends the run back to, at the moment it sends it
+    /// back, working on that step's agent: a refresh or a rebase of the recovery's source (<see cref="OfSource"/>). Never
+    /// scheduled (<see cref="IsRaised"/>), and never waited on by the visit's ending, which comes before any send-back.
+    /// </summary>
+    [JsonIgnore]
+    public bool RaisedBySendBack => Of == OfSource;
+
+    /// <summary>
+    /// Whether something the run meets raises the step, which the schedule never draws: a handler, by its source's ending
+    /// (<see cref="On"/>); a triage, by an issue a step reports (<see cref="Raised"/>); a take-in, by a step a visit of the
+    /// recovery sends back (<see cref="RaisedBySendBack"/>). The one reading of it the schedule, what keeps a run from done
+    /// and what is still coming ask.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsRaised => On is not null || Raised is not null || RaisedBySendBack;
 
     /// <summary>What a fold or a deletion is allowed to carry, member for member the fold command's options.</summary>
     public FlowAllow? Allow { get; init; } = null;

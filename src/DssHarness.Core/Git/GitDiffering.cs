@@ -11,7 +11,7 @@ public static class GitDiffering
     /// <summary>
     /// Every name the work tree at <paramref name="tree"/> holds otherwise than <paramref name="commit"/>: each tracked path
     /// whose working state differs from it, its deletion among them (<see cref="IGitClient.ListNamesChangedSinceAsync"/>),
-    /// and each untracked file git does not ignore (<see cref="IGitClient.ListWorkingFilesAsync"/>) - every name as git holds
+    /// and each untracked file git does not ignore (<see cref="IGitClient.ListWorkingFilesAsync(string, CancellationToken)"/>) - every name as git holds
     /// it, one that is not UTF-8 among them, each once, in ordinal order. Nothing is written.
     /// </summary>
     /// <param name="git">Asks git.</param>

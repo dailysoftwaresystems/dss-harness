@@ -2707,15 +2707,20 @@ are done the run goes where `onSuccess` says - `failed-step`, the step that gave
 failure, which runs again from where it stopped - and a failure of the recovery's own work does what
 `onFailure` says once its steps' retries are spent: `pause` or `stop` - never the recovery again, which would be it calling itself.
 A `refresh` or a `rebase` among the recovery's own steps may say `of: source` (`WorkflowStep.OfSource`, a reserved word no
-step is named, refused anywhere else as the definition is read): a step of targets (`WorkflowStep.WorksOnTargets`, as one
-of `others` is), whose targets are the agents of the steps the visit sends the run back to once it is done - the failed
-step, or each reporter whose blocking issue it fixed, read by the one owner of which reporters a settled issue stops
-(`FlowCoordinator.StoppedBy`) - each open agent once (`FlowCoordinator.TargetsOf`, `SentBackBy`), resolved as the step
-first starts. So what the visit put right in the main tree - its remedies' folds, or a person's own mending before a
-`retry` - is in the tree such a step runs again in, never the tree it failed in; one that works in the main tree, or in an
-agent that only reads and is brought to the main checkout's HEAD as it starts, gives it no target, and the step is done
-having weighed nothing. A reporter whose duplicate of the issue is triaged only after that step began is not among its
-targets: it runs again on its own tree, and meets the issue there again if the fix is not in it. A step that fails again
+step is named, refused anywhere else as the definition is read): a take-in, raised and never scheduled
+(`WorkflowStep.RaisedBySendBack`, read with the handlers and the triage by `WorkflowStep.IsRaised` wherever the schedule,
+what keeps a run from done or what is still coming asks), and never waited on by its visit's ending. Each send-back -
+a redirect a visit of the recovery decides with the step it sends back (`FlowCoordinator.DecideRedirectOf`), which the
+visit's end makes for the failed step and the reporters of what it fixed, and a triage's end makes later for a reporter
+whose last stopping issue it settles, a duplicate's among them, both through the one owner of which reporters a settled
+issue stops (`FlowCoordinator.StoppedBy`) - raises one visit of it in that visit's block, naming the step sent back as
+what raised it (`FlowCoordinator.TakeInFor`), where that step works in an open agent (`TakenInto`) - before the write
+that holds the redirect, so the run's records hold both or neither. Its one target is that agent (`TargetsOf`, a step of targets as one
+of `others` is, `WorkflowStep.WorksOnTargets`), and the redirect is made only once every take-in raised for its step has
+ended (`TakenIn`, in `RedirectToMake`). So what was put right in the main tree - the remedies' folds, or a person's own
+mending before a `retry` - is in the tree such a step runs again in, as it stands at the moment the step is sent back,
+whenever that is; one that works in the main tree, or in an agent that only reads and is brought to the main checkout's
+HEAD as it starts, raises none. A step that fails again
 comes back by its own `onFailure`, until it passes or a person is asked; past `maxVisits` (from 1 to
 99; absent, 99 - `FlowRecover.MostVisits`) the run asks `recoveryBound`, with the advisor's recommended
 fix. That bounds the recovery's loop for one thing it takes - one step's failures in one scope, or one issue
@@ -2749,10 +2754,10 @@ sets out - the diagnosis's, or the one it gives on the person's answer (`redirec
 (`remedy-check`), whose problems the diagnostician is told within its own step as it answers
 (`FlowCoordinator.AnswerChecksOf`), so no step after the check sends them back again, and builds, tests, folds and
 reviews the items that check read as a round's work items are (`remedies`, expanding from them), as they stand where
-the check still refuses them, as a round's are, and last takes what the main tree holds then into the tree of each step
-it sends the run back to (`take-in`, a refresh of `source` passed over where it fails, a conflict with the agent's own
-work left for that item's fold to meet); the shard-tests workflow's recovery, which only asks a person, ends with the same
-step. A later round's items are audited before any is built (`item-audit`, which the round's `items` wait
+the check still refuses them, as a round's are, and takes what the main tree holds into the tree of each step it sends
+the run back to as it sends it (`take-in`, a refresh of `source` passed over where it fails, a conflict with the agent's
+own work left for that item's fold to meet); the shard-tests workflow's recovery, which only asks a person, declares the
+same step. A later round's items are audited before any is built (`item-audit`, which the round's `items` wait
 for), and the round is judged by the self-audit that read that audit: its until reads the self-audit and the machine's
 checks, never the audit's own go, given before the build that may settle it. The flow builds first - a `build` step,
 which fails red and is taken by the recovery and built again - and makes its codebase graph after that build,
