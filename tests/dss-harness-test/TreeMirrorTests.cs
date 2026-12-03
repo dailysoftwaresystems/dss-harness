@@ -1887,6 +1887,48 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
+    /// A sync back a crash stopped part way in the mirror of a repository nested in the launch's tree, kept in the launch's
+    /// mirror's place, is finished when the launch's mirror is next held, by the tree that nested mirror names: what was
+    /// carried is in the nested tree, and what was not is said by its path from the launch's tree, never dropped.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void ANestedMirrorsSyncBack_ACrashStoppedPartWay_IsFinishedWhenTheLaunchsMirrorIsNextHeld()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var own = Path.Combine(tree, "own");
+        Directory.CreateDirectory(Path.Combine(own, ".git"));
+        File.WriteAllText(Path.Combine(own, "a.txt"), "a");
+        Hold(tree, place).Dispose();
+        Directory.CreateDirectory(Path.Combine(place, TreeMirror.Below));
+        var nested = Path.Combine(place, TreeMirror.Below, "n");
+        var crashing = new Crashing();
+        using var mirror = TreeMirror.Hold(crashing, new HiddenPlaces(new HarnessFactory().FileSystem, []), own, Path.Combine(own, ".git"), nested);
+        mirror.Sync(Token);
+        var baseline = mirror.Listed(Token);
+        File.WriteAllText(Path.Combine(mirror.Path, "new.txt"), "n");
+        File.WriteAllText(Path.Combine(mirror.Path, "gone.txt"), "g");
+        crashing.Armed = true;
+
+        Assert.Throws<CrashedException>(() => mirror.SyncBack(baseline));
+        Assert.True(File.Exists(Path.Combine(nested, "sync-back")));
+        Assert.False(File.Exists(Path.Combine(own, "new.txt")));
+
+        // The input of one step taken away before the next hold.
+        File.Delete(Path.Combine(mirror.Path, "gone.txt"));
+
+        using var launch = Hold(tree, place);
+
+        Assert.Equal([new LeftOutOf("own/gone.txt", "what git wrote in the mirror is no longer there as it was")], launch.Finished);
+        Assert.Equal("n", File.ReadAllText(Path.Combine(own, "new.txt")));
+        Assert.False(File.Exists(Path.Combine(own, "gone.txt")));
+        Assert.False(Directory.Exists(nested));
+    }
+
+    /// <summary>
     /// A crash between a step's link into the tree and its rename over the entry leaves nothing in the tree for ever: the
     /// file the step made under its own name beside the entry is found by that name when the mirror is next held - made
     /// again and renamed over the entry where the step applies, removed where it does not, the work having changed the entry
