@@ -118,6 +118,10 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
         },
         new("deploy/base.yaml", "services:\n  web:\n    image: nginx\n"),
         new("deploy/conf.d/site.yml", "host: shop\n"),
+
+        // A runner's configuration the reader stops in, so a change of what it says of such a stop is a change of its stored
+        // extract.
+        new("api/.mocharc.yml", "require:\n  - ./test/setup.js\nfile: [./test/first.js\n"),
     ];
 
     /// <summary>A deployment file whose keys are written by whatever scalar names them - a dotted annotation, a hidden job, an environment variable, a float.</summary>
@@ -283,6 +287,23 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
             [.. names.Skip(1).SelectMany((name, at) => Enumerable.Range(0, 10).Select(item => ($"yaml:bomb.yml#{name}[{item}]", names[at], at + 2, $"yaml:bomb.yml#{names[at]}")))],
             References(extract));
         Assert.Empty(extract.Dynamic);
+    }
+
+    /// <summary>
+    /// What a runner's configuration has it load, given one anchor many keys alias, is read once, where the anchor writes it:
+    /// imported once at each of its lines however many keys reach it, in work linear in what is written
+    /// (<see cref="LinearWork.Holds"/>), never a walk of the anchor for each key.
+    /// </summary>
+    [Fact]
+    public void WhatManyKeysLoadByOneAnchor_IsReadOnce()
+    {
+        static string Config(int paths, int keys)
+            => "x-setup: &setup\n" + string.Concat(Enumerable.Range(0, paths).Select(at => $"  - ./t/s{at}.js\n"))
+                + string.Concat(Enumerable.Range(0, keys).Select(at => $"k{at}:\n  require: *setup\n"));
+
+        Assert.Equal(Read(".mocharc.yml", Config(3, 1)).Imports, Read(".mocharc.yml", Config(3, 4)).Imports);
+        Assert.Equal(3, Read(".mocharc.yml", Config(3, 4)).Imports.Count(import => !import.Fallback));
+        LinearWork.Holds(count => () => Read(".mocharc.yml", Config(count, count)), 200, "keys that load one anchor");
     }
 
     /// <summary>

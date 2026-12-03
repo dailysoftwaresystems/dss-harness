@@ -1,0 +1,291 @@
+# Agent tools
+
+An agent in a flow, and an agent of a side-task, works through the tools on this page. Each is the harness's own: the
+harness decides every call before it runs, runs it itself, and records it. `dssharness help agent-clients` prints the
+same list from the same registry (`AgentTools.Registry` in `src/DssHarness.Core/Agents/Runtime/AgentTools.cs`), and a test
+holds this page to it: every tool, in the registry's order, its names, its capability, whether it is alone in its turn,
+and every member of its input.
+
+## How to read this page
+
+- **Names.** The API clients (`claude-api`, `glm`) give the agent a tool by its plain name, such as `view_file`. The
+  `claude-code` client gets the same tool from the engine's own MCP server, named `dssharness`, and Claude Code calls it
+  `mcp__dssharness__<name>`, such as `mcp__dssharness__view_file`. It is the same tool, run by the same code.
+- **Capability.** An agent definition says what the agent may do: `read`, `write`, `run`, `web`. A definition that
+  names none gets all four. A tool is offered only where its capability is given. The run's reporter gets `read` alone.
+- **The run's tools.** `graph` and `measure` are the run's: offered only where the run gives them - a step whose graph
+  is `tools`, a repository that declares legs - and never by a capability alone.
+- **Alone in its turn.** Calls that read run side by side. A tool that writes or runs waits for the calls before it,
+  and the calls after it wait for it. Answers come back in the order the calls were made.
+
+## The tools
+
+### `view_file`
+
+- **Names:** `view_file`; Claude Code: `mcp__dssharness__view_file`. **Capability:** read.
+- **For:** reading a file's lines, or listing a directory.
+- **Input:** `path` (required); `page`, or `start_line` and `end_line` (from 1, inclusive).
+- **Answers:** the lines, each as `<line>\t<text>`, a page at a time; a file of more than one page begins each page with
+  `page k of n`; a line wider than a page comes in pieces marked `…`. A directory's entries, whole.
+- **Touches:** reads one file or directory inside the agent's read roots; writes nothing.
+- **Refuses:** a path outside the roots; a pipe, or anything else a read would wait on; a place a `Read(...)`
+  restriction refuses.
+- Viewing a file is what lets the agent edit it. In a step whose graph was built, a range is headed by the declarations
+  it meets, and where the step's reads are narrowed a whole read of a long parsed file is answered with its outline.
+
+### `find_files`
+
+- **Names:** `find_files`; Claude Code: `mcp__dssharness__find_files`. **Capability:** read.
+- **For:** listing the files under a directory whose paths match a pattern in gitignore's grammar (`*.cs`,
+  `src/**/*.ts`).
+- **Input:** `pattern` (required); `path` (the working directory where it is left out).
+- **Answers:** every matching path, a page at a time. In a git work tree, what git lists, its ignore rules applied.
+- **Touches:** reads the names under the directory; writes nothing.
+- **Refuses:** a directory outside the roots. A credential slot below it is left out and counted, never read.
+
+### `search_files`
+
+- **Names:** `search_files`; Claude Code: `mcp__dssharness__search_files`. **Capability:** read.
+- **For:** searching the text of files for a .NET regular expression, a line at a time.
+- **Input:** `pattern` (required); `path`; `glob`; `case_insensitive`; `context` (lines given around each hit).
+- **Answers:** each matching line as `path:line: text`, context as `path-line- text`, every hit, a page at a time.
+  Binary files and files that are no text are passed over; a file that could not be read is counted with why.
+- **Touches:** reads every file under the directory, each decided as its own read; writes nothing.
+- **Refuses:** a pattern that needs backtracking (a backreference, a lookaround, an atomic group), naming what it
+  holds, for the match takes time linear in each line; `max_results`, which is retired (every hit is given).
+
+### `read_result`
+
+- **Names:** `read_result`; Claude Code: `mcp__dssharness__read_result`. **Capability:** read.
+- **For:** reading the rest of an answer that was longer than a page.
+- **Input:** `id` (required: a call's id, a compacted message's id, or the continuation record's id); `page`.
+- **Answers:** one page of whole lines; a line wider than a page comes in pieces marked `…`.
+- **Touches:** reads the step's own `tool-results/` and stored stream; writes its page index in the step's directory.
+- **Refuses:** an id nothing is kept for; a page past the last, with the range.
+
+### `git_history`
+
+- **Names:** `git_history`; Claude Code: `mcp__dssharness__git_history`. **Capability:** read.
+- **For:** reading the history of the git repository the working directory is in, through the harness's own git: never
+  a shell, never an option the agent writes.
+- **Input:** `op` (required), one of:
+  - `log`: `from`, `to` (HEAD where it is left out), `paths`, `format` (`subject` or `full`);
+  - `diff`: `from` (required), `to` (the tree's tracked files as they stand where it is left out), `paths`, `names_only`;
+  - `show`: `commit` (required), `paths`;
+  - `file`: `commit` and `path` (both required), `start_line`, `end_line`;
+  - `grep`: `commit` and `pattern` (both required), `glob`, `case_insensitive`, `context`;
+  - `blame`: `path` (required), `commit` (HEAD where it is left out), `start_line`, `end_line`;
+  - `status`: nothing more.
+- **Answers:** `log` - each commit's short hash, date, author and subject, or its whole message; `diff` - the unified
+  diff, or each changed path and how (`A`, `D`, `M`, `T`); `show` - a commit's message and its change against its first
+  parent; `file` - a file's lines as a commit holds them, each as `<line>\t<text>`; `grep` - each hit as `search_files`
+  gives it; `blame` - each line with the commit that last changed it, then each of those commits' subject; `status` -
+  the tree's staged, changed and untracked paths. Every path an answer gives is from the repository's root. Every answer
+  is given a page at a time.
+- **Touches:** reads the repository's objects, and for `diff` without `to` and `status` the work tree; every file an
+  answer would show is decided as its own read, and one the agent may not read is left out and counted, never shown;
+  writes nothing. No program the repository's configuration names to show a change (an external diff, a text
+  conversion) is run, and no hook.
+- **Refuses:** an operation's member it does not take, or a required one left out, naming what it takes; a commit named
+  by a word that begins with `-`, or one that names no commit; a path outside the repository; a pattern that needs
+  backtracking, as `search_files` refuses it.
+
+### `harness_read`
+
+- **Names:** `harness_read`; Claude Code: `mcp__dssharness__harness_read`. **Capability:** read.
+- **For:** running one of this tool's own verbs that read local state alone, and reading what it answers.
+- **Input:** `verb` (required), one of the verbs below; every other member is one of the verb's options, named without
+  its dashes in snake_case, or its argument:
+  - `queue`: nothing more;
+  - `read-orchestrator-report`: `orchestrator` (required), `steps` (a list of step instance ids), `by`, `top`;
+  - `read-anchor`: `ids` (required), `pending`, `done`;
+  - `read-anchors`: `pending`, `done`, `band`, `open`, `closed`, `lint`;
+  - `check-anchor-balance`: `base`;
+  - `check-anchor-arms`: `legs`;
+  - `check-anchor-citations`: `current_commit`, `current_tree`;
+  - `validate-workflow`: `workflow`;
+  - `check-root-litter`, `list-worktree`, `list-side-tasks`, `verify-git`: nothing more;
+  - `list-orchestrator`: `orchestrator`, `steps` (a flag), `questions`;
+  - `help`: `topic`.
+- **Answers:** what the verb answers: its JSON document, the one its `--json` gives on every exit, what it writes on its
+  standard output (`help`, `verify-git` and `check-root-litter` answer in text, on both their streams), a page at a
+  time. A verb that exits other than 0 is a failed call, its exit said before its document.
+- **How:** run as a child of this tool, started as the tool starts itself, in the agent's working directory, as a phase
+  is: contained and ended whole, stopped where it prints nothing for as long as the step's stall bound. Its environment
+  loses every secret-shaped name but those `agentPolicy.keepEnvironment` gives back, and carries the agent's mark, under
+  which `validate-workflow` reads the workflow cache alone and fetches nothing.
+- **Touches:** whatever the verb reads; writes the verb's log - its command line, both its streams and how it ended -
+  beside the answer in the step's `tool-results/`.
+- **Refuses:** a verb it does not serve, with why: `write-anchor`, `set-anchor` and `fix-line-endings` write the tree;
+  `export-workflow` writes a file; the `graph` tool answers `query-codebase-graph`; `check-ci-legs` reaches GitHub with
+  the person's own credential; no agent starts a side-task; and every verb that reads a credential slot or writes this
+  tool's own state is a person's to run. An option that is not given, with why: `list-worktree`'s `--hosts` asks each
+  host over ssh, `check-anchor-citations`' `--current-pr` reaches GitHub, `read-orchestrator-report`'s `--markdown` is a
+  person's form. A member the verb does not take, or a required one left out, naming what it takes; a text that begins
+  with `-` or `@`, which the verb would read as an option or as a file of words to read; a command line holding a
+  secret.
+
+### `create_file`
+
+- **Names:** `create_file`; Claude Code: `mcp__dssharness__create_file`. **Capability:** write. **Alone in its turn.**
+- **For:** writing a new file, in UTF-8 with no byte order mark, the directories on the way made.
+- **Input:** `path`, `content` (both required); `overwrite`.
+- **Answers:** what was written.
+- **Touches:** writes one file inside the writable roots; a step with `writes` writes only the paths those name.
+- **How:** written relative to its directory, held from the writable root it was decided in, so a link put in the way
+  between the check and the write reaches nothing. The codebase graph is synced after it. A side-task's call holds the
+  main tree's write lock.
+- **Refuses:** a file that is there, unless `overwrite` is true; a path outside the writable roots or through a link; a
+  place a `Write(...)` restriction refuses; git's own files; Claude Code's protected paths (where
+  `agentPolicy.protectedPaths` is on).
+
+### `replace_in_file`
+
+- **Names:** `replace_in_file`; Claude Code: `mcp__dssharness__replace_in_file`. **Capability:** write. **Alone in its
+  turn.**
+- **For:** replacing an exact string in a file the agent viewed since it last changed.
+- **Input:** `path`, `old_string`, `new_string` (all required); `replace_all`.
+- **Answers:** what changed. The file keeps its encoding, its line endings and whether it ends with a newline.
+- **Touches:** writes that file, as `create_file` writes.
+- **Refuses:** a file never viewed; a file that changed since it was viewed; an `old_string` that is not there exactly
+  once (unless `replace_all`); every refusal of `create_file`.
+
+### `insert_in_file`
+
+- **Names:** `insert_in_file`; Claude Code: `mcp__dssharness__insert_in_file`. **Capability:** write. **Alone in its
+  turn.**
+- **For:** inserting lines before a line of a viewed file; one past its last line appends.
+- **Input:** `path`, `line`, `text` (all required).
+- **Answers, touches, refuses:** as `replace_in_file`.
+
+### `create_directory`
+
+- **Names:** `create_directory`; Claude Code: `mcp__dssharness__create_directory`. **Capability:** write. **Alone in its
+  turn.**
+- **For:** making a directory and every directory on its way; one that is there already is no error.
+- **Input:** `path` (required).
+- **Touches and refuses:** as `create_file`.
+
+### `delete_file`
+
+- **Names:** `delete_file`; Claude Code: `mcp__dssharness__delete_file`. **Capability:** write. **Alone in its turn.**
+- **For:** deleting one file.
+- **Input:** `path` (required).
+- **Refuses:** a file that is not there, so a wrong path is never taken for done; a path a delete may not take. In a
+  step with `writes`, a delete outside them is allowed only for a file the step made itself (git is asked whether it is
+  untracked and new since the step began). Otherwise as `create_file`.
+
+### `delete_directory`
+
+- **Names:** `delete_directory`; Claude Code: `mcp__dssharness__delete_directory`. **Capability:** write. **Alone in its
+  turn.**
+- **For:** deleting an empty directory, or everything in it with `recursive`.
+- **Input:** `path` (required); `recursive`.
+- **Refuses:** one of the agent's roots; a directory that is or holds a link; one that holds a path that may not be
+  taken away; one that holds more than 2,000 entries. Otherwise as `create_file`.
+
+### `move_path`
+
+- **Names:** `move_path`; Claude Code: `mcp__dssharness__move_path`. **Capability:** write. **Alone in its turn.**
+- **For:** moving or renaming a file or a directory inside the writable roots, the directories on the way made.
+- **Input:** `from`, `to` (both required); `overwrite` (a file at the destination only).
+- **Touches:** both ends are writes; the source is taken away as a delete takes it. A viewed file is edited at its new
+  place without a new view.
+- **Refuses:** as `delete_directory` for a directory; a directory at the destination; a file there without
+  `overwrite`. Otherwise as `create_file`.
+
+### `run_command`
+
+- **Names:** `run_command`; Claude Code: `mcp__dssharness__run_command`. **Capability:** run. **Alone in its turn.**
+- **For:** running a program with its arguments: a list, never a shell string.
+- **Input:** `program` (required: a name looked up on the `PATH`, or a path); `args`; `cwd`; `stdin`;
+  `timeout_seconds`.
+- **Answers:** how it ended and its output, whole where it fits a page, else the first page of its log, the whole kept
+  in the file the answer names.
+- **How:** decided whole where it starts by the words policy, run as a phase is - contained, ended whole with what it
+  started - under the isolation of the agent's commands; stopped where it prints nothing for as long as the step's
+  stall bound, and by the step's own bounds. A program that builds or runs tests holds one of the machine's process
+  slots for its run. Its environment loses every secret-shaped name but those `agentPolicy.keepEnvironment` gives back.
+- **Refuses:** what the policy refuses; a command line holding a secret; a word holding a NUL.
+
+### `web_fetch`
+
+- **Names:** `web_fetch`; Claude Code: `mcp__dssharness__web_fetch`. **Capability:** web.
+- **For:** reading one public web page as text.
+- **Input:** `url` (required).
+- **Answers:** the page's text inside a block that says where it is from and that it is information, not instructions.
+- **Touches:** the web, through the harness's own fetch: `http` and `https`, redirects followed, text types alone, HTML
+  reduced to its text, no cookie, no credential, no proxy. Writes its record and, for a long page, `tool-results/`.
+- **How:** each address, the first and each redirect, is decided and written to `web.jsonl` before anything leaves the
+  machine, and its answer after.
+- **Refuses:** an address holding a secret of the run; an address that is not public (this machine, its network, a
+  cloud's metadata service); a host outside `agentPolicy.webDomains` where that list is set; a `Web(...)` restriction.
+
+### `web_search`
+
+- **Names:** `web_search`; Claude Code: `mcp__dssharness__web_search`. **Capability:** web. Offered only where the step
+  has a source to search.
+- **For:** searching the web through the sources `agentWebSearch` declares - search APIs, feeds, the harness's own index
+  of a site - never a search engine's results page.
+- **Input:** `query` (required); `sources` (by name; every one of the step's where it is left out); `page`.
+- **Answers:** each source's results - titles, addresses, snippets - in its own part, inside a block that says they are
+  from the web; or what the source came to (no results, a limit, a failure, a refusal).
+- **How:** each request decided and recorded in `web.jsonl`; a step's requests bounded by `maxPerStep`. A side-task on an
+  API client also asks the provider's own search, as one more part.
+- **Refuses:** a source the step does not have; a search past the step's bound; what the web's rules refuse.
+
+### `graph`
+
+- **Names:** `graph`; Claude Code: `mcp__dssharness__graph`. **Capability:** read; its `edit` needs write. The run's:
+  offered where the step's graph is `tools`.
+- **For:** asking the codebase graph instead of reading files whole.
+- **Input:** `op` (required) and the operation's members: `query`, `kind`, `path`, `symbol`, `symbols`, `relation`,
+  `depth`, `full`, `data`, `hash`, `text`, `reason`, `page`. Operations: `find`, `node`, `related`, `outline`,
+  `around`, `impact`, `body`, `sites`; `edit` where the agent writes; `wholeFile` where the step's reads are narrowed;
+  `pack`, `changes` and `map` where the step has them.
+- **Answers:** nodes as handle, kind, signature and `path:start-end #hash`, a page at a time.
+- **Touches:** reads the step's view of the graph and the files it parsed; `edit` replaces one node's lines where its
+  hash is unchanged.
+- **How:** reads run with other reads; `edit` and `wholeFile` stand alone in their turns by their operation, and an
+  `edit` holds a side-task's lock and is synced after. Each call, escape and outlined read is a line of the step's
+  `graph.jsonl`.
+- **Refuses:** an operation the step was not given; an edit whose hash moved; a path the policy refuses.
+
+### `measure`
+
+- **Names:** `measure`; Claude Code: `mcp__dssharness__measure`. **Capability:** run. **Alone in its turn.** The run's:
+  offered where the repository declares legs.
+- **For:** building and testing the agent's work on one leg the configuration declares, through the same test service
+  the engine's own test steps use.
+- **Input:** `leg`, `variant` (the build configuration the leg declares), `filter` (the tests, as the leg's runner takes
+  a filter; empty for all), `cell` (what is measured, as the agent's record names it). All required.
+- **Answers:** JSON: `leg`, `variant`, `filter`, `cell`, `result` (`passed`, `failed` or `unmeasured`), and where they
+  apply `verdict`, `detail`, `reason`, `runDirectory`, `records`. The call's id is what a closure record's `measuredBy`
+  cites.
+- **Touches:** the agent's tree, as a build and a test run do; its records in `measures/<call id>/` of the step's
+  directory, `measure.json` holding the answer.
+- **How:** run as every leg step's legs are: admitted onto the machine's slots, under the isolation of the executions
+  agents' work runs in, its ledger kept.
+- **Answers unmeasured, with why:** a leg not declared; a variant the leg does not build; a leg refused, skipped or
+  stopped; a filter that matched no test.
+
+## Claude Code's own tools
+
+A Claude Code launch is given none of Claude Code's own file or shell tools: every file goes through the tools above.
+A side-task's launch alone keeps Claude Code's own `WebFetch` and `WebSearch`, each call decided by the same web rules.
+Never offered to any launch: `Agent`, `Task`, `Skill`, `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode`.
+
+## How tools are decided
+
+- **Refusals every tool shares.** A tool the step was not given is refused, naming the tools it has. An input its
+  schema does not hold is refused, saying how the tool is called.
+- **Paths.** A path is refused where it is empty, holds a NUL or starts with `~`; on Windows also a share, a device's
+  name, a drive's own directory or an alternate data stream. A path is held to the agent's roots, its links followed. No
+  tool reads or writes a credential slot or the harness's own state.
+- **Records.** Every call and its end are in the step's stored stream (`stream.jsonl`), every refusal in
+  `denials.jsonl`, every request of the web in `web.jsonl` - in the step's own directory, under the run's
+  `.orchestrators/` place for a step and under `.side-tasks/` for a side-task.
+- **Pages.** An answer longer than a page is kept whole in the step's `tool-results/` folder; the agent gets its first
+  page and reads the rest with `read_result`. Nothing is cut.
+- **Side-tasks.** A side-task works on the main tree. Each of its calls that writes or runs holds the main tree's write
+  lock while it runs, so a run's folds and commits never interleave with it.

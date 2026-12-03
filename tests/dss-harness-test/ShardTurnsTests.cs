@@ -24,25 +24,17 @@ public sealed class ShardTurnsTests
         Assert.Throws<ArgumentOutOfRangeException>(() => ShardShares.Of(0, legs));
     }
 
-    /// <summary>Whether any of <paramref name="turns"/> is free, which none waits for.</summary>
+    /// <summary>Whether any of <paramref name="turns"/> is free: it waits for none, and leaves nothing waiting.</summary>
     internal static bool AnyLeft(ShardTurns turns)
     {
-        using var asking = new CancellationTokenSource();
-        var asked = turns.TakeAsync(1, null, asking.Token);
+        using var free = turns.TryTake(1);
 
-        if (asked.IsCompletedSuccessfully)
-        {
-            asked.Result.Dispose();
-            return true;
-        }
-
-        asking.Cancel();
-        return false;
+        return free is not null;
     }
 
     /// <summary>
-    /// No more turns are out at once than there are, each given back once however often it is disposed, and a wait that is
-    /// stopped takes none.
+    /// No more turns are out at once than there are, each given back once however often it is disposed. A wait stopped
+    /// before a turn reaches it takes none, and one asked once it was stopped takes none, though one is free.
     /// </summary>
     [Fact]
     public async Task ATurn_IsWaitedFor_AndGivenBackOnce()
@@ -61,11 +53,69 @@ public sealed class ShardTurnsTests
 
         first.Dispose();
         first.Dispose();
-        await second.WaitAsync(token);
+        var taken = await second.WaitAsync(token);
 
-        Assert.False(turns.TakeAsync(1, null, CancellationToken.None).IsCompleted);
+        Assert.Null(turns.TryTake(1));
+
+        taken.Dispose();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => turns.TakeAsync(1, null, stopped.Token));
+
+        using var free = turns.TryTake(1);
+
+        Assert.Equal(1, free?.Count);
         Assert.Throws<ArgumentOutOfRangeException>(() => new ShardTurns(0));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => turns.TakeAsync(0, null, token));
+        Assert.Throws<ArgumentOutOfRangeException>(() => turns.TryTake(0));
+    }
+
+    /// <summary>
+    /// A turn that reached a wait before its stop did is the wait's, held until it is disposed as any other: a stop heard
+    /// too late gives nothing back. So a look for a free one never waits, and leaves nothing waiting that a turn given back
+    /// could reach.
+    /// </summary>
+    [Fact]
+    public async Task ATurnThatReachedAWaitBeforeItsStop_IsTaken_AndALookForOneNeverWaits()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var turns = new ShardTurns(2);
+        var both = await turns.TakeAsync(2, null, token);
+        using var stopping = new CancellationTokenSource();
+        var waits = turns.TakeAsync(1, null, stopping.Token);
+
+        // The look leaves nothing waiting: the wait above stays the only one a turn given back can reach.
+        Assert.False(AnyLeft(turns));
+
+        // Given back as the stop begins, before the wait hears of it: a token runs its callbacks newest first, once it is
+        // stopped, and the wait's own was registered as the wait began. So both come back to a wait still waiting, already
+        // stopped: it is handed one, and the other stays free.
+        using var giving = stopping.Token.Register(both.Dispose);
+        await stopping.CancelAsync();
+
+        using var reached = await waits.WaitAsync(token);
+        using var free = turns.TryTake(2);
+
+        Assert.Equal((1, (int?)1), (reached.Count, free?.Count));
+    }
+
+    /// <summary>
+    /// Turns given back together reach a wait for several whole: the one it waited for, and with it each other given back,
+    /// which the wait finds free however soon it wakes.
+    /// </summary>
+    [Fact]
+    public async Task TurnsGivenBackTogether_ReachAWaitForSeveral_Whole()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var turns = new ShardTurns(3);
+        var all = await turns.TakeAsync(3, null, token);
+        var waiting = turns.TakeAsync(3, null, token);
+
+        Assert.False(waiting.IsCompleted);
+
+        all.Dispose();
+        using var taken = await waiting.WaitAsync(token);
+
+        Assert.Equal(3, taken.Count);
+        Assert.Null(turns.TryTake(1));
     }
 
     /// <summary>
@@ -109,7 +159,7 @@ public sealed class ShardTurnsTests
         var three = await turns.TakeAsync(4, null, token);
 
         Assert.Equal(3, three.Count);
-        Assert.False(turns.TakeAsync(1, null, CancellationToken.None).IsCompleted);
+        Assert.Null(turns.TryTake(1));
         Assert.Throws<ArgumentOutOfRangeException>(() => four.KeepOnly(-1));
     }
 

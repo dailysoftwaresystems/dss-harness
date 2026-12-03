@@ -14,7 +14,7 @@ public sealed class CppExtractor : ICodeGraphExtractor
     public string Language => "cpp";
 
     /// <inheritdoc/>
-    public int Version => 5;
+    public int Version => 6;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = new(

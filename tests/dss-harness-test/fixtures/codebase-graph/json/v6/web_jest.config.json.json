@@ -1,0 +1,1 @@
+{"nodes":[],"scopes":[],"imports":[],"addressRoots":[],"references":[],"dynamic":[{"line":3,"why":"the file stops reading as JSON here ('}' is invalid without a matching open), and nothing of it is read","kind":"stopped","unread":true},{"line":3,"why":"what the runner loads, in a file that stops reading as JSON","kind":"runner-load","projectWide":true}]}

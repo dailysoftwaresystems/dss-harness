@@ -91,14 +91,19 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
         new("ci/tox.ini", "[tox]\nenvlist = py3\n\n[pytest]\naddopts =\n    -p plugins.db\n"),
         new("ci/pytest.toml", "[pytest]\naddopts = [\"-p\", \"ci_hooks\"]\npythonpath = [\"helpers\"]\n"),
         new("ci/.pytest.toml", "[pytest]\nDJANGO_SETTINGS_MODULE = \"site.settings\"\n"),
+
+        // A section pytest reads in a .cfg file alone, which says nothing in an INI file, and a testpaths entry outside the
+        // configuration's directory: a change of how either is read is a change of the stored extract.
+        new("lab/pytest.ini", "[tool:pytest]\npython_functions = check\n\n[pytest]\ntestpaths = tests ../suites\n"),
     ];
 
     /// <summary>
     /// pytest's own configuration - pytest.ini, .pytest.ini, tox.ini, pytest.toml, .pytest.toml - is no project and makes no node,
     /// and its options are read as a project file's are: its <c>pythonpath</c> its roots, and each module its options load - a
     /// plugin <c>-p</c> names, pytest-django's settings module - imported as Python finds one, from its directory and under those
-    /// roots; a pytest.ini's and a tox.ini's <c>[pytest]</c> or <c>[tool:pytest]</c>, a pytest.toml's <c>[pytest]</c>, and a
-    /// pyproject.toml's native <c>[tool.pytest]</c> as its <c>[tool.pytest.ini_options]</c>. Another section says nothing.
+    /// roots; an INI file's - a pytest.ini's, a .pytest.ini's, a tox.ini's - <c>[pytest]</c> alone, a pytest.toml's
+    /// <c>[pytest]</c>, and a pyproject.toml's native <c>[tool.pytest]</c> as its <c>[tool.pytest.ini_options]</c>. Another
+    /// section says nothing: an INI file's <c>[tool:pytest]</c>, which pytest reads in a .cfg file alone, among them.
     /// </summary>
     [Fact]
     public void PytestsOwnConfiguration_IsNoProject_AndWhatItsOptionsLoadIsImported()
@@ -108,7 +113,7 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
         (string Path, string Text, string Roots, string Imports)[] read =
         [
             ("pytest.ini", "[pytest]\naddopts = -p ci_hooks\npythonpath = helpers\n", "helpers", Hooks),
-            (".pytest.ini", "[tool:pytest]\nDJANGO_SETTINGS_MODULE = site.settings\n", "", Settings),
+            (".pytest.ini", "[pytest]\nDJANGO_SETTINGS_MODULE = site.settings\n", "", Settings),
             ("tox.ini", "[tox]\nenvlist = py3\n\n[testenv]\naddopts = -p nothing\n\n[pytest]\naddopts =\n    -pplugins.db\n", "", "plugins/db.py plugins/db/__init__.py"),
             ("pytest.toml", "[pytest]\naddopts = [\"-p\", \"ci_hooks\"]\npythonpath = [\"helpers\"]\n", "helpers", Hooks),
             (".pytest.toml", "[pytest]\nDJANGO_SETTINGS_MODULE = \"site.settings\"\n", "", Settings),
@@ -122,6 +127,15 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
             Assert.Equal(roots, string.Join(' ', extract.LayoutRoots ?? []));
             Assert.Equal(imports, string.Join(' ', extract.Imports.Select(import => import.Target)));
             Assert.True(extract.TestsBelow);
+        }
+
+        // pytest reads [tool:pytest] in a .cfg file alone: in an INI file it says nothing.
+        foreach (var path in new[] { "pytest.ini", ".pytest.ini", "tox.ini" })
+        {
+            var section = Read(path, "[tool:pytest]\naddopts = -p ci_hooks\npythonpath = helpers\n");
+
+            Assert.Empty(section.Imports);
+            Assert.Null(section.LayoutRoots);
         }
 
         var native = Read("pyproject.toml", "[project]\nname = \"lab\"\n\n[tool.pytest]\naddopts = [\"-p\", \"lab_plugin\"]\n");
@@ -164,6 +178,12 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
             ("tox.ini", "[pytest]\npython_classes = Check\n", 5, "python_classes:Check"),
             ("setup.cfg", "[tool:pytest]\npython_files =\n    check_*.py\n", 6, "python_files:check_*.py"),
             ("ci/pytest-ci.toml", "[pytest]\npython_classes = [\"Check\"]\n", 7, "python_classes:Check"),
+            ("pytest.ini", "[tool:pytest]\npython_functions = check\n", 2, string.Empty),
+            (".pytest.ini", "[tool:pytest]\npython_classes = Check\n", 3, string.Empty),
+            ("tox.ini", "[tool:pytest]\npython_files = check_*.py\n", null, string.Empty),
+            ("ci/pytest-ci.ini", "[pytest]\npython_classes = Check\n\n[tool:pytest]\npython_functions = check\n", 7, "python_classes:Check"),
+            ("ci/pytest-ci.cfg", "[tool:pytest]\npython_classes = Check\n\n[pytest]\npython_functions = check\n", 7, "python_classes:Check"),
+            ("ci/pytest-ci.txt", "[pytest]\npython_classes = Check\n", 7, string.Empty),
             ("pyproject.toml", "[project]\nname = \"shop\"\n\n[tool.pytest.ini_options]\npython_files = []\n", 4, "python_files:"),
             ("pytest.toml", "[pytest]\npython_classes = []\npython_functions = []\n", 0, "python_classes: python_functions:"),
             ("pytest.ini", "[pytest]\npython_functions =\n", 2, "python_functions:"),
@@ -209,25 +229,27 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
 
     /// <summary>
     /// A testpaths entry outside the configuration's directory - one whose <c>..</c> climbs above it, or one written from a
-    /// disk's root - is marked a doubt of every change below the file's projects, for pytest collects tests there that run
-    /// with what the file loads; an entry inside it, a pattern's among them, is marked nothing.
+    /// disk's root - is marked a doubt of the tests below the folder it names, by its path from the tree's root, for pytest
+    /// collects tests there that run with what the file loads: one that climbs out of the tree keeps its <c>..</c>, one from a
+    /// disk's root is as written, each a mark of its own; an entry inside it, a pattern's among them, is marked nothing.
     /// </summary>
     [Fact]
     public void ATestpathsEntryOutsideTheDirectory_IsMarkedProjectWide()
     {
-        (string Path, string Text, int[] Lines)[] read =
+        (string Path, string Text, (int Line, string Folder)[] Marks)[] read =
         [
-            ("pytest.ini", "[pytest]\ntestpaths = tests ../suites\n", [2]),
-            ("tox.ini", "[pytest]\ntestpaths =\n    tests\n    /srv/suites\n", [2]),
-            ("pytest.toml", "[pytest]\ntestpaths = [\"tests\", \"C:/suites\"]\n", [2]),
+            ("ci/pytest.ini", "[pytest]\ntestpaths = tests ../suites ../../out\n", [(2, "suites"), (2, "../out")]),
+            ("tox.ini", "[pytest]\ntestpaths =\n    tests\n    /srv/suites\n", [(2, "/srv/suites")]),
+            ("pytest.toml", "[pytest]\ntestpaths = [\"tests\", \"C:/suites\"]\n", [(2, "C:/suites")]),
+            ("services/api/pyproject.toml", "[project]\nname = \"api\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\", \"../../integration/api\"]\n", [(5, "integration/api")]),
             ("pyproject.toml", "[project]\nname = \"shop\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests/*/unit\", \"a/../b\", \".\"]\n", []),
         ];
 
-        foreach (var (path, text, lines) in read)
+        foreach (var (path, text, expected) in read)
         {
             var marks = Read(path, text).Dynamic;
 
-            Assert.Equal(lines, marks.Select(mark => mark.Line));
+            Assert.Equal(expected, marks.Select(mark => (mark.Line, mark.Folder!)));
             Assert.All(marks, mark => Assert.Equal((PyprojectExtractor.Outside, true), (mark.Kind, mark.ProjectWide)));
         }
     }

@@ -43,7 +43,7 @@ public sealed class XmlExtractor : ICodeGraphExtractor
     public string Language => "xml";
 
     /// <inheritdoc/>
-    public int Version => 4;
+    public int Version => 5;
 
     /// <summary>
     /// The names PHPUnit looks for its configuration by, in the order it looks: what it loads before any test - its

@@ -38,14 +38,20 @@ public sealed partial class HelpTests
         var prose = Prose.Words(HelpText.Of("agent-clients").StandardOutput);
 
         Assert.Contains(
-            "each under the capability that gives it: view_file (read); find_files (read); search_files (read); read_result (read); create_file (write, alone "
+            "each under the capability that gives it: view_file (read); find_files (read); search_files (read); read_result (read); git_history (read); harness_read (read); create_file (write, alone "
                 + "in its turn); replace_in_file (write, alone in its turn); insert_in_file (write, alone in its turn); create_directory (write, "
                 + "alone in its turn); delete_file (write, alone in its turn); delete_directory (write, alone in its turn); move_path (write, "
-                + "alone in its turn); run_command (run, alone in its turn); web_fetch (web); web_search (web).",
+                + "alone in its turn); run_command (run, alone in its turn); web_fetch (web); web_search (web); graph (read); measure (run, alone in its turn).",
+            prose,
+            StringComparison.Ordinal);
+
+        // Help names the page that says each tool by the address it is read at, for the package holds no docs/ to link.
+        Assert.Contains(
+            "those that read, and no other. The page https://github.com/dailysoftwaresystems/dss-harness/blob/main/docs/tools.md says each tool: its name on each client, its input, what it answers and may touch, and what it refuses.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains("built for the API clients to give their agents in place of a client's own - the claude-api and glm clients below - and serving the claude-code client every one of them through the engine's tool server, each under the capability that gives it:", prose, StringComparison.Ordinal);
-        Assert.Contains("The run's reporter is given view_file, find_files, search_files, read_result, those that read, and no other.", prose, StringComparison.Ordinal);
+        Assert.Contains("The run's reporter is given view_file, find_files, search_files, read_result, git_history, harness_read, those that read, and no other.", prose, StringComparison.Ordinal);
         Assert.Contains("A replace or an insert needs its file viewed first, by its content: one that changed since is refused, nothing written, and an edit keeps the file's encoding (UTF-8 with or without its mark, UTF-16 by its mark), its line endings and whether it ends with a newline.", prose, StringComparison.Ordinal);
         Assert.Contains(
             "a write inside a writable one and through no link below it (a file is read through the file as it was opened, where the open file stands decided again before a byte "
@@ -76,6 +82,22 @@ public sealed partial class HelpTests
                 + "of context as are asked - each file beneath the directory searched decided as its own read, so one that holds a credential slot (the main "
                 + "checkout holds the tool's own) is searched with the slot's files left out and counted, never read; its "
                 + "max_results is refused, naming page.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "git_history reads the history of the git repository the agent's working directory is in through the harness's own git - log, diff, show, "
+                + "file, grep, blame, status, each operation taking its own members alone - every commit a call names resolved to its id before git reads "
+                + "it, a name that begins with '-' refused, every file an answer would show decided as its own read, one the agent may not read left out and "
+                + "counted, never shown, and no external diff, text conversion or hook run.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "harness_read runs one of this tool's own verbs that read local state alone - queue, read-orchestrator-report, read-anchor, read-anchors, "
+                + "check-anchor-balance, check-anchor-arms, check-anchor-citations, validate-workflow, check-root-litter, list-worktree, list-orchestrator, "
+                + "list-side-tasks, verify-git, help - as a child of the tool in the agent's working directory, run as a phase is, with the environment every "
+                + "child of an agent has, and answers with what the verb answers, its JSON document where it has one; each of the verb's options is a member "
+                + "of its own, a text that begins with '-' or '@' is refused, and so are every other verb and an option that reaches GitHub or a host with the "
+                + "person's own access, each with why.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -121,10 +143,9 @@ public sealed partial class HelpTests
     public void TheDocumentsSayTheToolRuntime()
     {
         var readme = Prose.Document("README.md");
-        var defaults = DssHarness.Core.Agents.AgentCommandSettings.Default;
         var suffixes = DssHarness.Core.Agents.AgentChildEnvironment.SecretSuffixes.Select(suffix => $"`{suffix}`").ToList();
 
-        Assert.All(DssHarness.Core.Agents.Runtime.AgentTools.All(defaults), tool => Assert.Contains($"`{tool.Name}`", readme, StringComparison.Ordinal));
+        Assert.All(DssHarness.Core.Agents.Runtime.AgentTools.Registry, tool => Assert.Contains($"`{tool.Name}`", readme, StringComparison.Ordinal));
         var schemes = DssHarness.Core.Agents.Policy.AgentPolicy.SlashedSchemes.Select(scheme => $"`{scheme}`").ToList();
         Assert.Contains(
             $"An address whose slashes after its scheme readers read apart - any scheme but its two slashes and a host after them (`http:/\\host`, `gopher:/host`, `http:///host`), or no slash after an {schemes[0]}, {string.Join(", ", schemes.Skip(1).SkipLast(1))} or {schemes[^1]} scheme (`https:host`) - or whose host is spelled beyond ASCII (its `xn--` form is read as written), names no host the policy can decide, and is denied.",
@@ -251,6 +272,13 @@ public sealed partial class HelpTests
             $"  <step>/{DssHarness.Core.Agents.AgentCallRecords.ToolResultsDirectoryName}/{DssHarness.Core.Pages.PageKey.CallPrefix}<digest>.txt{DssHarness.Core.Pages.TextBlocks.Extension}  beside an answer whose lines head blocks",
             HelpText.Of("orchestrators").StandardOutput,
             StringComparison.Ordinal);
+
+        // And where a harness_read call's verb's run is kept, beside its answer.
+        Assert.Matches(
+            "(?m)^  "
+                + System.Text.RegularExpressions.Regex.Escape($"<step>/{DssHarness.Core.Agents.AgentCallRecords.ToolResultsDirectoryName}/{DssHarness.Core.Pages.PageKey.CallPrefix}<digest>.log")
+                + " +a step whose agent ran one of this tool's verbs with harness_read",
+            HelpText.Of("orchestrators").StandardOutput);
 
         foreach (var owner in new[]
         {

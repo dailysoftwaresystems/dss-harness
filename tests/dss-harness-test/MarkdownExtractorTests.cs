@@ -154,6 +154,10 @@ public sealed class MarkdownExtractorTests : CodeGraphExtractorContractTests<Mar
         {
             Edges = [new("file:docs/parts/one.md", "file:docs/links.md", CodeEdgeKinds.Imports, 3, CodeConfidences.Exact)],
         },
+
+        // One file linked twice on a line, which names it once: a change of how a link named again is kept is a change of the
+        // stored extract.
+        new("docs/parts/two.md", "# Two\n\nSee [one](one.md), and [one again](one.md).\n"),
     ];
 
     /// <summary>

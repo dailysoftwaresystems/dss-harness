@@ -249,9 +249,10 @@ public sealed partial class AgentPolicy
     /// This tool's verbs that read a credential slot or write the tool's own state or install, refused to every agent by
     /// name - a side-task's as well as a step's: each would read what no agent may, or change what the tool runs by, and
     /// inside the operating system's isolation it would fail part way or answer from what it could not read. The verbs
-    /// that only read, and those that write only the tree's own files, stay open (<see cref="OpenVerbs"/>); every verb of
-    /// the tool's is one or the other, its tests holding the two lists to the tool's own commands. Each is the command's
-    /// own name, as the service that serves it declares it.
+    /// that only read, and those that write only the tree's own files, stay open (<see cref="Runtime.HarnessReadVerbs.Served"/>
+    /// and <see cref="Runtime.HarnessReadVerbs.LeftOut"/>); every verb of the tool's is one or the other, or
+    /// <c>run-side-task</c>, its tests holding the lists to the tool's own commands. Each is the command's own name, as the
+    /// service that serves it declares it.
     /// </summary>
     public static IReadOnlyList<string> SlotOrStateVerbs { get; } =
     [
@@ -267,23 +268,6 @@ public sealed partial class AgentPolicy
         CleanService.CommandName, HostExecService.CommandName, SetUps.SetUpService.UpCommand, SetUps.SetUpService.DownCommand,
         Hosts.HostAgentProtocol.CommandName, Sync.SyncServe.CommandName, Execution.HoldAwakeService.CommandName, Processes.ContainExec.CommandName,
         Processes.MxcProcessContainer.CommandName, WorkflowCacheService.CommandName,
-    ];
-
-    /// <summary>
-    /// This tool's verbs open to an agent: each only reads, or writes only the tree's own files - never a slot, the tool's
-    /// state or its install. With <see cref="SlotOrStateVerbs"/> and <c>run-side-task</c>, every verb the tool has.
-    /// <c>validate-workflow</c> and <c>export-workflow</c> resolve a remote workflow a person's command would fetch into
-    /// the workflow cache; run by an agent - its every child carries <see cref="AgentChildEnvironment.AgentMarker"/> - they
-    /// read the cache alone and write nothing to it (<see cref="Orchestration.Flow.WorkflowRemoteFetcher"/>), refused
-    /// naming the person's command where it does not hold what they need.
-    /// </summary>
-    public static IReadOnlyList<string> OpenVerbs { get; } =
-    [
-        "help", "verify-git", Worktrees.WorktreeService.ListCommand, OrchestratorService.ListCommand, SideTasks.SideTaskService.ListCommand,
-        WorkflowValidationService.CommandName, WorkflowExportService.CommandName, "write-anchor", "set-anchor",
-        "read-anchor", "read-anchors", "check-anchor-balance", "check-anchor-arms", "check-anchor-citations", Worktrees.RootLitterService.CommandName,
-        "fix-line-endings", "check-ci-legs", Codebase.CodebaseGraphQueryService.CommandName, Orchestration.Flow.FlowService.ReadReportCommand,
-        Execution.QueueReports.CommandName,
     ];
 
     /// <summary>

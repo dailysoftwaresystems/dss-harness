@@ -197,43 +197,10 @@ public sealed partial class AgentToolRuntime : IDisposable
         _records = records ?? new AgentCallRecords(host.FileSystem, run, host.Clock, events);
         _ownsRecords = records is null;
         _results = KeptResults.Of(host.FileSystem, run.StepDirectory);
-        var tools = AgentTools.Offered(ground, run.Commands, run.WebSearch).Where(tool => only?.Contains(tool.Name) != false).ToList();
-
-        // The run's graph tool, where it is given one: offered among the harness's own, with the operations the run's
-        // step is given - a side-task's every one its client serves (Claude Code's none but the reads), with no narrowing
-        // of its reads. It is no barrier by its name: of its operations an edit, which writes, stands alone and holds a
-        // side-task's lock (Locks), and a wholeFile, which changes what the reads beside it are answered, stands alone (Alone).
-        if (run.Graph is { } graph)
-        {
-            // Where the graph was built, the reads that answer from it say how: a range headed by its declarations, a
-            // search's hits under theirs, a narrowed whole read answered with the file's outline.
-            if (graph.Tool is not null)
-            {
-                tools = [.. AgentTools.InAGraphStep(tools, graph.Narrow)];
-            }
-
-            var operations = graph.Operations ?? CodebaseGraphTool.Operations(write: true, narrow: false);
-            tools.Add(new AgentToolDefinition(
-                AgentGraphSupport.ToolName,
-                AgentCapability.Read,
-                Barrier: false,
-                CodebaseGraphTool.Description(operations),
-                CodebaseGraphTool.Schema(operations)));
-        }
-
-        // The run's measure tool, where it is given one: offered among the harness's own to a ground that runs commands,
-        // for what it measures it builds and tests - by the one rule the Claude Code client serves it by too, so the two
-        // never disagree. It stands alone in its turn and holds a side-task's lock (Barrier): a measurement is a build and
-        // a test run, never a read beside others.
-        if (run.Measure is not null && AgentMeasureSupport.OfferedOn(ground))
-        {
-            tools.Add(new AgentToolDefinition(
-                AgentMeasureSupport.ToolName,
-                AgentCapability.Run,
-                Barrier: true,
-                AgentMeasureSupport.Told,
-                AgentMeasureSupport.Asked));
-        }
+        // The step's tools, chosen by the one owner every client's are (AgentTools.Offered): the runtime's own by the
+        // step's capabilities, and the run's graph and measure tools where the run gives them - a graph's edit and
+        // wholeFile stand alone in their turn by their operation (Locks, Alone), the measure tool by its row (Barrier).
+        var tools = AgentTools.Offered(ground, AgentToolOffer.Of(run)).Where(tool => only?.Contains(tool.Name) != false).ToList();
 
         Tools = tools;
         _tools = tools.ToDictionary(tool => tool.Name, StringComparer.Ordinal);
@@ -543,11 +510,10 @@ public sealed partial class AgentToolRuntime : IDisposable
             return Answer.NotRun($"{call.Name}'s input does not read as JSON ({ex.Message.TrimEnd('.')}); {Usage(tool)}");
         }
 
-        // A member a tool no longer takes is refused in its own words, saying what takes its place, before the schema
-        // would refuse it as one it never knew.
-        if (Retired(tool.Name, input) is { } retired)
+        // An input a tool refuses in its own words, saying why, before the schema would refuse it as one it never knew.
+        if (OwnRefusal(tool.Name, input) is { } refused)
         {
-            return Answer.NotRun($"{retired}; {Usage(tool)}");
+            return Answer.NotRun($"{refused}; {Usage(tool)}");
         }
 
         if (JsonSchemaSubset.Problems(_schemas[tool.Name], input) is [_, ..] problems)
@@ -561,6 +527,8 @@ public sealed partial class AgentToolRuntime : IDisposable
             AgentTools.FindFiles => await FindAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.SearchFiles => await SearchAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.ReadResult => await ReadResultAsync(input, cancellationToken).ConfigureAwait(false),
+            AgentTools.GitHistory => await GitHistoryAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
+            AgentTools.HarnessRead => await HarnessReadAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.CreateFile => await Create(input).ConfigureAwait(false),
             AgentTools.ReplaceInFile => await ReplaceAsync(input, cancellationToken).ConfigureAwait(false),
             AgentTools.InsertInFile => await InsertAsync(input, cancellationToken).ConfigureAwait(false),
@@ -674,11 +642,17 @@ public sealed partial class AgentToolRuntime : IDisposable
     }
 
     /// <summary>
-    /// Why <paramref name="input"/> is refused for a member <paramref name="tool"/> no longer takes, naming what takes its
-    /// place; null where it names none: <c>search_files</c>' <c>max_results</c>, for every hit is given, a page at a time.
+    /// Why <paramref name="input"/> is refused in <paramref name="tool"/>'s own words, before its schema reads it; null where
+    /// it is not: <c>search_files</c>' <c>max_results</c>, a member it no longer takes, for every hit is given, a page at a
+    /// time; <c>harness_read</c>'s verb of the tool's that is not served, or an option of the verb's that is not given, each
+    /// with why (<see cref="HarnessReadVerbs.Refusal"/>).
     /// </summary>
-    private static string? Retired(string tool, JsonObject input)
-        => tool == AgentTools.SearchFiles && input.ContainsKey("max_results") ? MaxResultsRetired : null;
+    private static string? OwnRefusal(string tool, JsonObject input) => tool switch
+    {
+        AgentTools.SearchFiles when input.ContainsKey("max_results") => MaxResultsRetired,
+        AgentTools.HarnessRead => HarnessReadVerbs.Refusal(input),
+        _ => null,
+    };
 
     /// <summary>How a tool is called, said in a refused call's answer: each member it takes, the required ones marked.</summary>
     private static string Usage(AgentToolDefinition tool)
@@ -687,8 +661,14 @@ public sealed partial class AgentToolRuntime : IDisposable
         var required = schema["required"]!.AsArray().Select(name => name!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
 
         return $"{tool.Name} takes " + string.Join(", ", schema["properties"]!.AsObject().Select(member =>
-            $"{member.Key}{(required.Contains(member.Key) ? string.Empty : "?")} ({member.Value!["type"]!.GetValue<string>()})"));
+            $"{member.Key}{(required.Contains(member.Key) ? string.Empty : "?")} ({TypeSaid(member.Value!)})"));
     }
+
+    /// <summary>A member's type as a refused call's answer says it: its type, or each its <c>anyOf</c> allows, joined by or.</summary>
+    private static string TypeSaid(JsonNode member)
+        => member["type"] is { } type
+            ? type.GetValue<string>()
+            : string.Join(" or ", member["anyOf"]!.AsArray().Select(each => TypeSaid(each!)));
 
     /// <summary>
     /// Whether a tool's fault is told the model as its answer: a file system's, a process's, a bound's and git's - never a
@@ -899,6 +879,12 @@ public sealed class AgentToolHost(
 
     /// <summary>The harness's own web search; none for a host whose runs search no source.</summary>
     internal Web.Search.HarnessWebSearch? Search { get; } = search;
+
+    /// <summary>
+    /// The program that is this tool, and what it is given before its own command line, which <c>harness_read</c> starts a
+    /// verb with (<see cref="DetachedProcessLauncher.Self"/>): a test's seam alone, for a test process is no such program.
+    /// </summary>
+    internal Func<(string Program, IReadOnlyList<string> Prefix)> Self { get; init; } = DetachedProcessLauncher.Self;
 
     /// <summary>
     /// Takes the main tree's lock for a side-task's write or command (<see cref="MainTreeWriteLock.HoldAsync"/>): a test's

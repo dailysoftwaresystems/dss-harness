@@ -39,7 +39,7 @@ public sealed class ComposerExtractor : ICodeGraphExtractor
     public string Language => "composer";
 
     /// <inheritdoc/>
-    public int Version => 4;
+    public int Version => 5;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = new([new("composer.json")], []);

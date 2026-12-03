@@ -292,7 +292,7 @@ public sealed class MarkdownLinksTests
 
     /// <summary>
     /// What the HTML in a document names by its attributes is what it links, on the attribute's line, as a page's is: what
-    /// it shows is a file, and what it goes to may be a folder. A block of HTML holds no Markdown - up to the blank line
+    /// it shows is a file, kept once however often its line names it, and what it goes to may be a folder. A block of HTML holds no Markdown - up to the blank line
     /// after it, or, of an element that holds blank lines, a comment, an instruction, a declaration or a CDATA section, to
     /// the line it is closed on - and a tag alone on its line begins one, but never in a paragraph.
     /// </summary>
@@ -308,7 +308,7 @@ public sealed class MarkdownLinksTests
               href=d.md>
             """);
 
-        Assert.Equal([("logo.png", 2), ("logo.png", 2), ("logo@2x.png", 2), ("b.md", 5), ("inline.png", 5), ("d.md", 6)], Files(extract));
+        Assert.Equal([("logo.png", 2), ("logo@2x.png", 2), ("b.md", 5), ("inline.png", 5), ("d.md", 6)], Files(extract));
         Assert.Equal([("b.md", 5), ("../guide", 5), ("d.md", 6)], Folders(extract));
 
         Assert.Equal([("a.js", 1), ("z.md", 5)], Files(Read("<script src=\"a.js\">\n\n[x](x.md)\n</script> [y](y.md)\n[z](z.md)\n")));
@@ -346,7 +346,7 @@ public sealed class MarkdownLinksTests
         const string After = "\n\n[z](z.md)\n";
 
         Assert.Equal(["a.md", "z.md"], Named(Times("[", Many) + "a" + Times("](a.md)", Many) + After));
-        Assert.Equal(Many, Named(Times("![", Many) + Times("](a.png)", Many)).Count());
+        Assert.Equal(["a.png"], Named(Times("![", Many) + Times("](a.png)", Many)));
         Assert.Equal(["z.md"], Named(Times("[", Many) + After));
         Assert.Equal(["z.md"], Named(Times("[a", Many) + Times("]", Many) + After));
         Assert.Equal(["z.md"], Named(Times("[a](", Many) + After));

@@ -96,6 +96,11 @@ public sealed class JsonExtractorTests : CodeGraphExtractorContractTests<JsonExt
                 new("json:.vscode/settings.json#[\"files.exclude\"][\"[0]\"]", CodeNodeKinds.Member, (8, 8)),
             ],
         },
+
+        // Runners' configurations: one whose loads are named from the root its project gives, and one the reader stops in -
+        // so a change of what it says of either is a change of its stored extract.
+        new("ws/vitest.workspace.json", "[\n  { \"root\": \"pkg\", \"test\": { \"setupFiles\": [\"./setup.ts\"] } },\n  { \"root\": 2, \"test\": { \"globalSetup\": \"./global.ts\" } }\n]\n"),
+        new("web/jest.config.json", "{\n  \"setupFiles\": [\"./setup.js\"\n}\n"),
     ];
 
     /// <summary>
@@ -402,9 +407,12 @@ public sealed class JsonExtractorTests : CodeGraphExtractorContractTests<JsonExt
         Assert.Single(Read("a/order.json", """{ "$id": "urn:shop:order", "$ref": "item.json" }""").Imports);
         Assert.Empty(Read("a/order.json", """{ "$id": "order.json", "in": { "$id": "https://example.com/in.json" } }""").AddressRoots);
 
-        // The same reference is read from the file's address once, whatever its fragment: its imports share one text.
-        var same = Read("a/order.json", """{ "$id": "https://example.com/v1/order.json", "a": { "$ref": "item.json#/x" }, "b": { "$ref": " item.json#/y" } }""")
-            .Imports.Where(import => import.Form == CodeImportForms.RelativeAddress).Select(import => import.Target).ToList();
+        // The same reference is read from the file's address once, whatever its fragment: its imports - one a line, for one
+        // named again on its line is kept once - share one text.
+        var same = Read("a/order.json", """
+            { "$id": "https://example.com/v1/order.json", "a": { "$ref": "item.json#/x" },
+              "b": { "$ref": " item.json#/y" }, "c": { "$ref": "item.json#/z" } }
+            """).Imports.Where(import => import.Form == CodeImportForms.RelativeAddress).Select(import => import.Target).ToList();
 
         Assert.Equal(["item.json", "item.json"], same);
         Assert.Same(same[0], same[1]);
@@ -592,6 +600,31 @@ public sealed class JsonExtractorTests : CodeGraphExtractorContractTests<JsonExt
                 + "Microsoft.AspNetCore)",
             new JsonExtractor().Help.Reads,
             StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What a runner's configuration written as JSON has it load is read once however deep the keys of its name nest inside
+    /// one another's values - a transformer's options that hold another set-up - each a part of the outermost's: imported once,
+    /// in work linear in what is written (<see cref="LinearWork.Holds"/>), never a walk of the rest of the value for each key
+    /// inside it.
+    /// </summary>
+    [Fact]
+    public void WhatARunnersConfigurationLoads_IsReadOnce_HoweverDeepItsKeysNest()
+    {
+        static string Nested(int depth)
+        {
+            var value = "{ \"setupFiles\": [\"./a.js\"] }";
+
+            for (var at = 0; at < depth; at++)
+            {
+                value = $"{{ \"transform\": {{ \"js\": [\"x\", {value}] }} }}";
+            }
+
+            return value + "\n";
+        }
+
+        Assert.Equal(Read("jest.config.json", Nested(1)).Imports, Read("jest.config.json", Nested(6)).Imports);
+        LinearWork.Holds(depth => () => Read("jest.config.json", Nested(depth)), 60, "keys of what a runner loads inside one another");
     }
 
     private static FileExtract Read(string path, string text) => new JsonExtractor().Extract(new CodeFileInput(path, text));

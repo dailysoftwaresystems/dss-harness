@@ -16,9 +16,9 @@ namespace DssHarness.Core.Agents;
 /// </summary>
 public static class AgentStreamAccount
 {
-    /// <summary>The tools whose call wrote a file or a directory, as the one table names them.</summary>
+    /// <summary>The tools whose call wrote a file or a directory, as the one registry names them.</summary>
     private static readonly IReadOnlySet<string> WritingTools = new HashSet<string>(
-        Runtime.AgentTools.All(AgentCommandSettings.Default)
+        Runtime.AgentTools.Registry
             .Where(tool => tool.Needs == AgentCapability.Write)
             .Select(tool => tool.Name),
         StringComparer.Ordinal);

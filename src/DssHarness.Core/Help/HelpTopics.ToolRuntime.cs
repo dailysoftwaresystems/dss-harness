@@ -37,17 +37,18 @@ public static partial class HelpTopics
     /// </summary>
     private static string ToolRuntimeProse()
     {
-        var defaults = Agents.AgentCommandSettings.Default;
         var tools = string.Join(
             "; ",
-            Agents.Runtime.AgentTools.All(defaults).Select(tool => $"{tool.Name} ({tool.Needs.ToString().ToLowerInvariant()}{(tool.Barrier ? ", alone in its turn" : string.Empty)})"));
+            Agents.Runtime.AgentTools.Registry.Select(tool => $"{tool.Name} ({tool.Needs.ToString().ToLowerInvariant()}{(tool.Barrier ? ", alone in its turn" : string.Empty)})"));
 
         return "The tool runtime is the harness's own tools, built for the API clients to give their agents in place of a "
             + "client's own - the claude-api and glm clients below - and serving the claude-code client every one of them "
             + "through the engine's tool server, each under the "
             + $"capability that gives it: {tools}. The run's reporter is given "
-            + $"{string.Join(", ", Agents.Runtime.AgentTools.All(defaults).Where(tool => Agents.Policy.AgentPolicyGround.ReporterCapabilities.Contains(tool.Needs)).Select(tool => tool.Name))}, "
-            + "those that read, and no other. Each call is decided before it runs and recorded: a tool the step was not given, or "
+            + $"{string.Join(", ", Agents.Runtime.AgentTools.Registry.Where(tool => !tool.OfTheRun && Agents.Policy.AgentPolicyGround.ReporterCapabilities.Contains(tool.Needs)).Select(tool => tool.Name))}, "
+            + "those that read, and no other. "
+            + $"The page {Agents.Runtime.AgentTools.DocumentAddress} says each tool: its name on each client, its input, what it answers and may touch, and what it refuses. "
+            + "Each call is decided before it runs and recorded: a tool the step was not given, or "
             + "an input its schema does not hold, is refused with how the tool is called; a path is read against the agent's "
             + "working directory, refused spelled empty, with a NUL or a leading ~ - on Windows also a share or a device's "
             + $"prefix, a device's name ({string.Join(", ", Agents.Runtime.ConfinedPaths.DeviceNames.Take(4))} and the rest), "
@@ -71,7 +72,19 @@ public static partial class HelpTopics
             + "and every line search_files matches is given, with as many lines of context as are asked - each file beneath the "
             + "directory searched decided as its own read, so one that holds a credential slot (the main checkout holds the "
             + "tool's own) is searched with the slot's files left out and counted, never read; its "
-            + "max_results is refused, naming page. A replace or an insert needs its file viewed "
+            + "max_results is refused, naming page. "
+            + $"{Agents.Runtime.AgentTools.GitHistory} reads the history of the git repository the agent's working directory is in "
+            + $"through the harness's own git - {string.Join(", ", Agents.Runtime.GitHistoryTool.Operations.Select(operation => operation.Op))}, "
+            + "each operation taking its own members alone - every commit a call names resolved to its id before git reads it, "
+            + "a name that begins with '-' refused, every file an answer would show decided as its own read, one the agent may "
+            + "not read left out and counted, never shown, and no external diff, text conversion or hook run. "
+            + $"{Agents.Runtime.AgentTools.HarnessRead} runs one of this tool's own verbs that read local state alone - "
+            + $"{string.Join(", ", Agents.Runtime.HarnessReadVerbs.Served.Select(verb => verb.Name))} - as a child of the tool in the "
+            + "agent's working directory, run as a phase is, with the environment every child of an agent has, and answers with "
+            + "what the verb answers, its JSON document where it has one; each of the verb's options is a member of its own, a "
+            + "text that begins with '-' or '@' is refused, and so are every other verb and an option that reaches GitHub or a "
+            + "host with the person's own access, each with why. "
+            + "A replace or an insert needs its file viewed "
             + "first, by its content: one that changed since is refused, nothing written, and an edit keeps the file's "
             + "encoding (UTF-8 with or without its mark, UTF-16 by its mark), its line endings and whether it ends with a "
             + "newline. A command is an argument list, never a shell string, decided whole where it starts, run as a phase "
