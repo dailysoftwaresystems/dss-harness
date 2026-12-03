@@ -559,7 +559,9 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
     /// How each unit of <paramref name="lines"/> is named at its level of a path a Windows leg's program is given: a name
     /// within ASCII as it is; one beyond it by the ASCII it begins with and a <c>*</c>, or a <c>*</c> and the ASCII it ends
     /// with, where that matches no other unit beside it - every one under the same suite, a disabled one and a suite among
-    /// them - as Boost.Test matches a level with a <c>*</c> at an end. A program there reads its command line in the system's
+    /// them - as Boost.Test matches a level with a <c>*</c> at an end, and runs a disabled unit a pattern matches as it runs one
+    /// named by its path (1.92.0 on Windows: <c>shop/cr*</c> ran a disabled <c>shop/crate</c> beside <c>shop/crème</c>, and
+    /// <c>shop/crème</c> given whole matched nothing in code page 1252). A program there reads its command line in the system's
     /// code page, and Boost.Test matches a name by its bytes, which are UTF-8; ASCII is alike in both. A name no such pattern
     /// chooses alone is given as it is, which a program reads in a code page that is not UTF-8 as another name: its shard is
     /// red. Found in steps linear in the names: the names beside each other in a tree of their characters, and in one of them
