@@ -175,7 +175,7 @@ public sealed partial class AgentPolicy
         // The places a program's name is read: the command's environment, and every word a program may run from. A
         // choice in the last segment of a word at one of them is spelled, one alternative at a time.
         var named = new HashSet<int> { CommandAnalysis.EnvironmentOf(analyzed.Words) };
-        named.UnionWith(CommandAnalysis.ProgramsAt(analyzed.Words));
+        named.UnionWith(CommandAnalysis.ProgramsAt(analyzed.Words, analyzed.Quoted));
 
         for (var at = 0; at < analyzed.Words.Count && CommandAnalysis.RunsAt(analyzed.Words, at); at++)
         {

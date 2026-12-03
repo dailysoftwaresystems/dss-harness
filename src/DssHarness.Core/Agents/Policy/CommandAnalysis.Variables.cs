@@ -39,7 +39,8 @@ public static partial class CommandAnalysis
 
     /// <summary>
     /// How <paramref name="words"/> touch the environment variable <paramref name="name"/>, with the word that does it -
-    /// in the forms that set it or take it away, and only those: an assignment of it before a program; an <c>unset</c>'s
+    /// in the forms that set it or take it away, and only those: an assignment of it before a program, or env's, cross-env's
+    /// or cmake <c>-E env</c>'s, wherever a program runs (<see cref="EnvironmentGiven"/>); an <c>unset</c>'s
     /// or <c>unsetenv</c>'s word; env's <c>-u</c> and <c>--unset</c> in every spelling, and cmake <c>-E env</c>'s
     /// <c>--unset=</c>; a declaration of it
     /// (<c>export -n</c>, <c>declare +x</c>, <c>local</c>, <c>readonly</c>), or a name reference to it (<c>declare -n</c>);
@@ -83,7 +84,7 @@ public static partial class CommandAnalysis
 
         var program = Name(words[environment]);
 
-        // env and exec, wherever a program runs: env's -u names, and a start with no environment.
+        // env, cross-env and exec, wherever a program runs: their pairs, env's -u names, and a start with no environment.
         for (var at = environment; at < words.Count; at++)
         {
             if (!RunsAt(words, at) && at != environment)
@@ -91,10 +92,16 @@ public static partial class CommandAnalysis
                 break;
             }
 
-            IReadOnlyList<string> rest = [.. words.Skip(at)];
+            IReadOnlyList<string> rest = CommandWords.From(words, at);
 
-            if (Is(Name(words[at]), "env", "cmake"))
+            if (Is(Name(words[at]), "env", "cmake", "cross-env", "cross-env-shell"))
             {
+                // Its pairs are assignments of the command's environment, read as one before it is.
+                if (EnvironmentGiven(rest).FirstOrDefault(each => Names(AssignedName(each))) is { } pair)
+                {
+                    return (pair, VariableTouch.Named);
+                }
+
                 var (unsets, cleared) = EnvironmentTakenAway(rest);
 
                 if (unsets.FirstOrDefault(unset => Names(unset.Name)) is { Name: not null } unset)
@@ -113,9 +120,9 @@ public static partial class CommandAnalysis
                 }
             }
 
-            if (Is(Name(words[at]), "exec") && rest.Skip(1).TakeWhile(word => word.StartsWith('-')).Any(word => word.Length > 1 && word[1] != '-' && word.Contains('c', StringComparison.Ordinal)))
+            if (Is(Name(words[at]), "exec") && ExecTouch(rest) is { } touch)
             {
-                return (words[at], VariableTouch.Cleared);
+                return (words[at], touch);
             }
         }
 

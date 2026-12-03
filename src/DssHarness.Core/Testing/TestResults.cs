@@ -12,7 +12,8 @@ namespace DssHarness.Core.Testing;
 /// Where the invocation does not pass, each named file - a TRX, a JUnit XML, Dart's JSON stream, a SARIF log, by its own
 /// shape and never by its name - is read as a stream, never through a link, masked as the phase's log is, and digested
 /// with every other into the typed diagnostics and failures the leg's entry carries, the phase's log read beside them
-/// for what they lack (<see cref="PhaseDigest"/>). Nothing is copied and nothing is
+/// for what they lack (<see cref="PhaseDigest"/>) - and so a shard's own report, where it takes the place of what its runner
+/// prints, whose failures its log does not say. Nothing is copied and nothing is
 /// refused: the verdict is already reached, and what a path could not give is said in the digest's unparsed lines - a
 /// path naming nothing may mean the failure came before it was written, and a file no form owns is a line to fix.
 /// </summary>
@@ -59,8 +60,9 @@ public static class TestResults
     /// <paramref name="into"/>: every file that reads - each file's findings gathered with every other's before the
     /// digest's bounds apply, so its counts are over all of them, a case's own output read by <paramref name="parsers"/>
     /// (<see cref="ResultFiles.Read"/>) - and what every path could not give said beside them, all of it masked through
-    /// <paramref name="mask"/> as it is gathered. Answers whether anything was read or said; false where nothing was
-    /// declared.
+    /// <paramref name="mask"/> as it is gathered; and so each of <paramref name="own"/> beside them, the run's own report,
+    /// each file once. Answers whether anything was read or said; false where nothing was declared and the run has no
+    /// report of its own.
     /// </summary>
     /// <param name="fileSystem">The file system the files are read on.</param>
     /// <param name="declared">The declared paths, as the invocation names them, relative to the results directory - <c>{resultsDir}</c> among the names they use.</param>
@@ -69,6 +71,11 @@ public static class TestResults
     /// <param name="parsers">The parsers chosen for the phase, which read what a case's own test printed.</param>
     /// <param name="into">Gathers what the files hold.</param>
     /// <param name="mask">The mask the phase's log is written through; null where it is written through none.</param>
+    /// <param name="own">
+    /// The run's own reports, by their paths below <paramref name="resultsDirectory"/>: what a shard's runner was given to
+    /// write in place of what it prints (<see cref="Shards.ITestShardStrategy.PrintsItsSummary"/>), whose failures its log
+    /// does not say. One the run did not write is passed by: its shard's verdict says so.
+    /// </param>
     /// <param name="cancellationToken">Ends the reading.</param>
     public static bool Read(
         IFileSystem fileSystem,
@@ -78,6 +85,7 @@ public static class TestResults
         IReadOnlyList<IResultParser> parsers,
         ResultDigest.Gathering into,
         ILineMask? mask,
+        IReadOnlyList<string>? own = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
@@ -86,12 +94,14 @@ public static class TestResults
         ArgumentNullException.ThrowIfNull(parsers);
         ArgumentNullException.ThrowIfNull(into);
 
-        if (declared is not { Count: > 0 })
+        if (declared is not { Count: > 0 } && own is not { Count: > 0 })
         {
             return false;
         }
 
-        var found = DeclaredFiles.Find(fileSystem, declared, paths, resultsDirectory, resultsDirectory, "test.results");
+        var found = declared is { Count: > 0 }
+            ? DeclaredFiles.Find(fileSystem, declared, paths, resultsDirectory, resultsDirectory, "test.results")
+            : new DeclaredFiles([], [], [], [], []);
         var gathering = into.Through(mask);
         var said = 0;
 
@@ -122,8 +132,21 @@ public static class TestResults
         }
 
         var read = 0;
+        var files = new List<string>(found.Files);
+        var named = new HashSet<string>(found.Files, StringComparer.Ordinal);
 
-        foreach (var relative in found.Files)
+        // The run's own report, where the declared paths did not name it already, and where it wrote one.
+        foreach (var report in own ?? [])
+        {
+            var relative = Path.GetRelativePath(resultsDirectory, report).Replace('\\', '/');
+
+            if (fileSystem.FileExists(report) && named.Add(relative))
+            {
+                files.Add(relative);
+            }
+        }
+
+        foreach (var relative in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
 

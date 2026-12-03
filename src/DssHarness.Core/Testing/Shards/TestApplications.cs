@@ -680,7 +680,8 @@ internal static class TestApplications
     /// <summary>
     /// xUnit's own listing: an array of tests, each with its <c>ID</c>, its <c>Class</c> and its <c>Method</c>; why it would
     /// be skipped, as <c>Skip</c>, where its code says so as it is compiled; and, from 4.0, whether it is <c>Explicit</c>,
-    /// which is run only where the runner is told <c>on</c> or <c>only</c>, the last of which runs no other.
+    /// which is run only where the runner is told <c>on</c> or <c>only</c>, the last of which runs no other. Its
+    /// <c>Assembly</c> and its <c>Traits</c> - each name with a list of its values - are what its filters read beside them.
     /// </summary>
     private static IEnumerable<ApplicationTest>? OfXunit(JsonElement root, string? explicitly)
     {
@@ -695,11 +696,24 @@ internal static class TestApplications
             {
                 Off = TextOf(test, "Skip") is not null
                     || (test.TryGetProperty("Explicit", out var said) && (said.ValueKind == JsonValueKind.True ? !on && !only : only)),
+                Assembly = TextOf(test, "Assembly"),
+                Traits = TraitsOf(test),
             })
             : null;
 
         bool Told(string value) => string.Equals(explicitly, value, StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>The traits xUnit's listing gives <paramref name="test"/>, each name with its values, in its order; none where it gives none.</summary>
+    /// <exception cref="FormatException">A trait's values are not a list of text.</exception>
+    private static IReadOnlyList<KeyValuePair<string, IReadOnlyList<string>>> TraitsOf(JsonElement test)
+        => test.TryGetProperty("Traits", out var traits) && traits.ValueKind == JsonValueKind.Object
+            ? [.. traits.EnumerateObject().Select(trait => new KeyValuePair<string, IReadOnlyList<string>>(
+                trait.Name,
+                trait.Value.ValueKind == JsonValueKind.Array && trait.Value.EnumerateArray().All(value => value.ValueKind == JsonValueKind.String)
+                    ? [.. trait.Value.EnumerateArray().Select(value => value.GetString()!)]
+                    : throw new FormatException($"A test's trait '{trait.Name}' is no list of text.")))]
+            : [];
 
     private static string? TextOf(JsonElement element, string name)
         => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
@@ -727,4 +741,10 @@ internal sealed record ApplicationTest(string Id, string? Class, string? Method,
 
     /// <summary>As <see cref="ListedTest.Off"/>.</summary>
     public bool Off { get; init; }
+
+    /// <summary>The file of the assembly it is in, where the application says it.</summary>
+    public string? Assembly { get; init; }
+
+    /// <summary>Its traits, each name with its values, as the application lists them; none where it says none.</summary>
+    public IReadOnlyList<KeyValuePair<string, IReadOnlyList<string>>> Traits { get; init; } = [];
 }

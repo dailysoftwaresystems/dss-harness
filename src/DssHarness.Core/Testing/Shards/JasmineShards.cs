@@ -1,7 +1,12 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Xml;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
+using DssHarness.Core.Mutations;
+using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 
@@ -18,17 +23,20 @@ namespace DssHarness.Core.Testing.Shards;
 /// loads the configuration's requires, helpers and specs, runs nothing, and prints the top suite's children as JSON
 /// trees of <c>description</c> and <c>type</c>; it reads no option, so the configuration is given to it by the
 /// <c>JASMINE_CONFIG_PATH</c> variable, and it names no file and tells no pending spec apart. A spec's full name is the
-/// descriptions of the suites around it and its own joined by blanks. <c>--filter</c> is a regular expression matched
-/// against the full name, not anchored; given <c>^(?:name|name)$</c> with every name escaped it chooses exactly the units
-/// it names, and of several the last alone is read.
+/// descriptions of the suites around it and its own joined by blanks; specs of one full name - in two files, say - are one
+/// unit, which a filter runs together. <c>--filter</c> is a regular expression matched against the full name, not anchored;
+/// given <c>^(?:name|name)$</c> with every name escaped it chooses exactly the units it names, and of several the last alone
+/// is read.
 /// </para>
 /// <para>
 /// Jasmine writes no report of each test that a file could hold, so the strategy gives it a reporter of its own
 /// (<see cref="ShardReporters.Jasmine"/>), which becomes the only one and writes a JUnit file below the shard's results
-/// directory, told by <see cref="ShardReporters.ReportVariable"/>. Spec files named on the command line replace the
-/// configuration's, which <c>enumerate</c> cannot be told, and <c>--filter-path</c> and <c>--parallel</c> choose or part
-/// the tests each shard would again; each is refused before anything is built. A run that chooses nothing ends as one
-/// that passed; one whose specs are all pending ends 2, as the whole run would.
+/// directory, told by <see cref="ShardReporters.ReportVariable"/>: each spec the run ran or held pending, with its file, and
+/// apart the name of each it left out. Spec files named on the command line replace the configuration's, and helpers and
+/// requires named there are loaded beside its own, none of which <c>enumerate</c> can be told; <c>--filter-path</c> and
+/// <c>--parallel</c> choose or part the tests each shard would again; each is refused before anything is built. jasmine
+/// tells the reporter of every spec it defined, so a spec a shard's run defined that the listing does not name is said, and
+/// the shard is red. A run that chooses nothing ends as one that passed (0 specs, measured); one of no spec at all ends 2.
 /// </para>
 /// </remarks>
 public sealed class JasmineShards : ITestShardStrategy
@@ -66,7 +74,14 @@ public sealed class JasmineShards : ITestShardStrategy
         ["--parallel"] = Workers,
         [Reporter] = "with which it names a reporter of its own, and each shard is given the one that writes its report",
         ["--fail-fast"] = Stops,
+        ["--helper"] = Loads,
+        ["--require"] = Loads,
     };
+
+    private const string Loads = "with which it loads a file beside its configuration's, which jasmine's listing cannot be told: name it in the configuration";
+
+    /// <summary>What the reporter names a spec its run left out by, apart from the specs it ran.</summary>
+    private const string Excluded = "excluded";
 
     private const string Chosen = "with which it chooses its specs again in each shard, and only the last given is read";
     private const string Workers = "with which it runs its spec files in workers of its own, and a shard's report is one process's";
@@ -74,6 +89,10 @@ public sealed class JasmineShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => "jasmine";
+
+    /// <inheritdoc/>
+    /// <remarks>The reporter of ours is jasmine's only one, and prints a line a spec and no summary of jasmine's.</remarks>
+    public bool PrintsItsSummary => false;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Jasmine];
@@ -158,7 +177,7 @@ public sealed class JasmineShards : ITestShardStrategy
             unit => unit.Tests[0].Given,
             GivenText.RoomOf(tests.Command, StartOf(tests, tests.Command)!.ByShell),
             names => Reported(tests, next(), names),
-            name => Regex.Escape(name).Length + 1);
+            joined: ($"{Filter}=^(?:)$", name => GivenText.LengthWithin($"{Regex.Escape(name)}|")));
     }
 
     /// <inheritdoc/>
@@ -168,6 +187,51 @@ public sealed class JasmineShards : ITestShardStrategy
 
         // A full name may hold a dot, which the JUnit reader takes for a class's end: the whole is the name.
         return [test.Full];
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// jasmine tells the reporter of every spec it defined, those its filter left out among them, which the report names
+    /// apart: a spec it defined that no unit of the listing is - one a file the listing did not load defines - runs in no
+    /// shard, and is said, so the shard is red, never a pass that ran less than the whole run. A report that cannot be read
+    /// is said by its reading, as every shard's is.
+    /// </remarks>
+    public string? Otherwise(SplitTests tests, TestListing listing, ShardRun run)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(run);
+
+        if (run.Report is not { } report)
+        {
+            return null;
+        }
+
+        var listed = listing.Units.Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal);
+        var unlisted = new SortedSet<string>(StringComparer.Ordinal);
+
+        try
+        {
+            using var text = new StreamReader(UnfollowedFiles.OpenRead(tests.Files, run.Results, report), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            using var reader = JUnitReport.ReaderOf(text);
+
+            JUnitReport.ElementsOf(reader, () => reader.LocalName == "property", property =>
+            {
+                if ((string?)property.Attribute("name") == Excluded && (string?)property.Attribute("value") is { } name && !listed.Contains(name))
+                {
+                    unlisted.Add(name);
+                }
+            });
+        }
+        catch (Exception ex) when (ex is XmlException or LinkOnTheWayException or IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return null;
+        }
+
+        return unlisted.Count == 0
+            ? null
+            : $"jasmine defined {ReportText.Counted(unlisted.Count, "spec")} its listing does not name, which no shard runs: {Names.Line([.. unlisted], "its report")}. "
+                + "Its listing loads what its configuration names, and nothing else";
     }
 
     /// <inheritdoc/>

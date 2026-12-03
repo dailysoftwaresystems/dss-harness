@@ -4,6 +4,7 @@ using System.Xml;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Mutations;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
@@ -37,7 +38,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// tests each shard is to run.
 /// </para>
 /// </remarks>
-public sealed class GoogleTestShards : ITestShardStrategy
+public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsItsFilter
 {
     /// <summary>What a run's report is called where the leg's command names none of its own.</summary>
     public const string ReportName = "gtest.xml";
@@ -162,8 +163,11 @@ public sealed class GoogleTestShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        return OwnProgram.Takes(tests, IsOwn);
+        return OwnProgram.Takes(tests, this);
     }
+
+    /// <inheritdoc/>
+    bool IOwnOptions.IsOwn(string argument) => IsOwnOption(argument);
 
     /// <inheritdoc/>
     /// <remarks>None: GoogleTest's tests are a program of their own, known by an option only its programs take, whatever it is called.</remarks>
@@ -227,7 +231,7 @@ public sealed class GoogleTestShards : ITestShardStrategy
                 .Select(same => new TestUnit(same.Key, [.. same.Select(test => new ListedTest(same.Key, same.Key) { Off = off && (IsDisabled(test.Suite) || IsDisabled(test.Name)) })])),
         ];
 
-        return units.Sum(unit => (long)unit.Name.Length + 1) > GivenText.RoomOf(tests.Command) && await ReadsAFileAsync().ConfigureAwait(false)
+        return units.Sum(unit => (long)GivenText.LengthWithin($"{unit.Name}:")) > GivenText.RoomOf(tests.Command) && await ReadsAFileAsync().ConfigureAwait(false)
             ? new TestListing(units, FlagFile)
             : new TestListing(units);
 
@@ -294,7 +298,7 @@ public sealed class GoogleTestShards : ITestShardStrategy
                 unit => unit.Name,
                 GivenText.RoomOf(tests.Command),
                 names => Reported(tests, next(), $"{Filter}={string.Join(':', names)}"),
-                name => name.Length + 1);
+                joined: ($"{Filter}=", name => GivenText.LengthWithin($"{name}:")));
         }
 
         var run = next();
@@ -312,7 +316,188 @@ public sealed class GoogleTestShards : ITestShardStrategy
         return test.Fulls;
     }
 
-    private static bool IsOwn(string argument) => argument.StartsWith(Own, StringComparison.Ordinal);
+    private static bool IsOwnOption(string argument) => argument.StartsWith(Own, StringComparison.Ordinal);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Its <c>--gtest_filter=</c> in its place <c>--gtest_filter=*</c>, which chooses every test whatever its environment's
+    /// <c>GTEST_FILTER</c> or <c>TESTBRIDGE_TEST_ONLY</c> says; none where it reads its options from a file
+    /// (<c>--gtest_flagfile</c>), which only a program built with Abseil's flags reads, so what it chooses is not read here.
+    /// </remarks>
+    TestCommand? IReadsItsFilter.Unfiltered(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        return tests.Command.Arguments.Any(argument => argument.StartsWith(FlagFile, StringComparison.Ordinal))
+            ? null
+            : tests.Command with { Arguments = [.. tests.Command.Arguments.Where(argument => !IsFilter(argument)), $"{Filter}=*"] };
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The filter GoogleTest reads - its last <c>--gtest_filter=</c>, else <c>GTEST_FILTER</c>, else
+    /// <c>TESTBRIDGE_TEST_ONLY</c>, else <c>*</c> - matched as it matches one (<see cref="Choice"/>) against each name of the
+    /// listing, a name of one with no wildcard looked up in one table of them. Not read on a Windows leg where the filter holds
+    /// what is beyond ASCII: the program reads its command line in the system's code page, and its filter matches bytes.
+    /// </remarks>
+    Func<SplitTests, IReadOnlySet<string>?> IReadsItsFilter.Chooser(SplitTests program, TestListing listing)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+
+        var names = listing.Units.Select(unit => unit.Name).ToList();
+        var listed = names.ToHashSet(StringComparer.Ordinal);
+        var bytes = names.ToDictionary(name => name, Encoding.UTF8.GetBytes, StringComparer.Ordinal);
+
+        return tests =>
+        {
+            var filter = tests.Command.Arguments.LastOrDefault(IsFilter)?[(Filter.Length + 1)..]
+                ?? tests.Variable("GTEST_FILTER")
+                ?? tests.Variable("TESTBRIDGE_TEST_ONLY")
+                ?? "*";
+
+            if (tests.Platform == PlatformNames.Windows && filter.AsSpan().ContainsAnyExceptInRange((char)0, (char)0x7F))
+            {
+                return null;
+            }
+
+            var choice = new Choice(filter);
+
+            // Where every pattern it may be chosen by is a whole name, only those names are asked.
+            return (choice.Positive.Globs.Count == 0 ? choice.Positive.Exact.Where(listed.Contains) : names)
+                .Where(name =>
+                {
+                    Work.Step();
+                    return choice.Matches(name, bytes[name]);
+                })
+                .ToHashSet(StringComparer.Ordinal);
+        };
+    }
+
+    /// <summary>Whether <paramref name="argument"/> gives the filter, as GoogleTest reads it: joined to its value.</summary>
+    private static bool IsFilter(string argument) => argument.StartsWith($"{Filter}=", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Whether <paramref name="name"/> matches <paramref name="pattern"/> as GoogleTest matches a wildcard pattern
+    /// (<c>PatternMatchesString</c>): byte by byte of their UTF-8, a <c>?</c> any one byte and a <c>*</c> any run of them,
+    /// the last <c>*</c> taken one byte further where what follows it fails - in steps of their lengths' product at most.
+    /// </summary>
+    /// <param name="name">A test's whole name, as UTF-8.</param>
+    /// <param name="pattern">The pattern, as UTF-8.</param>
+    internal static bool PatternMatches(ReadOnlySpan<byte> name, ReadOnlySpan<byte> pattern)
+    {
+        var (at, wild, nextWild, nextAt) = (0, 0, 0, 0);
+
+        while (wild < pattern.Length || at < name.Length)
+        {
+            Work.Step();
+
+            if (wild < pattern.Length)
+            {
+                switch (pattern[wild])
+                {
+                    case (byte)'?':
+                        if (at < name.Length)
+                        {
+                            (wild, at) = (wild + 1, at + 1);
+                            continue;
+                        }
+
+                        break;
+
+                    case (byte)'*':
+                        (nextWild, nextAt) = (wild, at + 1);
+                        wild++;
+                        continue;
+
+                    default:
+                        if (at < name.Length && name[at] == pattern[wild])
+                        {
+                            (wild, at) = (wild + 1, at + 1);
+                            continue;
+                        }
+
+                        break;
+                }
+            }
+
+            // A byte failed to match: the last '*' takes one byte more, where there is one.
+            if (0 < nextAt && nextAt <= name.Length)
+            {
+                (wild, at) = (nextWild, nextAt);
+                continue;
+            }
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// A filter as GoogleTest reads one (<c>PositiveAndNegativeUnitTestFilter</c>): apart at its first <c>-</c> into the
+    /// patterns a test must match one of and those it must match none of - the rest after further dashes joined back with
+    /// them - an empty first part before a <c>-</c> being <c>*</c>; with no <c>-</c>, an empty filter matches only an empty name.
+    /// </summary>
+    internal sealed class Choice
+    {
+        /// <summary>Reads <paramref name="filter"/>.</summary>
+        /// <param name="filter">The filter's value.</param>
+        public Choice(string filter)
+        {
+            ArgumentNullException.ThrowIfNull(filter);
+
+            var parts = filter.Split('-');
+
+            Positive = new Patterns(parts.Length > 1 && parts[0].Length == 0 ? "*" : parts[0]);
+            Negative = parts.Length > 1 ? new Patterns(string.Join('-', parts[1..])) : null;
+        }
+
+        /// <summary>The patterns a test must match one of.</summary>
+        public Patterns Positive { get; }
+
+        /// <summary>The patterns a test must match none of; none where the filter holds no <c>-</c>.</summary>
+        public Patterns? Negative { get; }
+
+        /// <summary>Whether the test of <paramref name="name"/> is chosen.</summary>
+        /// <param name="name">A test's whole name.</param>
+        /// <param name="bytes">Its UTF-8.</param>
+        public bool Matches(string name, byte[] bytes) => Positive.Matches(name, bytes) && Negative?.Matches(name, bytes) != true;
+    }
+
+    /// <summary>
+    /// Patterns apart at each <c>:</c>, an empty one among them (<c>UnitTestFilter</c>): those with no <c>*</c> or <c>?</c>
+    /// match a name equal to them, found in one table; the others as wildcards (<see cref="PatternMatches"/>).
+    /// </summary>
+    internal sealed class Patterns
+    {
+        /// <summary>Reads <paramref name="patterns"/>.</summary>
+        /// <param name="patterns">The patterns with <c>:</c> between.</param>
+        public Patterns(string patterns)
+        {
+            foreach (var pattern in patterns.Split(':'))
+            {
+                if (pattern.AsSpan().IndexOfAny('*', '?') >= 0)
+                {
+                    Globs.Add(Encoding.UTF8.GetBytes(pattern));
+                }
+                else
+                {
+                    Exact.Add(pattern);
+                }
+            }
+        }
+
+        /// <summary>The patterns that are whole names.</summary>
+        public HashSet<string> Exact { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The wildcard patterns, as UTF-8.</summary>
+        public List<byte[]> Globs { get; } = [];
+
+        /// <summary>Whether a name matches any of them.</summary>
+        /// <param name="name">A test's whole name.</param>
+        /// <param name="bytes">Its UTF-8.</param>
+        public bool Matches(string name, byte[] bytes) => Exact.Contains(name) || Globs.Exists(glob => PatternMatches(bytes, glob));
+    }
 
     /// <summary>Whether a suite or a test of this name is disabled, as GoogleTest's own filter of them reads it.</summary>
     private static bool IsDisabled(string name) => name.StartsWith(Disabled, StringComparison.Ordinal) || name.Contains($"/{Disabled}", StringComparison.Ordinal);
@@ -324,7 +509,7 @@ public sealed class GoogleTestShards : ITestShardStrategy
     private static TestCommand With(TestCommand command, IReadOnlyList<string> options)
     {
         var arguments = command.Arguments;
-        var after = Enumerable.Range(0, arguments.Count).LastOrDefault(at => IsOwn(arguments[at]), arguments.Count - 1) + 1;
+        var after = Enumerable.Range(0, arguments.Count).LastOrDefault(at => IsOwnOption(arguments[at]), arguments.Count - 1) + 1;
 
         return command with { Arguments = [.. arguments.Take(after), .. options, .. arguments.Skip(after)] };
     }

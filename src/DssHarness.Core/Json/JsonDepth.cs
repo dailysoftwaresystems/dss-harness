@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -82,19 +83,47 @@ public static class JsonDepth
         return new JsonSerializerOptions(options) { MaxDepth = Unbounded };
     }
 
-    /// <summary>The document <paramref name="json"/> is, read at any depth.</summary>
+    /// <summary>What a string that is no Unicode text is said as, a break of its document as any other.</summary>
+    public const string NoUnicode = "a string of it is no Unicode text: half of a surrogate pair stands alone in it, or a byte that is no UTF-8 does";
+
+    /// <summary>
+    /// The text of the string or member name <paramref name="reader"/> read last: the one owner of what a string of JSON
+    /// that is no Unicode text is. The framework reads past such a string - half of a surrogate pair escaped alone, as
+    /// JavaScript writes a lone one, or a byte that is no UTF-8 - and throws an <see cref="InvalidOperationException"/> only
+    /// where its text is asked for, and a node read from it holds it until then: such a string is no JSON text (RFC 8259
+    /// §8.1, §8.2), so it is thrown as any other break of its document is, where the document is read.
+    /// </summary>
+    /// <param name="reader">The reader, on the token.</param>
+    /// <exception cref="JsonException">Half of a surrogate pair stands alone in it, or a byte that is no UTF-8 does.</exception>
+    public static string? TextOf(ref Utf8JsonReader reader)
+    {
+        try
+        {
+            return reader.GetString();
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new JsonException(NoUnicode, ex);
+        }
+    }
+
+    /// <summary>The document <paramref name="json"/> is, read at any depth, every string of it Unicode text (<see cref="TextOf"/>).</summary>
     /// <param name="json">The JSON text.</param>
     /// <exception cref="JsonException"><paramref name="json"/> is no JSON.</exception>
     public static JsonDocument ParseDocument(string json)
     {
         ArgumentNullException.ThrowIfNull(json);
 
-        return JsonDocument.Parse(json, Document);
+        var utf8 = Utf8Of(json);
+
+        Unicode(utf8);
+        return JsonDocument.Parse(utf8, Document);
     }
 
     /// <summary>
     /// The node <paramref name="json"/> is, read at any depth, or <see langword="null"/> where it is JSON's null. Every node
-    /// it holds is given its options as it is made, so going down it never asks back up its parents.
+    /// it holds is given its options as it is made, so going down it never asks back up its parents; every string of it is
+    /// Unicode text (<see cref="TextOf"/>).
     /// </summary>
     /// <param name="json">The JSON text.</param>
     /// <exception cref="JsonException"><paramref name="json"/> is no JSON.</exception>
@@ -102,7 +131,7 @@ public static class JsonDepth
     {
         ArgumentNullException.ThrowIfNull(json);
 
-        return JsonNode.Parse(json, Nodes, Document);
+        return ParseUtf8(Utf8Of(json));
     }
 
     /// <summary>
@@ -112,7 +141,11 @@ public static class JsonDepth
     /// </summary>
     /// <param name="utf8Json">The value's UTF-8 bytes.</param>
     /// <exception cref="JsonException"><paramref name="utf8Json"/> is no JSON.</exception>
-    public static JsonNode? ParseUtf8(ReadOnlySpan<byte> utf8Json) => JsonNode.Parse(utf8Json, Nodes, Document);
+    public static JsonNode? ParseUtf8(ReadOnlySpan<byte> utf8Json)
+    {
+        Unicode(utf8Json);
+        return JsonNode.Parse(utf8Json, Nodes, Document);
+    }
 
     /// <summary>
     /// The node the UTF-8 JSON <paramref name="utf8Json"/> holds, read from the stream at any depth - a file's whole
@@ -124,6 +157,64 @@ public static class JsonDepth
     {
         ArgumentNullException.ThrowIfNull(utf8Json);
 
-        return JsonNode.Parse(utf8Json, Nodes, Document);
+        using var held = new MemoryStream();
+
+        utf8Json.CopyTo(held);
+
+        var bytes = held.GetBuffer().AsSpan(0, (int)held.Length);
+
+        // A byte order mark ahead of the document is the file's, as the framework reads a stream.
+        return ParseUtf8(bytes.StartsWith(Encoding.UTF8.Preamble) ? bytes[Encoding.UTF8.Preamble.Length..] : bytes);
     }
+
+    /// <summary>
+    /// Reads every string and member name of the UTF-8 JSON <paramref name="utf8Json"/> as its text would be taken
+    /// (<see cref="TextOf"/>), once, before a node or a document is made of it: those of ASCII alone that escape nothing are
+    /// text as they stand, and are passed by. A break of its syntax is the parse's to say, as ever.
+    /// </summary>
+    /// <param name="utf8Json">The JSON's UTF-8 bytes.</param>
+    /// <exception cref="JsonException">A string of it is no Unicode text.</exception>
+    private static void Unicode(ReadOnlySpan<byte> utf8Json)
+    {
+        var reader = new Utf8JsonReader(utf8Json, Reader);
+        var taking = false;
+
+        try
+        {
+            while (reader.Read())
+            {
+                if (reader.TokenType is JsonTokenType.String or JsonTokenType.PropertyName && (reader.ValueIsEscaped || !Ascii.IsValid(reader.ValueSpan)))
+                {
+                    taking = true;
+                    TextOf(ref reader);
+                    taking = false;
+                }
+            }
+        }
+        catch (JsonException) when (!taking)
+        {
+            // A break of the syntax: the parse that follows says it, with its own place.
+        }
+    }
+
+    /// <summary>
+    /// The UTF-8 of the JSON text <paramref name="json"/>, as the framework reads a string of it: half of a surrogate pair
+    /// standing alone in it is no Unicode text, said as a string of it that is none is (<see cref="NoUnicode"/>).
+    /// </summary>
+    /// <param name="json">The JSON text.</param>
+    /// <exception cref="JsonException">It holds half of a surrogate pair alone.</exception>
+    private static byte[] Utf8Of(string json)
+    {
+        try
+        {
+            return Strict.GetBytes(json);
+        }
+        catch (EncoderFallbackException ex)
+        {
+            throw new JsonException(NoUnicode, ex);
+        }
+    }
+
+    /// <summary>UTF-8 that throws on what is no Unicode text, never putting a character in its place.</summary>
+    private static readonly UTF8Encoding Strict = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 }

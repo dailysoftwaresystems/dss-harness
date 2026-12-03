@@ -217,6 +217,9 @@ public static partial class CommandAnalysis
     /// <summary>ssh's short options that take a value: the rest of their cluster, or the next word.</summary>
     private const string SshValued = "BbcDEeFIiJLlmOoPpQRSWw";
 
+    /// <summary>ssh's short options that take none, as OpenSSH 10.6p1's usage names them.</summary>
+    private const string SshFlags = "46AaCfGgKkMNnqsTtVvXxYyZ";
+
     /// <summary>The settings ssh runs a command by, given by its <c>-o</c>: each run by the local shell, the remote command on the host.</summary>
     private static readonly string[] SshCommandSettings = ["ProxyCommand", "LocalCommand", "KnownHostsCommand", "RemoteCommand"];
 
@@ -228,74 +231,111 @@ public static partial class CommandAnalysis
     /// from ssh's input, read as a shell's is (<see cref="Input"/>). None where it connects nowhere - its configuration
     /// printed (<c>-G</c>), a query (<c>-Q</c>), a control command (<c>-O</c>), its version - and no remote command where
     /// it runs none - <c>-N</c>, a subsystem (<c>-s</c>) - or names no destination; and with no command, none where its
-    /// input reaches no shell: <c>-n</c> and <c>-f</c> read it from nothing, and <c>-W</c> hands it to a port.
+    /// input reaches no shell: <c>-n</c> and <c>-f</c> read it from nothing, and <c>-W</c> hands it to a port. ssh reads its
+    /// options before its destination and, unless a <c>--</c> ended them there, again after it, up to its command - its
+    /// getopt started again past the destination, as OpenSSH 10.6p1 reads them - each alike; a letter that names none of its
+    /// options it refuses, refused here where the words are a command's own.
     /// </summary>
     private static IReadOnlyList<string> SshCommand(IReadOnlyList<string> words, IReadOnlyList<ShellRedirect> redirects, bool program, bool inputGiven)
     {
-        var at = 1;
-
         // -n and -f give ssh no input, and -W hands its input to a port rather than a shell.
         var noShellInput = false;
         var noCommand = false;
         var settings = new List<string>();
 
-        for (; at < words.Count; at++)
+        // Where ssh's options read from at end - the first word that is none, or past a "--" - and whether a "--" ended them;
+        // null where one makes it connect nowhere.
+        int? Options(int at, out bool ended)
         {
-            var word = words[at];
+            ended = false;
 
-            if (word == "--")
+            for (; at < words.Count; at++)
             {
-                at++;
-                break;
-            }
+                var word = words[at];
 
-            if (word.Length < 2 || word[0] != '-')
-            {
-                break;
-            }
-
-            for (var letter = 1; letter < word.Length; letter++)
-            {
-                if (word[letter] is 'G' or 'V' or 'Q' or 'O')
+                if (word == "--")
                 {
-                    return [];
+                    ended = true;
+                    return at + 1;
                 }
 
-                noCommand |= word[letter] is 'N' or 's';
-                noShellInput |= word[letter] is 'n' or 'f' or 'W';
-
-                if (SshValued.Contains(word[letter], StringComparison.Ordinal))
+                if (word.Length < 2 || word[0] != '-')
                 {
-                    var value = letter + 1 < word.Length ? word[(letter + 1)..] : words.ElementAtOrDefault(at + 1);
+                    return at;
+                }
 
-                    // A configuration file names the commands it runs as -o does, which this does not read: none but
-                    // the empty one is read.
-                    if (word[letter] == 'F' && program && value is not ("/dev/null" or "none" or "NUL"))
+                for (var letter = 1; letter < word.Length; letter++)
+                {
+                    if (word[letter] is 'G' or 'V' or 'Q' or 'O')
                     {
-                        throw new NotSupportedException($"'{string.Join(' ', words)}' reads its settings from '{value}', whose ProxyCommand, LocalCommand and their kind run commands, which this does not read");
+                        return null;
                     }
 
-                    if (word[letter] == 'o' && value is not null
-                        && SshCommandSettings.FirstOrDefault(setting => value.TrimStart().StartsWith(setting, StringComparison.OrdinalIgnoreCase)) is { } setting
-                        && value.TrimStart()[setting.Length..] is var rest && rest.Length > 0 && (rest[0] == '=' || char.IsWhiteSpace(rest[0])))
+                    noCommand |= word[letter] is 'N' or 's';
+                    noShellInput |= word[letter] is 'n' or 'f' or 'W';
+
+                    if (SshValued.Contains(word[letter], StringComparison.Ordinal))
                     {
-                        settings.Add(rest.TrimStart().TrimStart('=').TrimStart());
+                        var value = letter + 1 < word.Length ? word[(letter + 1)..] : words.ElementAtOrDefault(at + 1);
+
+                        // A configuration file names the commands it runs as -o does, which this does not read: none but
+                        // the empty one is read.
+                        if (word[letter] == 'F' && program && value is not ("/dev/null" or "none" or "NUL"))
+                        {
+                            throw new NotSupportedException($"'{string.Join(' ', words)}' reads its settings from '{value}', whose ProxyCommand, LocalCommand and their kind run commands, which this does not read");
+                        }
+
+                        if (word[letter] == 'o' && value is not null
+                            && SshCommandSettings.FirstOrDefault(setting => value.TrimStart().StartsWith(setting, StringComparison.OrdinalIgnoreCase)) is { } setting
+                            && value.TrimStart()[setting.Length..] is var rest && rest.Length > 0 && (rest[0] == '=' || char.IsWhiteSpace(rest[0])))
+                        {
+                            settings.Add(rest.TrimStart().TrimStart('=').TrimStart());
+                        }
+
+                        at += letter + 1 < word.Length ? 0 : 1;
+                        break;
                     }
 
-                    at += letter + 1 < word.Length ? 0 : 1;
-                    break;
+                    if (program && !SshFlags.Contains(word[letter], StringComparison.Ordinal))
+                    {
+                        throw new NotSupportedException($"'{word}' gives ssh '-{word[letter]}', no option of its own, which ssh refuses or a later ssh may take as one of its own, which this does not read");
+                    }
                 }
             }
+
+            return at;
         }
 
-        if (at >= words.Count || noCommand)
+        if (Options(1, out var ended) is not { } destination)
+        {
+            return [];
+        }
+
+        if (destination >= words.Count)
         {
             return settings;
         }
 
-        if (at + 1 < words.Count)
+        var command = destination + 1;
+
+        if (!ended && command < words.Count)
         {
-            return [.. settings, string.Join(' ', words.Skip(at + 1))];
+            if (Options(command, out _) is not { } after)
+            {
+                return [];
+            }
+
+            command = after;
+        }
+
+        if (noCommand)
+        {
+            return settings;
+        }
+
+        if (command < words.Count)
+        {
+            return [.. settings, string.Join(' ', words.Skip(command))];
         }
 
         return noShellInput ? settings : [.. settings, .. Input("ssh", redirects, program, inputGiven: inputGiven) ?? []];
@@ -318,60 +358,172 @@ public static partial class CommandAnalysis
         };
 
     /// <summary>
-    /// How each runner (<see cref="CommandRunners"/>) reads its own words before the command it runs (<see cref="CommandAt"/>),
-    /// by its name in any case: but ssh's, which runs on its host, and wsl's, watch's and start's, each read on its own.
+    /// The one table of the own words of each program that runs a command after them (<see cref="CommandAt"/>), by its name
+    /// in any case: each wrapper the reading strips whose words it reads by their grammar (<see cref="Stripped"/>) - nohup,
+    /// nice, time, timeout, exec, command, builtin, busybox, xargs - and each runner (<see cref="CommandRunners"/>) but ssh's,
+    /// wsl's and start's, each read on its own (<see cref="SshCommand"/>, <see cref="WslCommandAt"/>,
+    /// <see cref="StartPrograms"/>); env, by GNU env's own table (<see cref="EnvWords"/>), cross-env, by its own pattern
+    /// (<see cref="CrossEnvSetters"/>), and cmake's <c>-E</c>, by its commands (<see cref="CMakeRuns"/>), have readings of
+    /// their own. Every grammar here is whole: a word that names none of a program's options alone is refused, never read as
+    /// one that takes no value, nor as the program.
     /// </summary>
-    private static readonly Dictionary<string, RunnerReading> RunnerReadings = new(StringComparer.OrdinalIgnoreCase)
+    /// <remarks>
+    /// Each grammar is read from the tool itself where it is at hand - its help, and how it takes a value where its help
+    /// leaves that open - and from its manual or its source where it is not:
+    /// <list type="bullet">
+    /// <item>GNU coreutils 8.32's nice, nohup, timeout, stdbuf and chroot, and GNU findutils 4.11.0's xargs, from their help
+    /// and as they run on Git for Windows, and again coreutils 9.4's and findutils 4.9.0's on Ubuntu 24.04, alike: xargs'
+    /// <c>--eof</c>, <c>--replace</c> and <c>--max-lines</c> take a value after an <c>=</c> alone, and nice's
+    /// <c>--adjustment</c>, timeout's <c>--signal</c> and stdbuf's <c>--output</c> the next word. timeout's <c>-f</c> and
+    /// <c>-p</c>, which 8.32 and 9.4 refuse, are read as the short <c>--foreground</c> and <c>--preserve-status</c> other
+    /// coreutils give: no value either way.</item>
+    /// <item>bash 5.3.15's exec, command and builtin, from its help: each takes <c>--help</c> and a <c>--</c>.</item>
+    /// <item>util-linux 2.39.3's setsid, ionice, chrt, taskset, unshare, nsenter, prlimit, flock and runuser, procps-ng
+    /// 4.0.4's watch, GNU time 1.9's and strace 6.8's, from their help on Ubuntu 24.04 and, where it leaves open how an
+    /// option takes its value, from how each takes one: runuser reads its options among its command's words; nsenter's
+    /// <c>-W</c> and <c>--wdns</c> take one glued or after an <c>=</c> alone though its help names one, so a later nsenter
+    /// may take the next word; GNU time refuses the <c>-h</c> its help names. None of them is at hand on Windows - Git for
+    /// Windows' strace is another tool of that name, and its time is bash's own word. A newer one's option an older one
+    /// refuses - chrt's <c>--ext</c>, unshare's <c>--load-interp</c> - is read as the newer one reads it.</item>
+    /// <item>BusyBox, numactl, cpulimit, firejail, torsocks, proxychains-ng, libfaketime's faketime, ltrace, valgrind, macOS'
+    /// caffeinate, dtach, abduco and daemonize, from their manuals and their sources: none of them is at hand on either
+    /// machine this was read on. firejail and valgrind read each of their options as one word, a value after an <c>=</c>
+    /// alone, and refuse any they do not name; torsocks, proxychains-ng, faketime, BusyBox, dtach and abduco read theirs by
+    /// their exact spelling, word by word.</item>
+    /// <item>cmd's call, which reads no option of its own.</item>
+    /// </list>
+    /// </remarks>
+    private static readonly Dictionary<string, WrapperReading> WrapperReadings = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["setsid"] = new(string.Empty, []),
-        ["stdbuf"] = new("ioe", ["--input", "--output", "--error"]),
-        ["ionice"] = new("cnpPu", ["--class", "--classdata", "--pid", "--pgid", "--uid"], Without: "pPu", LongWithout: ["--pid", "--pgid", "--uid"]),
-        ["chrt"] = new("TPD", ["--sched-runtime", "--sched-period", "--sched-deadline"], Before: 1, Without: "pm", LongWithout: ["--pid", "--max"]),
-        ["taskset"] = new(string.Empty, [], Before: 1, Without: "p", LongWithout: ["--pid"]),
-        ["unshare"] = new("SGRw", ["--setuid", "--setgid", "--root", "--wd", "--propagation", "--setgroups", "--map-user", "--map-group", "--map-users", "--map-groups"]),
-        ["nsenter"] = new("tSG", ["--target", "--setuid", "--setgid"]),
-        ["prlimit"] = new("po", ["--pid", "--output"], Without: "p", LongWithout: ["--pid"]),
-        ["numactl"] = new("ipmNCPwSfMIL", ["--interleave", "--preferred", "--membind", "--cpunodebind", "--physcpubind", "--preferred-many", "--weighted-interleave", "--shm", "--file", "--shmmode", "--shmid", "--length", "--offset"], Without: "sH", LongWithout: ["--show", "--hardware"]),
-        ["cpulimit"] = new("lpePcs", ["--limit", "--pid", "--exe", "--path", "--cpu", "--signal"], Without: "peP", LongWithout: ["--pid", "--exe", "--path"]),
-        ["firejail"] = new(string.Empty, []),
-        ["flock"] = new("wE", ["--timeout", "--conflict-exit-code"], Before: 1, Without: "c", LongWithout: ["--command"]),
-        ["torsocks"] = new("upaP", ["--user", "--pass", "--address", "--port"]),
-        ["proxychains"] = new("f", []),
-        ["proxychains4"] = new("f", []),
-        ["faketime"] = new(string.Empty, ["--date-prog"], Before: 1),
-        ["strace"] = new("abeEIoOpPsSuUX", ["--attach", "--output", "--trace", "--trace-path", "--string-limit", "--summary-sort-by", "--user", "--signal", "--status", "--inject", "--fault", "--columns", "--env", "--interruptible", "--argv0"]),
-        ["ltrace"] = new("aADeFlnopsuwx", ["--align", "--config", "--library", "--output", "--indent", "--user"]),
-        ["valgrind"] = new(string.Empty, []),
-        ["caffeinate"] = new("tw", []),
-        ["chroot"] = new(string.Empty, ["--userspec", "--groups"], Before: 1),
-        ["runuser"] = new("ugGsw", ["--user", "--group", "--supp-group", "--shell", "--whitelist-environment"], Without: "c", LongWithout: ["--command", "--session-command"], Needs: 'u', LongNeeds: "--user"),
-        ["call"] = new(string.Empty, []),
-        ["dtach"] = new("AacnNer", []),
-        ["abduco"] = new("e", [], Before: 1),
-        ["daemonize"] = new("ceEoplu", []),
+        ["nohup"] = new(string.Empty, [], string.Empty, [], LongWithout: ["--help", "--version"]),
+        ["nice"] = new("n", ["--adjustment"], string.Empty, [], LongWithout: ["--help", "--version"], Numbers: true),
+        ["time"] = new("fo", ["--format", "--output"], "apqv", ["--append", "--portability", "--quiet", "--verbose"], Without: "V", LongWithout: ["--help", "--version"]),
+        ["timeout"] = new("ks", ["--kill-after", "--signal"], "fpv", ["--foreground", "--preserve-status", "--verbose"], Before: 1, LongWithout: ["--help", "--version"]),
+        ["exec"] = new("a", [], "cl", [], LongWithout: ["--help"]),
+        ["command"] = new(string.Empty, [], "p", [], Without: "vV", LongWithout: ["--help"]),
+        ["builtin"] = new(string.Empty, [], string.Empty, [], LongWithout: ["--help"]),
+        ["busybox"] = new(string.Empty, [], string.Empty, [], LongWithout: ["--list", "--list-full", "--install", "--show", "--help"], Exact: true, DoubleDash: false),
+        ["xargs"] = new("adEILnPs", ["--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"], "0oprtx", ["--null", "--open-tty", "--interactive", "--no-run-if-empty", "--verbose", "--exit", "--show-limits"], LongWithout: ["--help", "--version"], Optional: "eil", LongOptional: ["--eof", "--replace", "--max-lines"]),
+        ["setsid"] = new(string.Empty, [], "cfw", ["--ctty", "--fork", "--wait"], Without: "hV", LongWithout: ["--help", "--version"]),
+        ["stdbuf"] = new("ioe", ["--input", "--output", "--error"], string.Empty, [], LongWithout: ["--help", "--version"]),
+        ["ionice"] = new("cnpPu", ["--class", "--classdata", "--pid", "--pgid", "--uid"], "t", ["--ignore"], Without: "pPuhV", LongWithout: ["--pid", "--pgid", "--uid", "--help", "--version"]),
+        ["chrt"] = new("TPD", ["--sched-runtime", "--sched-period", "--sched-deadline"], "abdefioRrv", ["--all-tasks", "--batch", "--deadline", "--ext", "--fifo", "--idle", "--other", "--reset-on-fork", "--rr", "--verbose"], Before: 1, Without: "pmhV", LongWithout: ["--pid", "--max", "--help", "--version"]),
+        ["taskset"] = new(string.Empty, [], "ac", ["--all-tasks", "--cpu-list"], Before: 1, Without: "phV", LongWithout: ["--pid", "--help", "--version"]),
+        ["unshare"] = new("RwSGl", ["--map-user", "--map-users", "--map-group", "--map-groups", "--owner", "--propagation", "--setgroups", "--setuid", "--setgid", "--root", "--wd", "--monotonic", "--boottime", "--load-interp"], "fmuinpCTUrc", ["--fork", "--map-root-user", "--map-current-user", "--map-auto", "--keep-caps"], Without: "hV", LongWithout: ["--help", "--version"], LongOptional: ["--mount", "--uts", "--ipc", "--net", "--pid", "--user", "--cgroup", "--time", "--kill-child", "--mount-proc", "--mount-binfmt"]),
+        ["nsenter"] = new("tSG", ["--target", "--setuid", "--setgid"], "aeFZ", ["--all", "--user-parent", "--preserve-credentials", "--keep-caps", "--env", "--no-fork", "--follow-context"], Without: "hV", LongWithout: ["--help", "--version"], Optional: "muinpCUTrw", LongOptional: ["--mount", "--uts", "--ipc", "--net", "--pid", "--cgroup", "--user", "--time", "--root", "--wd"], Either: "W", LongEither: ["--wdns"]),
+        ["prlimit"] = new("po", ["--pid", "--output"], string.Empty, ["--noheadings", "--raw", "--verbose"], Without: "phV", LongWithout: ["--pid", "--help", "--version"], Optional: "cdefilmnqrstuvxy", LongOptional: ["--core", "--data", "--nice", "--fsize", "--sigpending", "--memlock", "--rss", "--nofile", "--msgqueue", "--rtprio", "--stack", "--cpu", "--nproc", "--as", "--locks", "--rttime"]),
+        ["numactl"] = new("ipmNCPwSfoLMIc", ["--interleave", "--preferred", "--membind", "--cpunodebind", "--physcpubind", "--preferred-many", "--weighted-interleave", "--shm", "--file", "--offset", "--length", "--shmmode", "--shmid", "--cpubind"], "altuTbdD", ["--all", "--localalloc", "--strict", "--huge", "--touch", "--balancing", "--dump", "--dump-nodes"], Without: "sH", LongWithout: ["--show", "--hardware"]),
+        ["cpulimit"] = new("lpePcs", ["--limit", "--pid", "--exe", "--path", "--cpu", "--signal"], "vzi", ["--verbose", "--lazy", "--include-children"], Without: "pePh", LongWithout: ["--pid", "--exe", "--path", "--help"]),
+        ["firejail"] = new(string.Empty, [], string.Empty, [], Without: "?", LongWithout: ["--help", "--version", "--list", "--tree", "--top"], OneWord: true),
+        ["flock"] = new("wE", ["--timeout", "--wait", "--conflict-exit-code"], "sexnoFu", ["--shared", "--exclusive", "--unlock", "--nonblock", "--nb", "--close", "--no-fork", "--verbose"], Before: 1, Without: "chV", LongWithout: ["--command", "--help", "--version"]),
+        ["torsocks"] = new("upaP", ["--user", "--pass", "--address", "--port"], "di", ["--debug", "--isolate"], Without: "h", LongWithout: ["--help", "--shell", "--version"], Exact: true),
+        ["proxychains"] = new("f", [], "q", [], Exact: true, DoubleDash: false),
+        ["proxychains4"] = new("f", [], "q", [], Exact: true, DoubleDash: false),
+        ["faketime"] = new(string.Empty, ["--date-prog"], "mf", ["--exclude-monotonic", "--disable-shm"], Before: 1, Without: "hv?", LongWithout: ["--help", "--version"], Exact: true, DoubleDash: false),
+        ["strace"] = new("abeEIoOpPsSuUX", ["--attach", "--output", "--trace", "--trace-path", "--string-limit", "--summary-sort-by", "--user", "--signal", "--signals", "--status", "--inject", "--fault", "--columns", "--env", "--interruptible", "--argv0", "--detach-on", "--trace-fds", "--abbrev", "--verbose", "--raw", "--read", "--write", "--kvm", "--decode-pids", "--stack-trace-frame-limit", "--const-print-style", "--summary-syscall-overhead", "--summary-columns", "--syscall-limit"], "ACcdDfFiknqrtTvwxyYzZ", ["--follow-forks", "--output-separately", "--summary-only", "--summary", "--no-abbrev", "--seccomp-bpf", "--summary-wall-clock", "--kill-on-exit", "--successful-only", "--failed-only", "--failing-only", "--instruction-pointer", "--syscall-number", "--output-append-mode", "--debug"], Without: "hV", LongWithout: ["--help", "--version"], LongOptional: ["--daemonize", "--quiet", "--silent", "--silence", "--decode-fds", "--stack-trace", "--relative-timestamps", "--absolute-timestamps", "--timestamps", "--syscall-times", "--strings-in-hex", "--tips"]),
+        ["ltrace"] = new("aADeFlnopsuwx", ["--align", "--config", "--debug", "--library", "--output", "--indent", "--where"], "bcCfiLrStT", ["--demangle", "--no-signals"], Without: "hV", LongWithout: ["--help", "--version"]),
+        ["valgrind"] = new(string.Empty, [], string.Empty, [], Without: "h", LongWithout: ["--help", "--help-debug", "--help-dyn-options", "--version"], OneWord: true),
+        ["caffeinate"] = new("tw", [], "disum", []),
+        ["chroot"] = new(string.Empty, ["--userspec", "--groups"], string.Empty, ["--skip-chdir"], Before: 1, LongWithout: ["--help", "--version"]),
+        ["runuser"] = new("cgGsuw", ["--command", "--session-command", "--shell", "--group", "--supp-group", "--user", "--whitelist-environment"], "flmpP", ["--fast", "--login", "--preserve-environment", "--pty"], Without: "chV", LongWithout: ["--command", "--session-command", "--help", "--version"], Needs: 'u', LongNeeds: "--user", Permutes: true),
+        ["call"] = new(string.Empty, [], string.Empty, [], Exact: true, DoubleDash: false),
+        ["dtach"] = new("AcnNer", [], "Ez", [], Without: "ap?", LongWithout: ["--help", "--version"], Exact: true),
+        ["abduco"] = new("e", [], "aAcnfpqrl", [], Before: 1, Without: "v", Exact: true, DoubleDash: false),
+        ["daemonize"] = new("ceEoplu", [], "av", []),
+        ["watch"] = new("nq", ["--interval", "--equexit"], "bcCegprtwx", ["--beep", "--color", "--no-color", "--errexit", "--chgexit", "--precise", "--no-rerun", "--no-title", "--no-wrap", "--exec"], Without: "hv", LongWithout: ["--help", "--version"], Optional: "d", LongOptional: ["--differences"]),
     };
 
     /// <summary>
-    /// How a runner reads its own words before the command it runs: its short options that take a value - the rest of
-    /// their word, or the next - its long options that take the next word where no <c>=</c> gives them one, the words it
-    /// reads past its options before the command, the options with which it runs none of them - a process's settings by
-    /// its id, a shell's command line - and the option it runs a command of them only with.
+    /// How a wrapper or a runner reads its own words before the command it runs. Most read them as getopt_long does, up to
+    /// the first word that is no option of their own, or past a <c>--</c>: short options clustered in a word, one that takes
+    /// a value taking the rest of its word or the next, one that takes one glued alone the rest of its word (xargs'
+    /// <c>-i</c>), and long options named by their whole name or by any start of it that names one alone, taking the next
+    /// word where no <c>=</c> gives them a value, or a value after an <c>=</c> alone (xargs' <c>--replace</c>). Others read
+    /// each option as one word (<paramref name="OneWord"/>), or by its exact spelling alone (<paramref name="Exact"/>); and
+    /// some, as GNU getopt does unless told otherwise, read their options among the command's words too
+    /// (<paramref name="Permutes"/>). Then the words it reads past its options before the command; the options with which it
+    /// runs none of them - a process's settings by its id, a shell's command line, its help - and the option it runs a
+    /// command of them only with; and nice's own number, a dash and digits with a sign or none (<c>-10</c>, <c>--5</c>,
+    /// <c>-+5</c>). Every grammar is whole: a word that names none of its options alone is refused, and so is an option whose
+    /// value its versions take differently (<paramref name="Either"/>) given none in its own word.
     /// </summary>
-    private sealed record RunnerReading(string Valued, string[] LongValued, int Before = 0, string Without = "", string[]? LongWithout = null, char? Needs = null, string? LongNeeds = null)
+    /// <param name="Valued">Its short options that take a value.</param>
+    /// <param name="LongValued">Its long options that take one.</param>
+    /// <param name="Flags">Its short options that take no value.</param>
+    /// <param name="LongFlags">Its long options that take no value.</param>
+    /// <param name="Before">How many words it reads past its options before the command.</param>
+    /// <param name="Without">Its short options with which it runs none of its words.</param>
+    /// <param name="LongWithout">Its long options with which it runs none of them.</param>
+    /// <param name="Needs">The short option it runs a command of them only with, where one is needed.</param>
+    /// <param name="LongNeeds">That option's long name.</param>
+    /// <param name="Numbers">Whether a dash and digits, with a sign or none, is an option of its own: nice's niceness.</param>
+    /// <param name="Optional">Its short options that take a value glued to them alone.</param>
+    /// <param name="LongOptional">Its long options that take one after an <c>=</c> alone.</param>
+    /// <param name="OneWord">
+    /// Whether each of its options is one word, a value after an <c>=</c> alone - firejail's and valgrind's, which refuse any
+    /// they do not name themselves - so every word that begins with a dash before its command is one of them.
+    /// </param>
+    /// <param name="Exact">
+    /// Whether it reads each option by its exact spelling alone, a whole word - no letters clustered, no value glued, no long
+    /// name shortened - one that takes a value taking the next word.
+    /// </param>
+    /// <param name="DoubleDash">Whether a <c>--</c> ends its options; where it does not, a <c>--</c> is refused as any word it does not name.</param>
+    /// <param name="Permutes">
+    /// Whether it reads its options among the command's words too, as GNU getopt does unless told otherwise, up to a
+    /// <c>--</c>: a word that begins with a dash after the first that is none, with no <c>--</c> before them, is refused.
+    /// </param>
+    /// <param name="Either">
+    /// Its short options whose value one of its versions takes glued alone and another from the next word too (nsenter's
+    /// <c>-W</c>): read with one glued, refused with none, for which of them runs is not known.
+    /// </param>
+    /// <param name="LongEither">Its long options so: read with a value after an <c>=</c>, refused without one.</param>
+    private sealed record WrapperReading(
+        string Valued,
+        string[] LongValued,
+        string Flags,
+        string[] LongFlags,
+        int Before = 0,
+        string Without = "",
+        string[]? LongWithout = null,
+        char? Needs = null,
+        string? LongNeeds = null,
+        bool Numbers = false,
+        string Optional = "",
+        string[]? LongOptional = null,
+        bool OneWord = false,
+        bool Exact = false,
+        bool DoubleDash = true,
+        bool Permutes = false,
+        string Either = "",
+        string[]? LongEither = null)
     {
-        /// <summary>Where the command begins among <paramref name="words"/>, the runner's name first; null where it runs none of them.</summary>
-        public int? CommandAt(IReadOnlyList<string> words)
+        /// <summary>
+        /// Where the command begins among <paramref name="words"/>, the program's name first - their count where they end
+        /// before one - and the options it was given, each its letter or its long name with the value it was given, or none:
+        /// the command null where it runs none of them, by an option or without the option it needs.
+        /// </summary>
+        /// <param name="words">The program and its words.</param>
+        /// <exception cref="NotSupportedException">
+        /// A word names no option of it alone - none of them, or the start of more than one - which the program refuses, or
+        /// another of its name may take as one of its own; one that begins with a dash stands where it runs its command past
+        /// the words it reads first, or among the command's words of one that reads its options there too.
+        /// </exception>
+        public (int? At, IReadOnlyList<(string Option, string? Value)> Given) Read(IReadOnlyList<string> words)
         {
-            var at = 1;
+            var given = new List<(string Option, string? Value)>();
             var needed = Needs is null;
+            var ended = false;
+            var at = 1;
+            var name = Name(words[0]);
 
             for (; at < words.Count; at++)
             {
                 var word = words[at];
 
-                if (word == "--")
+                if (word == "--" && DoubleDash)
                 {
                     at++;
+                    ended = true;
                     break;
                 }
 
@@ -380,41 +532,161 @@ public static partial class CommandAnalysis
                     break;
                 }
 
-                if (RunsNone(word))
+                if (Numbers && (char.IsAsciiDigit(word[1]) || (word.Length > 2 && word[1] is '-' or '+' && char.IsAsciiDigit(word[2]))))
                 {
-                    return null;
+                    given.Add((word, null));
+                    continue;
+                }
+
+                if (OneWord)
+                {
+                    // Every word with a dash is one of its options, whole: it takes no value of the next word.
+                    var equals = word.IndexOf('=', StringComparison.Ordinal);
+                    var option = equals < 0 ? word : word[..equals];
+
+                    if (LongWithout?.Contains(option, StringComparer.Ordinal) == true || (option.Length == 2 && Without.Contains(option[1], StringComparison.Ordinal)))
+                    {
+                        return (null, given);
+                    }
+
+                    given.Add((option, equals < 0 ? null : word[(equals + 1)..]));
+                    continue;
+                }
+
+                if (Exact)
+                {
+                    var letter = word.Length == 2 && word[1] != '-' ? word[1] : (char?)null;
+
+                    if (LongWithout?.Contains(word, StringComparer.Ordinal) == true || (letter is { } without && Without.Contains(without, StringComparison.Ordinal)))
+                    {
+                        return (null, given);
+                    }
+
+                    var valued = letter is { } short1 ? Valued.Contains(short1, StringComparison.Ordinal) : LongValued.Contains(word, StringComparer.Ordinal);
+
+                    if (!valued && !(letter is { } short2 ? Flags.Contains(short2, StringComparison.Ordinal) : LongFlags.Contains(word, StringComparer.Ordinal)))
+                    {
+                        throw new NotSupportedException($"'{word}' is no option {name} reads, which reads each of its own by its exact spelling, a whole word: {name} refuses it or runs it, or another of its name may take it as one of its own, which this does not read");
+                    }
+
+                    needed |= letter == Needs || word == LongNeeds;
+                    given.Add((letter?.ToString() ?? word, valued && at + 1 < words.Count ? words[at + 1] : null));
+                    at += valued ? 1 : 0;
+                    continue;
                 }
 
                 if (word.StartsWith("--", StringComparison.Ordinal))
                 {
-                    var option = word.Split('=', 2)[0];
+                    var equals = word.IndexOf('=', StringComparison.Ordinal);
+                    var option = Long(name, word, equals < 0 ? word : word[..equals]);
+
+                    if (LongWithout?.Contains(option, StringComparer.Ordinal) == true)
+                    {
+                        return (null, given);
+                    }
 
                     needed |= option == LongNeeds;
-                    at += !word.Contains('=', StringComparison.Ordinal) && LongValued.Contains(option, StringComparer.Ordinal) ? 1 : 0;
+
+                    if (equals < 0 && LongEither?.Contains(option, StringComparer.Ordinal) == true)
+                    {
+                        throw new NotSupportedException($"'{word}' gives {name} '{option}' with no value after an '=', which one {name} takes from the next word and another does not, which this does not read");
+                    }
+
+                    var takes = equals < 0 && LongValued.Contains(option, StringComparer.Ordinal);
+
+                    given.Add((option, equals >= 0 ? word[(equals + 1)..] : takes && at + 1 < words.Count ? words[at + 1] : null));
+                    at += takes ? 1 : 0;
                     continue;
                 }
 
                 for (var letter = 1; letter < word.Length; letter++)
                 {
+                    if (Without.Contains(word[letter], StringComparison.Ordinal))
+                    {
+                        return (null, given);
+                    }
+
                     needed |= word[letter] == Needs;
 
-                    if (Valued.Contains(word[letter], StringComparison.Ordinal))
+                    if (Either.Contains(word[letter], StringComparison.Ordinal))
                     {
-                        at += letter + 1 < word.Length ? 0 : 1;
+                        if (letter + 1 == word.Length)
+                        {
+                            throw new NotSupportedException($"'{word}' gives {name} '-{word[letter]}' with no value in its own word, which one {name} takes from the next word and another does not, which this does not read");
+                        }
+
+                        given.Add((word[letter].ToString(), word[(letter + 1)..]));
                         break;
+                    }
+
+                    if (Valued.Contains(word[letter], StringComparison.Ordinal) || Optional.Contains(word[letter], StringComparison.Ordinal))
+                    {
+                        var glued = letter + 1 < word.Length;
+                        var next = !glued && Valued.Contains(word[letter], StringComparison.Ordinal);
+
+                        given.Add((word[letter].ToString(), glued ? word[(letter + 1)..] : next && at + 1 < words.Count ? words[at + 1] : null));
+                        at += next ? 1 : 0;
+                        break;
+                    }
+
+                    if (!Flags.Contains(word[letter], StringComparison.Ordinal))
+                    {
+                        throw new NotSupportedException($"'{word}' gives {name} '-{word[letter]}', no option of its own this reads, which {name} refuses or another of its name may take as one of its own, which this does not read");
+                    }
+
+                    given.Add((word[letter].ToString(), null));
+                }
+            }
+
+            if (Permutes && !ended)
+            {
+                // GNU getopt, told nothing else, reads the program's options among its command's words too. Each such reading
+                // ends at the first word with a dash it meets, and such a program runs a command only by an option of its own
+                // it needs - a word with a dash - so the readings of the wrappers a command stands in read each word once.
+                for (var later = at; later < words.Count; later++)
+                {
+                    if (words[later].Length > 1 && words[later][0] == '-')
+                    {
+                        throw new NotSupportedException($"'{words[later]}' stands among the words of the command {name} runs, where {name} reads it as an option of its own - as it reads its options among them up to a '--' - which this does not read");
                     }
                 }
             }
 
-            at += Before;
+            at = Math.Min(at + Before, words.Count);
 
-            // An option after the words it reads first may still take its command line (flock's lock, then -c).
-            return needed && at < words.Count && !RunsNone(words[at]) ? at : null;
+            if (Before > 0 && at < words.Count && words[at].Length > 1 && words[at][0] == '-' && !RunsNone(words[at]))
+            {
+                throw new NotSupportedException($"'{words[at]}' stands where {name} runs its command, past the words it reads first, and begins with a dash: another of its name may read it as an option of its own, which this does not read");
+            }
+
+            // An option after the words it reads first may still take its command line (flock's lock, then -c); where its
+            // words end, it runs nothing more than an empty command.
+            return (needed && (at == words.Count || !RunsNone(words[at])) ? at : null, given);
         }
 
         /// <summary>
-        /// Whether <paramref name="word"/> is an option with which the runner runs none of its words: a long one by its name,
-        /// a short one among its cluster's letters before one that takes a value.
+        /// The long option <paramref name="spelled"/> - a word's name, before any <c>=</c> - names: its whole name, or the one
+        /// name it begins alone, as getopt_long reads it.
+        /// </summary>
+        /// <exception cref="NotSupportedException">The word names no option of it alone.</exception>
+        private string Long(string name, string word, string spelled)
+        {
+            string[] all = [.. LongValued, .. LongFlags, .. LongWithout ?? [], .. LongOptional ?? [], .. LongEither ?? []];
+
+            if (all.Contains(spelled, StringComparer.Ordinal))
+            {
+                return spelled;
+            }
+
+            var named = all.Where(option => option.StartsWith(spelled, StringComparison.Ordinal)).Distinct(StringComparer.Ordinal).ToList();
+
+            return named.Count == 1 ? named[0]
+                : throw new NotSupportedException($"'{word}' names no option of {name}'s alone - none of them, or the start of more than one - which {name} refuses or another of its name may take as one of its own, which this does not read");
+        }
+
+        /// <summary>
+        /// Whether <paramref name="word"/> is an option with which the program runs none of its words: a long one by its
+        /// whole name, a short one among its cluster's letters before one that takes a value.
         /// </summary>
         private bool RunsNone(string word)
         {
@@ -430,7 +702,7 @@ public static partial class CommandAnalysis
                     return true;
                 }
 
-                if (Valued.Contains(word[letter], StringComparison.Ordinal))
+                if (Valued.Contains(word[letter], StringComparison.Ordinal) || Either.Contains(word[letter], StringComparison.Ordinal))
                 {
                     return false;
                 }
@@ -439,6 +711,16 @@ public static partial class CommandAnalysis
             return false;
         }
     }
+
+    /// <summary>
+    /// The options the wrapper or runner <paramref name="words"/> begin with was given before the command it runs, as its
+    /// own grammar reads them (<see cref="WrapperReadings"/>): each its letter, its long name, or nice's number, with the value
+    /// it was given or none; none where it has no grammar there.
+    /// </summary>
+    /// <param name="words">The program and its words.</param>
+    /// <exception cref="NotSupportedException">Its grammar is whole and a word names no option of it alone.</exception>
+    internal static IReadOnlyList<(string Option, string? Value)> WrapperOptions(IReadOnlyList<string> words)
+        => words.Count > 0 && WrapperReadings.TryGetValue(Name(words[0]), out var reading) ? reading.Read(words).Given : [];
 
     /// <summary>
     /// What cmake runs of its words, as CMake reads them, where <paramref name="words"/> (its name first) give it one of its
@@ -517,6 +799,135 @@ public static partial class CommandAnalysis
         return null;
     }
 
+    /// <summary>
+    /// cross-env's pairs and where the command it runs begins among <paramref name="words"/>, its name first, as cross-env 7
+    /// reads them - cross-env-shell's alike: each word in which a name of word characters stands before an <c>=</c>, anywhere
+    /// in it, as its pattern <c>(\w+)=('(.*)'|"(.*)"|(.*))</c> finds one, sets that name to what follows in its first line,
+    /// the quotes around it taken away (<see cref="CrossEnvPair"/>); the first word in which none does begins the command. It
+    /// takes no option of its own. Each pair is spelled <c>NAME=value</c>, as cross-env sets it.
+    /// </summary>
+    /// <param name="words">The program and its words.</param>
+    internal static (IReadOnlyList<string> Pairs, int At) CrossEnvSetters(IReadOnlyList<string> words)
+    {
+        var pairs = new List<string>();
+        var at = 1;
+
+        for (; at < words.Count && CrossEnvPair(words[at]) is { } pair; at++)
+        {
+            pairs.Add(pair);
+        }
+
+        return (pairs, at);
+    }
+
+    /// <summary>
+    /// The pair <paramref name="word"/> sets as cross-env reads it (<see cref="CrossEnvSetters"/>), <c>NAME=value</c>: the
+    /// first <c>=</c> that word characters stand before - a name of them, as JavaScript's <c>\w</c> reads them, all of them
+    /// right before it - and the first line of what follows, a quote that opens and closes it taken away; null where no
+    /// <c>=</c> has one before it.
+    /// </summary>
+    private static string? CrossEnvPair(string word)
+    {
+        for (var equals = word.IndexOf('=', StringComparison.Ordinal); equals >= 0; equals = word.IndexOf('=', equals + 1))
+        {
+            var start = equals;
+
+            while (start > 0 && IsJavaScriptWordCharacter(word[start - 1]))
+            {
+                start--;
+            }
+
+            if (start == equals)
+            {
+                continue;
+            }
+
+            // JavaScript's '.' meets no line's end: the value is the first line of what follows, and a quote around it is
+            // taken away where the line ends with the quote it opens with.
+            var value = word[(equals + 1)..];
+            var end = value.IndexOfAny(['\n', '\r', '\u2028', '\u2029']);
+
+            value = end < 0 ? value : value[..end];
+
+            if (value.Length > 1 && value[0] is '\'' or '"' && value.LastIndexOf(value[0]) is var close && close > 0)
+            {
+                value = value[1..close];
+            }
+
+            return $"{word[start..equals]}={value}";
+        }
+
+        return null;
+    }
+
+    /// <summary>Whether <paramref name="character"/> is a word character as JavaScript's <c>\w</c> reads one: an ASCII letter or digit, or an underscore.</summary>
+    private static bool IsJavaScriptWordCharacter(char character) => char.IsAsciiLetterOrDigit(character) || character == '_';
+
+    /// <summary>
+    /// Whether cross-env rewrites <paramref name="word"/>, one of the command's words it runs, before it runs it, as cross-env 7
+    /// does: a single quote it takes away, and a backslash before a <c>\</c> or a <c>'</c>, or before a <c>$</c> or a
+    /// <c>"</c> (<see cref="CrossEnvRewritten"/>) - and, on Windows, a <c>$NAME</c> or <c>${NAME}</c> it puts the variable's
+    /// value or nothing in place of.
+    /// </summary>
+    private static bool CrossEnvRewrites(string word)
+    {
+        for (var at = 0; at < word.Length; at++)
+        {
+            var next = at + 1 < word.Length ? word[at + 1] : '\0';
+
+            if (word[at] == '\'' || (word[at] == '\\' && next is '\\' or '\'' or '$' or '"') || (word[at] == '$' && (next == '{' || IsJavaScriptWordCharacter(next))))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// <paramref name="word"/> as cross-env 7 rewrites each of the command's words before it runs it, by its pattern
+    /// <c>\\\\|(\\)?'|([\\])(?=[$"\\])</c>: <c>\\</c> a backslash, <c>\'</c> a quote, a lone quote nothing, and a backslash
+    /// before a <c>$</c> or a <c>"</c> nothing. A <c>$NAME</c> it rewrites on Windows stays, the variable it is to a shell.
+    /// </summary>
+    private static string CrossEnvRewritten(string word)
+    {
+        var rewritten = new System.Text.StringBuilder(word.Length);
+
+        for (var at = 0; at < word.Length; at++)
+        {
+            var next = at + 1 < word.Length ? word[at + 1] : '\0';
+
+            if (word[at] == '\\' && next is '\\' or '\'')
+            {
+                rewritten.Append(next);
+                at++;
+            }
+            else if (!(word[at] == '\\' && next is '$' or '"') && word[at] != '\'')
+            {
+                rewritten.Append(word[at]);
+            }
+        }
+
+        return rewritten.ToString();
+    }
+
+    /// <summary>
+    /// The last of <paramref name="words"/> from <paramref name="from"/> on that cross-env rewrites before it runs it
+    /// (<see cref="CrossEnvRewrites"/>), read from their end; null where it rewrites none.
+    /// </summary>
+    private static int? LastCrossEnvRewrites(IReadOnlyList<string> words, int from)
+    {
+        for (var at = words.Count - 1; at >= from; at--)
+        {
+            if (CrossEnvRewrites(words[at]))
+            {
+                return at;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>What cmake runs of its words (<see cref="CMakeRuns"/>).</summary>
     /// <param name="At">Where the command it runs begins among its words.</param>
     /// <param name="Pairs">The <c>NAME=VALUE</c> pairs <c>-E env</c> gives that command's environment.</param>
@@ -524,12 +935,25 @@ public static partial class CommandAnalysis
     /// <param name="Moved">The directory <c>-E chdir</c> starts it in, with the word that names it; null for the others.</param>
     private sealed record CMakeRun(int At, List<string> Pairs, List<(string Name, int Word)> Unsets, (string Directory, int Word)? Moved);
 
+    /// <summary>wsl's own options that take a value - the next word, or after an <c>=</c> - as WSL 2.7.14.0's help names them.</summary>
+    private static readonly string[] WslValued = ["-d", "--distribution", "-u", "--user", "--cd", "--shell-type", "--distribution-id"];
+
+    /// <summary>
+    /// wsl's own options that manage its distributions or itself and run no command, as WSL 2.7.14.0's help names them:
+    /// whatever words follow are theirs.
+    /// </summary>
+    private static readonly string[] WslManaging =
+        ["--help", "--debug-shell", "--install", "--manage", "--mount", "--unmount", "--set-default-version", "--shutdown", "--status",
+         "--uninstall", "--update", "--version", "-v", "--export", "--import", "--import-in-place", "--list", "-l", "--set-default", "-s",
+         "--set-version", "--terminate", "-t", "--unregister"];
+
     /// <summary>
     /// Where the command wsl runs begins among its words, past its own options and each value they take, and whether its
     /// <c>-e</c> runs those words as they are rather than as its distribution's shell's command line; null where it runs no
-    /// command an agent may - the root user started, a distribution managed (<c>--list</c>, <c>--shutdown</c>). The one
-    /// reading of wsl's own options.
+    /// command an agent may - the root user started, a distribution managed (<see cref="WslManaging"/>). The one reading of
+    /// wsl's own options, each read by its whole spelling as WSL 2.7.14.0's help names it.
     /// </summary>
+    /// <exception cref="NotSupportedException">A word with a dash names none of wsl's options, which wsl refuses or a later wsl may read as one of its own.</exception>
     private static (int At, bool Exec)? WslCommandAt(IReadOnlyList<string> words)
     {
         for (var at = 1; at < words.Count; at++)
@@ -549,19 +973,16 @@ public static partial class CommandAnalysis
                 return null;
             }
 
-            if (word.StartsWith("--", StringComparison.Ordinal) && word.Contains('=', StringComparison.Ordinal))
-            {
-                continue;
-            }
-
             if (word == "--")
             {
                 return (at + 1, false);
             }
 
-            if (word is "-d" or "--distribution" or "-u" or "--user" or "--cd" or "--shell-type" or "--distribution-id")
+            var equals = word.StartsWith("--", StringComparison.Ordinal) ? word.IndexOf('=', StringComparison.Ordinal) : -1;
+
+            if (WslValued.Contains(equals < 0 ? word : word[..equals], StringComparer.Ordinal))
             {
-                at++;
+                at += equals < 0 ? 1 : 0;
                 continue;
             }
 
@@ -570,9 +991,14 @@ public static partial class CommandAnalysis
                 continue;
             }
 
-            if (word.StartsWith('-'))
+            if (WslManaging.Contains(word, StringComparer.Ordinal))
             {
                 return null;
+            }
+
+            if (word.StartsWith('-'))
+            {
+                throw new NotSupportedException($"'{word}' names no option of wsl's, which wsl refuses or a later wsl may read as one of its own, which this does not read");
             }
 
             return (at, false);

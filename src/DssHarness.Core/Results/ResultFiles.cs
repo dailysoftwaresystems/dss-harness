@@ -14,8 +14,12 @@ namespace DssHarness.Core.Results;
 /// The structured results a tool writes as data, read where they are: one owner of the forms the tools the tool runs
 /// can be asked to leave behind - a TRX (<c>dotnet test --logger trx</c>, Microsoft's TRX extension's <c>--report-trx</c>, xUnit v3's <c>--report-xunit-trx</c>), the JUnit XML
 /// family (ctest <c>--output-junit</c>, gtest <c>--gtest_output=xml</c>, Catch2, jest-junit, vitest), Dart's
-/// <c>--reporter json</c> stream, and a SARIF log (csc <c>-errorlog</c> in its 1.0 and 2.1 forms, gcc 13 and later
-/// <c>-fdiagnostics-format=sarif-file</c>, clang <c>-fdiagnostics-format=sarif</c>). A file a tool wrote as data is
+/// <c>--reporter json</c> stream, a SARIF log (csc <c>-errorlog</c> in its 1.0 and 2.1 forms, gcc 13 and later
+/// <c>-fdiagnostics-format=sarif-file</c>, clang <c>-fdiagnostics-format=sarif</c>), and the reports that take the place of
+/// what their runner prints - doctest's own XML, Boost.Test's XML report and Mocha's JSON - each read for its failures
+/// (<see cref="DoctestFailures"/>, <see cref="BoostFailures"/>, <see cref="MochaFailures"/>); and, of the tests a run reported
+/// alone (<see cref="ReadTests"/>), Catch2's and doctest's own XML, Boost.Test's XML report, and the JSON of jest, vitest,
+/// Playwright and Mocha. A file a tool wrote as data is
 /// gathered ahead of the phase's log, for what a file holds is typed already, and the log is read beside it for what it
 /// lacks (<see cref="PhaseDigest"/>); what a JUnit case's own test printed - its failure's body, its <c>system-out</c> and
 /// <c>system-err</c> - is read by the phase's parsers, a stack by its runtime's own form (<see cref="JUnitFailures"/>).
@@ -61,8 +65,9 @@ public static partial class ResultFiles
     /// <summary>
     /// Reads every test the report <paramref name="open"/> opens names - passed, red, skipped or disabled alike - by the
     /// report's own shape: a TRX, whose definitions say the class and the method each of its results is of; a JUnit
-    /// report; Catch2's own XML; or JSON, jest's and vitest's, Playwright's, or Dart's stream. Each is told as it is read, so
-    /// a file a crash cut short gives what stands before the break.
+    /// report; Catch2's own XML, doctest's own XML or Boost.Test's XML report; or JSON, jest's and vitest's, Playwright's,
+    /// Mocha's, or Dart's stream. Each is told as it is read, so a file a crash cut short gives what stands before the
+    /// break.
     /// </summary>
     /// <param name="open">Opens the file; opened again where it is JSON, or is no XML that reads.</param>
     /// <param name="each">Told each test, once for each result it has.</param>
@@ -167,6 +172,13 @@ public static partial class ResultFiles
 
                     return null;
 
+                case "doctest":
+                    return DoctestFailures(reader, into);
+
+                case "TestResult":
+                    BoostFailures(reader, into);
+                    return null;
+
                 case var root:
                     return $"its root is '{root}', and none of the results forms owns it";
             }
@@ -241,6 +253,8 @@ public static partial class ResultFiles
     /// How a JUnit case is named: whole, and split at its class. A case whose class is its own name - CTest names each test
     /// so, a name that holds a dot as much as one that does not - is named once, with no class: the report's reader keeps
     /// the case's id as an arm declares it (<c>classname.name</c>), and the test is named as the person who wrote it does.
+    /// Where the case names its class itself (<see cref="JUnitCase.Owner"/>), its id is split where that class ends, so a
+    /// name with a dot of its own - a Pest test's description - keeps it; else at its last dot.
     /// </summary>
     private static (string Named, string Name, string? Class) Named(JUnitCase @case)
     {
@@ -250,6 +264,11 @@ public static partial class ResultFiles
         if (half > 0 && id.Length % 2 == 1 && id[half] == '.' && id.AsSpan(0, half).SequenceEqual(id.AsSpan(half + 1)))
         {
             return (id[..half], id[..half], null);
+        }
+
+        if (@case.Owner?.Replace('\\', '.') is { Length: > 0 } owner && id.Length > owner.Length + 1 && id.StartsWith(owner, StringComparison.Ordinal) && id[owner.Length] == '.')
+        {
+            return (id, id[(owner.Length + 1)..], owner);
         }
 
         var split = id.LastIndexOf('.');
@@ -402,7 +421,8 @@ public static partial class ResultFiles
 
     /// <summary>
     /// The JSON forms: Dart's reporter stream by its first line - an object with a <c>type</c> member - read on a line at
-    /// a time; anything else as a SARIF log, read from its stream a result at a time (<see cref="SarifLog"/>).
+    /// a time; Mocha's report by its first member, <c>stats</c> (<see cref="MochaFailures"/>); anything else as a SARIF log,
+    /// read from its stream a result at a time (<see cref="SarifLog"/>).
     /// </summary>
     private static string? Json(TextReader text, Func<Stream> open, ResultDigest.Gathering into)
     {
@@ -413,7 +433,25 @@ public static partial class ResultFiles
             return DartStream.Read(line, text, into);
         }
 
-        return SarifLog.Read(open, into);
+        return FirstMember(open) == "stats" ? MochaFailures(open, into) : SarifLog.Read(open, into);
+    }
+
+    /// <summary>The name of the first member of the JSON object <paramref name="open"/> opens; null where it begins with none, or is no JSON.</summary>
+    private static string? FirstMember(Func<Stream> open)
+    {
+        using var stream = open();
+        var tokens = new JsonTokens(stream);
+
+        try
+        {
+            return tokens.Read() && tokens.TokenType == JsonTokenType.StartObject && tokens.Read() && tokens.TokenType == JsonTokenType.PropertyName
+                ? tokens.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     /// <summary>One line read as a JSON document, or <see langword="null"/> where it is none - a line a stop cut short, or one of a document laid over several.</summary>
