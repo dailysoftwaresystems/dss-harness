@@ -172,7 +172,8 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
 
     /// <summary>
     /// What has Node choose tests among a file's, split them, not end, run every file in one process, or name a reporter, is
-    /// refused before anything is built; what has it strip TypeScript's types is not.
+    /// refused before anything is built; what has it strip TypeScript's types is not, nor an option's spelling after the
+    /// first file it is given, which Node reads as one more file and never as its own.
     /// </summary>
     [Theory]
     [InlineData("node|--test|--test-only", "its args give '--test-only', with which it runs only the tests marked only, and a shard is given whole files")]
@@ -187,6 +188,7 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
     [InlineData("node|--test|--no-warnings", null)]
     [InlineData("node|--experimental-strip-types|--test", null)]
     [InlineData("node|--experimental-strip-types|--test|test/a.test.ts", null)]
+    [InlineData("node|--test|test/a.test.mjs|--test-only", null)]
     public void What_node_would_do_otherwise_is_refused(string command, string? problem)
         => Assert.Equal(problem, _strategy.Problem(Tests(command)));
 

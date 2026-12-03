@@ -130,7 +130,7 @@ public sealed class NodeTestShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        return GivesTest(tests.Command) && StartOf(tests.Command) is { } words && words.Gives(Test);
+        return GivesTest(tests.Command);
     }
 
     /// <summary>
