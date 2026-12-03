@@ -1,6 +1,9 @@
+using System.Runtime.Versioning;
 using System.Text;
 using DssHarness.Core.Git;
+using DssHarness.Core.Output;
 using DssHarness.Core.Results;
+using NSubstitute;
 
 namespace DssHarness.Tests;
 
@@ -8,6 +11,67 @@ namespace DssHarness.Tests;
 public sealed class GitClientHistoryTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    /// <summary>
+    /// Over a pinned tree every history question is asked over the tree's mirror, over the real git: a pipe the work
+    /// planted where git would read - the attributes git reads for a diff, a blame and a status, a tracked file made one -
+    /// is never opened, and each question answers as the tree's history holds it.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task OverAPinnedTree_TheHistoryQuestions_AreAskedOverItsMirror_NeverOpeningAPipe_OverTheRealGit()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), "An open of a pipe waits for ever on Linux and macOS alone.");
+
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeGitRepositoryAsync(temp.Path, Token);
+        var tree = (await harness.GitClient.GetMainWorktreeAsync(temp.Path, Token))!.Path;
+        File.WriteAllText(Path.Combine(tree, "a.txt"), "one\n");
+        File.WriteAllText(Path.Combine(tree, "p.txt"), "piped\n");
+        await harness.CommitAllAsync(tree, "first", Token);
+        var first = await harness.GitClient.ResolveCommitAsync(tree, "HEAD", Token);
+        File.WriteAllText(Path.Combine(tree, "a.txt"), "two\n");
+        await harness.CommitAllAsync(tree, "second", Token);
+        var head = await harness.GitClient.ResolveCommitAsync(tree, "HEAD", Token);
+        File.WriteAllText(Path.Combine(tree, "a.txt"), "three\n");
+        File.Delete(Path.Combine(tree, "p.txt"));
+        var attributes = TestLinks.Witnessed(Path.Combine(tree, ".gitattributes"));
+        var piped = TestLinks.Witnessed(Path.Combine(tree, "p.txt"));
+        var git = Path.Combine(tree, ".git");
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git);
+        var client = new GitClient(harness.ProcessRunner, Substitute.For<IHarnessOutput>(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
+        List<string> between, worked;
+        List<GitCommitEntry> logged;
+        IReadOnlyList<GitBlameLine> blamed;
+        IReadOnlyList<GitChange> changed;
+        var read = new List<string>();
+        int opened;
+
+        try
+        {
+            between = await DiffAsync(client, tree, first!, head, _ => true);
+            worked = await DiffAsync(client, tree, head!, null, _ => true);
+            logged = await LogAsync(client, tree, null, head!, ["a.txt"]);
+            blamed = await client.BlameAsync(tree, head!, "a.txt", null, null, Token);
+            changed = await client.ListChangesAsync(tree, head!, null, [], Token);
+            await client.ReadBlobsAtCommitAsync(tree, head!, ["a.txt"], async (path, stream, token) => read.Add(await new StreamReader(stream).ReadToEndAsync(token)), Token);
+            _ = await client.ReadStatusAsync(tree, Token);
+        }
+        finally
+        {
+            opened = attributes.Release() + piped.Release();
+        }
+
+        Assert.Equal(0, opened);
+        Assert.Equal(["-one", "+two"], Changed(between));
+        Assert.Equal(["-two", "+three"], Changed(worked));
+        Assert.Equal([head!, first!], logged.Select(commit => commit.Hash));
+        Assert.Equal("two", Assert.Single(blamed).Text);
+        Assert.Contains(changed, change => change.Path.Text == "a.txt");
+        Assert.Equal(["two\n"], read);
+    }
 
     /// <summary>
     /// Every command of the tool's that would run a program the configuration names to show a change - an external diff, a
