@@ -569,7 +569,7 @@ public sealed class AffectedProof(
             // The units the change selects, run as a work item's test step runs them: built first, then chosen among what
             // the leg's runner lists of the build.
             var selectedRun = Path.Combine(kept, SelectedRun);
-            var selected = await TestLegs.RunLegAsync(
+            var selected = await LegTestRun.RunAsync(
                 owner._builds,
                 owner._tests,
                 owner._toolchains,
@@ -593,7 +593,7 @@ public sealed class AffectedProof(
             var wholeRun = Path.Combine(kept, WholeRun);
             var whole = chose.Whole
                 ? null
-                : await TestLegs.RunLegAsync(
+                : await LegTestRun.RunAsync(
                     owner._builds,
                     owner._tests,
                     owner._toolchains,

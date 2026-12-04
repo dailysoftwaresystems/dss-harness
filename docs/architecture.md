@@ -14158,7 +14158,8 @@ tree holds; and the change is told as a fold tells one (`ItemChanges.Tell`, `Ite
 item's changes are (`ItemAffected.Affecting`, `CodebaseAffected.Of`, `AffectedTests.Of`): what is proved is what a run
 chooses. The ask is kept beside the arm's records.
 
-**The runs and the judge.** The leg is built and its tests run as `test` runs a leg (`TestLegs.RunLegAsync`): first the
+**The runs and the judge.** The leg is built and its tests run as `test` runs a leg (`LegTestRun.RunAsync`, the one
+owner of a leg's build and tests, beneath the application layer): first the
 units the ask selects, chosen among what the leg's runner lists of the build by the one owner of that choice a flow's
 step takes too (`TestService.ChooseAsync`) - an ask that selects nothing (`AffectedAsk.SelectsNothing`) lists nothing
 and runs none of them (`AffectedTests.Nothing`), as the flow's step is skipped - then every test of that build. Which
