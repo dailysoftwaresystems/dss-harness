@@ -84,6 +84,46 @@ public sealed class AgentDefinitionTests
             problems);
     }
 
+    /// <summary>
+    /// An agent's file an earlier release kept - a remote workflow's, read from the run's own copy - reads a Run(...) rule
+    /// as the run's frozen definition does: dropped and said, never refused, the rules beside it kept in their order; a
+    /// rule that never read is refused all the same. A run reads a remote workflow's file so, and the repository's own as
+    /// a person edits it (<see cref="DefinitionReading.OfRun"/>).
+    /// </summary>
+    [Fact]
+    public void AFileAnEarlierReleaseKept_DropsARunRule_SayingIt_AndRefusesARuleThatNeverRead()
+    {
+        const string Text = """
+            ---
+            name: worker
+            description: does the work
+            restrictions:
+              - Read(secrets/**)
+              - Run(git push *)
+              - Write(gen/**)
+            ---
+            You do the work.
+            """;
+        var kept = DefinitionReading.Kept();
+
+        var (definition, problems) = AgentDefinitionParser.Parse(Text, "worker", kept);
+
+        Assert.Empty(problems);
+        Assert.Equal(["Read(secrets/**)", "Write(gen/**)"], definition!.AddedRules);
+        Assert.Equal(
+            ["agent 'worker' holds the restriction 'Run(git push *)', which this build no longer reads: no agent runs a command - the leg tools run only what config.json declares; it is dropped, and the run goes on without it"],
+            kept.Dropped);
+        Assert.Single(AgentDefinitionParser.Parse(Text, "worker").Problems);
+
+        var (never, refused) = AgentDefinitionParser.Parse(Text.Replace("Write(gen/**)", "Fly(away)", StringComparison.Ordinal), "worker", DefinitionReading.Kept());
+
+        Assert.Null(never);
+        Assert.Equal(["line 7, column 5: 'restrictions': 'Fly(away)' is no rule this tool reads: the verbs are Write, Read and Web"], refused);
+        Assert.True(DefinitionReading.OfRun(WorkflowRemote.Name(WorkflowRemote.Source("acme/shared/workflows/review/review.yml@v1")!, new string('a', 40))).IsKept);
+        Assert.False(DefinitionReading.OfRun("implementation").IsKept);
+        Assert.False(DefinitionReading.OfRun(null).IsKept);
+    }
+
     [Fact]
     public void ADefinitionMayNameATierAModelAnEffortAndAClient()
     {

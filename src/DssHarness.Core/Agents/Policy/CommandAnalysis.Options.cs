@@ -126,16 +126,6 @@ public static partial class CommandAnalysis
         return prefixed.Count == 1 ? prefixed[0] : (spelled, false, false);
     }
 
-    /// <summary>GNU cp's options.</summary>
-    private static readonly OptionTable CpOptions = new(
-        "St",
-        string.Empty,
-        ["no-preserve", "sparse", "suffix", "target-directory"],
-        ["backup", "preserve", "reflink", "update", "context"],
-        ["archive", "attributes-only", "copy-contents", "dereference", "force", "interactive", "link", "no-dereference", "no-clobber",
-         "parents", "recursive", "remove-destination", "strip-trailing-slashes", "symbolic-link", "no-target-directory",
-         "one-file-system", "verbose", "debug", "keep-directory-symlink", "help", "version"]);
-
     /// <summary>GNU install's options; its <c>--strip-program</c> names a program it runs.</summary>
     private static readonly OptionTable InstallOptions = new(
         "gmoSt",
@@ -143,15 +133,6 @@ public static partial class CommandAnalysis
         ["group", "mode", "owner", "suffix", "target-directory", "strip-program"],
         ["backup", "context"],
         ["compare", "directory", "preserve-timestamps", "strip", "verbose", "no-target-directory", "debug", "preserve-context", "help", "version"]);
-
-    /// <summary>GNU ln's options.</summary>
-    private static readonly OptionTable LnOptions = new(
-        "St",
-        string.Empty,
-        ["suffix", "target-directory"],
-        ["backup"],
-        ["directory", "force", "interactive", "logical", "no-dereference", "physical", "relative", "symbolic", "no-target-directory",
-         "verbose", "help", "version"]);
 
     /// <summary>rsync's options: <c>-e</c>'s and <c>--rsh</c>'s value is the command it connects by.</summary>
     private static readonly OptionTable RsyncOptions = new(

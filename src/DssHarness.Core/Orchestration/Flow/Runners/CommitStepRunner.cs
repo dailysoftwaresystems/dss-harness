@@ -78,7 +78,7 @@ public sealed class CommitStepRunner(
 
         // The tree's lock, from the first read of the main tree's git to the commit's own check: the branch, a set an
         // attempt before left staged, the index, each path's digest and its marks are read under it, so what is staged and
-        // committed is what they weighed - a side-task's write or command waits it out, as the step waits out theirs, and
+        // committed is what they weighed - a side-task's write or leg waits it out, as the step waits out theirs, and
         // what the step waited out for it is what its record says. The step's own stop ends the wait, nothing read or
         // staged. One hold for all of it: a second take on another thread would wait on this one forever.
         using var tree = await MainTreeWriteLock.HoldAsync(main, cancellationToken).ConfigureAwait(false)

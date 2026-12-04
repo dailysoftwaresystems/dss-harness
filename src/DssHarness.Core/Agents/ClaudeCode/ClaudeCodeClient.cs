@@ -167,7 +167,7 @@ public sealed class ClaudeCodeClient(
             return NotStarted(AgentNotStartedBecause.ConfigurationWrong, refusal, run);
         }
 
-        // Claude Code's own process opens no agent's file and runs no agent's command: --tools names a side-task's own web
+        // Claude Code's own process opens no agent's file and runs nothing of the agents' work: --tools names a side-task's own web
         // tools alone, and every other tool the launch has is the engine's tool server's.
         var totals = new Totals();
         var tools = ClaudeCodeTools.Of(ground.Given, ground.SideTask);
@@ -456,9 +456,9 @@ public sealed class ClaudeCodeClient(
             var system = Path.Combine(directory, ClaudeLaunch.SystemFileName);
 
             // The isolation Claude Code's own process runs inside, where it has one: the whole launch, or the outer layer of
-            // its own the mechanism gives it. Every command and file of the agent's is the tool runtime's, run under the
-            // isolation of the agent's commands, never Claude Code's.
-            var whole = run.Isolation?.ClaudeCode;
+            // its own the mechanism gives it. Every file of the agent's is the tool runtime's, never Claude Code's, and no
+            // agent runs a command.
+            var whole = run.Isolation;
 
             if (whole is { Profile.Outer: true })
             {
@@ -474,9 +474,9 @@ public sealed class ClaudeCodeClient(
                 }
 
                 // Its own temporary directory, put away with the run: the layer binds it as its /tmp, which fails where
-                // it is not there, and the launch's directory is the run's to make. The profile names it - beside the
-                // launch's commands' in the run's temp - for the one owner of the path is the isolation. An outer
-                // profile always names one: ClaudeCodeOf makes it with the outer layer it gives.
+                // it is not there, and the launch's directory is the run's to make. The profile names it - in the run's
+                // temp, named for the launch - for the one owner of the path is the isolation. An outer profile always
+                // names one: ClaudeCodeOf makes it with the outer layer it gives.
                 files.CreateDirectory(whole.Profile.Temp!);
             }
 
@@ -1027,7 +1027,7 @@ public sealed class ClaudeCodeClient(
                 return null;
             }
 
-            // Allowed as asked: what the call does - a side-task's write or command holding the main tree's lock among it -
+            // Allowed as asked: what the call does - a side-task's write holding the main tree's lock among it -
             // is the tool runtime's, as it runs the call.
             Control(Answer(asked.RequestId, new JsonObject { ["behavior"] = "allow", ["updatedInput"] = asked.Input?.DeepClone() ?? new JsonObject() }));
             return null;

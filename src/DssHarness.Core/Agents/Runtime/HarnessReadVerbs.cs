@@ -4,6 +4,7 @@ using DssHarness.Core.Agents.SideTasks;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Git;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Worktrees;
@@ -24,6 +25,14 @@ public enum HarnessReadKind
 
     /// <summary>A whole number, as its option holds one.</summary>
     Number,
+
+    /// <summary>
+    /// A commit's name the verb hands git as a revision - its option's or argument's help name is
+    /// <see cref="GitRefName.CommitHelpName"/> - held to <see cref="GitRefName.CommitProblem"/>, the one check of every name
+    /// a tool hands git as a revision: a ref's name or a hash with steps to an ancestor, and no more of git's revision
+    /// grammar.
+    /// </summary>
+    Commit,
 }
 
 /// <summary>
@@ -99,7 +108,7 @@ public static class HarnessReadVerbs
         new(
             "check-anchor-balance",
             Json: true,
-            [Option("--base", HarnessReadKind.Text, "the commit compared with; where it has moved on, the change is measured from where HEAD left it")],
+            [Option("--base", HarnessReadKind.Commit, $"the commit compared with, {GitRefName.CommitNamed}; where it has moved on, the change is measured from where HEAD left it")],
             []),
         new(AnchorArmsService.CommandName, Json: true, [Option("--legs", HarnessReadKind.Texts, "these legs or leg sets alone")], []),
         new(
@@ -145,8 +154,31 @@ public static class HarnessReadVerbs
     ];
 
     /// <summary>
+    /// This tool's verbs that read a credential slot or write the tool's own state or install, which a person runs and no
+    /// agent, a side-task's as well as a step's: each would read what no agent may, or change what the tool runs by. None
+    /// is served (<see cref="WhyNot"/>); every verb of the tool's is served, left out (<see cref="LeftOut"/>), one of these,
+    /// or <c>run-side-task</c>, its tests holding the lists to the tool's own commands. Each is the command's own name, as
+    /// the service that serves it declares it.
+    /// </summary>
+    public static IReadOnlyList<string> SlotOrStateVerbs { get; } =
+    [
+        Commands.InitService.CommandName, Worktrees.WorktreeService.CreateCommand, Worktrees.WorktreeService.DeleteCommand,
+        OrchestratorService.CreateCommand, OrchestratorService.DeleteCommand, AgentProvidersService.ListCommand,
+        FlowService.RunCommand, FlowService.ResumeCommand, FlowService.AnswerCommand, FlowService.AmendCommand,
+        FlowService.PauseCommand, FlowService.StopCommand, FlowService.AskStatusCommand, FlowService.AskCommand,
+        FlowService.AnalyzeReportCommand,
+        AgentService.CreateCommand, AgentService.SeedCommand, AgentService.RefreshCommand, AgentService.RebaseCommand,
+        AgentService.FoldCommand, AgentService.DeleteCommand, Legs.LegsService.CommandName, Tools.ToolProvisionService.CommandName,
+        Hosts.ToolUpdateService.CommandName, Sync.SyncService.CommandName, Build.BuildService.CommandName, Testing.TestService.CommandName,
+        Runners.RunnerRunService.CommandName, Mutations.MutationService.CommandName, Mutations.AffectedProof.CommandName, Runs.RunStopService.CommandName,
+        Runs.CleanService.CommandName, Hosts.HostExecService.CommandName, SetUps.SetUpService.UpCommand, SetUps.SetUpService.DownCommand,
+        Hosts.HostAgentProtocol.CommandName, Sync.SyncServe.CommandName, HoldAwakeService.CommandName, Processes.ContainExec.CommandName,
+        Processes.MxcProcessContainer.CommandName, WorkflowCacheService.CommandName,
+    ];
+
+    /// <summary>
     /// Why <paramref name="verb"/> is not served: its reason among <see cref="LeftOut"/>, or that it reads a slot or writes
-    /// the tool's state (<see cref="Policy.AgentPolicy.SlotOrStateVerbs"/>), or that no agent starts a side-task; null for a
+    /// the tool's state (<see cref="SlotOrStateVerbs"/>), or that no agent starts a side-task; null for a
     /// verb served, or one the tool lacks.
     /// </summary>
     /// <param name="verb">A verb, as the tool's command line names it.</param>
@@ -160,7 +192,7 @@ public static class HarnessReadVerbs
         }
 
         return verb == SideTaskService.RunCommand ? SideTaskService.NoAgentStartsOne
-            : Policy.AgentPolicy.SlotOrStateVerbs.Contains(verb, StringComparer.Ordinal) ? SlotOrState
+            : SlotOrStateVerbs.Contains(verb, StringComparer.Ordinal) ? SlotOrState
             : null;
     }
 
@@ -173,6 +205,8 @@ public static class HarnessReadVerbs
             ? verb.Name
             : $"{verb.Name} - {string.Join(", ", verb.Members.Select(member => member.Needed ? $"{member.Name} (needed)" : member.Name))}"))
         + $". A text, and each of a list's, never begins with '-' or '@': {ReadAsAnOption}. "
+        + string.Join(", ", Served.SelectMany(verb => verb.Members.Where(member => member.Kind == HarnessReadKind.Commit).Select(member => $"{verb.Name}'s {member.Name}")))
+        + $" names a commit, {GitRefName.CommitNamed}, and no more of git's revision grammar. "
         + "Left out: "
         + string.Join("; ", LeftOut.Select(left => $"{left.Verb}, for {left.Why}"))
         + "; "
@@ -273,7 +307,7 @@ public static class HarnessReadVerbs
                 case HarnessReadKind.Flag when node.GetValue<bool>():
                     line.Add(member.Option!);
                     break;
-                case HarnessReadKind.Text:
+                case HarnessReadKind.Text or HarnessReadKind.Commit:
                     line.AddRange([member.Option!, node.GetValue<string>()]);
                     break;
                 case HarnessReadKind.Texts:
@@ -321,6 +355,10 @@ public static class HarnessReadVerbs
                     : "is a whole number";
             case HarnessReadKind.Text:
                 return node is JsonValue text && text.TryGetValue<string>(out var said) ? TextProblem(said) : "is a text";
+            case HarnessReadKind.Commit:
+                return node is JsonValue commit && commit.TryGetValue<string>(out var named)
+                    ? TextProblem(named) ?? (GitRefName.CommitProblem(named) is { } problem ? $"'{named}' is no commit's name: {problem}; name {GitRefName.CommitNamed}" : null)
+                    : "is a text";
             default:
                 if (node is not JsonArray list || list.Any(item => item is not JsonValue each || !each.TryGetValue<string>(out _)))
                 {
@@ -386,7 +424,7 @@ public static class HarnessReadVerbs
     private static JsonObject TypeOf(HarnessReadKind kind) => kind switch
     {
         HarnessReadKind.Flag => new JsonObject { ["type"] = "boolean" },
-        HarnessReadKind.Text => new JsonObject { ["type"] = "string" },
+        HarnessReadKind.Text or HarnessReadKind.Commit => new JsonObject { ["type"] = "string" },
         HarnessReadKind.Number => new JsonObject { ["type"] = "integer" },
         _ => new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
     };

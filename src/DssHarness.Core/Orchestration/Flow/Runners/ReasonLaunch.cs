@@ -13,20 +13,20 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// What an agent's run is launched with beyond its model - a reason step's, the advisor's, the reporter's and a
 /// side-task's alike: where a run of the engine's works, the order its model is reached by with each entry's credential,
 /// the Claude Code directories and the places the user keeps credentials in, which no action of the agent's reaches, the mask its records and its answer are held to, the
-/// program a client that starts one starts, and the operating system's isolation its agent's commands run under. The one builder of each for every launch of an agent, so a rule of where an
+/// program a client that starts one starts, and the operating system's isolation the launch runs under. The one builder of each for every launch of an agent, so a rule of where an
 /// agent works or what it may not reach is written once.
 /// </summary>
 /// <param name="fileSystem">Makes a run's work directory and finds the tool's own Claude Code directory.</param>
 /// <param name="platform">This machine, whose home holds that directory.</param>
 /// <param name="keys">The slot every key and secret is read from.</param>
 /// <param name="updates">Makes ready, or only finds, the Claude Code a run starts; null where nothing starts one.</param>
-/// <param name="isolation">Decides the operating system's isolation each launch's agent runs under.</param>
+/// <param name="isolation">Decides the operating system's isolation each launch runs under.</param>
 public sealed class ReasonLaunch(IFileSystem fileSystem, IHostPlatform platform, AgentKeyStore keys, ClaudeCodeUpdateService? updates, IAgentIsolation isolation)
 {
     /// <summary>
     /// Where an agent's run works: its agent's worktree - at the path its record resolves under the worktrees root it was
     /// made under, never the record's address - which is also where it starts, so every path relative to where it starts,
-    /// its tools' and its commands' and those its prompts write from the repository's root, names what the repository
+    /// its tools' and those its prompts write from the repository's root, names what the repository
     /// holds. An agent that only reads has a tree of its own as every agent has, brought to the main checkout's HEAD - or to
     /// the commit its step names - as each of its steps starts, and starts there too; the workspace says it only reads
     /// (<see cref="AgentWorkspace.OnlyReads"/>),
@@ -135,8 +135,8 @@ public sealed class ReasonLaunch(IFileSystem fileSystem, IHostPlatform platform,
 
     /// <summary>
     /// The operating system's isolation the launch over <paramref name="ground"/> runs under (<see cref="AgentIsolation.ForLaunchAsync"/>):
-    /// the mechanism and its profiles, or why there is none - a refusal under <c>agentPolicy.isolation: required</c>, a notice
-    /// under <c>preferred</c> - and none needed where its agent may run no command.
+    /// the mechanism and Claude Code's profile, or why there is none - a refusal under <c>agentPolicy.isolation: required</c>,
+    /// a notice under <c>preferred</c> - and none needed where its agent is not given run.
     /// </summary>
     /// <param name="config">The configuration, whose <c>agentPolicy.isolation</c> is the mode.</param>
     /// <param name="ground">The agent's ground.</param>

@@ -40,7 +40,7 @@ public sealed record SideTaskTurn(
     public IReadOnlyList<AgentServedModel> Served { get; init => field = value ?? []; } = Served ?? [];
 
     /// <summary>
-    /// The operating system's isolation the agent's commands ran under in this turn: the mode, and the mechanism and its
+    /// The operating system's isolation the agent's launch ran under in this turn: the mode, and the mechanism and its
     /// version, or why there was none. Null in a record written before the isolation was decided.
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

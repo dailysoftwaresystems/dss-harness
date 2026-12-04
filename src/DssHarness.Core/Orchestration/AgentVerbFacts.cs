@@ -260,7 +260,7 @@ public sealed record AgentPlanned(
 /// the fold it makes; null where no plan was measured, and for a deletion that folds nothing.
 /// </param>
 /// <param name="Waited">
-/// How long the apply waited for the main tree's lock before it wrote, held by a side-task's write or command; zero where
+/// How long the apply waited for the main tree's lock before it wrote, held by a side-task's write or leg; zero where
 /// it did not wait, and for every dry run, which writes nothing.
 /// </param>
 public sealed record AgentVerbFacts(

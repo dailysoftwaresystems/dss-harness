@@ -100,8 +100,8 @@ public sealed partial class LegStepRunnerTests
     /// in a local copy for an agent that only reads. Whether it writes the tree is the runner service's to say, by the
     /// declaration the legs run with: the call hands it the agent's rule - a writer let in the agent's tree itself where the
     /// agent writes it unnarrowed, refused where it writes no file, where its step narrows what it writes and where it has no
-    /// tree of its own - and answers it written where the service says the run writes the tree, whatever the run's own
-    /// reading says. A runner not declared is refused at the door, nothing run.
+    /// tree of its own - and what follows a writer's writes of the tree, the call's own, which the service runs where the run
+    /// writes the tree. A runner not declared is refused at the door, nothing run.
     /// </summary>
     [Fact]
     public async Task ARunnerCall_RunsADeclaredRunnerAsARunStep_AndOneThatWritesTheTree_OnlyWhereTheAgentWritesItUnnarrowed()
@@ -118,7 +118,8 @@ public sealed partial class LegStepRunnerTests
         var probe = await given.RunRunner!(new AgentRunnerCall("c1", "probe", [], new Dictionary<string, string> { ["size"] = "3" }, Records("c1")), Token);
         var asked = Assert.IsType<RunnerLegsRequest>(legs.Asked[^1]);
 
-        Assert.Equal((true, false, null), (probe.Passed, probe.Wrote, probe.Refusal));
+        Assert.Equal((true, null), (probe.Passed, probe.Refusal));
+        Assert.Null(asked.TreeWritten);
         Assert.Equal(("probe", null, false, false, "3", InputsGivenBy.Agent), (asked.Runner, asked.LegNames, asked.InPlace, asked.LocalCopy, asked.Inputs["size"], asked.InputsGivenBy));
         Assert.True(File.Exists(Path.Combine(Records("c1"), OrchestratorLayout.StepLedgerFileName)));
 
@@ -130,12 +131,15 @@ public sealed partial class LegStepRunnerTests
         Assert.Null(asked.TreeHold);
         Assert.Same(hold, Assert.IsType<RunnerLegsRequest>(legs.Asked[^1]).TreeHold);
 
-        // The service says the run writes the tree: the call is answered written, the runner named as declared.
-        var writingLegs = new FakeLegs { Answer = Result([new LegEntry { Leg = "native", Verdict = LegVerdict.Passed }], HarnessExit.Success, "passed") with { WritesTheTree = true } };
-        var wrote = await Tools(harness, writingLegs, new TestIsolation()).Of(at)!.RunRunner!(new AgentRunnerCall("c3", "WRITER", [], new Dictionary<string, string>(), Records("c3")), Token);
+        // What follows a writer's writes of the tree is the call's own, handed to the service, which runs it where the run
+        // writes the tree; the runner named as declared.
+        Func<Task> written = () => Task.CompletedTask;
+        var writingLegs = new FakeLegs { Answer = Result([new LegEntry { Leg = "native", Verdict = LegVerdict.Passed }], HarnessExit.Success, "passed") };
+        var wrote = await Tools(harness, writingLegs, new TestIsolation()).Of(at)!.RunRunner!(new AgentRunnerCall("c3", "WRITER", [], new Dictionary<string, string>(), Records("c3")) { TreeWritten = written }, Token);
         var writing = Assert.IsType<RunnerLegsRequest>(Assert.Single(writingLegs.Asked));
 
-        Assert.Equal((true, true), (wrote.Passed, wrote.Wrote));
+        Assert.True(wrote.Passed);
+        Assert.Same(written, writing.TreeWritten);
         Assert.Equal(("writer", false, false, (string?)null), (writing.Runner, writing.InPlace, writing.LocalCopy, writing.WritesTheTree!("the runner 'writer'")));
 
         // The agent's rule, as the service asks it of each that writes - the runner, or a run check of it.
@@ -161,7 +165,7 @@ public sealed partial class LegStepRunnerTests
         var count = legs.Asked.Count;
         var absent = await given.RunRunner!(new AgentRunnerCall("c5", "absent", [], new Dictionary<string, string>(), Records("c5")), Token);
 
-        Assert.Equal((false, false, DeclaredName.NotDeclared("absent", "predefinedRunners", context.Config.PredefinedRunners.Keys)), (absent.Passed, absent.Wrote, absent.Refusal));
+        Assert.Equal((false, DeclaredName.NotDeclared("absent", "predefinedRunners", context.Config.PredefinedRunners.Keys)), (absent.Passed, absent.Refusal));
         Assert.Null(absent.Output);
         Assert.Equal(count, legs.Asked.Count);
     }

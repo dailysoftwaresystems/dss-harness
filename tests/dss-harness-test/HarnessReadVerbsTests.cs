@@ -1,5 +1,4 @@
 using System.Reflection;
-using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Agents.Runtime;
 
 namespace DssHarness.Tests;
@@ -75,10 +74,27 @@ public sealed class HarnessReadVerbsTests
 
         Assert.NotEmpty(listed);
         Assert.All(listed.Concat(hidden), verb => Assert.True(served.Contains(verb, StringComparer.Ordinal) != (HarnessReadVerbs.WhyNot(verb) is not null), verb));
-        Assert.Empty(served.Concat(leftOut).Concat(AgentPolicy.SlotOrStateVerbs).Except(listed).Except(hidden));
+        Assert.Empty(served.Concat(leftOut).Concat(HarnessReadVerbs.SlotOrStateVerbs).Except(listed).Except(hidden));
         Assert.Empty(served.Intersect(leftOut));
-        Assert.Empty(served.Concat(leftOut).Intersect(AgentPolicy.SlotOrStateVerbs));
+        Assert.Empty(served.Concat(leftOut).Intersect(HarnessReadVerbs.SlotOrStateVerbs));
     }
+
+    /// <summary>
+    /// The verbs that read a credential slot or write the tool's own state or install, which no agent runs: each spelt out
+    /// here, so a verb that joins or leaves the list is a decision this test is changed for.
+    /// </summary>
+    [Fact]
+    public void TheVerbsThatReadASlotOrWriteState_AreTheseAlone()
+        => Assert.Equal(
+            [
+                "init", "create-worktree", "delete-worktree", "create-orchestrator", "delete-orchestrator", "list-agent-providers",
+                "run-orchestrator", "resume-orchestrator", "answer-orchestrator", "amend-orchestrator-request", "pause-orchestrator",
+                "stop-orchestrator", "ask-orchestrator-status", "ask-orchestrator", "analyze-orchestrator-report", "create-agent", "seed-agent", "refresh-agent",
+                "rebase-agent", "fold-agent", "delete-agent", "legs", "install-missing-tools", "update-tool", "sync", "build", "test",
+                "run", "check-mutations", "prove-affected-tests", "stop-run", "clean", "host-exec", "up", "down", "host-agent", "sync-serve", "host-hold",
+                "contain-exec", "isolate-exec", "workflow-cache",
+            ],
+            HarnessReadVerbs.SlotOrStateVerbs);
 
     /// <summary>The tool's commands that read only, by name, each built as the tool builds it: its assembly's own <c>Create</c>.</summary>
     private static Dictionary<string, object> Commands()
@@ -107,12 +123,16 @@ public sealed class HarnessReadVerbsTests
     /// <summary>An option's or an argument's name.</summary>
     private static string Name(object symbol) => Value<string>(symbol, "Name");
 
-    /// <summary>What a member giving <paramref name="symbol"/> is, by the type of its value.</summary>
+    /// <summary>
+    /// What a member giving <paramref name="symbol"/> is, by the type of its value: a text whose help name says it is a
+    /// commit's name, which the verb hands git as a revision, is one, so no such member is served as a plain text.
+    /// </summary>
     private static HarnessReadKind KindOf(object symbol)
     {
         var type = Value<Type>(symbol, "ValueType");
 
         return type == typeof(bool) ? HarnessReadKind.Flag
+            : type == typeof(string) && symbol.GetType().GetProperty("HelpName")!.GetValue(symbol) is DssHarness.Core.Git.GitRefName.CommitHelpName ? HarnessReadKind.Commit
             : type == typeof(string) ? HarnessReadKind.Text
             : type == typeof(string[]) ? HarnessReadKind.Texts
             : type == typeof(int) || type == typeof(int?) ? HarnessReadKind.Number

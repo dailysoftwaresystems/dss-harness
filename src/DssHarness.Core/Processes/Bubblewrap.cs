@@ -3,7 +3,7 @@ namespace DssHarness.Core.Processes;
 /// <summary>
 /// Linux's mechanism: the system's bubblewrap (<c>bwrap</c>), which the contained step becomes in the child's place, so
 /// the child starts inside it and never outside for an instant. The whole machine is bound read-only, a device directory
-/// and a <c>/proc</c> of its own laid over it, the system's temporary directory replaced by the launch's own where it has
+/// and a <c>/proc</c> of its own laid over it, the system's temporary directory replaced by the child's own where it has
 /// one, and the profile's rules laid over that in order - the last mount at a place wins: each place read as it stands
 /// under that temporary directory (<c>--ro-bind-try</c>), each write rule (<c>--bind-try</c> where written,
 /// <c>--ro-bind-try</c> where written by nobody) and each anchor among them bound onto itself as the rule above it leaves
@@ -49,7 +49,7 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
     /// <summary>The variable WSL names its interoperation socket by, taken from every child inside.</summary>
     public const string WslInteropVariable = "WSL_INTEROP";
 
-    /// <summary>The system's temporary directory, which a child with a temporary directory of its launch's own sees as that one.</summary>
+    /// <summary>The system's temporary directory, which a child with a temporary directory of its own sees as that one.</summary>
     public const string SystemTemp = "/tmp";
 
     /// <summary>What a record says the mechanism leaves reached where the kernel has no Landlock scope.</summary>
@@ -76,15 +76,15 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
     /// <summary>A rule is a mount alone: one whose place is not there is skipped, and a mount made over such a path puts a file of bubblewrap's own there, so an absent file is held by no rule.</summary>
     public bool HoldsAnAbsentFile => false;
 
-    /// <summary>The launch's own temporary directory is bound in the system's one's place.</summary>
+    /// <summary>The child's own temporary directory is bound in the system's one's place.</summary>
     public bool OwnTemp => false;
 
     /// <summary>The isolated shell becomes bubblewrap in a command's place.</summary>
     public bool TakesHandedCommands => true;
 
     /// <summary>
-    /// None: nothing is started inside a layer of bubblewrap's - a program's outer layer holds the program alone, its
-    /// commands each started in a layer of their own outside it - so none is tried.
+    /// None: nothing is started inside a layer of bubblewrap's - a program's outer layer holds the program alone - so none
+    /// is tried.
     /// </summary>
     public string? Unnested => null;
 
@@ -146,7 +146,7 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
             line.AddRange(["--remount-ro", hidden.Path]);
         }
 
-        // Every other socket it reaches - in the system's temporary directory, which is the launch's own inside - bound last.
+        // Every other socket it reaches - in the system's temporary directory, which is the child's own inside - bound last.
         foreach (var socket in profile.Sockets.Where(socket => !hiddenDirectories.Any(directory => IsolationProfile.Covers(directory, socket))))
         {
             line.AddRange(["--bind-try", socket, socket]);
@@ -165,7 +165,7 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
     }
 
     /// <summary>
-    /// The binds laid, parent first: each write rule, the launch's temporary directory where it stands, and each anchor
+    /// The binds laid, parent first: each write rule, the child's temporary directory where it stands, and each anchor
     /// that is none bound onto itself as the rule above it leaves it - written where the nearest rule above it is written,
     /// read-only where it is not - so it is a mount point inside, which no child renames or removes, and every rule beneath
     /// it is laid after it: a bind takes the machine's own view of its place, which would cover a rule laid before it.

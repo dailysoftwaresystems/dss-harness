@@ -25,7 +25,6 @@ public sealed class AgentPolicyShortNamesTests
             PolicyGrounds.Of(worktree, [worktree], [worktree], [slot], [], []));
 
         Assert.Equal("the credential slots", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Read(named)).Rule);
-        Assert.Equal("the credential slots", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Run($"type \"{named}\"")).Rule);
     }
 
     /// <summary>

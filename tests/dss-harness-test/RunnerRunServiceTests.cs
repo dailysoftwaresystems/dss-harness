@@ -2399,6 +2399,46 @@ public sealed partial class RunnerRunServiceTests
     }
 
     /// <summary>
+    /// An agent's value a step's line would splice into the script it hands a shell is refused as the leg's runner starts,
+    /// before the first step and as a usage error - naming the input, the step and its line - nothing run.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentsValueSplicedIntoAShellsScript_IsRefusedBeforeTheFirstStep()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+
+        await WriteActionAsync(factory, temp, """
+            name: corpus
+            inputs:
+              message:
+                description: what to say
+            steps:
+              - name: say
+                run: |
+                  sh -c "echo {message}"
+            """);
+
+        var request = Request(temp, new RunnerConfig { Action = "corpus/corpus.yml" }) with
+        {
+            Inputs = new Dictionary<string, string> { ["message"] = "hi; reboot" },
+            InputsGivenBy = InputsGivenBy.Agent,
+        };
+
+        var refusal = await Assert.ThrowsAsync<HarnessException>(
+            () => Service(factory).RunAsync(Config(), request, TestContext.Current.CancellationToken));
+        var path = factory.FileSystem.ResolveLinks(temp.Combine(".harness-config", "runner", "actions", "corpus", "corpus.yml"));
+
+        Assert.Equal(HarnessExit.UsageError, refusal.ExitCode);
+        Assert.Equal(
+            $"'{path}' declares what its inputs take, and this run's are not that: input 'message', given by an agent's call, is "
+                + "spliced into the script step 'say' hands a shell in 'sh -c \"echo {message}\"', where it is read as commands, not "
+                + "as a value: an agent's call gives none there unless the input declares a pattern. Nothing was run.",
+            refusal.Message);
+        Assert.False(Directory.Exists(temp.Combine(".harness-config", "runs", RunId)));
+    }
+
+    /// <summary>
     /// A required input with no value anywhere is refused before the first step, naming every place
     /// a value could have come from - --input among them, or for an agent's call its run_runner call's
     /// inputs - and one given with --input runs.

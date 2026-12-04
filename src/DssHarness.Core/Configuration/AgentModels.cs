@@ -160,10 +160,10 @@ public sealed class AgentPolicyConfig
     public List<string>? KeepEnvironment { get; init; }
 
     /// <summary>
-    /// Whether an agent may start where this machine has no operating-system isolation of its commands
-    /// (<see cref="Agents.Isolation.AgentIsolationMode"/>): <c>required</c> where nothing is said, so no agent that may run
-    /// a command starts without it, or <c>preferred</c>, which runs one on the words policy alone, said at every launch and
-    /// in its records.
+    /// Whether an agent given run, and each of the tool's own executions of the agents' work, may start where this machine
+    /// has no operating-system isolation (<see cref="Agents.Isolation.AgentIsolationMode"/>): <c>required</c> where nothing
+    /// is said, so none starts without it, or <c>preferred</c>, which runs each with none, said at every launch and
+    /// execution and in its records.
     /// </summary>
     public string? Isolation { get; init; }
 

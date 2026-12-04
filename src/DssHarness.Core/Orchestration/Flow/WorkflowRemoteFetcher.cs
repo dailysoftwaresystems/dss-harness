@@ -28,6 +28,11 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// </param>
 /// <param name="Moving">Whether the ref was a branch, allowed by <c>pin: any</c>, which moves.</param>
 /// <param name="FromLastResolved">Whether the forge could not be reached and the cache's newest resolution of the ref was used.</param>
+/// <param name="BegunWith">
+/// Whether the commit is the one a run's own record names for the use (<see cref="WorkflowRecordedUse"/>): the workflow the
+/// run began with, kept by whichever release began it, so its files are read as an earlier release's kept files are
+/// (<see cref="DefinitionReading.Kept"/>) - never as one resolved afresh, which a person can still change.
+/// </param>
 public sealed record WorkflowRemoteResolution(
     WorkflowRemoteSource Source,
     string Commit,
@@ -35,8 +40,15 @@ public sealed record WorkflowRemoteResolution(
     string Definition,
     IReadOnlyDictionary<string, byte[]> Files,
     bool Moving = false,
-    bool FromLastResolved = false)
+    bool FromLastResolved = false,
+    bool BegunWith = false)
 {
+    /// <summary>
+    /// How the workflow's files are read (<see cref="DefinitionReading"/>): kept where the run began with this commit
+    /// (<see cref="BegunWith"/>), as a person edits them where it was resolved afresh.
+    /// </summary>
+    public DefinitionReading Reading => BegunWith ? DefinitionReading.Kept() : DefinitionReading.Edited;
+
     /// <summary>The name the workflow goes by inside the run (<see cref="WorkflowRemote.Name(WorkflowRemoteSource, string)"/>).</summary>
     public string Name => WorkflowRemote.Name(Source, Commit);
 
@@ -143,7 +155,7 @@ public sealed class WorkflowRemoteFetcher(
     /// </summary>
     /// <param name="source">The source a step's <c>use:</c> names, parsed.</param>
     /// <param name="settings">The repository's <c>workflowSources</c>; null where the file holds none.</param>
-    /// <param name="environment">Reads this process's environment: a host's credential, and the mark of an agent's command.</param>
+    /// <param name="environment">Reads this process's environment: a host's credential, and the mark of an agent's child.</param>
     /// <param name="recorded">What this run's own record holds for the source - its commit, and the run's own copy - where one does; null else.</param>
     /// <param name="cancellationToken">Stops the fetch.</param>
     /// <exception cref="HarnessException">
@@ -158,6 +170,21 @@ public sealed class WorkflowRemoteFetcher(
     /// workflow cache that could not be named, written or read, or whose lock was held (<see cref="WorkflowCache.FailedExit"/>).
     /// </exception>
     public async Task<WorkflowRemoteResolution> ResolveAsync(
+        WorkflowRemoteSource source,
+        WorkflowSourcesConfig? settings,
+        Func<string, string?> environment,
+        WorkflowRecordedUse? recorded,
+        CancellationToken cancellationToken)
+    {
+        // A run's own record of the use names the commit the run began with, wherever its files come from: the workflow
+        // an earlier release may have kept, read as one (WorkflowRemoteResolution.BegunWith).
+        var resolution = await ResolvedAsync(source, settings, environment, recorded, cancellationToken).ConfigureAwait(false);
+
+        return recorded is null ? resolution : resolution with { BegunWith = true };
+    }
+
+    /// <inheritdoc cref="ResolveAsync"/>
+    private async Task<WorkflowRemoteResolution> ResolvedAsync(
         WorkflowRemoteSource source,
         WorkflowSourcesConfig? settings,
         Func<string, string?> environment,
@@ -193,7 +220,7 @@ public sealed class WorkflowRemoteFetcher(
         // at once, as the cache's own failure, and asks the forge nothing it could not keep.
         _ = _cache.Directory;
 
-        // A command an agent runs reads what the person's cache holds and nothing else: it reaches no forge with the
+        // A command run under an agent reads what the person's cache holds and nothing else: it reaches no forge with the
         // person's login, and writes nothing of the tool's own. It is told by the one rule run-side-task is told by -
         // the mark, which a child can take away, and the process tree, which it cannot - and one whose tree could not be
         // read is no person's either.
@@ -426,7 +453,7 @@ public sealed class WorkflowRemoteFetcher(
     }
 
     /// <summary>
-    /// The workflow resolved from the cache alone, for a command an agent runs or one that cannot tell it is no agent's: the
+    /// The workflow resolved from the cache alone, for a command run under an agent or one that cannot tell it is no agent's: the
     /// commit the run's record or the source names, or the cache's newest resolution of its ref that the pin takes - read,
     /// its every file hashed again, and nothing written, not even the use's date. Refused where the cache does not hold it
     /// whole, saying what made the command an agent's and where a person fills the cache instead; a record or a blob of the

@@ -20,7 +20,16 @@ namespace DssHarness.Core.Execution;
 /// <param name="Files">The file system its files are on.</param>
 /// <param name="Variable">What a variable of the environment it starts in holds; <see langword="null"/> where none sets it.</param>
 /// <param name="Variables">Every variable of that environment, by its name as it is spelled there and what it holds.</param>
-public sealed record CommandPlace(string Start, string Tree, string Platform, IFileSystem Files, Func<string, string?> Variable, Func<IEnumerable<KeyValuePair<string, string?>>> Variables);
+public sealed record CommandPlace(string Start, string Tree, string Platform, IFileSystem Files, Func<string, string?> Variable, Func<IEnumerable<KeyValuePair<string, string?>>> Variables)
+{
+    /// <summary>
+    /// The program <paramref name="word"/> names by a Windows short name, as the machine the command runs on names it - by
+    /// the one owner of it (<see cref="ProgramFiles.LongName"/>), over the files, the PATH and the system of this place.
+    /// </summary>
+    /// <param name="word">The word that names the program.</param>
+    public string? LongName(string word)
+        => ProgramFiles.LongName(word, Start, Start, Files, Variable("PATH"), Platform == PlatformNames.Windows);
+}
 
 /// <summary>What a command runs, as <see cref="HeavyCommands.Read"/> reads it.</summary>
 /// <param name="Heavy">
@@ -52,7 +61,7 @@ public sealed record CommandsRun(string? Heavy, string? Tool)
 
 /// <summary>
 /// Which programs are heavy - each holds one of its machine's process slots for its run (<see cref="DispatchClassName.Process"/>)
-/// where what starts it is told it rather than knowing it: a command an agent runs, a runner's step, a set-up's line; a
+/// where what starts it is told it rather than knowing it: a runner's step, a set-up's line; a
 /// leg's build phases and its tests are heavy by what they are - told by the two recognitions there are, and by nothing else:
 /// a test runner one of the shard strategies knows (<see cref="ITestShardStrategy.Matches"/>), its unit named by that
 /// runner, and else a build one of the build adapters knows (<see cref="IBuildAdapter.Builds"/>), named by its adapter's
@@ -162,14 +171,15 @@ public static class HeavyCommands
     }
 
     /// <summary>
-    /// What <paramref name="argv"/> - a command an agent runs, a program and its arguments - runs, read as the agent policy
-    /// reads it (<see cref="CommandAnalysis.Commands(IReadOnlyList{string}, bool, bool)"/>): through the shells, the
+    /// What <paramref name="argv"/> - a runner's step or a set-up's line, a program and its arguments - runs, read by the
+    /// one reader of a command (<see cref="CommandAnalysis.Commands(IReadOnlyList{string}, bool, bool, Func{string, string})"/>): through the shells, the
     /// wrappers - each with its own options, read by its own grammar - and the scripts it goes into, at each program each
     /// command runs in the end on this machine (<see cref="CommandAnalysis.ProgramsRun"/>) - every program before it only
     /// runs it - so <c>sh -c</c>, <c>pwsh -c</c>, <c>cmd /c</c>, cmd's <c>start</c>, <c>env</c>, <c>nice -n10</c>,
     /// <c>cmake -E env</c> or a runner hides no heavy program; and through the scripts of a project's <c>package.json</c>
-    /// its package manager runs (<see cref="RunnerStart.ScriptsRun"/>), each read as its shell reads it, a script another
-    /// runs followed, each read once. This tool (<see cref="CommandAnalysis.NamesThisTool"/>) - its command or its package's
+    /// its package manager runs (<see cref="RunnerStart.ScriptsRun"/>) - its lifecycle's among them - each read as its shell
+    /// reads it, a script another runs followed, each read once; a program named by a Windows short name read as its long
+    /// name where the command starts (<see cref="CommandPlace.LongName"/>), as a set-up's confinement reads it. This tool (<see cref="CommandAnalysis.NamesThisTool"/>) - its command or its package's
     /// name, in any case, by any path, run by a .NET tool runner (<c>dotnet tool run</c>, <c>dotnet tool exec</c>,
     /// <c>dnx</c>) or as dotnet runs a local tool (<c>dotnet dssharness</c>) - is never heavy. What the reading cannot tell is
     /// heavy by its program's name, a wait at most: a command it cannot read at all - a script it cannot parse, a program
@@ -197,7 +207,7 @@ public static class HeavyCommands
 
         try
         {
-            commands = CommandAnalysis.Commands(argv, splitByItsProgram: false, inputGiven: false);
+            commands = CommandAnalysis.Commands(argv, splitByItsProgram: false, inputGiven: false, place.LongName);
         }
         catch (NotSupportedException)
         {
@@ -233,7 +243,7 @@ public static class HeavyCommands
                 var words = CommandWords.From(command.Words, 0);
                 var environment = CommandAnalysis.EnvironmentOf(words);
 
-                if (environment < words.Count && AgentPolicy.Movers.Contains(CommandAnalysis.Name(words[environment]), StringComparer.OrdinalIgnoreCase))
+                if (environment < words.Count && CommandAnalysis.Movers.Contains(CommandAnalysis.Name(words[environment]), StringComparer.OrdinalIgnoreCase))
                 {
                     moved = true;
                     continue;
@@ -316,7 +326,7 @@ public static class HeavyCommands
 
                     foreach (var shell in shells)
                     {
-                        var run = Of(CommandAnalysis.Commands(shell, splitByItsProgram: false, inputGiven: false));
+                        var run = Of(CommandAnalysis.Commands(shell, splitByItsProgram: false, inputGiven: false, place.LongName));
 
                         tool ??= run.Tool;
 

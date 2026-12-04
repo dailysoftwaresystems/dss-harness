@@ -29,7 +29,7 @@ internal static class GitFile
     /// <summary>
     /// The full path the <c>.git</c> file in <paramref name="directory"/> names, or <see langword="null"/> where its
     /// <c>.git</c> is no such file, or one git takes for no path: read without following a link - a worktree's own files are
-    /// a place its agent's commands write - and whole, as git reads it (<see cref="Followed"/>), so a second line is part of
+    /// a place its agent's work writes - and whole, as git reads it (<see cref="Followed"/>), so a second line is part of
     /// the path git follows and a file larger than git reads names nothing.
     /// </summary>
     /// <param name="fileSystem">Reads it.</param>

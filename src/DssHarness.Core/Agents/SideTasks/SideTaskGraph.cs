@@ -13,7 +13,7 @@ namespace DssHarness.Core.Agents.SideTasks;
 /// <summary>
 /// A side-task's own codebase graph, under its records as a run's is under its own: seeded from
 /// the newest graph of the repository's runs or side-tasks at its opening, then incremental, synced again after each of
-/// its agent's writes and commands on either client (<see cref="AfterWrites"/>). Its agent is given the <c>graph</c> tool
+/// its agent's writes and the runners of its that write the tree, on either client (<see cref="AfterWrites"/>). Its agent is given the <c>graph</c> tool
 /// with every operation its client serves and no narrowing, held to the side-task's own policy, and is pushed nothing of
 /// the graph - pull, not push, as a step at <c>tools</c> is: each message reaches it as the person typed it, and the
 /// repository map made at its opening and the context pack made from each message the person types are the pages the
@@ -89,7 +89,7 @@ public sealed class SideTaskGraph
     /// What the side-task's agent is given its graph as, where the graph holds a view: the tool offered by the runtime
     /// among the harness's own, every operation its client serves and no narrowing, what it reads and an edit writes
     /// asked of the side-task's own policy - each refusal recorded as every denial is - each of its calls recorded in the
-    /// side-task's graph lines, and the graph synced after each of the agent's writes and commands, the tool answering
+    /// side-task's graph lines, and the graph synced after each of the agent's writes and writing runners, the tool answering
     /// from the view each sync leaves. Null where the side-task's graph holds nothing yet, and nothing is served.
     /// </summary>
     /// <param name="ground">The side-task's ground, as its turn is run under it: its policy is the tool's.</param>

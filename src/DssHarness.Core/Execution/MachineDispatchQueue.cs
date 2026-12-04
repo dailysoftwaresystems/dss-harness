@@ -208,7 +208,7 @@ public enum DispatchClassName
     /// Each shard of a leg's tests, asked for as its runner is about to start and given back as that runner ends, beside the
     /// <see cref="Heavy"/> slot its leg holds; and each heavy program a leg runs whole, for exactly its run
     /// (<see cref="PhaseRequest.ProcessSlot"/>) - a phase of a leg's build, its tests where they are not split, the whole work
-    /// of a WSL leg whose tests are not, and a command an agent runs whose program builds or runs tests
+    /// of a WSL leg whose tests are not, and a runner's step or a set-up's line whose program builds or runs tests
     /// (<see cref="HeavyCommands"/>).
     /// </summary>
     Process,

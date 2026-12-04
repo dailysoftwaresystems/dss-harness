@@ -227,29 +227,31 @@ public sealed partial class HelpTests
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            "On Linux and macOS a `claude-code` launch's own process runs apart from its agent's commands, reading its login and the key it is handed "
-                + "there, and runs none of them: it is given no shell and no file tool of its own - `--tools` names none (`--tools \"\"`), a side-task's own "
+            "On Linux and macOS a `claude-code` launch's own process runs apart from the agents' work, reading its login and the key it is handed "
+                + "there: it is given no shell and no file tool of its own - `--tools` names none (`--tools \"\"`), a side-task's own "
                 + "`WebFetch` and `WebSearch` alone - and the engine's tool server serves the tool runtime's in their place, as on the API clients - no "
                 + "tool of which runs a command - so nothing the agent asks reaches Claude Code's directories, its login or its environment.",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
             "On Linux Claude Code's own process runs inside an outer layer of bubblewrap, which holds its process alone: the machine "
-                + "read-only, every credential slot hidden, git's code-running files and the tool's state sealed as for its commands, and written "
-                + "but its writable roots, its own temporary directory beside its commands' - in the run's temp where the launch "
-                + "belongs to a run, in the launch's own records for a side-task's - named to it by `CLAUDE_CODE_TMPDIR`, so its "
-                + "temp is put away with the run and shared with no command's layer - the declared caches, Claude Code's own directories and `~/.claude.json`.",
+                + "read-only, every credential slot hidden, git's code-running files and the tool's state sealed as for the agents' work, and "
+                + "written but its writable roots, its own temporary directory - in the run's temp under `.orchestrators/<run>/temp/`, one "
+                + "directory a launch, held for the run's life and taken away with the run's directory, where the launch belongs to a run, in "
+                + "the launch's own records for a side-task's - named to it by `CLAUDE_CODE_TMPDIR`, so its temp is put away with the run - the "
+                + "declared caches, Claude Code's own directories and `~/.claude.json`.",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            "On macOS, whose sandbox starts none inside another, Claude Code's own process runs outside every layer, and runs nothing of the "
-                + "agent's there. In or out of a layer, Claude Code opens no file of the agent's in its own process:",
+            "On macOS, whose sandbox starts none inside another, Claude Code's own process runs outside every layer, and nothing of the "
+                + "agents' work runs there. In or out of a layer, Claude Code opens no file of the agent's in its own process:",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
             "On Windows the launch runs whole inside MXC's container with its directories read alone: a login whose token has run out is not renewed "
-                + "inside until a `claude` run outside renews it - written, they would let a command plant what Claude Code runs outside later. Where there "
-                + "is no isolation at all - `preferred`, on a machine with none - the runtime's tools run outside, their decisions alone between them.",
+                + "inside until a `claude` run outside renews it - written, they would let what runs inside plant what Claude Code runs outside later. "
+                + "Where there is no isolation at all - `preferred`, on a machine with none - the tool runtime serves the launch all the same, its "
+                + "decisions alone between the agent and the machine.",
             readme,
             StringComparison.Ordinal);
 

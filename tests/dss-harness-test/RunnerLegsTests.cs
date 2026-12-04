@@ -273,11 +273,10 @@ public sealed partial class RunnerLegsTests
 
     /// <summary>
     /// A writer its caller lets works in the tree itself - the command's own refusal of a copy never made, for the caller
-    /// decided where it works - and its run says it writes the tree; a runner that writes nothing is never asked about, and
-    /// its run says it writes nothing.
+    /// decided where it works - and a runner that writes nothing is never asked about.
     /// </summary>
     [Fact]
-    public async Task AWriterItsCallerLets_WorksInTheTree_AndItsRunSaysItWritesTheTree()
+    public async Task AWriterItsCallerLets_WorksInTheTree_AndARunnerThatWritesNothingIsNeverAsked()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -296,8 +295,7 @@ public sealed partial class RunnerLegsTests
         var written = await legs.RunAsync(Sources(temp, 2) with { Runner = "compile-writing", InPlace = false, LocalCopy = true, WritesTheTree = Let }, RunId.New(), Token);
         var plain = await legs.RunAsync(Sources(temp, 2) with { InPlace = false, WritesTheTree = Let }, RunId.New(), Token);
 
-        Assert.Equal((LegExit.NotAdmitted, true), (written.ExitCode, written.WritesTheTree));
-        Assert.Equal((LegExit.NotAdmitted, false), (plain.ExitCode, plain.WritesTheTree));
+        Assert.Equal((LegExit.NotAdmitted, LegExit.NotAdmitted), (written.ExitCode, plain.ExitCode));
         Assert.Equal(["the runner 'compile-writing'"], asked);
     }
 

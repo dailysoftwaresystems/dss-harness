@@ -22,33 +22,43 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// definition naming one is refused by its reader too. And a member this build reshaped (<see cref="Reshaped"/>) is read in
 /// the shape that release wrote it in, as what this build's parser makes of the same words - so the definition says what
 /// the unchanged entry does, digest for digest, and is written back in this build's shape alone.
+/// <para>
+/// The one owner of what an earlier release kept: each retired member that says something and each retired value dropped
+/// is said where a session reads the definition to go on with (<see cref="Read"/>), in the one sentence
+/// (<see cref="Dropped"/>) - where it stands, what it is and why it no longer applies - and never refused, for the
+/// refusal's remedy, deleting the line, is not there to take; a file an earlier release kept beside the run - a remote
+/// workflow at the commit the run began with and its agents' files - is read the same way (<see cref="DefinitionReading.Kept"/>).
+/// </para>
 /// </summary>
 public static class FrozenDefinition
 {
     /// <summary>
     /// Every member of a definition an earlier release froze that this build retired: the record that held it, its name
-    /// as the file spells it, and the shape that release wrote it in, which it is still held to as it is read.
+    /// as the file spells it, the shape that release wrote it in, which it is still held to as it is read, what holds it
+    /// as a sentence names it, and why it no longer applies - the reason its key is refused with where a new definition
+    /// names it.
     /// </summary>
-    public static IReadOnlyList<(Type Record, string Member, Type Shape)> Retired { get; } =
+    public static IReadOnlyList<(Type Record, string Member, Type Shape, string Where, string Why)> Retired { get; } =
     [
         // advisor.kinds: every kind of question the engine raises is recommended now. Each release that read an advisor
-        // wrote it, empty where the file named no kinds.
-        (typeof(FlowAdvisor), "kinds", typeof(IReadOnlyList<string>)),
+        // wrote it, empty where the file named no kinds - which says nothing, and is dropped unsaid.
+        (typeof(FlowAdvisor), "kinds", typeof(IReadOnlyList<string>), "an advisor", WorkflowFileParser.RetiredAdvisorKey("kinds")!),
 
         // codebaseGraph.maxFileBytes: every file the graph claims is read whole now, whatever its size.
-        (typeof(FlowCodebaseGraph), "maxFileBytes", typeof(int?)),
+        (typeof(FlowCodebaseGraph), "maxFileBytes", typeof(int?), "the codebase graph", WorkflowFileParser.RetiredGraphKey("maxFileBytes")!),
     ];
 
     /// <summary>
     /// Every list a member of a definition an earlier release froze holds whose values this build retired some of: the record
-    /// that holds it, its name as the file spells it, and which of its values are retired. Each such value is read and
+    /// that holds it, its name as the file spells it, which of its values are retired, where the record that holds one
+    /// stands as a sentence names it, what a value is called, and why it no longer applies. Each such value is read and
     /// dropped - never applied, never written back - and every other value of the list kept as it was written.
     /// </summary>
-    public static IReadOnlyList<(Type Record, string Member, Func<string, bool> IsRetired)> RetiredValues { get; } =
+    public static IReadOnlyList<(Type Record, string Member, Func<string, bool> IsRetired, Func<object, string> Where, string Called, string Why)> RetiredValues { get; } =
     [
         // A step's Run(...) rule: no agent runs a command, so no rule of one is left to apply. A new definition naming one
         // is refused by its reader (Agents.Policy.AgentRule.Problem).
-        (typeof(WorkflowStep), "restrictions", Agents.Policy.AgentRule.IsRetired),
+        (typeof(WorkflowStep), "restrictions", Agents.Policy.AgentRule.IsRetired, step => $"step '{((WorkflowStep)step).Name}'", "the restriction", Agents.Policy.AgentRule.RetiredWhy),
     ];
 
     /// <summary>
@@ -78,18 +88,50 @@ public static class FrozenDefinition
         TypeInfoResolver = new DefaultJsonTypeInfoResolver { Modifiers = { AsAnEarlierReleaseFroze } },
     };
 
-    /// <summary>Reads a run's frozen definition, whichever build froze it.</summary>
+    /// <summary>What the read under way says each retired member and value it drops to; null where it says nothing.</summary>
+    private static readonly AsyncLocal<Saying?> Ambient = new();
+
+    /// <summary>
+    /// Reads a run's frozen definition, whichever build froze it: each retired member that says something and each retired
+    /// value dropped said to <paramref name="said"/>, where one is given - by the reader that goes on with the run, once a
+    /// session.
+    /// </summary>
     /// <param name="fileSystem">The file system it is read through.</param>
     /// <param name="path">The run's <c>definition.json</c>.</param>
+    /// <param name="said">Takes each sentence of what was dropped (<see cref="Dropped"/>), in the file's order; null says nothing.</param>
     /// <returns>The definition, or null where the file holds null.</returns>
     /// <exception cref="JsonException">It does not read as a definition.</exception>
-    public static WorkflowDefinition? Read(IFileSystem fileSystem, string path)
-        => JsonStateFile.Read<WorkflowDefinition>(fileSystem, path, ReadOptions);
+    public static WorkflowDefinition? Read(IFileSystem fileSystem, string path, Action<string>? said = null)
+    {
+        var outer = Ambient.Value;
+        Ambient.Value = said is null ? null : new Saying(said);
+
+        try
+        {
+            return JsonStateFile.Read<WorkflowDefinition>(fileSystem, path, ReadOptions);
+        }
+        finally
+        {
+            Ambient.Value = outer;
+        }
+    }
+
+    /// <summary>
+    /// The one sentence a setting an earlier release kept, which this build retired, is said with as it is dropped - from
+    /// a run's frozen definition, or a file an earlier release kept (<see cref="DefinitionReading.Kept"/>): where it
+    /// stands, what it is, and why it no longer applies.
+    /// </summary>
+    /// <param name="where">Where it stands: <c>step 'fix' of the run's definition</c>.</param>
+    /// <param name="what">What it is: <c>the restriction 'Run(npm *)'</c>.</param>
+    /// <param name="why">Why it no longer applies, the reason a new definition naming it is refused with.</param>
+    public static string Dropped(string where, string what, string why)
+        => $"{where} holds {what}, which this build no longer reads: {why}; it is dropped, and the run goes on without it";
 
     /// <summary>
     /// A record of the definition as an earlier release's frozen definition is read: each member that may be null no
     /// longer needed, each member retired from it read and ignored, each list's retired values dropped, and each member
-    /// reshaped read in either shape.
+    /// reshaped read in either shape - what is dropped said where the read says it (<see cref="Ambient"/>): a retired
+    /// member where it holds something, and a retired value as the record that holds it ends, named by it.
     /// </summary>
     /// <param name="record">What the serializer knows of one record.</param>
     private static void AsAnEarlierReleaseFroze(JsonTypeInfo record)
@@ -104,19 +146,46 @@ public static class FrozenDefinition
             member.IsRequired = false;
         }
 
-        foreach (var (_, name, shape) in Retired.Where(retired => retired.Record == record.Type))
+        foreach (var (_, name, shape, where, why) in Retired.Where(retired => retired.Record == record.Type))
         {
             var read = record.CreateJsonPropertyInfo(shape, name);
 
-            // Read whole, in its shape, and dropped: nothing gets it, so nothing writes it again.
+            // Read whole, in its shape, and dropped: nothing gets it, so nothing writes it again. Said where it holds
+            // something - an empty list, written where the file named none, or a null says nothing.
             read.Get = null;
-            read.Set = static (_, _) => { };
+            read.Set = (_, value) =>
+            {
+                if (value is not null && value is not System.Collections.ICollection { Count: 0 })
+                {
+                    Ambient.Value?.Said(Dropped($"{where} of the run's definition", $"the key '{name}'", why));
+                }
+            };
             record.Properties.Add(read);
         }
 
-        foreach (var (_, name, isRetired) in RetiredValues.Where(retired => retired.Record == record.Type))
+        foreach (var (_, name, isRetired, where, called, why) in RetiredValues.Where(retired => retired.Record == record.Type))
         {
-            record.Properties.Single(member => string.Equals(member.Name, name, StringComparison.Ordinal)).CustomConverter = new Without(isRetired);
+            record.Properties.Single(member => string.Equals(member.Name, name, StringComparison.Ordinal)).CustomConverter
+                = new Without(isRetired, value => owner => Dropped($"{where(owner)} of the run's definition", $"{called} '{value}'", why));
+        }
+
+        // A retired value is said as the record that holds it ends, named by it: the record's own frame opened as it
+        // begins, so a record nested in it - a group's step in the group - says its own values under its own name.
+        if (RetiredValues.Any(retired => retired.Record == record.Type))
+        {
+            var opening = record.OnDeserializing;
+            var closing = record.OnDeserialized;
+
+            record.OnDeserializing = owner =>
+            {
+                opening?.Invoke(owner);
+                Ambient.Value?.Opened();
+            };
+            record.OnDeserialized = owner =>
+            {
+                Ambient.Value?.Closed(owner);
+                closing?.Invoke(owner);
+            };
         }
 
         foreach (var (_, name, _, reader) in Reshaped.Where(reshaped => reshaped.Record == record.Type))
@@ -127,20 +196,61 @@ public static class FrozenDefinition
 
     /// <summary>
     /// A list of strings read as the options read one, with each value <paramref name="isRetired"/> says this build retired
-    /// dropped; written as this build writes the list, though <see cref="ReadOptions"/> never write.
+    /// dropped - and handed, as the sentence that says it once its record is known, to the read's saying where it has one;
+    /// written as this build writes the list, though <see cref="ReadOptions"/> never write.
     /// </summary>
     /// <param name="isRetired">Whether a value of the list is one this build retired.</param>
-    private sealed class Without(Func<string, bool> isRetired) : JsonConverter<IReadOnlyList<string>>
+    /// <param name="sentence">The sentence a value dropped is said with, given the record that holds it.</param>
+    private sealed class Without(Func<string, bool> isRetired, Func<string, Func<object, string>> sentence) : JsonConverter<IReadOnlyList<string>>
     {
         /// <inheritdoc/>
         public override IReadOnlyList<string>? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
-            => ((JsonConverter<IReadOnlyList<string>>)options.GetConverter(typeof(IReadOnlyList<string>))).Read(ref reader, typeToConvert, options) is { } values
-                ? [.. values.Where(value => !isRetired(value))]
-                : null;
+        {
+            if (((JsonConverter<IReadOnlyList<string>>)options.GetConverter(typeof(IReadOnlyList<string>))).Read(ref reader, typeToConvert, options) is not { } values)
+            {
+                return null;
+            }
+
+            foreach (var value in values.Where(isRetired))
+            {
+                Ambient.Value?.Dropped(sentence(value));
+            }
+
+            return [.. values.Where(value => !isRetired(value))];
+        }
 
         /// <inheritdoc/>
         public override void Write(Utf8JsonWriter writer, IReadOnlyList<string> value, JsonSerializerOptions options)
             => JsonSerializer.Serialize(writer, value, options);
+    }
+
+    /// <summary>
+    /// What one read says of what it drops: each retired member as it is read, and each retired value as the record that
+    /// holds it ends - a frame for each such record open while it is read, innermost last, so a value is said under the
+    /// record it stands in.
+    /// </summary>
+    /// <param name="said">Takes each sentence.</param>
+    private sealed class Saying(Action<string> said)
+    {
+        private readonly Stack<List<Func<object, string>>> _open = new();
+
+        /// <summary>Says <paramref name="sentence"/> now.</summary>
+        public void Said(string sentence) => said(sentence);
+
+        /// <summary>A record that may hold retired values begins.</summary>
+        public void Opened() => _open.Push([]);
+
+        /// <summary>A retired value of the innermost record open is dropped, said by <paramref name="sentence"/> as the record ends.</summary>
+        public void Dropped(Func<object, string> sentence) => _open.Peek().Add(sentence);
+
+        /// <summary>The innermost record open ends as <paramref name="owner"/>: each value it dropped said, named by it.</summary>
+        public void Closed(object owner)
+        {
+            foreach (var sentence in _open.Pop())
+            {
+                said(sentence(owner));
+            }
+        }
     }
 
     /// <summary>One entry of <see cref="Reshaped"/>: the member, the shape an earlier release wrote it in, and its reader.</summary>
