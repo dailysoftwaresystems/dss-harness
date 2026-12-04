@@ -568,7 +568,14 @@ internal sealed class PythonReading
     /// <c>test*</c>, and pytest runs it so, whatever pytest's naming says.
     /// </summary>
     private bool Unittest(QualifiedName holder)
-        => !_pytestTypes.Contains(holder) && (_maybeTestTypes.Contains(holder) || (_testTypes.Contains(holder) && _extract.Node(holder).TestBase));
+        => !_pytestTypes.Contains(holder) && (_maybeTestTypes.Contains(holder) || TestCase(holder));
+
+    /// <summary>
+    /// Whether the file knows the class of <paramref name="holder"/> is a <c>TestCase</c> subclass, by bases it reads: unittest's
+    /// loader names its tests, by <c>test*</c> alone, wherever it stands and whatever is built on it - not so one that only may be
+    /// one, by a base another file declares, which the link may find is none.
+    /// </summary>
+    private bool TestCase(QualifiedName holder) => _testTypes.Contains(holder) && _extract.Node(holder).TestBase;
 
     /// <summary>
     /// Whether a run of the file runs the member of the class of <paramref name="holder"/> named <paramref name="name"/> - a method,
@@ -585,11 +592,13 @@ internal sealed class PythonReading
     /// <summary>
     /// Whether the member of the class of <paramref name="holder"/> named <paramref name="name"/> - a method, or a name the class
     /// binds - is listed for the test classes built on it: one a run of the file runs on the class itself (<see cref="RunsOwn"/>),
-    /// or, of a class that is no unittest's, one the naming of a run of any file names (<see cref="_members"/>), for a class built
-    /// on it may stand in a file that run collects, and runs what it inherits by its own naming.
+    /// or, of a class the file does not know is a <c>TestCase</c> (<see cref="TestCase"/>) - one that only may be one among
+    /// them, for where the link finds no <c>TestCase</c> among its bases it is a plain base - one the naming of a run of any
+    /// file names (<see cref="_members"/>), for a class built on it may stand in a file that run collects, and runs what it
+    /// inherits by its own naming.
     /// </summary>
     private bool NamesMember(QualifiedName holder, string name)
-        => RunsOwn(holder, name) || (!Unittest(holder) && _members.CollectsFunction(name));
+        => RunsOwn(holder, name) || (!TestCase(holder) && _members.CollectsFunction(name));
 
     /// <summary>A class the file declares: its key, its qualified name - its scope - and the names it declares, each once.</summary>
     private sealed record ClassInfo(QualifiedName Key, QualifiedName Qualified, HashSet<string> Names);
@@ -1650,7 +1659,7 @@ internal sealed class PythonReading
 
             var own = holder is null || RunsOwn(holder, name);
             var test = own && (holder is null || _testTypes.Contains(holder));
-            var byType = !test && _maybeTestTypes.Contains(holder!);
+            var byType = own && !test && _maybeTestTypes.Contains(holder!);
             IReadOnlyList<string> frameworks = holder is not null && !_pytestTypes.Contains(holder) ? [CodeTestFrameworks.Pytest, CodeTestFrameworks.Unittest] : [CodeTestFrameworks.Pytest];
             var listed = holder is not null && MadeInFunction(holder)
                 ? TitledGroup.Test(frameworks, TitledGroup.InCaller(null), name, false, []) with { ByType = true, BuiltOn = !own }
@@ -1658,7 +1667,8 @@ internal sealed class PythonReading
 
             _extract.Change(key, node => node with { Test = test, TestByType = byType, Listed = listed });
 
-            if (!read && (test || byType))
+            // Listed, it runs what its value is wherever it is run - on its class, or on one built on it alone.
+            if (!read)
             {
                 _extract.Dynamic(line, $"the test {name}, bound to a value the reader does not read", BoundTest, projectWide: true);
             }
@@ -2220,12 +2230,13 @@ internal sealed class PythonReading
                 // test class a run of the file runs on it (RunsOwn) - pytest's python_functions of a class pytest alone runs,
                 // unittest's test* of a TestCase and of a class that may be one by a base another file declares, a test by its
                 // type; a fixture never. A runner lists a method of any class wherever a test class is built on that one where
-                // either names it - and so, of a class that is no unittest's, where the naming of a run of any file names it
-                // (NamesMember), for a class built on it in a file that run collects runs it.
+                // either names it - and so, of a class the file does not know is a TestCase, where the naming of a run of any
+                // file names it (NamesMember), for a class built on it in a file that run collects runs it: by none of its own
+                // runs, of one that may be a TestCase, so no test by its type.
                 var own = fixture is null && (method ? RunsOwn(holder, defined) : _naming.CollectsFunction(defined));
                 var named = own || (fixture is null && method && NamesMember(holder, defined));
                 var test = own && (method ? _testTypes.Contains(holder) : _pytestFile && frame.Depth == 1);
-                var byType = named && !test && method && _maybeTestTypes.Contains(holder);
+                var byType = own && !test && method && _maybeTestTypes.Contains(holder);
                 var listed = named && (test || method);
 
                 // The names the parameter sets of pytest's give a test in place of a fixture of each name: its own decorators', read

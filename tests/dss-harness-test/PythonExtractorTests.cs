@@ -2474,9 +2474,10 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
     /// A class's member - a method, or a name it binds, by one rule - that no run of its own file runs on the class is no test of
     /// it, and is listed for the classes built on it alone (<see cref="ExtractTest.BuiltOn"/>): of a class pytest alone runs, one
     /// only another file's run names (<see cref="FileSettings.Anywhere"/>); of a class its bases may make either runner's, one
-    /// neither a run of its own file nor unittest's test* names; and of a <c>TestCase</c>, whose tests
-    /// unittest's loader names by test* alone, none pytest's naming names is listed at all. One a run of its own file runs there
-    /// is its class's test, as ever.
+    /// neither a run of its own file nor unittest's test* names - one that only may be a <c>TestCase</c> among them; and of a
+    /// <c>TestCase</c> the file knows is one, whose tests unittest's loader names by test* alone, none pytest's naming names is
+    /// listed at all. One a run of its own file runs there is its class's test, as ever. Each so listed, bound to a value the
+    /// reader does not read, is marked: it may run any code of the file's projects.
     /// </summary>
     [Fact]
     public void AMemberOnlyAnotherFilesRunNames_IsRunByAClassBuiltOnItsClassAlone()
@@ -2497,6 +2498,21 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         // Nor does a run of its own file name one of a TestCase's: unittest's loader names them, by test* alone.
         const string cart = "import unittest\n\n\nclass TestCart(unittest.TestCase):\n    def check_case(self):\n        pass\n\n    check_bound = make()\n\n    def test_case(self):\n        pass\n";
         Assert.Equal(["test_case"], Read("tests/test_cart.py", cart, Naming((PytestNaming.Functions, ["check"]))).Nodes.Where(node => node.Kind == CodeNodeKinds.Member && node.Listed is not null).Select(node => node.Name));
+
+        // A class that only may be a TestCase, by a base another file declares, lists what any run's naming names too - for the
+        // classes built on it alone, and no test by its type: where the link finds no TestCase among its bases, a pytest class
+        // built on it runs them. Its test* are its own, by its type, as ever.
+        const string helper = "from lib.mixins import Mixin\n\n\nclass Helper(Mixin):\n    def check_ok(self):\n        assert total()\n\n    check_bound = make()\n\n    def test_own(self):\n        pass\n\n\nclass TestY(Helper):\n    pass\n";
+        Assert.Equal(
+            [("check_ok", false, false, true), ("check_bound", false, false, true), ("test_own", false, true, false)],
+            Read("tests/test_x.py", helper, settings).Nodes.Where(node => node.Kind == CodeNodeKinds.Member && node.Listed is not null).Select(node => (node.Name, node.Test, node.TestByType, node.Listed!.BuiltOn)));
+
+        // A name a class binds to a value the reader does not read is marked wherever it is listed: one only another file's run
+        // names, listed for the classes built on it alone, as one its own run names - either may run any code of its projects.
+        const string unread = "class TestBase:\n    check_also = CASES[\"x\"]\n\n    test_also = CASES[\"y\"]\n";
+        Assert.Equal(
+            [(2, PythonReading.BoundTest), (4, PythonReading.BoundTest)],
+            Read("lib/test_base.py", unread, settings).Dynamic.Where(mark => mark.ProjectWide).Select(mark => (mark.Line, mark.Kind)));
     }
 
     /// <summary>

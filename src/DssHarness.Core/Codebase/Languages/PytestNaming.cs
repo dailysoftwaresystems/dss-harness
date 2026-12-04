@@ -205,13 +205,12 @@ internal sealed class PytestNaming
     {
         /// <summary>
         /// Whether the run collects the module at <paramref name="path"/>, by <see cref="Files"/> (<see cref="PytestNaming.CollectsFile"/>) -
-        /// or as a package's <c>__init__.py</c>, which pytest before 8 took up whatever they say, and the graph cannot tell which
-        /// pytest runs, so it collects it as one of them may.
+        /// a package's <c>__init__.py</c> as any other module: pytest 7 matched one only to make its package's collector, whose
+        /// module it collected where <c>python_files</c> names it, and 8 and 9 collect it so alone.
         /// </summary>
         public bool CollectsFile(string path)
             => path.EndsWith(".py", StringComparison.Ordinal)
-                && (CodeGraphIds.FileName(path) == "__init__.py"
-                    || Files.Any(pattern => !Unmatchable(pattern) && (pattern.Contains('/', StringComparison.Ordinal) ? Fnmatch("/" + path, "*/" + pattern) : Fnmatch(CodeGraphIds.FileName(path), pattern))));
+                && Files.Any(pattern => !Unmatchable(pattern) && (pattern.Contains('/', StringComparison.Ordinal) ? Fnmatch("/" + path, "*/" + pattern) : Fnmatch(CodeGraphIds.FileName(path), pattern)));
     }
 
     /// <summary>

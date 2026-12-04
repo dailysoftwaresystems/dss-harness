@@ -143,6 +143,14 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     public IReadOnlyList<string>? LayoutRoots { get; init; }
 
     /// <summary>
+    /// The directories, each relative to the file's own directory with forward separators, a test runner's configuration
+    /// gives as the root it names what it loads from - every one it gives the reader reads, each once - which a configuration
+    /// that merges this one in names its own loads from (<see cref="ExtractImport.RootFrom"/>). <see langword="null"/> where it
+    /// gives none the reader reads; one it gives a value the reader does not read is marked, a doubt of its projects' tests.
+    /// </summary>
+    public IReadOnlyList<string>? LoadRoots { get; init; }
+
+    /// <summary>
     /// Whether a name the file's code reads that none of its scopes declares and none of its imports makes visible is bound by
     /// nothing: the linker then does not look for it among the repository's declarations, as a Python module's name is bound by
     /// its module's own names and its imports or not at all - nor, where a qualifier names a type or a scope, for the type or
@@ -318,6 +326,8 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             ?? (Published is { } published && published.Any(string.IsNullOrWhiteSpace) ? "a name it publishes is empty" : null)
             ?? (PublishesTaken && Published is null ? "it publishes what its imports take, and publishes nothing of its own: only a file it publishes names of does" : null)
             ?? (LayoutRoots is { } layoutRoots && (layoutRoots.Count == 0 || layoutRoots.Any(string.IsNullOrWhiteSpace)) ? "a root of its layout it names is empty, or it names none" : null)
+            ?? (LoadRoots is { } loadRoots && (loadRoots.Count == 0 || loadRoots.Any(root => string.IsNullOrWhiteSpace(root) || root != CodeGraphIds.Clean(root)) || loadRoots.Distinct(StringComparer.Ordinal).Count() < loadRoots.Count)
+                ? "a root a runner names what it loads from that it gives is empty or not cleaned, or given twice, or it gives none" : null)
             ?? (Generated is { } generated && string.IsNullOrWhiteSpace(generated) ? "it says it is generated and not why" : null)
             ?? Gives?.Problem()
             ?? (Dynamic ?? []).Select(dynamic => dynamic is null || string.IsNullOrWhiteSpace(dynamic.Why) ? "it marks a line dynamic and not why"
@@ -661,10 +671,11 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     private IEnumerable<string> Texts()
         => (Nodes ?? []).SelectMany(node => (string?[])[node.Id.ToString(), node.Kind, node.Name, node.Qualified.ToString(), .. HeaderOf(node), node.SubKind, node.Scope?.ToString(), node.Parent?.ToString(), node.Summary, node.ValueType, node.Extends, node.SeenIn?.ToString(), .. node.Modifiers ?? [], .. node.Exports ?? [], .. (node.SuffixOf ?? []).Select(id => id.ToString()), .. node.Selectors ?? [], .. node.Templates ?? []])
             .Concat((Scopes ?? []).SelectMany(scope => (string?[])[scope.Name.ToString(), scope.Parent?.ToString()]))
-            .Concat((Imports ?? []).SelectMany(import => (string?[])[import.Form, import.Target, import.From, import.Under, import.Prefix, import.Serves, .. import.Show ?? [], .. import.Hide ?? []]))
+            .Concat((Imports ?? []).SelectMany(import => (string?[])[import.Form, import.Target, import.From, import.Under, import.RootFrom, import.Prefix, import.Serves, .. import.Show ?? [], .. import.Hide ?? []]))
             .Concat((AddressRoots ?? []).SelectMany(root => (string?[])[root.Prefix, root.Directory]))
             .Concat(Published ?? [])
             .Concat(LayoutRoots ?? [])
+            .Concat(LoadRoots ?? [])
             .Concat((References ?? []).SelectMany(reference => (string?[])[reference.From.ToString(), reference.Kind, reference.Name, reference.Qualifier?.Kind, reference.Qualifier?.Name?.ToString()]))
             .Concat((Dynamic ?? []).SelectMany(dynamic => (string?[])[dynamic.Why, dynamic.Kind, dynamic.Folder]))
             .Concat((Literals ?? []).SelectMany(literal => (string?[])[literal.Value, .. (literal.Places ?? []).Select(place => place?.Node?.ToString())]))
@@ -1133,6 +1144,16 @@ public sealed record ExtractImport(string Form, string Target, int Line)
     public string? Under { get; init; }
 
     /// <summary>
+    /// The test runner's configuration, relative to the file's own directory, that this one - a configuration too - merges
+    /// in, from whose root (<see cref="FileExtract.LoadRoots"/>) <see cref="Target"/> is named: Vitest names what its own
+    /// configuration loads from the root of a Vite configuration it merges in. From this file's own directory where that
+    /// configuration gives none; none where it is no file of the tree, so an import standing in for this one is taken. Only
+    /// an import by a relative path says it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RootFrom { get; init; }
+
+    /// <summary>
     /// Whether <see cref="Target"/> is looked for in the file's own directory and in each above it up to the tree's root,
     /// and every one that holds it is imported, as tools that read each level's settings find them: one import, whose text
     /// is one name however deep the file stands. Only an import by a path relative to the file says it, of no nearest one
@@ -1258,6 +1279,8 @@ public sealed record ExtractImport(string Form, string Target, int Line)
             : Under is not null && Form != CodeImportForms.Relative ? "it stands under a folder, which only an import by a relative path does"
             : Under is { Length: 0 } ? "the folder it stands under is empty"
             : Under is { } under && under != CodeGraphIds.Clean(under) ? "the folder it stands under is not cleaned"
+            : RootFrom is not null && (Form != CodeImportForms.Relative || Under is not null || From is not null || EveryLevel || Layout) ? "it is named from the root of a configuration merged in, which only an import by a relative path of one place is"
+            : RootFrom is { } rootFrom && (string.IsNullOrWhiteSpace(rootFrom) || rootFrom != CodeGraphIds.Clean(rootFrom)) ? "the configuration it is named from the root of is empty or not cleaned"
             : Prefix is { } prefix && string.IsNullOrWhiteSpace(prefix) ? "its prefix is empty"
             : Fallback && Form is CodeImportForms.Scope or CodeImportForms.Directory ? "it is of a scope, and stands in for another import: only an import of a file does"
             : Export && Form is CodeImportForms.Scope or CodeImportForms.Directory ? "it is of a scope, and is an export: only an import of a file is exported"

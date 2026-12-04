@@ -14,12 +14,17 @@ public sealed class CodeCandidateSet
     private const string Prefix = CodeNodeKinds.Candidates + ":";
 
     /// <summary>Makes the set of <paramref name="members"/> that an edge of <paramref name="kind"/> stands for.</summary>
-    /// <param name="kind">The kind of the edges into it and out of it (<see cref="CodeEdgeKinds"/>).</param>
+    /// <param name="kind">The kind of the edges into it and out of it (<see cref="CodeEdgeKinds"/>): one a set may stand in (<see cref="MayStandIn"/>).</param>
     /// <param name="members">Its members, by id: two or more, each once, in ordinal order.</param>
     public CodeCandidateSet(string kind, IReadOnlyList<string> members)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
         ArgumentNullException.ThrowIfNull(members);
+
+        if (!MayStandIn(kind))
+        {
+            throw new ArgumentException($"A set of candidates stands in no edge of '{kind}': only in one a reference may ask for, or a test's.", nameof(kind));
+        }
 
         if (members.Count < 2)
         {
@@ -55,6 +60,14 @@ public sealed class CodeCandidateSet
 
         return $"{Prefix}{kind}:{CodeGraphIds.Sha256(string.Join('\n', members))}";
     }
+
+    /// <summary>
+    /// Whether a set of candidates may stand in an edge of <paramref name="kind"/>: one a reference may ask for
+    /// (<see cref="CodeEdgeKinds.Referenced"/>), which the link finds by name, or a test's, which it makes of a call - the
+    /// one rule of which kinds a set is of, which a walk that goes on from a set by its kind reads too.
+    /// </summary>
+    /// <param name="kind">An edge's kind.</param>
+    public static bool MayStandIn(string kind) => kind == CodeEdgeKinds.Tests || CodeEdgeKinds.Referenced.Contains(kind, StringComparer.Ordinal);
 
     /// <summary>Whether <paramref name="id"/> is the id of a set of candidates (<see cref="IdOf"/>).</summary>
     /// <param name="id">A node's id.</param>
