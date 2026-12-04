@@ -9,8 +9,9 @@ namespace DssHarness.Tests;
 /// <summary>
 /// prove-affected-tests over a repository of its own, built for real by the SDK on this machine and run by a test program
 /// of its own through its shard form, with no package and so no network: three arms, one whose change three test classes
-/// reach, one that one reaches, and one whose only test reads what it changes by name, a link the codebase graph does not
-/// hold - which the proof names as missed, with where the graph knows the test.
+/// reach, one that one reaches, and one whose only test finds what it changes by names it computes, which none of its
+/// strings holds - a link the codebase graph does not hold, as the C# reader's reflection limit says, where a name a
+/// string holds is followed - which the proof names as missed, with where the graph knows the test.
 /// </summary>
 public sealed class AffectedProofTests
 {
@@ -171,7 +172,9 @@ public sealed class AffectedProofTests
 
             public static class DynamicTests
             {
-                [Fact] public static bool ATaxReadByName_IsTheRate() => (int)Type.GetType("Shop.Tax")!.GetMethod("Rate")!.Invoke(null, null)! == 20;
+                [Fact] public static bool ATaxFoundByComputedNames_IsTheRate() => (int)Type.GetType(Backwards("xaT.pohS"))!.GetMethod(Backwards("etaR"))!.Invoke(null, null)! == 20;
+
+                private static string Backwards(string name) => string.Concat(name.Reverse());
             }
             """,
         ["mutations/arms.txt"] = """
@@ -180,12 +183,12 @@ public sealed class AffectedProofTests
             C | price-of | Shop.PriceTests.APrice_IsItsCents | the price
             C | price-of | Shop.CartTests.ATotal_IsTheSum | the total of prices
             C | price-of | Shop.ReportTests.ALine_SaysTheTotal | the line of the total
-            G | price-of | Shop.DynamicTests.ATaxReadByName_IsTheRate | the tax reads no price
+            G | price-of | Shop.DynamicTests.ATaxFoundByComputedNames_IsTheRate | the tax reads no price
             A | report-line | src/Report.cs | mutations/texts/line.before | mutations/texts/line.after | TEST-RED | - | - | - | - | a line says its total
             C | report-line | Shop.ReportTests.ALine_SaysTheTotal | the line
             G | report-line | Shop.CartTests.ATotal_IsTheSum | the total says no line
-            A | tax-rate | src/Tax.cs | mutations/texts/tax.before | mutations/texts/tax.after | TEST-RED | - | - | - | - | the rate is read by name
-            C | tax-rate | Shop.DynamicTests.ATaxReadByName_IsTheRate | the rate
+            A | tax-rate | src/Tax.cs | mutations/texts/tax.before | mutations/texts/tax.after | TEST-RED | - | - | - | - | the rate is found by computed names
+            C | tax-rate | Shop.DynamicTests.ATaxFoundByComputedNames_IsTheRate | the rate
             """,
         ["mutations/texts/price.before"] = "=> cents;",
         ["mutations/texts/price.after"] = "=> cents + 1;",
@@ -198,9 +201,9 @@ public sealed class AffectedProofTests
     /// <summary>
     /// Each arm is made in the leg's own copy and given to the selection a work item's changes are: the arm three test
     /// classes reach selects those three of the four listed and is caught, the arm one reaches selects that one and is
-    /// caught, and the arm whose test reads what it changes by name selects none and is missed - its test named with where
-    /// the graph knows it, the change said to reach no test - so the leg fails. Each arm's proof is kept under the run's
-    /// records, the tree's own files stay as they were, and the arms run in no ordinary test run.
+    /// caught, and the arm whose test finds what it changes by computed names selects none and is missed - its test named
+    /// with where the graph knows it, the change said to reach no test - so the leg fails. Each arm's proof is kept under
+    /// the run's records, the tree's own files stay as they were, and the arms run in no ordinary test run.
     /// </summary>
     [Fact]
     public async Task EachArm_IsSelectedAsAWorkItemsChangesAre_AndOneWhoseTestTheGraphDoesNotReach_IsMissed()
@@ -228,6 +231,7 @@ public sealed class AffectedProofTests
         var proved = await CliRunner.RunAsync(["prove-affected-tests", "--json", "-C", temp.Path], TestContext.Current.CancellationToken);
 
         Assert.True(proved.ExitCode == HarnessExit.CommandFailed, proved.StandardError + proved.StandardOutput);
+        Assert.DoesNotContain("worktrees.pathBudgetReserve declares", proved.StandardError + proved.StandardOutput, StringComparison.Ordinal);
 
         using var document = JsonDocument.Parse(proved.StandardOutput);
         var leg = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray());
@@ -246,14 +250,16 @@ public sealed class AffectedProofTests
 
         var missed = proofs["tax-rate"];
 
-        Assert.Equal((ProofVerdicts.Missed, "1 red test(s) the selection did not run"), (missed.GetProperty("verdict").GetString(), missed.GetProperty("detail").GetString()));
+        Assert.Equal(
+            (ProofVerdicts.Missed, "1 red test(s) the selection did not run: its work item's changes reach no test and leave none in doubt, and no unit is named for it, so it ran none"),
+            (missed.GetProperty("verdict").GetString(), missed.GetProperty("detail").GetString()));
         Assert.Empty(Strings(missed, "selected"));
-        Assert.Equal(["Shop.DynamicTests.ATaxReadByName_IsTheRate"], Strings(missed, "red"));
+        Assert.Equal(["Shop.DynamicTests.ATaxFoundByComputedNames_IsTheRate"], Strings(missed, "red"));
 
         var miss = Assert.Single(missed.GetProperty("missed").EnumerateArray());
 
         Assert.Equal(
-            ("Shop.DynamicTests.ATaxReadByName_IsTheRate", "'tests/DynamicTests.cs' line 5"),
+            ("Shop.DynamicTests.ATaxFoundByComputedNames_IsTheRate", "'tests/DynamicTests.cs' line 5"),
             (miss.GetProperty("test").GetString(), miss.GetProperty("known").GetString()));
         Assert.Empty(missed.GetProperty("reached").EnumerateArray());
 
@@ -311,7 +317,16 @@ public sealed class AffectedProofTests
         },
         Legs = { ["debug"] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Project = "shop", Config = "debug" } },
         Mutations = new MutationSettings { Registry = "mutations/arms.txt", TextDirectory = "mutations/texts" },
+        Worktrees = new WorktreeSettings { PathBudgetReserve = FixtureReserve },
     };
+
+    /// <summary>
+    /// The reserve the proof's leg declares for its build, the fixture being its project: its deepest file, one the
+    /// compiler writes under its build directory's obj, lies within it with room to spare - which each build measures,
+    /// and says where it does not (the test holds it never says so). The default, measured against CMake and Ninja, would
+    /// put a copy under the system's temporary folder past the path limit.
+    /// </summary>
+    private const int FixtureReserve = 100;
 
     /// <summary>The strings of <paramref name="element"/>'s array <paramref name="name"/>, in order.</summary>
     private static List<string> Strings(JsonElement element, string name)
