@@ -264,8 +264,10 @@ public static partial class HelpTopics
         builder.AppendLine("its specPattern or excludeSpecPattern, as CYPRESS_SPEC_PATTERN: such a leg is split");
         builder.AppendLine("by a shard form of its own (below). A leg is refused too where Cypress's own search");
         builder.AppendLine("fails: where it follows a link back into where it walks, at every depth, round until");
-        builder.AppendLine("the system stops it, walks a file, looks at a link that leads round to itself, or,");
-        builder.AppendLine("but on a Windows leg, looks below a file, through a link or not.");
+        builder.AppendLine("the system stops it, walks a file or reads a directory that cannot be read, looks at");
+        builder.AppendLine("a link that leads round to itself (on a Windows leg, only where its look ends), or,");
+        builder.AppendLine("but on a Windows leg, looks below a file, through a link or not; and where what it");
+        builder.AppendLine("would look at cannot be looked at or followed here.");
         builder.AppendLine();
         builder.AppendLine("What else a command writes, as coverage, each shard writes where its args say. Under");
         builder.AppendLine("{resultsDir} each has its own; anywhere else, one shard's takes the place of another's.");

@@ -29,7 +29,8 @@ public interface IFileSystem
     /// followed, the form git reports paths in. The part of the path that does not exist is kept
     /// as spelled.
     /// </summary>
-    /// <exception cref="IOException">A link could not be read, or the links form a cycle.</exception>
+    /// <exception cref="IOException">A link could not be read.</exception>
+    /// <exception cref="LinkCycleException">The links form a cycle.</exception>
     string ResolveLinks(string path);
 
     /// <summary>Creates a directory and any missing parents. No-op when it exists.</summary>

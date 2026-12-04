@@ -1188,10 +1188,21 @@ public sealed class CypressShards : ITestShardStrategy
         }
 
         /// <summary>The patterns of a configuration as fast-glob is given them.</summary>
-        /// <param name="Walked">Each pattern with a <c>*</c> or a <c>?</c>, and the directory below the tests' start its walk starts in; empty for the start.</param>
+        /// <param name="Walked">The walks its patterns with a <c>*</c> or a <c>?</c> are walked by.</param>
         /// <param name="Named">Each pattern without, a file's path from the start.</param>
         /// <param name="LeftOut">Each excluding pattern.</param>
-        public sealed record Specs(IReadOnlyList<(string Root, string Pattern)> Walked, IReadOnlyList<string> Named, IReadOnlyList<string> LeftOut);
+        public sealed record Specs(IReadOnlyList<Walk> Walked, IReadOnlyList<string> Named, IReadOnlyList<string> LeftOut);
+
+        /// <summary>
+        /// One walk of fast-glob's: the choices of one pattern written that start in one directory. globby 11.1.0 gives
+        /// fast-glob a call of its own for each pattern written (<c>generateGlobTasks</c>, read), and fast-glob 3.3.3 walks
+        /// the choices of a call that start in one directory together, all of them from the start where one starts there
+        /// (<c>src/managers/tasks.ts</c>), each walk by one deep filter of its own patterns (<c>src/providers/provider.ts</c>,
+        /// read), so no pattern's deep filter takes a directory for another's.
+        /// </summary>
+        /// <param name="Root">The directory below the tests' start the walk starts in; empty for the start.</param>
+        /// <param name="Patterns">The choices walked.</param>
+        public sealed record Walk(string Root, IReadOnlyList<string> Patterns);
 
         /// <summary>
         /// The search <paramref name="patterns"/> and <paramref name="leftOut"/>, as <paramref name="file"/> writes them or as
@@ -1206,7 +1217,7 @@ public sealed class CypressShards : ITestShardStrategy
             var windows = tests.Platform == PlatformNames.Windows;
             var separator = windows ? '\\' : '/';
             var start = tests.Start.TrimEnd(separator) + separator;
-            var walked = new List<(string Root, string Pattern)>();
+            var walked = new List<Walk>();
             var named = new List<string>();
             var excluded = new List<string>();
 
@@ -1224,7 +1235,7 @@ public sealed class CypressShards : ITestShardStrategy
                 var whole = globs.Exists(alternative => Base(alternative).Length == 0);
 
                 named.AddRange(alternatives.Where(alternative => !IsDynamic(alternative)));
-                walked.AddRange(globs.Select(alternative => (whole ? string.Empty : Base(alternative), alternative)));
+                walked.AddRange(globs.GroupBy(alternative => whole ? string.Empty : Base(alternative), StringComparer.Ordinal).Select(walk => new Walk(walk.Key, [.. walk])));
             }
 
             IReadOnlyList<string> ignored = tests.Start.Contains(NodeModules, StringComparison.Ordinal) || patterns.Any(pattern => pattern.Contains(NodeModules, StringComparison.Ordinal))
@@ -1250,12 +1261,13 @@ public sealed class CypressShards : ITestShardStrategy
         /// The spec files <paramref name="specs"/> finds, each by its path from where the tests start, once, in order; or why
         /// Cypress's search fails where it looks, to end a sentence. fast-glob 3.3.3 follows a link to a directory by its
         /// default (<c>followSymbolicLinks</c>, its <c>src/settings.ts</c>), as far as its deep filter takes it
-        /// (<see cref="Reaches"/>), and lists a link to a file as the file, but one that leads nowhere as no file; and its
+        /// (<see cref="Walked"/>), and lists a link to a file as the file, but one that leads nowhere as no file; and its
         /// error filter lets an error pass where a path is not there alone (<c>src/providers/filters/error.ts</c>), so a walk
         /// that starts at a file, a path looked for below a file, a link looked for or walked from that leads round to
-        /// itself, past what may be read or below a file (<see cref="Look"/>), and a link that leads back into a directory
-        /// its walk is in where its deep filter takes every directory below, which it follows round until the system stops
-        /// it, fail the search, and are refused here, naming why.
+        /// itself or below a file (<see cref="Look"/>), a directory walked into that cannot be read, and a link that leads
+        /// back into a directory its walk is in where its deep filter takes every directory below, which it follows round
+        /// until the system stops it, fail the search, and are refused here, naming why; as is a search where what it looks
+        /// at cannot be looked at or followed here (<see cref="Unseen"/>), so what Cypress's own does there cannot be told.
         /// </summary>
         /// <param name="tests">The leg's tests.</param>
         /// <param name="specs">What finds them.</param>
@@ -1280,64 +1292,127 @@ public sealed class CypressShards : ITestShardStrategy
                 }
             }
 
-            foreach (var walk in specs.Walked.GroupBy(one => one.Root, StringComparer.Ordinal))
+            foreach (var walk in specs.Walked)
             {
-                var root = Path.Combine(tests.Start, walk.Key);
-                var (kind, fails) = Look(tests, walk.Key);
+                var (kind, fails) = Look(tests, walk.Root);
 
                 if (fails is not null || kind == PathKind.File)
                 {
-                    return (null, fails ?? $"its search walks the file '{walk.Key}' as a directory, and fails there");
+                    return (null, fails ?? $"its search walks the file '{walk.Root}' as a directory, and fails there");
                 }
 
-                if (kind != PathKind.Directory)
+                if (kind == PathKind.Directory && Walked(tests, walk, leftOut, notWalked, found) is { } unfound)
                 {
-                    continue;
-                }
-
-                var patterns = walk.Select(one => LinearRegex.Compile(Expression(one.Pattern, dot: false))).ToList();
-                var deep = walk.Select(one => DeepPattern.Of(one.Pattern)).ToList();
-                var windows = tests.Platform == PlatformNames.Windows;
-                var pending = new Stack<(string Directory, string Path, List<string> Above)>();
-
-                pending.Push((root, walk.Key, []));
-
-                while (pending.TryPop(out var at))
-                {
-                    foreach (var file in tests.Files.EnumerateFiles(at.Directory, recursive: true))
-                    {
-                        var path = Below(at.Path, at.Directory, file);
-
-                        if (patterns.Exists(pattern => pattern.IsMatch(path)) && !leftOut.Exists(pattern => pattern.IsMatch(path))
-                            && !Skipped(path, walk.Key.Length, notWalked) && IsFile(tests, file))
-                        {
-                            found.Add(path);
-                        }
-                    }
-
-                    foreach (var link in tests.Files.EnumerateDirectoryLinks(at.Directory))
-                    {
-                        var path = Below(at.Path, at.Directory, link);
-
-                        if (Skipped(path + "/", walk.Key.Length, notWalked) || !Reaches(deep, walk.Key, path) || Target(tests, link) is not { } target)
-                        {
-                            continue;
-                        }
-
-                        List<string> above = [.. at.Above, Resolved(tests, Path.GetDirectoryName(link)!)];
-
-                        if (above.Exists(directory => Holds(target, directory, windows)) && DeepPattern.Unbounded(deep, path))
-                        {
-                            return (null, $"the link '{path}' leads back into a directory its search walks through, below which it looks at every depth, and it follows the link round until the system stops it");
-                        }
-
-                        pending.Push((link, path, above));
-                    }
+                    return (null, unfound);
                 }
             }
 
             return (found, null);
         }
+
+        /// <summary>
+        /// Adds to <paramref name="found"/> the spec files <paramref name="walk"/> finds, walked as fast-glob walks: a
+        /// directory read at a time, from its root, into each directory below that its deep filter takes and no excluding
+        /// pattern it reads leaves out, a link to a directory followed; or why the search fails where it walks, to end a
+        /// sentence. fast-glob reads a directory it walks into whole, so one that cannot be read fails the search there,
+        /// only a path not there passing its error filter, and one it does not walk into is never read.
+        /// </summary>
+        /// <param name="tests">The leg's tests.</param>
+        /// <param name="walk">The walk.</param>
+        /// <param name="leftOut">The excluding patterns, as files are matched by them.</param>
+        /// <param name="notWalked">The excluding patterns fast-glob's deep filter reads, as directories are matched by them.</param>
+        /// <param name="found">The spec files found so far.</param>
+        private static string? Walked(SplitTests tests, Walk walk, List<Regex> leftOut, List<Regex> notWalked, SortedSet<string> found)
+        {
+            var patterns = walk.Patterns.Select(pattern => LinearRegex.Compile(Expression(pattern, dot: false))).ToList();
+            var deep = walk.Patterns.Select(DeepPattern.Of).ToList();
+            var windows = tests.Platform == PlatformNames.Windows;
+            var pending = new Stack<(string Directory, string Path, List<string> Above)>();
+
+            pending.Push((Path.Combine(tests.Start, walk.Root), walk.Root, []));
+
+            while (pending.TryPop(out var at))
+            {
+                List<string> files;
+                List<string> directories;
+
+                try
+                {
+                    files = [.. tests.Files.EnumerateFiles(at.Directory, recursive: false)];
+                    directories = [.. tests.Files.EnumerateDirectories(at.Directory)];
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return $"its search cannot read the directory {(at.Path.Length == 0 ? "where the tests start" : $"'{at.Path}'")}, and fails there";
+                }
+
+                foreach (var file in files)
+                {
+                    var path = Below(at.Path, at.Directory, file);
+
+                    if (!patterns.Exists(pattern => pattern.IsMatch(path)) || leftOut.Exists(pattern => pattern.IsMatch(path)))
+                    {
+                        continue;
+                    }
+
+                    switch (IsFile(tests, file))
+                    {
+                        case null:
+                            return Unseen(path);
+                        case true:
+                            found.Add(path);
+                            break;
+                    }
+                }
+
+                foreach (var directory in directories)
+                {
+                    var path = Below(at.Path, at.Directory, directory);
+
+                    if (Skipped(path + "/", walk.Root.Length, notWalked) || !DeepPattern.Takes(deep, path))
+                    {
+                        continue;
+                    }
+
+                    PathKind kind;
+                    string? target;
+                    List<string> above;
+
+                    try
+                    {
+                        kind = tests.Files.KindOf(directory);
+                        target = kind == PathKind.Link ? Target(tests, directory) : null;
+                        above = target is null ? at.Above : [.. at.Above, Resolved(tests, at.Directory)];
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        return Unseen(path);
+                    }
+
+                    if (kind == PathKind.Link && target is null)
+                    {
+                        continue;
+                    }
+
+                    if (target is not null && above.Exists(one => Holds(target, one, windows)) && DeepPattern.Unbounded(deep, path))
+                    {
+                        return $"the link '{path}' leads back into a directory its search walks through, below which it looks at every depth, and it follows the link round until the system stops it";
+                    }
+
+                    pending.Push((directory, path, above));
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Why a search is not read where what is at <paramref name="path"/> cannot be looked at here, or is a link that
+        /// cannot be followed here but for leading round to itself, to end a sentence: what the system answers Cypress's own
+        /// search there is not told by what this machine answers here.
+        /// </summary>
+        private static string Unseen(string path)
+            => $"what is at '{path}' cannot be looked at or followed here, so what Cypress's own search does there cannot be told";
 
         /// <summary>The path from where the tests start of <paramref name="entry"/>, found below <paramref name="directory"/>, whose path is <paramref name="path"/>.</summary>
         private static string Below(string path, string directory, string entry)
@@ -1360,15 +1435,26 @@ public sealed class CypressShards : ITestShardStrategy
 
         /// <summary>
         /// Whether <paramref name="file"/>, found among a directory's files, is one fast-glob lists: a file, or a link that
-        /// leads to one (<see cref="Leads"/>). A link that leads nowhere is among a directory's files outside Windows, where
-        /// it is no directory.
+        /// leads to one (<see cref="Leads"/>); <see langword="null"/> where what it is cannot be looked at or followed here
+        /// (<see cref="Unseen"/>). A link that leads nowhere is among a directory's files outside Windows, where it is no
+        /// directory.
         /// </summary>
-        private static bool IsFile(SplitTests tests, string file) => tests.Files.KindOf(file) switch
+        private static bool? IsFile(SplitTests tests, string file)
         {
-            PathKind.File => true,
-            PathKind.Link => Leads(tests, file, tests.Files.FileExists) is not null,
-            _ => false,
-        };
+            try
+            {
+                return tests.Files.KindOf(file) switch
+                {
+                    PathKind.File => true,
+                    PathKind.Link => Leads(tests, file, tests.Files.FileExists) is not null,
+                    _ => false,
+                };
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
 
         /// <summary>
         /// What a look for <paramref name="path"/>, from where the tests start, finds there, each name on the way to it and
@@ -1408,9 +1494,10 @@ public sealed class CypressShards : ITestShardStrategy
         /// <summary>
         /// What the leg's system finds at <paramref name="path"/>, from where the tests start, a link there followed: a file,
         /// a directory, or nothing, which a link that leads nowhere finds and a name this machine cannot hold; with why a look
-        /// fails there, to end a sentence: where a link leads round to itself or past what may be read - on Windows only at
-        /// the end of the look, as a link Windows cannot follow on the way to a name finds nothing there - or, outside
-        /// Windows, below a file.
+        /// fails there, to end a sentence: where a link leads round to itself - on Windows only at the end of the look, as
+        /// Node's look through one on the way to a name finds nothing there (asked of the installed Node: ENOENT, and ELOOP
+        /// where the look ends) - or, outside Windows, below a file; and why it is not read where what is there cannot be
+        /// looked at or followed here (<see cref="Unseen"/>).
         /// </summary>
         private static (PathKind Kind, string? Fails) Followed(SplitTests tests, string path, bool onTheWay, bool windows)
         {
@@ -1421,22 +1508,26 @@ public sealed class CypressShards : ITestShardStrategy
                 return (PathKind.None, null);
             }
 
-            var kind = tests.Files.KindOf(at);
-
-            if (kind != PathKind.Link)
-            {
-                return (kind, null);
-            }
-
             string target;
 
             try
             {
+                var kind = tests.Files.KindOf(at);
+
+                if (kind != PathKind.Link)
+                {
+                    return (kind, null);
+                }
+
                 target = Resolved(tests, at);
+            }
+            catch (LinkCycleException)
+            {
+                return (PathKind.None, windows && onTheWay ? null : $"the link '{path}' leads round to itself, and its search fails there");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                return (PathKind.None, windows && onTheWay ? null : $"the link '{path}' leads round to itself or past what may be read, and its search fails there");
+                return (PathKind.None, Unseen(path));
             }
 
             if (tests.Files.FileExists(target))
@@ -1462,11 +1553,14 @@ public sealed class CypressShards : ITestShardStrategy
 
         /// <summary>
         /// Where <paramref name="link"/> leads, every link on the way followed, where <paramref name="exists"/> holds there;
-        /// <see langword="null"/> where it does not, or the link leads nowhere, round to itself, or past what may be read,
-        /// which fast-glob neither walks nor lists: with <c>throwErrorOnBrokenSymbolicLink</c> false, its default,
-        /// @nodelib/fs.scandir keeps a link it cannot stat as the link it is, no file and no directory
-        /// (<c>src/providers/async.ts</c>, read), and fast-glob's <c>onlyFiles</c>, its default, lists files alone.
+        /// <see langword="null"/> where it does not, or the link leads nowhere or round to itself, which fast-glob neither
+        /// walks nor lists: with <c>throwErrorOnBrokenSymbolicLink</c> false, its default, @nodelib/fs.scandir keeps a link
+        /// it cannot stat as the link it is, no file and no directory (<c>src/providers/async.ts</c>, read), and fast-glob's
+        /// <c>onlyFiles</c>, its default, lists files alone. Raised where it cannot be followed here otherwise, where whether
+        /// the system's stat of it fails cannot be told (<see cref="Unseen"/>).
         /// </summary>
+        /// <exception cref="IOException">The link cannot be followed here, but for leading round to itself.</exception>
+        /// <exception cref="UnauthorizedAccessException">This process may not follow it.</exception>
         private static string? Leads(SplitTests tests, string link, Func<string, bool> exists)
         {
             try
@@ -1475,7 +1569,7 @@ public sealed class CypressShards : ITestShardStrategy
 
                 return exists(target) ? target : null;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (LinkCycleException)
             {
                 return null;
             }
@@ -1489,28 +1583,6 @@ public sealed class CypressShards : ITestShardStrategy
             return directory.Equals(holder, comparison)
                 || (directory.StartsWith(holder, comparison) && directory.Length > holder.Length && directory[holder.Length] == Path.DirectorySeparatorChar)
                 || (holder.Length > 0 && holder[^1] == Path.DirectorySeparatorChar && directory.StartsWith(holder, comparison));
-        }
-
-        /// <summary>
-        /// Whether fast-glob's walk from <paramref name="root"/> reaches the directory at <paramref name="path"/>: its deep
-        /// filter takes each directory from the one below the root down to it.
-        /// </summary>
-        private static bool Reaches(List<DeepPattern> deep, string root, string path)
-        {
-            for (var slash = path.IndexOf('/', root.Length == 0 ? 0 : root.Length + 1); ; slash = path.IndexOf('/', slash + 1))
-            {
-                var directory = slash < 0 ? path : path[..slash];
-
-                if (!DeepPattern.Takes(deep, directory))
-                {
-                    return false;
-                }
-
-                if (slash < 0)
-                {
-                    return true;
-                }
-            }
         }
 
         /// <summary>
