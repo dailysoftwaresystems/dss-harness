@@ -332,7 +332,10 @@ and every member of its input.
   the isolation leaves it: the isolation holds where the runner's work writes, not where it connects.
 - **Touches:** the agent's tree, as a run does; a runner that writes the tree (`writesTree`, its own or a run check's, as
   the configuration the legs run with declares it - the one reading the runner service decides by) runs in the tree
-  itself, and the codebase graph is synced after it. Its records in `runner-runs/<call id>/` of the step's directory,
+  itself, and the codebase graph is synced by what it wrote as its last leg in the tree ends, however it ended, still
+  inside what the legs hold of the tree - a side-task's call the main tree's write lock - so the sync reads the tree as
+  the runner left it, never once a fold that waited for the lock has begun to write it. Its records in
+  `runner-runs/<call id>/` of the step's directory,
   `call.json` holding the answer.
 - **How:** as `measure`, a side-task's call's legs holding the main tree's write lock as every leg tool's do.
 - **Refuses:** a runner not declared; a leg not declared, one outside the runner's own where its declaration names

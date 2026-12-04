@@ -62,6 +62,14 @@ public sealed record AgentRunnerCall(string Id, string Runner, IReadOnlyList<str
     /// <see langword="null"/> where they hold nothing of it: a step's agent's legs work in its own tree.
     /// </summary>
     public Func<CancellationToken, Task<IDisposable?>>? HoldTree { get; init; }
+
+    /// <summary>
+    /// What follows the runner's writes of the tree where it writes it - the run's codebase graph synced by what the tree
+    /// holds now, as every write is followed - run by the call's legs inside what they hold of the tree, as the last that
+    /// worked in it leaves (<see cref="Runs.LegRunRequest.TreeWritten"/>), so it reads the tree as the runner left it; null
+    /// where nothing follows.
+    /// </summary>
+    public Func<Task>? TreeWritten { get; init; }
 }
 
 /// <summary>
@@ -75,9 +83,6 @@ public sealed record AgentLegRun(JsonObject? Output, string? Refusal)
 {
     /// <summary>Whether every leg passed.</summary>
     public bool Passed => Output?["passed"] is JsonValue passed && passed.TryGetValue<bool>(out var yes) && yes;
-
-    /// <summary>Whether what ran may have written the tree - a runner that writes it ran in it - so the run's graph follows it as every write.</summary>
-    public bool Wrote { get; init; }
 
     /// <summary>A call that ran nothing, saying why.</summary>
     /// <param name="why">Why nothing was run.</param>

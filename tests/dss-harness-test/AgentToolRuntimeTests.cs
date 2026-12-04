@@ -2565,7 +2565,13 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var synced = new List<(string Tool, IReadOnlyList<string>? Paths)>();
         var legs = new AgentLegs
         {
-            RunRunner = (_, _) => Task.FromResult(new AgentLegRun(new JsonObject { ["passed"] = true }, Refusal: null) { Wrote = true }),
+            RunRunner = async (call, _) =>
+            {
+                // The legs of a runner that writes the tree run what follows its writes as their last in the tree leaves it.
+                await call.TreeWritten!();
+
+                return new AgentLegRun(new JsonObject { ["passed"] = true }, Refusal: null);
+            },
             Runners = ["generate"],
         };
         var runtime = Open(legs: legs, graph: new AgentGraphSupport(null, AfterWriteAsync: (write, _) =>

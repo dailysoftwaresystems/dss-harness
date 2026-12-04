@@ -2125,6 +2125,9 @@ side-task's writes and commands take for their duration too, the graph tool's ed
 side-task's leg tool call's legs in their run's order (`LegRunRequest.TreeHold`, handed by the runtime as
 `AgentBuildCall.HoldTree`, taken by `SharedTreeHold` once for the legs that hold it side by side): the reading its
 copies are made of, before any leg waits, and each leg that works in the main tree once it is admitted, for its work -
+and what follows a writing runner's writes of the tree, the graph's sync (`LegRunRequest.TreeWritten`, handed by the
+runtime as `AgentRunnerCall.TreeWritten` and only where the runner writes the tree, `RunnerLegs`), run by the last leg
+that worked in the tree as it leaves, still inside, so the sync reads the tree before a fold that waited has it -
 never while a leg waits for its slot, so a least-priority wait in the queue never becomes the run's: each
 side waits the other out, for a long command holds the folds back for as long as it runs, so nothing the engine weighed
 is changed under it before it writes, and the step's output says how long it waited and for what
@@ -8745,8 +8748,9 @@ read and write at once. A page of a body and an edit made count as views of the 
 and a runner `run_runner` ran that writes the tree - the one owner
 of what follows a write (`AfterWrites.FollowAsync`) syncs the view: by the paths written, beneath the view's tree alone
 (`AgentPolicy.Beneath`) - a directory moved or deleted naming every file git lists beneath it and every file the graph
-held there (`ICodebaseGraphService.SyncPathsAsync`) - and whole after a writing runner, which may have written anything; the
-sync's record names the step and the tool, a sync that cannot be made says nothing to the agent, whose write stands,
+held there (`ICodebaseGraphService.SyncPathsAsync`) - and whole after a writing runner, which may have written anything,
+read by the runner's legs as the last that worked in the tree leaves it, still inside what they hold of the tree
+(`LegRunRequest.TreeWritten`, `SharedTreeHold`); the sync's record names the step and the tool, a sync that cannot be made says nothing to the agent, whose write stands,
 and the tool then answers from the view the sync left (`CodebaseGraphTool.RefreshAsync`, under the lock its own
 extractions take). A path the tool is given is the file the view holds by the tree's own rule of case
 (`CodebaseGraphQueries.HeldPath`, `ConfinedPaths.ComparisonIn`). Where the run's graph was never built the tool stays

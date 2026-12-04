@@ -2661,6 +2661,141 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
+    /// What follows a run's writes of its tree - an agent's graph synced after a runner that writes the tree - runs as the
+    /// last leg that worked in the tree leaves it, still inside what the run holds of it: a fold that came to wait for the
+    /// main tree's write lock while the leg worked takes it only once the follow has read the tree. Counted: the hold asked
+    /// once, the follow run once while the hold was still held, and the hold let go once, before the fold took the tree.
+    /// </summary>
+    [Fact]
+    public async Task WhatFollowsARunsWritesOfItsTree_RunsInsideItsHold_BeforeAFoldWaitingForTheTreeTakesIt()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var seen = new ConcurrentQueue<string>();
+        var (asked, followed, letGo) = (0, 0, 0);
+        Task? fold = null;
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            OneLeg(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true)
+            {
+                Workload = LegWorkload.Copy,
+                TreeHold = async stop =>
+                {
+                    asked++;
+                    return new CountedLetGo(await MainTreeWriteLock.HoldAsync(temp.Path, stop), () => letGo++);
+                },
+                TreeWritten = () =>
+                {
+                    followed++;
+                    seen.Enqueue($"followed: let go {letGo}, the fold {(fold is { IsCompleted: true } ? "has the tree" : "waits")}");
+                    return Task.CompletedTask;
+                },
+            },
+            ran: _ =>
+            {
+                seen.Enqueue($"working: asked {asked}");
+
+                // A fold comes to write the tree while the leg works in it: it waits for the main tree's lock.
+                fold = Task.Run(
+                    async () =>
+                    {
+                        using var taken = await MainTreeWriteLock.HoldAsync(temp.Path, token);
+                        seen.Enqueue($"the fold has the tree: let go {letGo}, followed {followed}");
+                    },
+                    token);
+            });
+
+        await fold!;
+
+        Assert.True(HarnessExit.Success == outcome.ExitCode, $"the run ended {outcome.ExitCode}: {outcome.Message}");
+        Assert.Equal(["working: asked 1", "followed: let go 0, the fold waits", "the fold has the tree: let go 1, followed 1"], seen.ToList());
+        Assert.Equal((1, 1, 1), (asked, followed, letGo));
+    }
+
+    /// <summary>
+    /// A run of a runner that writes the tree hands its leg run what its caller says follows the tree's writes, run once as
+    /// its leg in the tree leaves it; a run of one that writes nothing hands none, so what its caller says follows never
+    /// runs, though its leg works in the tree too.
+    /// </summary>
+    /// <param name="runner">The runner run.</param>
+    /// <param name="follows">How many times what follows the writes runs.</param>
+    [Theory]
+    [InlineData("writer", 1)]
+    [InlineData("look", 0)]
+    public async Task ARunOfARunnerThatWritesTheTree_FollowsItsWrites_OneThatWritesNothingNever(string runner, int follows)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var builds = Substitute.For<IBuildService>();
+        var runners = Substitute.For<IRunnerRunService>();
+        var followed = 0;
+        var config = new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Projects = { new ProjectConfig { Name = "app", Type = "dotnet", Path = "." } },
+            Toolchains = { ["gcc"] = new ToolchainConfig { Platforms = [harness.Platform.PlatformKey] } },
+            Legs = { ["native"] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = "debug", Project = "app", Toolchain = "gcc" } },
+            PredefinedRunners =
+            {
+                ["look"] = new RunnerConfig { Phases = [new RunnerPhase { Name = "look", Command = ["look"] }] },
+                ["writer"] = new RunnerConfig { WritesTree = true, Phases = [new RunnerPhase { Name = "write", Command = ["write"] }] },
+            },
+        };
+
+        runners.RunAsync(default!, default!, default).ReturnsForAnyArgs(new RunnerLegResult(
+            ReachedVerdict.Of(LegVerdict.Passed),
+            RunOutcome.Ok("ran"),
+            new LegEntry { Leg = "native", Verdict = LegVerdict.Passed },
+            [],
+            new Dictionary<string, RunOutcome>(StringComparer.Ordinal),
+            ExpectedException: null,
+            Gate: null,
+            PerformedActions: []));
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            through: (runs, loader, run, stop) => new DssHarness.Core.Application.Legs.RunnerLegs(
+                    loader,
+                    harness.FileSystem,
+                    harness.Platform,
+                    harness.Output,
+                    new ActionFileParser(harness.FileSystem, harness.Output, harness.Platform),
+                    new ActionValuesReader(harness.FileSystem, harness.Output),
+                    runners,
+                    builds,
+                    new CMakeToolchainReader(harness.FileSystem),
+                    runs)
+                .RunAsync(
+                    new DssHarness.Core.Application.Legs.RunnerLegsRequest
+                    {
+                        Directory = temp.Path,
+                        Json = true,
+                        Runner = runner,
+                        InPlace = true,
+                        WritesTheTree = _ => null,
+                        TreeWritten = () =>
+                        {
+                            followed++;
+                            return Task.CompletedTask;
+                        },
+                    },
+                    run,
+                    stop));
+
+        Assert.True(HarnessExit.Success == outcome.ExitCode, $"the run ended {outcome.ExitCode}: {outcome.Message}");
+        Assert.Equal(follows, followed);
+    }
+
+    /// <summary>
     /// A leg that works in a copy holds nothing of its tree as it works: what its run holds of the tree is held only as the
     /// tree its copies are made of is read, before any leg waits for its slot, so a copy is made of the tree as it stood at
     /// one moment, and a fold is held off for that reading alone.
@@ -5535,6 +5670,16 @@ public sealed partial class LegRunServiceTests
     /// Whether a fold of <paramref name="tree"/> - another holder of its write lock - takes the lock at once, as this moment
     /// finds it: taken, and let go at once, or held off by a holder.
     /// </summary>
+    /// <summary>A hold of the tree that counts its letting go before it lets the hold it wraps go.</summary>
+    private sealed class CountedLetGo(IDisposable? held, Action counted) : IDisposable
+    {
+        public void Dispose()
+        {
+            counted();
+            held?.Dispose();
+        }
+    }
+
     private static string FoldsTake(string tree)
     {
         using var hold = MachineWideMutex.TryHold(MainTreeWriteLock.NameFor(tree), "a test's fold");
