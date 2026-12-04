@@ -6,10 +6,12 @@ namespace DssHarness.Core.Testing;
 /// name it; one named while it is being read is a cycle, which every such tool refuses. In order, what a file gives stands
 /// where it is named last (<see cref="Ordered"/>): every place a file is named gives what the last gives, so the last of
 /// each value given there, as every reader of an option given twice keeps it, stands where the tool reads it, and nothing a
-/// tool reads is missing but a repeat of what stands after it. The one owner of that walk - for what <c>dotnet test</c>
-/// and its test applications read of the files their arguments name (<see cref="DotnetTest"/>), and of those MSBuild hashed
-/// (<see cref="Build.MSBuildWitness"/>) - so its work is linear in the files and the names of them, where reading a file
-/// again for each name that reaches it is exponential in the depth of files that each name two that name the same.
+/// tool reads is missing but a repeat of what stands after it. So an argument whose files reach one named again later holds
+/// less than it gives as it is named, which <see cref="Ordered"/> says of each. The one owner of that walk - for what
+/// <c>dotnet test</c> and its test applications read of the files their arguments name (<see cref="DotnetTest"/>), and of
+/// those MSBuild hashed (<see cref="Build.MSBuildWitness"/>) - so its work is linear in the files and the names of them,
+/// where reading a file again for each name that reaches it is exponential in the depth of files that each name two that
+/// name the same.
 /// </summary>
 /// <remarks>
 /// The tools read each name again: Microsoft.Testing.Platform 2.5.1's <c>ResponseFileHelper</c> keeps only the files it is
@@ -82,15 +84,21 @@ internal sealed class ResponseFileWalk<TKey, T>(IEqualityComparer<TKey> keys)
     /// <summary>
     /// Each item <paramref name="top"/> gives, in order, a file read (<see cref="Read"/>) by what it gives where it is named
     /// last: each with the name of the file it is in as the one naming it spells it - none for one of <paramref name="top"/>
-    /// - and the index of the item of <paramref name="top"/> it stands under. Each item a step (<see cref="Work.Step"/>), so
-    /// the work is linear in the files and the names of them.
+    /// - and the index of the item of <paramref name="top"/> it stands under. And of each item of <paramref name="top"/>,
+    /// whether it stands whole: whether all it gives as it is named - each file it names, and each they name in turn - stands
+    /// under it. One that reaches a file named again later does not: what that file gives stands where it is named last, so
+    /// the item, read as it is named, gives that again where it does not stand. Each item a step
+    /// (<see cref="Work.Step"/>), so the work is linear in the files and the names of them.
     /// </summary>
     /// <param name="top">What is read first: the arguments, each an item.</param>
-    public IReadOnlyList<(T Value, string? In, int From)> Ordered(IReadOnlyList<Item> top)
+    public (IReadOnlyList<(T Value, string? In, int From)> Items, IReadOnlyList<bool> Whole) Ordered(IReadOnlyList<Item> top)
     {
         ArgumentNullException.ThrowIfNull(top);
 
         var ordered = new List<(T Value, string? In, int From)>();
+        var whole = new bool[top.Count];
+
+        Array.Fill(whole, true);
 
         // From the last item back, so each file is placed where it is named last; then turned round. A frame is a list, the
         // item of it next to look at, the name of its file, and the item of the top it stands under (-1: the top's own).
@@ -117,7 +125,13 @@ internal sealed class ResponseFileWalk<TKey, T>(IEqualityComparer<TKey> keys)
             {
                 ordered.Add((item.Value, frame.In, from));
             }
-            else if (placed.Add(item.File) && _read[item.File] is { } named)
+            else if (!placed.Add(item.File))
+            {
+                // Placed where it is named later: the item of the top this name of it stands under does not hold all it
+                // gives as it is named.
+                whole[from] = false;
+            }
+            else if (_read[item.File] is { } named)
             {
                 pending.Push((named, named.Count - 1, item.Spelt, from));
             }
@@ -125,7 +139,7 @@ internal sealed class ResponseFileWalk<TKey, T>(IEqualityComparer<TKey> keys)
 
         ordered.Reverse();
 
-        return ordered;
+        return (ordered, whole);
     }
 
     /// <summary>One item a file or the top gives: a value of its own, or a file it names that was read (<see cref="Read"/>).</summary>

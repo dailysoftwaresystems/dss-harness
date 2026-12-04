@@ -180,7 +180,7 @@ of the command built a mask - an answer handed to an engine running elsewhere, a
 layout marks as holding files as they came is left out, each named: `logs/*/` (each agent's transcripts), `work/`,
 `plans/`, `inputs/`, `artifacts/`, `remote-workflows/`, the `contents/` of `changes/` (both sides of what agents
 changed), each agent's `shared/`, `rows/`, `evidence/` and `sessions/`, and in each step's directory, each advice's,
-ask's and analysis's, the red legs' and CI jobs' `logs/`, a measure call's `logs/`, `handed/`, a side agent's `work/` and
+ask's and analysis's, the red legs' and CI jobs' `logs/`, a leg tool call's `logs/`, `handed/`, a side agent's `work/` and
 `sessions/`, and the continuation record in `tool-results/`. A path that
 is a directory, inside `.orchestrators/`, inside the repository's main checkout or one of its agents'
 trees where that tree does not ignore it - it would be
@@ -1119,7 +1119,7 @@ reaches the run's reserve for the grant that stands, so the run asks, and a gran
 on, each launch held to what is left as far as the dollars were counted. Where an agent
 gave no handoff of its own - a limit ended its run, a crash cut the attempt off, its handoff turn
 passed its bound or failed - the engine writes one from the stored stream of the step, its first
-line saying why: the files the attempt wrote, the last commands it ran and how each ended, its last
+line saying why: the files the attempt wrote, every command and leg tool call it ran and how each ended, its last
 messages word for word, and the steps before it that left notes, named by step; a step's `writes`
 given as an expression is read where the step starts, the names it yielded narrowing what it may
 write as a written-out list does.
@@ -1843,18 +1843,19 @@ Playwright's browsers are read where they are (`PLAYWRIGHT_BROWSERS_PATH` at the
 variable names none already), so a browser installed inside fails; everything else there - Hugging
 Face's models, pre-commit's environments - is fetched again into the scope's own. An agent's launch
 runs every git of its commands with a bare repository used only where it is named
-(`safe.bareRepository=explicit`, through `GIT_CONFIG_COUNT`, `AgentIsolation.GitVariables`): a git started in a bare
-repository the work made, by a `-C` or after a `cd`, would run that repository's configuration and hooks, programs no
-rule of the policy reads; a command that sets git's configuration itself is read as `git config`. Hidden - an
+(`safe.bareRepository=explicit`, through `GIT_CONFIG_COUNT`, `AgentIsolation.GitVariablesOver`, counted after the
+user's own pairs, which it keeps, so git reads it last; a count git would refuse refuses the launch) - a cheap default,
+not a guard, as a process that runs git chooses where it reads the setting through its own environment. Hidden - an
 empty place under bubblewrap, refused by macOS's sandbox, denied by MXC's container - are every
 credential slot of the main checkout and every Claude Code directory - `~/.claude`, the tool's own
 and the one the slot names for the `claude-code` client's logins (`ClaudeCodeDirectories`, one list
 for a launch and for the tool's executions alike) - with `~/.claude.json` beside each, the shell
 snapshots Claude Code sources read again, each tree's place for its mirror,
 `dssharness-mirror` in its git directory, made first where it is not there - which holds the mirror of
-the tree, of its git directories and of every repository of its own below it, and the lock every git
-of the tool's over them holds, which a command that could open it could hold for ever - and on Windows
-a `claude-code` launch's own read, below.
+the tree, of its git directories and of every repository of its own below it - and the directory in
+the isolation's own, `mirror-locks`, that holds the lock every git of the tool's over a mirror holds,
+whatever tree the launch works over, which a command that could open it could hold for ever - and on
+Windows a `claude-code` launch's own read, below.
 Hidden too, from every isolated command and every execution of the agents' work alike, are the places
 the user keeps credentials in (`UserCredentials.Declared`, listed by `help agent-clients`): `~/.ssh`
 but its `known_hosts` and `config`, which ssh reads itself to reach a host; `~/.aws`, `~/.azure`,
@@ -1930,9 +1931,11 @@ agent or execution works over - a worktree or the main checkout - with the git d
 named before it ran (`GIT_DIR`, `GIT_COMMON_DIR`), whatever the tree's own files say later
 (`GitOwnSettings`). On Windows, where no open of the tool's waits on what is no regular file, a git of the
 tool's meets such a tree as it stands - no verb classed or refused by what it opens, but a git that runs hooks, judged
-as below - but where it would read what the work wrote or write through what it made: in a repository of its own,
-whose configuration is the work's, it runs over a mirror of its git directories alone, made and classed as below, the
-tree itself its work tree; at a `.git` the tool neither made nor pinned it is refused; and an init runs in the mirror,
+as below, and below the tree's root given the repository it was judged to be in, never left to find one itself - but
+where it would read what the work wrote or write through what it made: in a repository of its own, whose
+configuration is the work's, it runs over a mirror of its git directories, made and classed as below, the tree itself
+its work tree but for a command that writes the tree, which runs over the mirror's work tree too, what it wrote carried
+back through held directories; at a `.git` the tool neither made nor pinned it is refused; and an init runs in the mirror,
 made anew for it, and is carried into the tree, refused where a repository stands where it would make one. On Linux
 and macOS no git of the tool's opens a name of such a tree or of its
 git directories, which the work could have written: each runs over a mirror made in the tree's git
@@ -1941,7 +1944,11 @@ their regular files, each linked first beside the mirror and told regular there 
 in, the tree's links as links that lead no further
 than the mirror, no pipe, socket or device and no link in a git directory - synced before every git,
 so a pipe the work put where git reads, at a `HEAD`, a ref, the packed refs or the index among them,
-holds nothing. A question - a status, a listing, a diff, a log - is asked with a copy of the tree's
+holds nothing; a file git may write in place there - a reflog, `FETCH_HEAD`, `ORIG_HEAD`, every one
+but the objects and those git writes only through its lock and a rename - is held as a
+copy, never the git directory's own, and what git writes in it is carried back by git's lock protocol
+as every other write is, weighed against how the file stood when copied, no reflog carried beside a
+ref that was not. A question - a status, a listing, a diff, a log - is asked with a copy of the tree's
 index; a reading of the git directory alone - `rev-parse`, `for-each-ref`, `cat-file -p`, `ls-files
 -s` and the like - over the mirror of the git directories alone; in a submodule's or a linked
 worktree's directory over that one's own mirror. A git directory is sealed only where every launch
@@ -1950,20 +1957,31 @@ starts, the git directories it seals and the places its work writes - every plac
 without the isolation - in one file of the isolation's own directory (`git-directories.json`),
 changed and read under the machine's lock, a record read no more once its process has ended; one
 no running launch seals, or a file that cannot be read, is the work's, and a launch whose record
-cannot be kept starts no work. Where the isolation seals the git directory, its
+cannot be kept starts no work. Each records the trees it pins too, so a git of every other process
+of the tool's - one that launches nothing, the user's own in another terminal among them - meets a
+tree a running launch works over as the launching process's gits do, over its mirror, never as it
+stands. No git of the tool's starts in, or names, a place a running launch's work writes that no
+pinned tree covers - a repository there is the work's own, as a script it wrote is, its
+configuration and hooks run only by its own commands inside the isolation - and one that would is
+refused, said, before every other rule. Where the isolation seals the git directory, its
 configuration is the user's own, kept whole - the very file, or, where it includes another or
 includes one on a condition on the git directory (`gitdir:`, `gitdir/i:`), one the tool makes with
 each such condition weighed as git weighs it against the git directory itself, an include it lets in
 kept with no condition and one it keeps out left out, and each include naming the tool's copy of its
 file, made the same way, at every depth git follows - one deeper than git follows (ten) left naming
-the file, so git over the mirror refuses the configuration as git does - and its alternates kept
+the file, so git over the mirror refuses the configuration as git does, and one met through a
+configuration the tool made refusing it, as git counts the depth where it stands; one of a file in a
+place the work writes left out and said, as it is the work's; a `~` in a condition the home's real
+path, as git weighs it, nothing weighed and said where the tool cannot tell that - and its alternates
+kept
 where what they name is a pinned repository's objects or a place the work cannot write. In a
 repository whose git directory the work writes - an orchestrator's agent's, a main checkout a
 side-task works over, one the work made below the tree - the mirror's git directory holds a
 configuration made by the tool of the keys that run nothing and name no place and of its remotes
 as data, each address one git reaches by a transport it counts safe (http, https, ssh, git), an
 include of a configuration the isolation seals - the person's own - carried whole as one is kept
-whole, a conditional include and each filter's or driver's key said - every git of the tool's there, a
+whole, its conditions on the remotes weighed against every address the repository's configuration
+sets, a conditional include and each filter's or driver's key said - every git of the tool's there, a
 fetch, a push and a reading of the configuration among them, its answers naming the tree and its
 git directories - so nothing the work configured there is read as it stands or run, a program only
 the user's own, and in a submodule's or a linked worktree's of such a repository not at all; a
@@ -1975,9 +1993,11 @@ the next start - the work tree's an entry at a time, the git directory's by git'
 protocol (each file through its `.lock`, so a git of the work's and the tool's way back exclude
 each other; an object linked in once), an entry the work changed meanwhile, a lock held, or what
 the mirror leaves out, left as it is and said; nothing it stages is an entry left out. Each tree's
-mirror is held by one lock, within a process as across processes: alone by a command that writes it,
-from its sync to its sync back, and by a git that reads it beside the others that read, so nothing
-syncs into what a git reads and no process clears a mirror under another's git. A command of
+mirror is held by one lock, within a process as across processes, the same whatever pin leads there:
+alone by a command that writes it, from its sync to its sync back, and by a git that reads it beside
+the others that read, from its sync to its end - met again where another wrote the mirror in between -
+so nothing syncs into what a git reads and no process clears a mirror under another's git; a wait for
+another's hold is said. A command of
 worktrees that writes their records runs where it is asked with the sealed git directories, and is
 refused where the work writes them. An init runs in the mirror, never in the tree, which the work
 could write, with no git directory given, and the repository it makes is carried into the tree as a
@@ -1992,7 +2012,7 @@ root of a tree a launch pinned, on every system - refused, said, anywhere else i
 options (`--git-dir`, `--work-tree`, `-C`), which outrank the mirror: one that starts in such a tree, or names it or one of
 its git directories, is refused, said, but where it names a submodule's repository the isolation seals alone - inside the
 modules directory of a git directory the launch pinned - which the deletion of a worktree asks for work found nowhere else;
-a blob is unpacked through a repository of the question's own, whose objects are the repository's. None of them runs a submodule's own configuration - a repository an agent
+a blob is unpacked through a repository of the question's own, whose objects are the repository's, read over the mirror of its git directories. None of them runs a submodule's own configuration - a repository an agent
 made in its tree and put in the index is one, its clean filters among it: none recurses into a
 submodule (`submodule.recurse=false` but for a commit's and a push's, which run inside), and every
 status and diff tells a submodule by the commit its entry records against its HEAD
@@ -2295,8 +2315,8 @@ place of a client's own - the `claude-api` and `glm` clients below - and serving
 the `claude-code` client every one of them through the engine's tool server: `view_file`, `find_files`,
 `search_files`, `read_result`, `git_history` and `harness_read` (read), `create_file`, `replace_in_file`, `insert_in_file`, `create_directory`, `delete_file`,
 `delete_directory` and `move_path` (write), `run_command` (run) and `web_fetch` and `web_search` (web), each under
-the capability that gives it, and the run's own `graph` (read) and `measure` (run), offered only where the run
-gives them; the run's reporter is given those that read and no other.
+the capability that gives it, and the run's own `graph` (read) and leg tools `measure`, `build_leg` and `run_runner`
+(run), offered only where the run gives them; the run's reporter is given those that read and no other.
 [Agent tools](docs/tools.md) says each tool: its name on each client, its input, what it answers and
 may touch, and what it refuses. Each
 call is decided before it runs and recorded: a tool the step was not given, or an input its schema
@@ -3056,8 +3076,9 @@ in the schema that says it, and which the step's start holds it to again before 
 a definition with the schema files beside it, a `$ref` of the form `plan.schema.json#/$defs/workItem` naming one, and
 where the schema is read - the check, a run, a path typed by it - the definition is taken into the schema's own
 `$defs`, so the shipped plan, self-audit and diagnosis schemas hold one work-item definition between them; and where
-the repository declares legs, a step whose agent runs commands (its capabilities hold `run`) is given the `measure`
-tool on every client: one call takes a leg, its variant (the build configuration the leg's own configuration
+the repository declares legs, a step whose agent runs (its capabilities hold `run`) is given the leg tools on every
+client - a side-task's agent alike, over the main tree - and first the `measure` tool: one call takes a leg, its
+variant (the build configuration the leg's own configuration
 declares), a test filter and the cell of a universe being measured, runs those tests of that leg through the test
 service as a `test` step's legs are run - in the agent's worktree where it has one (an agent that only reads measures
 its own tree, at the main checkout's HEAD or the commit its step names), in a local copy of the main tree where it does
@@ -3065,10 +3086,19 @@ not, under the agents'
 isolation and the step's own record of what its legs start - and answers what
 they showed: `passed` where the leg passed, `failed` where its build or its tests failed, and `unmeasured` with why
 for anything else (a leg refused by another run's lock, skipped, stopped, a filter that matched no test, a leg not
-declared), the verdict spelt as the ledger spells it, with the run's directory and the call's own records
-(`measures/<call id>/` of the step's directory: the ledger, and what the call answered, which is what the
-`class-closure` check reads of what it measured); the call is a tool call of
-the step's stored stream whose id a closure record's `measuredBy` cites. The leg
+declared), the verdict spelt as the ledger spells it, a failed leg's `red` entry as a leg step hands it (the phase,
+the digest of what it printed with the lines it does not hold, its log only where the agent may read it), with the
+run's directory and the call's own records (`measures/<call id>/` of the step's directory: the ledger, and what the
+call answered, which is what the `class-closure` check reads of what it measured); the call is a tool call of the
+step's stored stream whose id a closure record's `measuredBy` cites. Beside it, `build_leg` builds the legs a call names
+as a `build` step builds them, and - where the repository declares runners - `run_runner` runs one as a `run` step
+runs it, on the legs and with the values of its action's inputs the call gives, never a command of the agent's; a
+runner that writes the tree (`writesTree`) runs in the agent's tree itself, and is refused where the agent writes no
+file, where its step's `writes` narrow what it writes, and where it has no tree of its own. Each answers what a leg
+step of the same work answers, with the run's own summary and the isolation it ran under, its records in
+`builds/<call id>/` or `runner-runs/<call id>/` of the step's directory; every leg tool's call asks the machine's queue at
+the run's priority - a side-task's at the least, for it belongs to no run - runs nothing where `agentPolicy.isolation`
+is `required` and this machine has none, and refuses a call holding a secret of the run. The leg
 steps `build`, `test`, `run` and `check-mutations`, which run their legs as the commands do, in the worktree of the agent
 they name with `in` or in the main checkout, each leg's verdict read on its own and its red legs answered alone - a leg
 that failed with the phase that did not pass, what it printed digested and said for a model (`digest`: the first

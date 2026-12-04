@@ -215,9 +215,9 @@ public sealed class ClaudeToolDeciderTests : IDisposable
 
     /// <summary>
     /// The engine's tool server's tools, as Claude Code names them: every tool of the tool runtime - its file tools, its
-    /// command tool and the web's - and the run's graph and measure tools, each the runtime's name behind the server's
-    /// prefix; a step's are every one the runtime offers it - its search where it has a source, its command tool where it
-    /// runs commands, the file tools of its read and write.
+    /// command tool and the web's - and the run's graph and leg tools, each the runtime's name behind the server's prefix;
+    /// a step's are every one the runtime offers it - its search where it has a source, its command tool where it runs
+    /// commands, the file tools of its read and write.
     /// </summary>
     [Fact]
     public void TheServersTools_AreEveryToolOfTheRuntime_ByTheServersNames()
@@ -227,6 +227,7 @@ public sealed class ClaudeToolDeciderTests : IDisposable
                 AgentTools.ViewFile, AgentTools.FindFiles, AgentTools.SearchFiles, AgentTools.ReadResult, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.CreateFile, AgentTools.ReplaceInFile,
                 AgentTools.InsertInFile, AgentTools.CreateDirectory, AgentTools.DeleteFile, AgentTools.DeleteDirectory, AgentTools.MovePath,
                 AgentTools.RunCommand, AgentTools.WebFetch, AgentTools.WebSearch, AgentGraphSupport.ToolName, AgentMeasureSupport.ToolName,
+                AgentLegCalls.BuildToolName, AgentLegCalls.RunRunnerToolName,
             ],
             ClaudeCodeTools.ServerTools);
         Assert.Contains(AgentTools.RunCommand, ClaudeCodeTools.ServerTools);

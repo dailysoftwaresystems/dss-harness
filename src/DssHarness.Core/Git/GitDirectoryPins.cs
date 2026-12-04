@@ -16,10 +16,16 @@ namespace DssHarness.Core.Git;
 /// tree's own, or another made there (<see cref="Above"/> says which, for a question to be asked over the tree's mirror, or a
 /// submodule's, or none).
 /// <para>
+/// A tree is pinned in every process of the tool's while a launch that pinned it runs: this process's own pins, and each
+/// tree a live launch of another process pinned, as its record names it (<see cref="GitWorkRecords.Pinned"/>), this
+/// process's own first where both name a tree - so a git of a process that launches nothing, the person's own in another
+/// terminal among them, meets a tree another process's launch's work writes over its mirror too, never as it stands.
+/// </para>
+/// <para>
 /// Whether the work writes a pinned git directory is every launch's fact, not this process's alone: each launch records what
 /// it seals and what its work writes (<see cref="GitWorkRecords"/>) before its work starts, and a pin is answered with its git
-/// directory mirrored as one the work writes unless every live launch of every process's seals it, read each time a pin is
-/// answered.
+/// directory mirrored as one the work writes unless every live launch of every process's seals it, as the records stand each
+/// time a pin is answered - read once for each change of them (<see cref="GitWorkRecords.Seals"/>).
 /// </para>
 /// </remarks>
 /// <param name="records">The records every process's launches keep; none where left out, and then a pin says what this process's launches pinned alone.</param>
@@ -29,6 +35,17 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
 
     /// <summary>The records every process's launches keep (<see cref="GitWorkRecords"/>); null where none is kept.</summary>
     public GitWorkRecords? Records { get; } = records;
+
+    /// <summary>
+    /// The directory every mirror's place's lock is kept in (<see cref="MirrorLock"/>): the isolation's own, beside the records
+    /// every process keeps, which every launch hides (<see cref="GitWorkRecords.Locks"/>); where no records are kept - pins
+    /// made by hand, as a test makes them, which no launch of any process records - one of this process's own, under the
+    /// system's temporary directory, named by nothing another process could tell.
+    /// </summary>
+    public string Locks => Records?.Locks ?? ProcessLocks;
+
+    /// <summary>The directory of the mirrors' locks of a process that keeps no records (<see cref="Locks"/>).</summary>
+    private static readonly string ProcessLocks = Path.Join(Path.GetTempPath(), "dssharness-mirror-locks-" + Guid.NewGuid().ToString("N"));
 
     /// <summary>
     /// Pins <paramref name="tree"/>'s git directories as git named them, with whether the launch's work writes the one that
@@ -66,7 +83,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     /// <summary>The pin of the tree whose root is <paramref name="directory"/>; null where none is pinned there.</summary>
     /// <param name="directory">The directory git is run in.</param>
     public GitDirectoryPin? Of(string directory)
-        => string.IsNullOrWhiteSpace(directory) || !_pins.TryGetValue(Key(directory), out var pin) ? null : Recorded(pin);
+        => string.IsNullOrWhiteSpace(directory) || !Pinned().TryGetValue(Key(directory), out var pin) ? null : Recorded(pin);
 
     /// <summary>
     /// What a question in <paramref name="directory"/> meets of the pinned trees: the pin of the tree whose root it is, or,
@@ -99,13 +116,14 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
         }
 
         var key = Key(directory);
+        var pinned = Pinned();
 
-        if (_pins.TryGetValue(key, out var exact))
+        if (pinned.TryGetValue(key, out var exact))
         {
             return new GitPinnedAt(Recorded(exact), null);
         }
 
-        return Deepest(key) is { } below ? Between(Recorded(below), key, fileSystem) : default;
+        return Deepest(pinned, key) is { } below ? Between(Recorded(below), key, fileSystem) : default;
     }
 
     /// <summary>
@@ -122,7 +140,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     /// </summary>
     /// <param name="directory">The directory git is run in.</param>
     public bool Covers(string directory)
-        => !string.IsNullOrWhiteSpace(directory) && Key(directory) is var key && (_pins.ContainsKey(key) || Deepest(key) is not null);
+        => !string.IsNullOrWhiteSpace(directory) && Key(directory) is var key && Pinned() is var pinned && (pinned.ContainsKey(key) || Deepest(pinned, key) is not null);
 
     /// <summary>
     /// Whether <paramref name="place"/> is a pinned tree's root or below one, or a pinned git directory - the tree's own or
@@ -141,11 +159,63 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
         var key = Key(place);
 
         return Covers(key)
-            || _pins.Values.Any(pin => AtOrBelow(pin.GitDirectory, key) || AtOrBelow(pin.CommonDirectory, key));
-
-        static bool AtOrBelow(string directory, string key)
-            => Key(directory) is var root && (string.Equals(root, key, StringComparison.Ordinal) || key.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+            || Pinned().Values.Any(pin => AtOrBelow(pin.GitDirectory, key) || AtOrBelow(pin.CommonDirectory, key));
     }
+
+    /// <summary>
+    /// The root of the pinned tree whose git directory - its own or its common one - <paramref name="place"/> is or is below,
+    /// by what the paths say alone, the deepest git directory where several hold it; null where none does: the repository
+    /// whose objects a store of a question's own reads beside its own (<see cref="GitMirrors.MeetAsync"/>).
+    /// </summary>
+    /// <param name="place">A directory of objects git is given.</param>
+    public string? TreeHolding(string place)
+    {
+        if (string.IsNullOrWhiteSpace(place))
+        {
+            return null;
+        }
+
+        var key = Key(place);
+        string? tree = null;
+        var deepest = -1;
+
+        foreach (var pin in Pinned().Values)
+        {
+            foreach (var directory in (ReadOnlySpan<string>)[pin.GitDirectory, pin.CommonDirectory])
+            {
+                if (AtOrBelow(directory, key) && Key(directory).Length > deepest)
+                {
+                    (tree, deepest) = (pin.Tree, Key(directory).Length);
+                }
+            }
+        }
+
+        return tree;
+    }
+
+    /// <summary>
+    /// The place a launch's work writes - each pin's, this process's launches' and every other live one's, as each names it
+    /// (<see cref="GitDirectoryPin.Written"/>) - that <paramref name="place"/> is or is below, by what the paths say alone;
+    /// null where it is in none, a pin that names none of what its work writes adding none. A repository a git finds or is
+    /// named there that no pinned tree covers (<see cref="Covers"/>) is the work's own - one it may make at any time, its
+    /// configuration and hooks its to write - which no git of the tool's runs in (<see cref="GitMirrors.MeetAsync"/>).
+    /// </summary>
+    /// <param name="place">A directory a git of the tool's starts in, or one its own options name.</param>
+    public string? WrittenHolding(string place)
+    {
+        if (string.IsNullOrWhiteSpace(place))
+        {
+            return null;
+        }
+
+        var key = Key(place);
+
+        return Pinned().Values.SelectMany(pin => pin.Written ?? Array.Empty<string>()).FirstOrDefault(root => AtOrBelow(root, key));
+    }
+
+    /// <summary>Whether the path <paramref name="key"/> is <paramref name="directory"/> or below it, both as <see cref="Key"/> spells them.</summary>
+    private static bool AtOrBelow(string directory, string key)
+        => Key(directory) is var root && (string.Equals(root, key, StringComparison.Ordinal) || key.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal));
 
     /// <summary>
     /// Whether <paramref name="gitDirectory"/> is a submodule's git directory strictly inside the modules directory of a
@@ -156,7 +226,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     /// </summary>
     /// <param name="gitDirectory">A git directory a git's own option names.</param>
     public bool Seals(string gitDirectory)
-        => !string.IsNullOrWhiteSpace(gitDirectory) && Key(gitDirectory) is var key && _pins.Values.Any(pin => InModules(pin, key));
+        => !string.IsNullOrWhiteSpace(gitDirectory) && Key(gitDirectory) is var key && Pinned().Values.Any(pin => InModules(pin, key));
 
     /// <summary>
     /// Whether <paramref name="whole"/> is strictly inside the modules directory of <paramref name="pin"/>'s git directory
@@ -167,12 +237,12 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
         => new[] { Path.Join(pin.GitDirectory, Modules), Path.Join(pin.CommonDirectory, Modules) }
             .Any(modules => PathContainment.IsBelow(modules, whole, HeldDirectory.NamesCompared));
 
-    /// <summary>The deepest pinned tree <paramref name="key"/> is below, by what the paths say alone; null where none.</summary>
-    private GitDirectoryPin? Deepest(string key)
+    /// <summary>The deepest tree of <paramref name="pinned"/> <paramref name="key"/> is below, by what the paths say alone; null where none.</summary>
+    private static GitDirectoryPin? Deepest(IReadOnlyDictionary<string, GitDirectoryPin> pinned, string key)
     {
         GitDirectoryPin? below = null;
 
-        foreach (var pin in _pins.Values)
+        foreach (var pin in pinned.Values)
         {
             if (key.StartsWith(pin.Tree + Path.DirectorySeparatorChar, StringComparison.Ordinal)
                 && (below is null || pin.Tree.Length > below.Tree.Length))
@@ -307,7 +377,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
         => new(null, $"a .git stands at '{at}' that the tool neither made nor pinned ({why}): it is the work's, and no git of the tool's runs where it leads");
 
     /// <summary>The object directories of the repositories pinned, each its common directory's: what a mirrored git directory's alternates may name (<see cref="FileSystem.TreeMirror"/>).</summary>
-    internal IReadOnlyList<string> ObjectDirectories => [.. _pins.Values.Select(pin => Path.Join(pin.CommonDirectory, "objects")).Distinct(StringComparer.Ordinal)];
+    internal IReadOnlyList<string> ObjectDirectories => [.. Pinned().Values.Select(pin => Path.Join(pin.CommonDirectory, "objects")).Distinct(StringComparer.Ordinal)];
 
     /// <summary>
     /// The configuration file of each git directory pinned that the isolation seals (<see cref="GitDirectoryPin.GitMirrored"/>
@@ -315,7 +385,30 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     /// makes of a repository of its own carries whole (<see cref="FileSystem.TreeMirror"/>).
     /// </summary>
     internal IReadOnlyList<string> SealedConfigurations
-        => [.. _pins.Values.Select(Recorded).Where(pin => !pin.GitMirrored).Select(pin => Path.Join(pin.CommonDirectory, "config")).Distinct(StringComparer.Ordinal)];
+        => [.. Pinned().Values.Select(Recorded).Where(pin => !pin.GitMirrored).Select(pin => Path.Join(pin.CommonDirectory, "config")).Distinct(StringComparer.Ordinal)];
+
+    /// <summary>
+    /// Every pin in force, by its tree's key: this process's own, and each tree a live launch of another process of the tool's
+    /// pinned, as its record names it (<see cref="GitWorkRecords.Pinned"/>) - this process's own where both name a tree.
+    /// Linear in the pins; the records read once for each change of them.
+    /// </summary>
+    private IReadOnlyDictionary<string, GitDirectoryPin> Pinned()
+    {
+        if (Records?.Pinned() is not { Count: > 0 } recorded)
+        {
+            return _pins;
+        }
+
+        var pinned = new Dictionary<string, GitDirectoryPin>(_pins, StringComparer.Ordinal);
+
+        foreach (var pin in recorded)
+        {
+            var key = Key(pin.Tree);
+            pinned.TryAdd(key, new GitDirectoryPin(key, pin.GitDirectory, pin.CommonDirectory) { Hidden = pin.Hidden, Written = pin.Written, GitMirrored = pin.WritesGit });
+        }
+
+        return pinned;
+    }
 
     /// <summary>A directory as the pins are kept by: whole, with no separator at its end.</summary>
     private static string Key(string directory) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));

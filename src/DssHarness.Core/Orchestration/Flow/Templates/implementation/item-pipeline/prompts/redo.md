@@ -67,7 +67,8 @@ when you report.
    of it standing beside what takes its place.
 4. Build what the item now asks for, with a test for each behaviour that fails when the behaviour is broken, and
    change the tests of what you kept where the change makes them say something else.
-5. Build and run your tests as the engine runs them. Where you cannot, say why in what you ran.
+5. Build with `build_leg` and run your tests with `measure`, as the engine runs them. Where you cannot, say why in
+   what you ran.
 6. Registry rows, where this repository keeps an anchor registry ({input.orient.anchors}): do not delete a row the earlier
    work filed for something now gone; name it in your summary. File a row only for what you leave for later, in the
    rows directory your run context names, and cite its id where the work belongs.

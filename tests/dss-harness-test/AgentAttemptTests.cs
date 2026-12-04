@@ -111,7 +111,7 @@ public sealed class AgentAttemptTests
                 Environment.NewLine,
                 "The files the attempt wrote:",
                 $"- made.txt ({AgentTools.CreateFile})",
-                "The commands it ran: none.",
+                "What it ran: none.",
                 "The agent's last messages, word for word:",
                 "went on"),
             account);
@@ -140,11 +140,48 @@ public sealed class AgentAttemptTests
                 Environment.NewLine,
                 [
                     "The files the attempt wrote: none.",
-                    "The commands it ran and how each ended, in order:",
+                    "What it ran and how each ended, in order:",
                     .. Enumerable.Range(1, 5000).Select(each => $"- step {each} (ended ok)"),
                     "The agent's last messages: the attempt wrote none.",
                 ]),
             account);
+    }
+
+    /// <summary>
+    /// What the attempt ran is every call of a tool of the run capability, as the one registry names them, in order: a
+    /// command by its program and its arguments, a leg tool by its name and its typed input on one line - a Claude Code
+    /// call of the engine's tool server read as the runtime's tool it is - each with how it ended.
+    /// </summary>
+    [Fact]
+    public void WhatItRan_NamesEachCommandAndEachLegToolCall()
+    {
+        var served = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeTools.ServedName(AgentLegCalls.RunRunnerToolName);
+        AgentEvent[] stream =
+        [
+            new RunStarted(1),
+            new ToolCallStarted("c-1", AgentLegCalls.BuildToolName, AgentToolRunner.Harness),
+            new ToolCallFinished("c-1", Ok: false, TimeSpan.Zero, "{\n  \"legs\": [\"windows\"],\n  \"keep_going\": true\n}", "red"),
+            new ToolCallStarted("c-2", AgentTools.RunCommand, AgentToolRunner.Harness),
+            new ToolCallFinished("c-2", Ok: true, TimeSpan.Zero, """{"program":"git","args":["status"]}""", "ok"),
+            new ToolCallStarted("c-3", AgentMeasureSupport.ToolName, AgentToolRunner.Harness),
+            new ToolCallFinished("c-3", Ok: true, TimeSpan.Zero, """{"leg":"windows","variant":"debug","filter":"Shape","cell":"the plain form"}""", "passed"),
+            new ToolCallStarted("toolu_4", served, AgentToolRunner.Harness),
+            new ToolCallFinished("toolu_4", Ok: true, TimeSpan.Zero, """{"runner":"bench","inputs":[{"name":"size","value":"3"}]}""", "passed"),
+            new ToolCallStarted("c-5", AgentTools.ViewFile, AgentToolRunner.Harness),
+            new ToolCallFinished("c-5", Ok: true, TimeSpan.Zero, """{"path":"a.txt"}""", "1\tx"),
+        ];
+
+        Assert.Equal(
+            string.Join(
+                Environment.NewLine,
+                "The files the attempt wrote: none.",
+                "What it ran and how each ended, in order:",
+                """- build_leg {"legs":["windows"],"keep_going":true} (failed)""",
+                "- git status (ended ok)",
+                """- measure {"leg":"windows","variant":"debug","filter":"Shape","cell":"the plain form"} (ended ok)""",
+                """- run_runner {"runner":"bench","inputs":[{"name":"size","value":"3"}]} (ended ok)""",
+                "The agent's last messages: the attempt wrote none."),
+            AgentStreamAccount.Of(stream, [], keepMessages: 1));
     }
 
     /// <summary>
@@ -169,7 +206,7 @@ public sealed class AgentAttemptTests
                 Environment.NewLine,
                 "The files the attempt wrote:",
                 $"- made.txt ({AgentTools.CreateFile})",
-                "The commands it ran: none.",
+                "What it ran: none.",
                 "The agent's last messages, word for word:",
                 "wrote it"),
             AgentStreamAccount.Of(stream, [], keepMessages: 1));

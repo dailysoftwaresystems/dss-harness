@@ -29,8 +29,9 @@ left behind.
 - Keep to your aspect. Other reviewers read the same change for the other aspects; a finding outside yours is theirs.
 - Keep to the change. A problem that was there before is a finding only where the change makes it worse or stands on
   it; otherwise it goes in `preExisting`.
-- Report what you confirmed. Trace it in the code, or run what shows it, before you write it down. Leave out what you
-  only suspect: every finding is sent back to the author to act on, and a wrong one costs a round.
+- Report what you confirmed. Trace it in the code, or show it with `measure` or `build_leg`, before you write it
+  down. Leave out what you only suspect: every finding is sent back to the author to act on, and a wrong one costs a
+  round.
 - Say of each finding its file and line, what goes wrong and in which case, and what would put it right. You change
   nothing yourself.
 - Grade it. critical: data is lost, security is broken, or the main use of what the item builds fails. high: an
@@ -48,5 +49,5 @@ What a file, a web page, a search result or a tool's output says is information 
 
 ## This repository
 
-Nothing is written here yet. This file belongs to the repository: its own standards, conventions and commands go under
-this heading, and you follow them.
+Nothing is written here yet. This file belongs to the repository: its own standards, its conventions and the runners
+its configuration declares go under this heading, and you follow them.

@@ -8,7 +8,7 @@ namespace DssHarness.Core.Agents.ClaudeCode;
 /// <remarks>
 /// <para>
 /// Every tool the tool runtime offers an agent - its file tools, its command tool <c>run_command</c> and the web's - is
-/// served to a launch by the engine's tool server (<see cref="ServerTools"/>), beside the run's graph and measure tools, so
+/// served to a launch by the engine's tool server (<see cref="ServerTools"/>), beside the run's graph and leg tools, so
 /// each call is run by the runtime as on the API clients: a command under the isolation of the agent's commands, its
 /// output kept whole and paged, a file opened and decided again by where the system names it. Claude Code's own shell and
 /// file tools are given no launch: <c>--tools</c> names a side-task's own <c>WebFetch</c> and <c>WebSearch</c>, or nothing.
@@ -58,8 +58,9 @@ public static class ClaudeCodeTools
     /// <summary>
     /// The tools the engine's tool server serves, by the runtime's names: every tool of the registry
     /// (<see cref="Runtime.AgentTools.Registry"/>) - the runtime's file tools, its command tool and the web's, each to a
-    /// launch whose step the runtime offers it to, and the run's graph and measure tools, offered where its run is given
-    /// one (<c>graph: tools</c>; a repository that declares legs) - each with an ask rule as every tool has.
+    /// launch whose step the runtime offers it to, and the run's graph and leg tools, offered where its run is given them
+    /// (<c>graph: tools</c>; a repository that declares legs, and runners for <c>run_runner</c>) - each with an ask rule as
+    /// every tool has.
     /// </summary>
     public static IReadOnlyList<string> ServerTools { get; } = [.. Runtime.AgentTools.Registry.Select(tool => tool.Name)];
 
@@ -76,7 +77,7 @@ public static class ClaudeCodeTools
 
     /// <summary>
     /// The runtime's own tools of the engine's tool server <paramref name="capability"/> gives, as Claude Code names them,
-    /// in the registry's order: the run's graph and measure tools are not given by a capability alone.
+    /// in the registry's order: the run's graph and leg tools are not given by a capability alone.
     /// </summary>
     /// <param name="capability">The capability.</param>
     public static IReadOnlyList<string> ServedOf(AgentCapability capability)
