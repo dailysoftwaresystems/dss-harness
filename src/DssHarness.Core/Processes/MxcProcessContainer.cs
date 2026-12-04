@@ -83,14 +83,6 @@ public sealed class MxcProcessContainer(string version, (string Program, IReadOn
     /// <summary>MXC gives every container a temporary directory of its own, removed with it.</summary>
     public bool OwnTemp => true;
 
-    /// <summary>
-    /// Nothing on Windows becomes another program in its place: a launch of Claude Code runs whole inside the container.
-    /// </summary>
-    public bool TakesHandedCommands => false;
-
-    /// <summary>Nothing is started inside the container in a program's place: a launch runs whole inside it.</summary>
-    public string? Unnested => "MXC's container takes no command handed to it";
-
     /// <inheritdoc/>
     public (string Program, IReadOnlyList<string> Arguments) Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
     {

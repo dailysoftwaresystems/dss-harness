@@ -455,16 +455,15 @@ public sealed class ClaudeCodeClient(
             var settings = Path.Combine(directory, ClaudeLaunch.SettingsFileName);
             var system = Path.Combine(directory, ClaudeLaunch.SystemFileName);
 
-            // The isolation Claude Code's own process runs inside, where it has one: the whole launch, or the outer layer of
-            // its own the mechanism gives it. Every file of the agent's is the tool runtime's, never Claude Code's, and no
-            // agent runs a command.
+            // The isolation Claude Code's own process runs inside, where it has one: one profile on every mechanism. Every
+            // file of the agent's is the tool runtime's, never Claude Code's, and no agent runs a command.
             var whole = run.Isolation;
 
-            if (whole is { Profile.Outer: true })
+            if (whole is not null)
             {
-                // Inside its outer layer Claude Code can make neither its own directory nor the file it keeps its state
-                // in, and it ends at once without them: where it has never run here, each is made as it would make it -
-                // the file holding no state yet.
+                // Inside it Claude Code can make neither its own directory nor the file it keeps its state in, and it ends
+                // at once without them: where it has never run here, each is made as it would make it - the file holding
+                // no state yet.
                 var own = client.Transcripts(run);
                 files.CreateDirectory(own.ConfigDirectory);
 
@@ -473,10 +472,10 @@ public sealed class ClaudeCodeClient(
                     files.WriteAllTextAtomic(own.StateFile, "{}\n");
                 }
 
-                // Its own temporary directory, put away with the run: the layer binds it as its /tmp, which fails where
-                // it is not there, and the launch's directory is the run's to make. The profile names it - in the run's
-                // temp, named for the launch - for the one owner of the path is the isolation. An outer profile always
-                // names one: ClaudeCodeOf makes it with the outer layer it gives.
+                // Its own temporary directory, put away with the run: bubblewrap binds it as its /tmp, which fails where it
+                // is not there, no mechanism lets it be made inside, and the launch's directory is the run's to make. The
+                // profile names it - in the run's temp, named for the launch - for the one owner of the path is the
+                // isolation. A launch's profile always names one: ClaudeCodeOf makes it with the profile it gives.
                 files.CreateDirectory(whole.Profile.Temp!);
             }
 

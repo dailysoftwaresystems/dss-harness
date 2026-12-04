@@ -77,31 +77,31 @@ public sealed class BubblewrapTests
     }
 
     /// <summary>
-    /// A Claude Code launch's outer layer holds its process alone: a command run inside it reads no file of a credential
+    /// A Claude Code launch's own layer holds its process alone: a command run inside it reads no file of a credential
     /// slot and writes neither git's hooks nor anything of the launch's own records, which stay sealed, but Claude Code's
     /// own directory and its own temporary directory in the run's temp; no layer is started inside it, for every layer
     /// allows no further namespace.
     /// </summary>
     [Fact]
-    public async Task AClaudeCodeLaunchsOuterLayer_HoldsItsProcessAlone_WithItsOwnTemporaryDirectory()
+    public async Task AClaudeCodeLaunchsLayer_HoldsItsProcessAlone_WithItsOwnTemporaryDirectory()
     {
         using var temp = new TempDirectory();
         using var home = new TempDirectory();
         var platform = RealIsolation.Platform();
         await ProvedAsync(platform, temp.Path);
         var launch = await RealIsolation.StepLaunchAsync(temp, home, platform);
-        var outer = Assert.IsType<ProcessIsolation>(launch.ClaudeCode);
-        var claudeTemp = outer.Profile.Temp!;
+        var claudeCode = Assert.IsType<ProcessIsolation>(launch.ClaudeCode);
+        var claudeTemp = claudeCode.Profile.Temp!;
         var hook = Path.Combine(launch.Kit.Main, ".git", "hooks", "pre-commit");
         var settings = Path.Combine(launch.Directory, ClaudeLaunch.SettingsFileName);
         var written = Path.Combine(launch.Claude, "written");
         var planted = Path.Combine(launch.Directory, "planted");
         var inTemp = Path.Combine(claudeTemp, "w");
 
-        // Run as Claude Code's own process runs: in the outer layer itself.
-        var read = await RealIsolation.InsideAsync(outer, launch.Worktree, "/bin/sh", "-c", "cat \"$1\"", "sh", launch.Canary);
-        var sealedWrites = new[] { hook, settings, planted }.Select(place => (place, RealIsolation.InsideAsync(outer, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", place))).ToList();
-        var own = await RealIsolation.InsideAsync(outer, launch.Worktree, "/bin/sh", "-c", ": > \"$1\" && : > \"$2\"", "sh", written, inTemp);
+        // Run as Claude Code's own process runs: in its layer itself.
+        var read = await RealIsolation.InsideAsync(claudeCode, launch.Worktree, "/bin/sh", "-c", "cat \"$1\"", "sh", launch.Canary);
+        var sealedWrites = new[] { hook, settings, planted }.Select(place => (place, RealIsolation.InsideAsync(claudeCode, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", place))).ToList();
+        var own = await RealIsolation.InsideAsync(claudeCode, launch.Worktree, "/bin/sh", "-c", ": > \"$1\" && : > \"$2\"", "sh", written, inTemp);
 
         Assert.Equal((1, string.Empty), (read.ExitCode, read.StandardOutput));
         Assert.Contains("No such file or directory", read.StandardError, StringComparison.Ordinal);
@@ -511,7 +511,7 @@ public sealed class BubblewrapTests
 
         var bubblewrap = Assert.IsType<Bubblewrap>(found.Mechanism);
 
-        Assert.Equal((program, "0.9.0", scoped, scoped ? null : Bubblewrap.Unscoped, (string?)null), (bubblewrap.Program, bubblewrap.Version, bubblewrap.Scoped, bubblewrap.Leaves, bubblewrap.Unnested));
+        Assert.Equal((program, "0.9.0", scoped, scoped ? null : Bubblewrap.Unscoped), (bubblewrap.Program, bubblewrap.Version, bubblewrap.Scoped, bubblewrap.Leaves));
         Assert.Equal([(program, false), ("/bin/sh", true)], runner.Asked.Select(asked => (asked.FileName, asked.Contained)));
         Assert.Equal(bubblewrap, (Bubblewrap)runner.Asked[1].Isolation!.Mechanism);
     }

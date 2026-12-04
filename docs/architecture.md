@@ -474,12 +474,10 @@ The machine is read-only under each. What a mechanism holds of its own it says o
 (`IIsolationMechanism`): whether a rule holds a place under every spelling a file system that
 ignores letter case reaches it by (`HoldsEveryCase`), whether abstract sockets and signals are
 scoped (`Scoped`) and what is left reached where not (`Leaves`), what its anchors cost
-(`AnchorCost`), whether it gives the child a temporary directory of its own (`OwnTemp`), and whether
-it takes a command handed to it from a process apart from it (`TakesHandedCommands`), and why a process inside it
-cannot be held inside it as an outer layer of its own (`Unnested`). On Linux the
+(`AnchorCost`), and whether it gives the child a temporary directory of its own (`OwnTemp`). On Linux the
 mechanism is the system's bubblewrap (`Bubblewrap`): the machine bound read-only (`--ro-bind / /`,
 `--dev /dev`), a user namespace of its own allowing no further one (`--unshare-user
---disable-userns`) - a program's outer layer among them, for nothing is started inside it - a process namespace with its own `/proc` (`--unshare-pid --proc /proc`, so
+--disable-userns`) - a Claude Code launch's own among them, for nothing is started inside it - a process namespace with its own `/proc` (`--unshare-pid --proc /proc`, so
 `/proc/<id>/root` and `/proc/<id>/environ` reach no process outside), never `--die-with-parent`,
 whose parent would be the thread that started the step; the launch's temporary directory bound at
 `/tmp` and any read root under `/tmp` bound again read-only; then the profile's writes in its order,
@@ -4947,29 +4945,25 @@ Code's shell or file tools (`ClaudeCodeTools.Of`, `--tools ""` - a side-task's o
 (`ClaudeCodeTools.ServerTools`, `Served`), each file read by `AgentFiles` and decided again by where the system names
 the open file, each written, made, moved or deleted relative to its directory held from the
 writable root it was decided in (`AgentFiles.Write`, `UnfollowedFiles`), as on the API clients.
-Claude Code reads its login and the key it is handed in its own process. On Linux Claude Code's
-own process runs in an outer layer of bubblewrap, which holds its process alone
-(`LaunchIsolation.ForClaudeCode`, the profile `AgentIsolation.ClaudeCodeOf` builds): the
+Claude Code reads its login and the key it is handed in its own process, which runs inside one
+profile on every mechanism - a layer of bubblewrap's, macOS's sandbox, MXC's container - that holds
+its process alone (`LaunchIsolation.ForClaudeCode`, the profile `AgentIsolation.ClaudeCodeOf` builds): the
 launch's profile, its slots still hidden and git's code-running files, the tool's state and the
 launch's directory still sealed, but Claude Code's own directories and `~/.claude.json` written -
-Claude Code ends at once, saying nothing, with no `.claude.json` it can write - and its own
+Claude Code ends at once, saying nothing, with no `.claude.json` it can write; nothing of the agents'
+work runs inside, so nothing there plants what Claude Code runs later - and its own
 temporary directory in the run's temp (`OrchestratorLayout.LaunchTemp`, under `temp/` in the run's
 directory: one directory a launch, named by the hash of the launch's directory and `-claude-tmp`, held for
 the run's life and taken away with the run's directory), in the launch's
 own records for a side-task's (`AgentIsolation.ClaudeCodeTempDirectory`, `claude-tmp`) - made by the
 client, named to it by `TMPDIR` and `CLAUDE_CODE_TMPDIR` both, so its temp is put away with the run -
 its rules laid parent first
-(`IsolationProfiles.Ordered`); the outer layer's own process namespace ends whatever the launch
-left running once bubblewrap's first process inside is ended. Where Claude Code never ran, the
-client makes its directory and the file it keeps its state in (`ClaudeTranscripts.StateFile`,
-holding `{}`) before the launch, for inside it could make neither. Where the mechanism starts none
-inside (`IIsolationMechanism.Unnested`: macOS's sandbox, `SandboxExec.NoSandboxInside`), Claude
-Code's own process runs outside every layer, and nothing of the agents' work runs there. Where the
-mechanism takes no handed command (MXC's container, on Windows), the whole `claude` runs inside the
-launch's profile with the Claude Code directories and `~/.claude.json` read alone
-(`LaunchIsolation.ForClaudeCode`): written, they would let what runs inside plant what Claude Code runs outside
-later - its settings' hooks, its own file's servers - so a login whose token has run out is not renewed inside until
-a `claude` run outside renews it, its temporary directory MXC's own inside it. Where a launch has no isolation at all
+(`IsolationProfiles.Ordered`); under bubblewrap the launch's own process namespace ends whatever
+the launch left running once bubblewrap's first process inside is ended. Where Claude Code never ran,
+the client makes its directory and the file it keeps its state in (`ClaudeTranscripts.StateFile`,
+holding `{}`) before the launch, for inside it could make neither. A launch is given a mechanism
+exactly where its Claude Code profile is given (`LaunchIsolation.ForClaudeCode` is null only where
+`Mechanism` is), so its record names a mechanism only for a process that ran inside it. Where a launch has no isolation at all
 (on a machine with none, under either mode), the runtime's tools serve it all the same, the runtime's decisions alone between
 the agent and the machine. Claude
 Code's own Bash sandbox is not used: the tool's own mechanism holds what it isolates, one mechanism for every client, and

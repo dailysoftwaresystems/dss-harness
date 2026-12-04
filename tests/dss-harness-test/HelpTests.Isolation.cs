@@ -429,8 +429,8 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "Under bubblewrap the child has a user namespace of its own that allows no further one - a claude-code launch's outer "
-                + "layer among them, for nothing is started inside it - and a process namespace with its own /proc, so "
+            "Under bubblewrap the child has a user namespace of its own that allows no further one - a claude-code launch's own "
+                + "among them, for nothing is started inside it - and a process namespace with its own /proc, so "
                 + "no command reaches another process's environment;",
             prose,
             StringComparison.Ordinal);
@@ -454,24 +454,21 @@ public sealed partial class HelpTests
                 + "deleted relative to its directory held from the writable root it was decided in with no link on the way, so a "
                 + "link put on a path between the decision and the act - by work left running in the background, another agent's "
                 + "among it - reaches nothing. Claude Code's own process runs apart from the agents' work, reading its login and the "
-                + "key it is handed there. On Linux it runs inside an outer layer of bubblewrap, which holds its process alone: the "
-                + "machine read-only, every credential slot hidden, git's code-running files and the tool's state sealed as for the "
-                + "agents' work, and written but its writable roots, its own temporary directory - in the run's temp under "
-                + ".orchestrators/<run>/temp/, one directory a launch, held for the run's life and taken away with the run's "
-                + "directory, where the launch belongs to a run, in the launch's own records for a side-task's - named to it by "
-                + "CLAUDE_CODE_TMPDIR, so its temp is put away with the run - the declared caches, Claude Code's own directories "
-                + "and ~/.claude.json, without which it does not start. Where Claude Code never ran, its directory and .claude.json "
-                + "(holding {}) are made first, for inside it can make neither. On macOS, whose sandbox starts none inside another, "
-                + "Claude Code's own process runs outside every layer: there it runs with the user's rights, though no file of the "
-                + "agent's is opened and nothing of its work runs there. Claude Code's own sandbox is turned off in its settings, for "
-                + "none nests in this tool's.",
+                + "key it is handed there, inside one profile on every mechanism - a layer of bubblewrap's on Linux, macOS's sandbox, "
+                + "MXC's container on Windows - which holds its process alone: the machine read-only, every credential slot hidden, "
+                + "git's code-running files and the tool's state sealed as for the agents' work, and written but its writable roots, "
+                + "its own temporary directory - in the run's temp under .orchestrators/<run>/temp/, one directory a launch, held for "
+                + "the run's life and taken away with the run's directory, where the launch belongs to a run, in the launch's own "
+                + "records for a side-task's - named to it by TMPDIR and CLAUDE_CODE_TMPDIR, so its temp is put away with the run - "
+                + "the declared caches, Claude Code's own directories and ~/.claude.json, without which it does not start; nothing of "
+                + "the agents' work runs inside, so nothing there plants what Claude Code runs later. Where Claude Code never ran, its "
+                + "directory and .claude.json (holding {}) are made first, for inside it can make neither. A launch's records name a "
+                + "mechanism only where Claude Code's process ran inside it. Claude Code's own sandbox is turned off in its settings, "
+                + "for none nests in this tool's.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "On Windows, where nothing becomes another program, the launch runs whole inside MXC's container with Claude Code's "
-                + "directories read alone, its temporary directory MXC's own inside it: a login whose token has run out is not renewed "
-                + "inside until a claude run outside renews it - written, they would let what runs inside plant what Claude Code runs "
-                + "outside later. Where there is no isolation at all - on a machine with none, under either mode - the tool runtime serves the "
+            "none nests in this tool's. Where there is no isolation at all - on a machine with none, under either mode - the tool runtime serves the "
                 + "launch all the same, the tool runtime's decisions alone between the agent and the machine.",
             prose,
             StringComparison.Ordinal);

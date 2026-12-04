@@ -293,9 +293,9 @@ public sealed partial class HelpTests
         Assert.Contains("agents/<agent>/shared/<sha256>", result.StandardOutput, StringComparison.Ordinal);
         Assert.Contains("the bytes of each file it shares, kept to merge from", text, StringComparison.Ordinal);
         Assert.Contains(
-            "temp/<launch>-claude-tmp/ the temporary directory of a claude-code launch's own process where an outer layer of bubblewrap "
-                + "holds it, one directory a launch, named by a hash of the launch's own directory - made by its client, its /tmp and its "
-                + "CLAUDE_CODE_TMPDIR - held for the run's life and never in the user's own places; taken away whole with the run's directory",
+            "temp/<launch>-claude-tmp/ the temporary directory of a claude-code launch's own process where a mechanism holds it, one "
+                + "directory a launch, named by a hash of the launch's own directory - made by its client, its TMPDIR and its "
+                + "CLAUDE_CODE_TMPDIR, its /tmp under bubblewrap - held for the run's life and never in the user's own places; taken away whole with the run's directory",
             Prose.Words(result.StandardOutput),
             StringComparison.Ordinal);
         Assert.Contains(

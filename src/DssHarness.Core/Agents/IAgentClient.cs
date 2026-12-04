@@ -849,9 +849,8 @@ public sealed record AgentRun(
 
     /// <summary>
     /// The operating system's isolation a Claude Code launch's whole process is started under
-    /// (<see cref="Agents.Isolation.LaunchIsolation.ForClaudeCode"/>): in an outer layer of its own, or whole inside where
-    /// the mechanism runs a program whole; null where none was decided, or Claude Code's own process runs outside every
-    /// layer. An API client's launch starts no process of its own, and reads none.
+    /// (<see cref="Agents.Isolation.LaunchIsolation.ForClaudeCode"/>): the one profile its process runs inside on every
+    /// mechanism; null where none was decided. An API client's launch starts no process of its own, and reads none.
     /// </summary>
     public Processes.ProcessIsolation? Isolation { get; init; }
 

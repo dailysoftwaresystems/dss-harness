@@ -720,7 +720,7 @@ is enforced by tests that read the built command line itself. The
 .orchestrators/<o>/agents/<agent>/steps/<instance>/ ignored; one step the agent runs, or that runs in or for its worktree: everything of the step, its handoff.md where one stopped it, and for a reason step the policy.json it started under - the agents' configuration read when each step starts, as its prompts are, so an edit of config.json reaches the steps that start after it and never one under way - and, where its writes narrow its worktree, the untracked-at-start.jsonl its first start took (the paths the worktree held untracked then, which tell what the step's own commands made, and may take back, from what was there) - and, where the step has a codebase graph, its graph.jsonl (a line for each launch's first message, each call of the graph tool, each escape of its narrowed reads and each whole read they answered with the file's outline), its graph-pages/ (the whole result of each ask of more than one page its graph tool answered, and where each page of a call's whole result read_result reads begins, one file an ask, each kept packed for the conversation's life and put away when it ends, so a later page, a resumed conversation and a step that goes on with its work read pages of that one result) and its working-set.json, the seeds of the packs of the steps after it
 .orchestrators/<o>/agents/<agent>/sessions/<id>/ ignored; API clients only: one conversation with the provider, in the provider's own form
 .orchestrators/<o>/steps/<instance>/         ignored; one step of a run that no agent owns, the create-agent that makes an agent included; every step's own record holds what its work measured (`measure` in `step.json` and `flow.json`: when it was ready, its waits by cause whole across sessions, its run time, its pause, and one entry per attempt - what served it, the price copied as its cost was counted, the tokens by kind, the dollars, the turns, the tools, the compactions, the pages past the first its graph calls asked for - with the advisor's spend beside them; the run's `spent` is the sum of its steps' and of what the advisor spent on the run's own question, its budget's - kept as `spent.advice`, its records under `steps/run/advice/<n>/`), and an attempt a crash cut off has its measure completed at the resume from the step's stored stream
-.orchestrators/<o>/temp/<launch>-claude-tmp/ ignored; the temporary directory of a claude-code launch's own process where an outer layer of bubblewrap holds it, one directory a launch, named by a hash of the launch's own directory - made by its client, its /tmp and its CLAUDE_CODE_TMPDIR - held for the run's life and never in the user's own places; taken away whole with the run's directory
+.orchestrators/<o>/temp/<launch>-claude-tmp/ ignored; the temporary directory of a claude-code launch's own process where a mechanism holds it, one directory a launch, named by a hash of the launch's own directory - made by its client, its TMPDIR and its CLAUDE_CODE_TMPDIR, its /tmp under bubblewrap - held for the run's life and never in the user's own places; taken away whole with the run's directory
 .orchestrators/<o>/temp/rerun[-<agent>]/     ignored; the copy of the main tree, or of an agent's tree, that red tests are run again in without one work item's changes: a worktree of the commit the tree stands on, made again where that moves, holding what git ignores only as its own runs leave it; kept between runs so its builds stay incremental, and taken away with its agent and with the run
 .orchestrators/<o>/artifacts/                ignored; the run's artifacts, made with the run and kept for its life: read and copied wherever they are asked for while it runs, and taken away with the run's directory
 .orchestrators/<o>/inputs/<input>/           ignored; the file one of the run's own file inputs named, copied as the run starts and kept for its life: what every step of every session reads for that input, whatever became of the file since, and every agent of the run reads; taken away with the run's directory
@@ -1946,7 +1946,7 @@ tree, whose own configuration - an fsmonitor, a filter - git started in that dir
 runs, as it does any repository's.
 
 Under bubblewrap the child has a user namespace of its own that allows no further one
-(`--disable-userns`) - a `claude-code` launch's outer layer among them, for nothing is started
+(`--disable-userns`) - a `claude-code` launch's own among them, for nothing is started
 inside it - and a process namespace with its own `/proc`, so no command reaches another
 process's environment; each place is a mount, each directory above one a mount point no command
 moves; WSL's interoperation sockets and shared directory (`/run/WSL`, `/mnt/wsl`, and `WSL_INTEROP`
@@ -1975,23 +1975,24 @@ step was given and the container's own user interface - no clipboard, no input s
 window - which a program that loads Windows' user interface library needs to start at all. On each,
 the network is the user's, the loopback both ways.
 
-On Linux and macOS a `claude-code` launch's own process runs apart from the agents' work, reading
+On every system a `claude-code` launch's own process runs apart from the agents' work, reading
 its login and the key it is handed there: it is given no shell and
 no file tool of its own - `--tools` names none (`--tools ""`), a side-task's own `WebFetch` and
 `WebSearch` alone - and the engine's tool server serves the tool runtime's in their place, as on
 the API clients - no tool of which runs a command - so nothing the agent asks reaches Claude Code's
-directories, its login or its environment. On Linux Claude Code's own
-process runs inside an outer layer of bubblewrap, which holds its process alone: the machine
-read-only, every credential slot hidden, git's code-running files and the tool's state sealed as
-for the agents' work, and written but its writable roots, its own temporary directory - in the run's
-temp under `.orchestrators/<run>/temp/`, one directory a launch, held for the run's life and taken
-away with the run's directory, where the launch belongs to a run, in the launch's own records for a
-side-task's - named to it by `CLAUDE_CODE_TMPDIR`, so its temp is put away with the run - the
-declared caches, Claude Code's own directories and `~/.claude.json`. Where Claude Code never ran,
-its directory and `.claude.json` (holding `{}`) are made first, for inside it can make neither. On
-macOS, whose sandbox starts none inside another, Claude Code's own process runs outside every
-layer, and nothing of the agents' work runs there. In or out of a layer, Claude Code opens no file of
-the agent's in its own process: the tool runtime's file tools (`view_file`, `find_files`,
+directories, its login or its environment. Claude Code's own process runs inside one profile on
+every mechanism - a layer of bubblewrap's on Linux, macOS's sandbox, MXC's container on Windows -
+which holds its process alone: the machine read-only, every credential slot hidden, git's
+code-running files and the tool's state sealed as for the agents' work, and written but its writable
+roots, its own temporary directory - in the run's temp under `.orchestrators/<run>/temp/`, one
+directory a launch, held for the run's life and taken away with the run's directory, where the launch
+belongs to a run, in the launch's own records for a side-task's - named to it by `TMPDIR` and
+`CLAUDE_CODE_TMPDIR`, so its temp is put away with the run - the declared caches, Claude Code's own
+directories and `~/.claude.json`; nothing of the agents' work runs inside, so nothing there plants
+what Claude Code runs later. Where Claude Code never ran, its directory and `.claude.json` (holding
+`{}`) are made first, for inside it can make neither. A launch's records name a mechanism only where
+Claude Code's process ran inside it. Isolated or not, Claude Code opens no file of the agent's in its
+own process: the tool runtime's file tools (`view_file`, `find_files`,
 `search_files`, `read_result`, `git_history`, `harness_read`, `create_file`, `replace_in_file`, `insert_in_file`,
 `create_directory`, `delete_file`, `delete_directory`, `move_path`) read each file through the
 file the engine opened, decided again by where the system names it - `git_history` by the
@@ -1999,10 +2000,7 @@ engine's own git, which reads a link in a work tree as the link it is - and writ
 delete each relative to its directory held from the writable root it was decided in with no link
 on the way, so a link put on a path between the decision and the act - by work left running in the
 background, another agent's among it - reaches nothing. Claude Code's own sandbox is turned off in its
-settings, for none nests in this tool's. On Windows the launch runs whole inside MXC's container
-with its directories read alone: a login whose token has run out is not renewed inside until a
-`claude` run outside renews it - written, they would let what runs inside plant what Claude Code
-runs outside later. Where there is no isolation at all - on a machine with none, under either mode -
+settings, for none nests in this tool's. Where there is no isolation at all - on a machine with none, under either mode -
 the tool runtime serves the launch all the same, its decisions alone between the agent and the machine.
 The mechanism is proved once per
 process, before the first `claude-code` launch or the first of the agents' work the tool runs, on the tree's own file system under its runs directory: a canary in a hidden place
@@ -2045,7 +2043,7 @@ can move any branch, tag, stash or remote-tracking
 ref, which a person's checkout outside then takes, and, as git's checkout reads an object as it lies
 without hashing it again, put other content under a name the store already holds, which a checkout
 outside then writes. Claude Code runs no command of its own, and no tool of the runtime's runs one:
-the leg tools run what `config.json` declares, started by the engine outside the outer layer. This tool's verbs that
+the leg tools run what `config.json` declares, started by the engine outside Claude Code's own. This tool's verbs that
 read a credential slot or write its state or install are no agent's, a side-task's as well as a
 step's - `harness_read` serves none of them, and a person runs them (`HarnessReadVerbs.SlotOrStateVerbs`,
 listed by `help agent-clients`): `init`, `create-worktree`,

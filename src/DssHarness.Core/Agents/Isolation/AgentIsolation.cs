@@ -196,19 +196,17 @@ public sealed record LaunchIsolation(
     public const string StartsNoProcess = "the launch starts no process of the agent's: its client reaches the model from the tool's own";
 
     /// <summary>
-    /// The profile a Claude Code launch's whole process is started with: the outer layer that holds its process alone where
-    /// the mechanism holds a program inside a layer of its own (<see cref="IsolationProfile.Outer"/>), with a temporary
-    /// directory of its own in the run's temp; else the launch's profile with the Claude Code directories read alone, where
-    /// the mechanism runs a program whole inside one placement of it. Null where there is no mechanism, or Claude Code's own
-    /// process runs outside every layer.
+    /// The one profile a Claude Code launch's whole process is started with, on every mechanism: the launch's own, with
+    /// Claude Code's own places and a temporary directory of its own in the run's temp written. Given wherever there is a
+    /// mechanism and null where there is none, so the launch's record names a mechanism only for a process that ran inside
+    /// it.
     /// </summary>
     public IsolationProfile? ClaudeCode { get; init; }
 
     /// <summary>
-    /// The isolation a Claude Code launch's whole process is started with - in its outer layer, or whole inside - which its
-    /// client is handed in its run (<see cref="AgentRun.Isolation"/>): the decision stays with the one who asked it, who
-    /// releases it once the launch has run, so a client is handed nothing it could end. Null where there is none, or
-    /// Claude Code's own process runs outside every layer.
+    /// The isolation a Claude Code launch's whole process is started with, which its client is handed in its run
+    /// (<see cref="AgentRun.Isolation"/>): the decision stays with the one who asked it, who releases it once the launch has
+    /// run, so a client is handed nothing it could end. Null where there is none.
     /// </summary>
     public ProcessIsolation? ForClaudeCode => Mechanism is not null && ClaudeCode is not null ? new ProcessIsolation(Mechanism, ClaudeCode) : null;
 
@@ -627,9 +625,10 @@ public sealed class AgentIsolation(
     public const string AccountUnnamedRemedy = "run the tool as an account the system keeps a home for that is there (its passwd entry's on Linux and macOS, its profile on Windows)";
 
     /// <summary>
-    /// The directory that is Claude Code's own temporary directory inside its outer layer: in the run's temp, named for the
-    /// launch, where the launch belongs to a run, in the launch's own records else - written there alone, handed it as its
-    /// <c>/tmp</c> and named to it by <c>CLAUDE_CODE_TMPDIR</c>, so its temp is put away with the run.
+    /// The directory that is Claude Code's own temporary directory inside its profile: in the run's temp, named for the
+    /// launch, where the launch belongs to a run, in the launch's own records else - written there alone, named to it by
+    /// <c>TMPDIR</c> and <c>CLAUDE_CODE_TMPDIR</c>, and its <c>/tmp</c> under bubblewrap, so its temp is put away with the
+    /// run.
     /// </summary>
     public const string ClaudeCodeTempDirectory = "claude-tmp";
 
@@ -1680,41 +1679,32 @@ public sealed class AgentIsolation(
             Sockets = socket is null ? [] : [socket],
         };
 
-        return (profile, ClaudeCodeOf(profile, ground, hidden, mechanism, comparer), null);
+        return (profile, ClaudeCodeOf(profile, ground, hidden, comparer), null);
     }
 
     /// <summary>
-    /// What a Claude Code launch's whole process is denied, from the launch's <paramref name="profile"/>, as the mechanism
-    /// takes the launch: where it runs a program whole inside one placement of it (MXC's container), the launch's profile
-    /// with the Claude Code directories and <c>~/.claude.json</c> read alone - written, they would let what runs inside
-    /// plant what Claude Code runs outside later, its settings' hooks, its own file's servers - and the files a program
-    /// reads by itself inside a hidden directory of the user's credentials still read; where it holds a program inside a
-    /// layer of its own (bubblewrap), an outer layer: the launch's profile with Claude Code's own places written - those
-    /// directories and that file, without which Claude Code does not start - and a temporary directory of its own in the
-    /// run's temp, handed it as its <c>/tmp</c> and named to it by <c>CLAUDE_CODE_TMPDIR</c>, so its temp is put away with
-    /// the run; every other place as the launch's profile holds it: the slots hidden, the machine read-only, git's
-    /// code-running files and the tool's state sealed; null where it holds no layer around a program of its own (macOS's
-    /// sandbox), and Claude Code's own process runs outside, or for an execution, which has no launch.
+    /// The one profile a Claude Code launch's whole process is started with, on every mechanism - bubblewrap's layer,
+    /// macOS's sandbox, MXC's container: the launch's <paramref name="profile"/> with Claude Code's own places written -
+    /// its directories and <c>~/.claude.json</c>, without which it does not start; nothing of the agent's runs inside, so
+    /// nothing there plants what Claude Code runs later - and a temporary directory of its own in the run's temp, named to
+    /// it by <c>TMPDIR</c> and <c>CLAUDE_CODE_TMPDIR</c>, so its temp is put away with the run; every other place as the
+    /// launch's profile holds it: the slots hidden, the machine read-only, git's code-running files and the tool's state
+    /// sealed, the files a program reads by itself inside a hidden directory of the user's credentials still read. Null for
+    /// an execution, which has no launch.
     /// </summary>
-    private IsolationProfile? ClaudeCodeOf(IsolationProfile profile, IsolationGround ground, IReadOnlyList<(string place, bool directory)> hidden, IIsolationMechanism mechanism, IEqualityComparer<string> comparer)
+    private IsolationProfile? ClaudeCodeOf(IsolationProfile profile, IsolationGround ground, IReadOnlyList<(string place, bool directory)> hidden, IEqualityComparer<string> comparer)
     {
-        var own = hidden.Where(entry => ground.ClaudeCodeDirectories.Contains(entry.place, comparer) || IsolationHidden.IsClaudeFile(entry.place)).ToList();
-        var slots = hidden.Except(own).Select(entry => Real(entry.place)).ToHashSet(comparer);
-        var apart = profile with { Hidden = [.. profile.Hidden.Where(place => slots.Contains(place.Path))] };
-
-        if (!mechanism.TakesHandedCommands)
-        {
-            return apart;
-        }
-
-        if (mechanism.Unnested is not null || ground.LaunchDirectory is null)
+        if (ground.LaunchDirectory is null)
         {
             return null;
         }
 
-        // The outer layer's temporary directory is Claude Code's own, in the run's temp, named for the launch, where the
-        // launch belongs to a run - in the launch's own records else: nothing else runs inside it, and what it leaves there
-        // is put away with the run. Made by the launch's client, as its settings are - the directory is the run's to make.
+        var own = hidden.Where(entry => ground.ClaudeCodeDirectories.Contains(entry.place, comparer) || IsolationHidden.IsClaudeFile(entry.place)).ToList();
+        var slots = hidden.Except(own).Select(entry => Real(entry.place)).ToHashSet(comparer);
+
+        // Claude Code's temporary directory is its own, in the run's temp, named for the launch, where the launch belongs
+        // to a run - in the launch's own records else: nothing else runs inside it, and what it leaves there is put away
+        // with the run. Made by the launch's client, as its settings are - the directory is the run's to make.
         var temp = Real(ground.RunDirectory is { } run
             ? Orchestration.OrchestratorLayout.LaunchTemp(run, TempName(ground.LaunchDirectory) + "-" + ClaudeCodeTempDirectory)
             : Path.Combine(ground.LaunchDirectory, ClaudeCodeTempDirectory));
@@ -1726,12 +1716,12 @@ public sealed class AgentIsolation(
             .. own.DistinctBy(entry => entry.place, comparer).Select(entry => new IsolatedWrite(Real(entry.place), entry.directory, Writable: true)),
         ];
 
-        return apart with
+        return profile with
         {
+            Hidden = [.. profile.Hidden.Where(place => slots.Contains(place.Path))],
             Writes = IsolationProfiles.Ordered(written, comparer),
             Temp = temp,
-            Environment = [new(IsolationCaches.TempVariable, temp), new(ClaudeCodeTempVariable, temp), .. apart.Environment],
-            Outer = true,
+            Environment = [new(IsolationCaches.TempVariable, temp), new(ClaudeCodeTempVariable, temp), .. profile.Environment],
         };
     }
 
