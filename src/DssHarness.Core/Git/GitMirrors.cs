@@ -1105,7 +1105,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 return (inTree, $"its option '{option}' lets its input name the files it opens, which the tool cannot weigh");
             }
 
-            var name = form.Repositories && given.StartsWith(FileAddress, StringComparison.Ordinal) ? given[FileAddress.Length..] : given;
+            var name = form.Repositories && given.StartsWith(FileScheme, StringComparison.Ordinal) ? given[FileScheme.Length..] : given;
 
             if (name.Length == 0 || name == "-" || (form.Repositories && GitTransport.Of(given) != "file"))
             {
@@ -1136,7 +1136,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     }
 
     /// <summary>The start of an address of a repository at a path on this machine, which git reads as the path after it.</summary>
-    private const string FileAddress = "file://";
+    private const string FileScheme = "file://";
 
     /// <summary>
     /// The names <paramref name="arguments"/> give past their verb at <paramref name="at"/> as <paramref name="form"/> reads
