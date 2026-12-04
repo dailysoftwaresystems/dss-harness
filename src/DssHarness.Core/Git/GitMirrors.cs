@@ -28,7 +28,9 @@ namespace DssHarness.Core.Git;
 /// its own, whose configuration is the work's (<see cref="GitDirectoryPin.GitMirrored"/>), it runs over the mirror of its git
 /// directories, the configuration the tool made of the work's in place of the work's, the tree itself its work tree and the
 /// index of the mirror of its git directory the one it reads, a question writing none - but a git that writes the tree,
-/// which runs over the mirror's work tree too, so no write of it follows what the work swapped in; at a <c>.git</c> the tool neither made nor
+/// which runs over the mirror's work tree too, so no write of it follows what the work swapped in, as such a git does in a
+/// tree whose git directories the isolation seals and whose work tree the work writes - an agent's linked worktree an earlier
+/// version made - over the mirror of the sealed ones (<see cref="GitDirectoryPins.WorkWrites"/>); at a <c>.git</c> the tool neither made nor
 /// pinned it is refused; and an init runs in the mirror, made anew for it (<see cref="TreeMirror.Way"/>), and is carried
 /// into the tree by the way back, refused where a repository stands where it would make one.
 /// </summary>
@@ -475,19 +477,47 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         // Where no open waits (Windows), a git of the tool's meets a pinned tree as it stands - nothing there holds it - but
         // where it would read what the work wrote, or write through what the work made: in a repository of its own, whose
         // configuration is the work's (GitDirectoryPin.GitMirrored), or at a .git the tool neither made nor pinned, refused;
-        // and an init, which makes a repository in the tree. Each is met as on every system. Below a pinned root git is
+        // a git that opens names of a sealed tree the work writes (overWritten, below); and an init, which makes a repository
+        // in the tree. Each is met as on every system. Below a pinned root git is
         // never left to find its repository itself, which a .git the work made there since the judgement would be: it is
         // given the git directories the judgement found, the sealed ones as they stand (Sealed); at the root they are given
         // as the pins give them (GitOwnSettings.Apply). A sealed tree whose alternates name objects a live launch's work may
         // write is met over its mirror too, whose alternates name the mirror's own of them (GitDirectoryPins.BorrowsWritten).
         var borrows = !waits && !makes && pinned is { Refused: null, Pin: { GitMirrored: false } lending } && pins.BorrowsWritten(lending, fileSystem);
+        var kind = apart ? GitVerbKind.Reader : KindOf(arguments, objects is not null);
 
-        if (!waits && !makes && !borrows && !ReadsTheWorks(pinned))
+        // What the command line of a verb that opens no name of the work tree of its own names for it to open - a file, a
+        // repository at a path (AgentPolicy.GitNamingForms) - meets the sync its names need: a name of the tree over the
+        // mirror's work tree, synced and listed as a writer's; one that leads out of the tree from where it is asked, which git
+        // over the mirror would find elsewhere, or one named whole in a place the work writes, which git would open as it
+        // stands, refused. A git apart names what it opens where it runs, in a repository of its own.
+        var naming = apart || pinned.Pin is not { } namedIn ? default : Naming(arguments, directory, namedIn.Tree, pins.WorkWrites);
+
+        // A verb that opens no name of the work tree - a treeless one whose command line names nothing of the tree, and a hash
+        // of files of the caller's own outside the tree, read unfiltered - meets the mirror of the git directories alone: the
+        // work tree's neither synced nor listed, so a fold that hashes k merged files costs k syncs of the git directory and
+        // the tree once, never k times the tree. A verb that reads the git directory alone and names a file of the tree meets
+        // the tree's sync as a writer does.
+        var opensNoTree = kind is GitVerbKind.Treeless && !naming.Tree || pinned.Pin is { } hashedIn && HashesNoTreeFile(arguments, directory, hashedIn.Tree);
+        var readsNamed = naming.Tree && kind is GitVerbKind.Reader;
+
+        // Whether git opens names of the work tree that the work could have swapped a junction in on the way to, where no open
+        // waits: a git that writes the tree or what its command line names, or reads a file of the tree its command line names.
+        var meetsTree = readsNamed || !opensNoTree && kind is GitVerbKind.Writer or GitVerbKind.Treeless;
+
+        // Where no open waits, such a git in a tree whose git directories the isolation seals and whose work tree the work
+        // writes - an agent's linked worktree an earlier version made, a submodule's in it (GitDirectoryPins.WorkWrites, the
+        // one answer to whether the work writes a place) - meets it over its mirror as in a repository of its own: its work
+        // tree the mirror's, what it did carried back through held directories, so no write of it follows what the work
+        // swapped in; and so does a git of a verb the tool has not classed, which is refused there as over every mirror. A
+        // question there reads the tree itself, with the sealed git directories as they stand.
+        var overWritten = !waits && !makes && (kind is null || meetsTree)
+            && pinned is { Refused: null, Pin: { GitMirrored: false } sealedWritten } && pins.WorkWrites(sealedWritten.Tree);
+
+        if (!waits && !makes && !borrows && !overWritten && !ReadsTheWorks(pinned))
         {
             return pinned.Pin is { } sealedPin && pins.Of(directory) is null ? new GitMet(Sealed(sealedPin, directory, nested), null) : default;
         }
-
-        var kind = apart ? GitVerbKind.Reader : KindOf(arguments, objects is not null);
 
         switch (kind)
         {
@@ -504,7 +534,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             return new GitMet(null, refused);
         }
 
-        if (pinned.Pin is not { } pin || (!waits && !makes && !borrows && !pin.GitMirrored))
+        if (pinned.Pin is not { } pin || (!waits && !makes && !borrows && !overWritten && !pin.GitMirrored))
         {
             return default;
         }
@@ -535,13 +565,6 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 + $"there in the tree's mirror, which the isolation seals, and carried into the tree, and {unmade}");
         }
 
-        // What the command line of a verb that opens no name of the work tree of its own names for it to open - a file, a
-        // repository at a path (AgentPolicy.GitNamingForms) - meets the sync its names need: a name of the tree over the
-        // mirror's work tree, synced and listed as a writer's; one that leads out of the tree from where it is asked, which git
-        // over the mirror would find elsewhere, or one named whole in a place the work writes, which git would open as it
-        // stands, refused. A git apart names what it opens where it runs, in a repository of its own.
-        var naming = apart ? default : Naming(arguments, directory, pin.Tree, pins.WorkWrites);
-
         if (naming.Refused is { } unnamed)
         {
             return new GitMet(null, $"'git {string.Join(' ', arguments)}' is refused in '{directory}', a tree an isolated agent works over: {unnamed}");
@@ -571,25 +594,17 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 + $"no git of the tool's is run over '{pin.Tree}'");
         }
 
-        // A verb that opens no name of the work tree - a treeless one whose command line names nothing of the tree, and a hash
-        // of files of the caller's own outside the tree, read unfiltered - meets the mirror of the git directories alone: the
-        // work tree's neither synced nor listed, so a fold that hashes k merged files costs k syncs of the git directory and
-        // the tree once, never k times the tree. A verb that reads the git directory alone and names a file of the tree meets
-        // the tree's sync as a writer does.
-        var opensNoTree = kind is GitVerbKind.Treeless && !naming.Tree || HashesNoTreeFile(arguments, directory, pin.Tree);
-        var readsNamed = naming.Tree && kind is GitVerbKind.Reader;
-
         // A verb that reads the git directory alone, a listing of the worktrees among them and a hash of files outside the
         // tree into a store of its own, meets the work tree's mirror only where it is asked below the tree's root, so its path
         // from the root is the tree's, or where its command line names a file of the tree (readsNamed).
         var reads = kind is GitVerbKind.Reader || lists is true || opensNoTree && kind is GitVerbKind.Question;
 
-        // The work tree is mirrored where an open can wait; and where none can, for a git that writes the tree or what its
-        // command line names, or reads a file of the tree its command line names, in a repository of its own, whose tree the
-        // work writes: its writes go to the mirror's work tree and come back through held directories, and what it reads is
+        // The work tree is mirrored where an open can wait; and where none can, for a git that meets the tree's names
+        // (meetsTree) in a repository of its own, whose tree the work writes, or in a sealed tree the work writes
+        // (overWritten): its writes go to the mirror's work tree and come back through held directories, and what it reads is
         // the mirror's, never through a junction the work swapped in for a directory of its tree, which git's own look at a
         // path and its open of it by name leave room for.
-        var mirrorsTree = waits || (pin.GitMirrored && !makes && (readsNamed || !opensNoTree && kind is GitVerbKind.Writer or GitVerbKind.Treeless));
+        var mirrorsTree = waits || !makes && (pin.GitMirrored || overWritten) && meetsTree;
 
         // A git that reads the place - a question, a reader - brings the mirror up to date and writes nothing else there.
         var readsAlone = reads || kind is GitVerbKind.Question;

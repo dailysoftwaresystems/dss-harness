@@ -3259,6 +3259,60 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// Where no open waits, as on Windows, an agent's linked worktree an earlier version made - its git directories sealed, its
+    /// work tree the work's to write - meets a git of the tool's that writes its tree over the mirror's work tree, as a
+    /// repository of its own does, over the real git: git's work tree the mirror's, and its git directory the mirror of the
+    /// worktree's own, so no write of it follows what the work swapped in; what it did carried back to the worktree's own
+    /// index; a question reads the tree itself; and where no launch's work writes the tree, a writer meets it as it stands.
+    /// </summary>
+    [Fact]
+    public async Task ALinkedWorktreeTheWorkWrites_WhereNoOpenWaits_MeetsAWriterOverTheMirrorsWorkTree_OverTheRealGit()
+    {
+        Assert.SkipUnless(!HeldDirectory.SystemNative.WaitsOnOpens, "Where an open can wait every git meets a pinned tree over its mirror: see ALinkedWorktreesPlace_IsHeldByItsOwnLock_*.");
+
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var main = await CommittedAsync(harness, temp, token);
+        var linked = temp.Combine("linked");
+        Assert.True((await harness.RunGitAsync(main, ["worktree", "add", "-q", "--detach", linked], token)).Succeeded);
+        var common = Path.Combine(main, ".git");
+        var own = Path.Combine(common, "worktrees", "linked");
+        var pins = new GitDirectoryPins();
+        pins.Pin(linked, own, common, written: [linked]);
+        var runner = new Gated(harness.ProcessRunner, verb: null, entered: null, gate: Task.CompletedTask);
+        var pinned = new GitClient(runner, Substitute.For<IHarnessOutput>(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
+        var work = Path.Combine(own, GitMirrors.PlaceName, "tree");
+        var mirroredGit = Path.Combine(own, GitMirrors.PlaceName, "git", "worktrees", "linked");
+        File.WriteAllText(Path.Combine(linked, "b.txt"), "b");
+
+        var asked = await pinned.RunAsync(linked, ["status", "--porcelain"], cancellationToken: token);
+        var added = await pinned.RunAsync(linked, ["add", "b.txt"], cancellationToken: token);
+
+        Assert.True(asked.Succeeded, asked.StandardError);
+        Assert.Equal(["?? b.txt"], asked.OutputLines);
+        Assert.True(added.Succeeded, added.StandardError);
+        Assert.Equal(["status", "add"], runner.Verbs);
+        Assert.Equal(linked, runner.Asked[0].Directory);
+        Assert.Equal((work, mirroredGit, work), runner.Asked[1]);
+        Assert.Equal(["A  b.txt"], (await harness.RunGitAsync(linked, ["status", "--porcelain"], token)).OutputLines);
+
+        // Where no launch's work writes the tree, nothing the work did lies on git's way: a writer meets it as it stands.
+        var sealedAlone = new GitDirectoryPins();
+        sealedAlone.Pin(linked, own, common, written: []);
+        var standing = new Gated(harness.ProcessRunner, verb: null, entered: null, gate: Task.CompletedTask);
+        var asItStands = new GitClient(standing, Substitute.For<IHarnessOutput>(), localVariables: harness.LocalVariables, pins: sealedAlone, mirrors: new GitMirrors(harness.FileSystem));
+        File.WriteAllText(Path.Combine(linked, "c.txt"), "c");
+
+        var stood = await asItStands.RunAsync(linked, ["add", "c.txt"], cancellationToken: token);
+
+        Assert.True(stood.Succeeded, stood.StandardError);
+        Assert.Equal(["add"], standing.Verbs);
+        Assert.Equal(linked, standing.Asked[0].Directory);
+        Assert.Equal(["A  b.txt", "A  c.txt"], (await harness.RunGitAsync(linked, ["status", "--porcelain"], token)).OutputLines);
+    }
+
+    /// <summary>
     /// A repository of its own below a pinned tree - as an orchestrator's agent's is below the main checkout - is asked over a
     /// mirror of its own, over the real git: in the place of the tree's mirror, its git directory mirrored there beside the
     /// mirror's work tree, whose own <c>.git</c> leads to it, never read as it stands. Its configuration is made by the tool of the keys that run nothing and name no place - an

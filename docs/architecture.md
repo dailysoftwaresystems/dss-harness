@@ -4975,7 +4975,13 @@ place of the work's - with `GIT_WORK_TREE` the tree itself and the index of the 
 repository's own, which a question reads with no copy made and writes none; but a git that writes the tree or what its
 command line names (`mirrorsTree`) runs over the mirror's work tree too, synced as on every system, and its work comes
 back through held directories, so no write of the tool's follows a junction the work swapped in for a directory of its
-tree between git's look at a path and its open of it by name; a git
+tree between git's look at a path and its open of it by name; so does a git that meets the tree's names (`meetsTree`:
+one that writes the tree or what its command line names, or reads a file of the tree its command line names) in a tree
+whose git directories the isolation seals and whose work tree any live launch's work writes (`overWritten`, by
+`GitDirectoryPins.WorkWrites`, the one answer to whether the work writes a place) - an agent's linked worktree an
+earlier version made, a submodule's in it - over the mirror of its sealed git directories, the person's configuration
+kept whole, a git of a verb the tool has not classed refused there as over every mirror, a question there reading the
+tree itself with the sealed git directories as they stand (`GitMirrors.Sealed`); a git
 at a `.git` the tool neither made nor pinned is refused, as everywhere; and an init runs in the mirror's work tree,
 made anew for it holding nothing but the directories on the way to where it is asked and to what it makes, each one the
 tree holds as a directory of its own (`TreeMirror.Way`), and is carried into the tree by the way back, refused where a

@@ -1936,7 +1936,11 @@ as below, and below the tree's root given the repository it was judged to be in,
 where it would read what the work wrote or write through what it made: in a repository of its own, whose
 configuration is the work's, it runs over a mirror of its git directories, made and classed as below, the tree itself
 its work tree but for a command that writes the tree, which runs over the mirror's work tree too, what it wrote carried
-back through held directories; at a `.git` the tool neither made nor pinned it is refused; and an init runs in the mirror,
+back through held directories; in a tree whose git directories the isolation seals and whose work tree the work
+writes - an agent's linked worktree an earlier version made, a submodule's in it - a command that writes the tree or
+what its command line names, or reads a file of the tree its command line names, runs over its mirror the same way,
+the person's configuration kept whole, one of a verb the tool has not classed refused, and a question reads the tree
+itself with the sealed git directories as they stand; at a `.git` the tool neither made nor pinned it is refused; and an init runs in the mirror,
 made anew for it, and is carried into the tree, refused where a repository stands where it would make one. On Linux
 and macOS no git of the tool's opens a name of such a tree or of its
 git directories, which the work could have written: each runs over a mirror made in the tree's git
