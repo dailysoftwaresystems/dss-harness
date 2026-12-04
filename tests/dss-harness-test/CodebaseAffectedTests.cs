@@ -2333,6 +2333,25 @@ public sealed class CodebaseAffectedTests
     }
 
     /// <summary>
+    /// What calls a set of candidates from inside one of its members - a test that member makes - calls every other member,
+    /// which the link cannot tell it from, so their tests run in its file too; and is the own of the one it is inside, as a
+    /// caller a function declares itself is never its caller, so that one's tests run where the rest of the set is called
+    /// alone.
+    /// </summary>
+    [Fact]
+    public void WhatCallsASetFromInsideOneOfItsMembers_CallsEveryOtherMember_NeverTheOneItIsIn()
+    {
+        var index = AffectedTree.Of(
+            ("package.json", "{ \"name\": \"shop\" }\n"),
+            ("test/shared.js", "export class C0 {\n  shared() {\n    it('made0', () => {\n      thing.shared();\n    });\n  }\n}\nexport class C1 {\n  shared() {\n    it('made1', () => {});\n  }\n}\n"),
+            ("test/g.test.js", "describe('G', () => {\n  thing.shared();\n});\n")).Queries.Affecting;
+
+        var (made0, made1) = (Assert.Single(index.MadeBy("javascript:test/shared.js.C0.shared")), Assert.Single(index.MadeBy("javascript:test/shared.js.C1.shared")));
+        Assert.Equal(["test/g.test.js"], index.CalledIn(made0));
+        Assert.Equal(["test/g.test.js", "test/shared.js"], index.CalledIn(made1));
+    }
+
+    /// <summary>
     /// A mark that what its code loads may be any file of its projects is met once a batch of changes, however many changes
     /// stand below its projects' folders: as many runner configurations no project holds that stop reading - each a doubt
     /// of every test, met at the tree's root - and as many changed documents, each in a folder of its own, take work linear

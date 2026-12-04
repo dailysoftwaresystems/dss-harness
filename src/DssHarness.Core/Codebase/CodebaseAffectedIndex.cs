@@ -63,6 +63,12 @@ internal sealed class CodebaseAffectedIndex
     private readonly ConcurrentDictionary<string, ExtractDynamic[]> _unread = new(StringComparer.Ordinal);
 
     private readonly Dictionary<string, ImmutableSortedSet<string>> _callingFiles = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Of each set of candidates whose files callers inside its members bring (<see cref="CallingFiles"/>): for each such
+    /// member, each file that only such callers bring, with every member a caller that brings it is inside.
+    /// </summary>
+    private readonly Dictionary<string, Dictionary<string, List<(string File, HashSet<string> Within)>>> _inside = new(StringComparer.Ordinal);
     private readonly Lock _calling = new();
     private readonly Lazy<Dictionary<string, List<string>>> _projects;
     private readonly Lazy<Tests> _tests;
@@ -597,10 +603,13 @@ internal sealed class CodebaseAffectedIndex
     /// that is no function calling any of them, and those of each set that calls one of them - the largest of those kept
     /// whole and the others' added to it, so a function that one function alone calls, and no other code, shares that one's
     /// files, the same set. A set of candidates one of whose members it is goes as a function does (<see cref="CallsThrough"/>):
-    /// its files are told once, those of what calls the set, and each member shares them - what calls the set from inside
-    /// one member counted a caller of every member, which may add a file, never take a test's away. So the work is a step
-    /// for each function and each set, each way between two and each file added, however many functions that make tests a
-    /// function calls, or a set holds, never a walk of every caller for each of them.
+    /// its files are told once, those of what calls the set, and each member shares them - but for what calls the set from
+    /// inside one member, a test or a group that member makes: the link cannot tell which member it calls, so it calls every
+    /// other, and is the own of the one it is inside, as a caller a function declares itself is never its caller - so a file
+    /// only such callers bring is taken out for the members they are all inside alone. A set that calls a function that
+    /// calls it in turn is one with those, whose files they share whole. So the work is a step for each function and each
+    /// set, each way between two, each file added and each file a caller inside a member brings, however many functions
+    /// that make tests a function calls, or a set holds, never a walk of every caller for each of them.
     /// </summary>
     private ImmutableSortedSet<string> CallingFiles(string function)
     {
@@ -618,21 +627,48 @@ internal sealed class CodebaseAffectedIndex
                 var own = ImmutableSortedSet.CreateBuilder<string>(StringComparer.Ordinal);
                 var called = new List<ImmutableSortedSet<string>>();
 
+                // A set alone: its members, and each file a caller inside some of them brings, with those it is inside.
+                var held = alike is [var set] && _queries.IsCandidates(set) ? _queries.StepsWalked(set, Called).Select(step => step.To).ToHashSet(StringComparer.Ordinal) : null;
+                var inside = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
                 foreach (var caller in alike.SelectMany(Callers))
                 {
                     Work.Step();
 
                     if (!CallsThrough(caller))
                     {
-                        own.UnionWith(CodeGraphIds.PathOf(caller) is { } path ? [path] : _queries.PartsOf(caller).Select(part => part.Path));
+                        IEnumerable<string> paths = CodeGraphIds.PathOf(caller) is { } path ? [path] : _queries.PartsOf(caller).Select(part => part.Path);
+                        List<string> within = held is null ? [] : [.. Around(caller).Where(held.Contains)];
+
+                        if (within.Count == 0)
+                        {
+                            own.UnionWith(paths);
+                            continue;
+                        }
+
+                        foreach (var one in paths)
+                        {
+                            Work.Step();
+                            (inside.TryGetValue(one, out var those) ? those : inside[one] = new(StringComparer.Ordinal)).UnionWith(within);
+                        }
                     }
                     else if (!members.Contains(caller))
                     {
-                        called.Add(_callingFiles[caller]);
+                        called.Add(Taken(caller, members));
                     }
                 }
 
                 var files = Together([.. called, own.ToImmutable()]);
+
+                // A file only callers inside members bring is the set's, and theirs to take out (Taken).
+                if (held is not null && inside.Where(file => !files.Contains(file.Key)).ToList() is { Count: > 0 } only)
+                {
+                    files = files.Union(only.Select(file => file.Key));
+                    _inside[alike[0]] = only
+                        .SelectMany(file => file.Value.Select(member => (Member: member, File: file.Key, Within: file.Value)))
+                        .GroupBy(one => one.Member, StringComparer.Ordinal)
+                        .ToDictionary(member => member.Key, member => member.Select(one => (one.File, one.Within)).ToList(), StringComparer.Ordinal);
+                }
 
                 foreach (var one in alike)
                 {
@@ -647,6 +683,19 @@ internal sealed class CodebaseAffectedIndex
         // one of calls it, and is called by what names the set, once a set: what names it from inside one of its members
         // may name another, so it calls each.
         IEnumerable<string> Callers(string one) => _queries.StepsWalked(one, Calling).Select(step => step.To).Where(caller => !Around(caller).Contains(one, StringComparer.Ordinal));
+
+        // What calls the set from inside its own members alone - every one it is inside among them - calls none of them:
+        // the set's files but those, each a step; the same set where none is.
+        ImmutableSortedSet<string> Taken(string caller, HashSet<string> members)
+        {
+            if (!_inside.TryGetValue(caller, out var byMember))
+            {
+                return _callingFiles[caller];
+            }
+
+            List<string> gone = [.. Work.Each(members.Where(byMember.ContainsKey).SelectMany(member => byMember[member])).Where(one => one.Within.IsSubsetOf(members)).Select(one => one.File)];
+            return gone.Count == 0 ? _callingFiles[caller] : _callingFiles[caller].Except(gone);
+        }
 
         // The largest kept whole, each other's file added to it a step each, each set once: one alone is itself, the same set.
         static ImmutableSortedSet<string> Together(List<ImmutableSortedSet<string>> sets)

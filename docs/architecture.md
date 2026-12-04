@@ -7882,8 +7882,10 @@ a test's, and in no other (`CodeCandidateSet.MayStandIn`). Of what a change affe
 way only - a way that would follow one both ways is refused as it is made - so from a set it goes on the way it came and
 its place needs no side. What its members make to run where they are called is told once a set: a set called that one
 such function is a member of is such a function's place too (`made`, `CodebaseAffectedIndex.MakingCalled`), and the
-files its members' tests run in are those of what calls the set, told once for it and shared by each member - what
-calls it from inside one member counted a caller of all, which may list a file more, never a test less. And what the
+files its members' tests run in are those of what calls the set, told once for it and shared by each member - but for
+what calls it from inside one member, a test that member makes: the link cannot tell which member it calls, so it calls
+every other, and is the own of the one it is inside, as a caller a function declares itself is never its caller
+(`CodebaseAffectedIndex.CallingFiles`); a set in a cycle with a function that calls it shares that one's files whole. And what the
 walk asks of a view besides goes through a set once too: whether nothing linked names a type marked found
 (`Unlinked`), the types built on one that is handed on (`AndBuilt`), whether a type is built on something the tree
 does not hold, the names of a set's members gathered once a set (`HandedOn`), the types that run a type's tests or
