@@ -1400,7 +1400,7 @@ public sealed class CypressShards : ITestShardStrategy
                 // looked at here, the first by name refused. A hidden place the walk never looks at refuses nothing.
                 foreach (var entry in hidden.Order(StringComparer.Ordinal))
                 {
-                    var path = Below(at.Path, at.Directory, entry);
+                    var path = Below(at.Path, entry);
 
                     if (Lists(path) || Enters(path))
                     {
@@ -1410,7 +1410,7 @@ public sealed class CypressShards : ITestShardStrategy
 
                 foreach (var file in files)
                 {
-                    var path = Below(at.Path, at.Directory, file);
+                    var path = Below(at.Path, file);
                     var lists = Lists(path);
 
                     // An entry among the files may be a link this machine lists as a file and the leg's system follows into a
@@ -1447,7 +1447,7 @@ public sealed class CypressShards : ITestShardStrategy
 
                 foreach (var directory in directories)
                 {
-                    var path = Below(at.Path, at.Directory, directory);
+                    var path = Below(at.Path, directory);
                     var enters = Enters(path);
 
                     // On a Windows leg an entry among the directories may be a directory's link to a file, which is asked
@@ -1500,10 +1500,14 @@ public sealed class CypressShards : ITestShardStrategy
         private static string Unseen(string path)
             => $"what is at '{path}' cannot be looked at or followed here, so what Cypress's own search does there cannot be told";
 
-        /// <summary>The path from where the tests start of <paramref name="entry"/>, found below <paramref name="directory"/>, whose path is <paramref name="path"/>.</summary>
-        private static string Below(string path, string directory, string entry)
+        /// <summary>
+        /// The path from where the tests start of <paramref name="entry"/>, which the read of the directory whose path is
+        /// <paramref name="path"/> gave: by its name as the read gave it, never made whole, which would take a name Windows
+        /// takes for another (<see cref="SpeltPath.TakesForAnother"/>) for that other.
+        /// </summary>
+        private static string Below(string path, string entry)
         {
-            var below = Path.GetRelativePath(directory, entry).Replace(Path.DirectorySeparatorChar, '/');
+            var below = Path.GetFileName(entry);
 
             return path.Length == 0 ? below : $"{path}/{below}";
         }

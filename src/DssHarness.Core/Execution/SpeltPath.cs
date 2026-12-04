@@ -80,7 +80,10 @@ internal static class SpeltPath
     /// <c>..</c> is no name but a step of a path, which making it whole takes as it says. On Linux and macOS no name is
     /// taken for another.
     /// </summary>
-    /// <param name="path">A path from the root, as a directory read gives an entry's, or a path looked for is spelt.</param>
+    /// <param name="path">
+    /// A path from a root, as a directory read gives an entry's, or a path looked for is spelt; on Windows one from the root
+    /// of no drive is from the root of this process's.
+    /// </param>
     /// <exception cref="ArgumentException">It can be no path.</exception>
     /// <exception cref="IOException">It is too long to be one.</exception>
     public static bool TakesForAnother(string path)
@@ -93,9 +96,10 @@ internal static class SpeltPath
         var named = Path.TrimEndingDirectorySeparator(path);
         var name = Path.GetFileName(named);
 
+        // Each made whole from the same place, as one from the root of no drive is made whole on this one's.
         return name is not ("" or "." or "..")
             && Path.GetDirectoryName(named) is { } directory
-            && !string.Equals(ByName(named, directory), Path.Join(ByName(directory, directory), name), StringComparison.Ordinal);
+            && !string.Equals(ByName(named), Path.Join(ByName(directory), name), StringComparison.Ordinal);
     }
 
     /// <summary><see cref="Whole"/>, where one that names nothing leaves what is read unknown.</summary>

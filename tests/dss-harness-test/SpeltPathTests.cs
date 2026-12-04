@@ -39,8 +39,9 @@ public sealed class SpeltPathTests
 
     /// <summary>
     /// A name the system takes for another where a path that ends at it is asked for is told: on Windows one that ends in a
-    /// dot or a space, and a device's name. Never a <c>.</c> or a <c>..</c>, which are steps of a path and no names, nor a
-    /// name kept before another, nor any on Linux and macOS, where every name is as it is spelt.
+    /// dot or a space, and a device's name, in a path from a drive's root or from the root of none. Never a <c>.</c> or a
+    /// <c>..</c>, which are steps of a path and no names, nor a name kept before another, nor any on Linux and macOS, where
+    /// every name is as it is spelt.
     /// </summary>
     [Theory]
     [InlineData("x.", true)]
@@ -57,6 +58,7 @@ public sealed class SpeltPathTests
 
         Assert.Equal(onWindows && OperatingSystem.IsWindows(), SpeltPath.TakesForAnother(Path.Combine(temp.Path, name)));
         Assert.Equal(onWindows && OperatingSystem.IsWindows(), SpeltPath.TakesForAnother(temp.Path + "/sub/../" + name));
+        Assert.Equal(onWindows && OperatingSystem.IsWindows(), SpeltPath.TakesForAnother("/from-no-drive/" + name));
         Assert.False(SpeltPath.TakesForAnother(Path.Combine(temp.Path, name, "a")));
     }
 
