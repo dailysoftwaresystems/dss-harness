@@ -293,7 +293,7 @@ public sealed partial class HelpTests
                 + "shard that ran it. They are listed beneath the table, and --json carries them on the leg as red: tests, each one's "
                 + "name, class, source and project as its report named it, its unit and its shard, and unknown, which says why "
                 + "which tests are red is not known, or not all of it - "
-                + $"'{DssHarness.Core.Testing.LegRed.NoReport}', a report that could not be read whole, a unit a shard did not report whole, or a "
+                + $"'{DssHarness.Core.Testing.LegRed.NoReport}', a report that could not be read whole, a unit a shard did not report whole, a "
                 + "failure a report names by no test its runner can be given, as Mocha's for a hook that threw, which is no red test, or a process, "
                 + "a shard or the whole command that failed though its reports name no red test - never that "
                 + "none was. The digest beside them keeps the first failures for a reader; this list cuts none.",

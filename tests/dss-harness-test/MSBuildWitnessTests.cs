@@ -318,6 +318,7 @@ public sealed class MSBuildWitnessTests
                 "start $([MSBuild]::Escape($(RunWorkingDirectory)))",
                 "calibration $(MSBuildVersion) $(_DssHarnessCalibration)",
                 "shown $([MSBuild]::Escape($(_DssHarnessShownSaid)))",
+                "hooks $([MSBuild]::Escape($(_DssHarnessHooks)))",
             ],
             says.Descendants("_DssHarnessSaid").Select(line => (string?)line.Attribute("Include")));
         Assert.Equal(
@@ -2396,7 +2397,7 @@ public sealed class MSBuildWitnessTests
     /// What a process of the tests said of each test application it ran that bears on how a session of it can end beside its
     /// tests is what its record of the application's project said, by its path: each type its build registers with
     /// Microsoft.Testing.Platform where the entry point the build generates registers them - none read where its project's
-    /// own does - the names of the variables its project gives it, and the options its project gives it on its command line,
+    /// own does, or the platform's MSBuild package is not there to generate one, as its own hook is not among them - the names of the variables its project gives it, and the options its project gives it on its command line,
     /// by their names: none read where they cannot be told option by option, or name a file whose arguments or
     /// configuration it reads. One whose record does not say what it registers - an older harness's, one not on the
     /// platform - is there saying nothing of it, a project that is no test project is not there, and nothing is of a phase
@@ -2420,11 +2421,12 @@ public sealed class MSBuildWitnessTests
         leg.Says("B", "B.dll", calibration: string.Empty, shown: string.Empty, hooks: "own", directory: leg.TestedIn);
         leg.Says("C", "C.dll", calibration: string.Empty, shown: string.Empty, hooks: "generated", directory: leg.TestedIn);
         leg.Says("D", "D.dll", calibration: string.Empty, shown: string.Empty, directory: leg.TestedIn);
-        leg.Says("E", "E.dll", options: "!", calibration: string.Empty, shown: string.Empty, hooks: "generated", directory: leg.TestedIn);
-        leg.Says("F", "F.dll", starts: "--report-trx @args.rsp", calibration: string.Empty, shown: string.Empty, hooks: "generated", directory: leg.TestedIn);
-        leg.Says("G", "G.dll", runs: "--config-file x.json", calibration: string.Empty, shown: string.Empty, hooks: "generated", directory: leg.TestedIn);
+        leg.Says("E", "E.dll", options: "!", calibration: string.Empty, shown: string.Empty, hooks: "generated Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook", directory: leg.TestedIn);
+        leg.Says("F", "F.dll", starts: "--report-trx @args.rsp", calibration: string.Empty, shown: string.Empty, hooks: "generated Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook", directory: leg.TestedIn);
+        leg.Says("G", "G.dll", runs: "--config-file x.json", calibration: string.Empty, shown: string.Empty, hooks: "generated Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook", directory: leg.TestedIn);
         leg.Says("H", "H.dll", tests: false, calibration: string.Empty, shown: string.Empty, hooks: "generated", directory: leg.TestedIn);
         leg.Says("I", "I.dll", calibration: string.Empty, shown: string.Empty, hooks: string.Empty, directory: leg.TestedIn);
+        leg.Says("K", "K.dll", calibration: string.Empty, shown: string.Empty, hooks: "generated microsoft.testing.platform.msbuild.testingplatformbuilderhook", directory: leg.TestedIn);
 
         // What the build said of them is no process's.
         leg.Says("J", "J.dll", calibration: string.Empty, shown: string.Empty, hooks: "generated");
@@ -2433,12 +2435,13 @@ public sealed class MSBuildWitnessTests
             [
                 "A.dll: Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook X.TestingPlatformBuilderHook | TESTINGPLATFORM_DEADLINE RETRIES | --timeout --report-trx",
                 "B.dll: - |  | ",
-                "C.dll:  |  | ",
+                "C.dll: - |  | ",
                 "D.dll: unsaid",
-                "E.dll:  |  | -",
-                "F.dll:  |  | -",
-                "G.dll:  |  | -",
+                "E.dll: Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook |  | -",
+                "F.dll: Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook |  | -",
+                "G.dll: Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook |  | -",
                 "I.dll: unsaid",
+                "K.dll: - |  | ",
             ],
             leg.Witness.Applications("test")!
                 .OrderBy(application => application.Key, StringComparer.Ordinal)

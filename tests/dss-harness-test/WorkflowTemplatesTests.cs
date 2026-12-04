@@ -101,9 +101,9 @@ public sealed class WorkflowTemplatesTests
         var definition = WorkflowTemplates.ShippedDefinition();
 
         Assert.Equal(WorkflowTemplates.ShippedWorkflowName, definition.Name);
-        Assert.Equal(189, Count(definition.Steps));
-        Assert.Equal(75, Count(definition.Recover!.Steps));
-        Assert.Equal(101, Count([.. definition.Steps, .. definition.Recover.Steps], "reason"));
+        Assert.Equal(197, Count(definition.Steps));
+        Assert.Equal(79, Count(definition.Recover!.Steps));
+        Assert.Equal(104, Count([.. definition.Steps, .. definition.Recover.Steps], "reason"));
         Assert.Equal(7, definition.Inputs.Count);
         Assert.Contains(definition.Inputs, input => input.Name == "finalTests" && input.Default == "affected");
         Assert.Equal(["affected", "all"], definition.Inputs.Single(input => input.Name == "finalTests").Options);
@@ -306,6 +306,7 @@ public sealed class WorkflowTemplatesTests
             ("rearm-mend", null, "changes"),
             ("rearm-close-class", null, "changes"),
             ("rearm-home-audit", null, "changes"),
+            ("rearm-cite", null, "changes"),
             ("rearm-settle", null, "changes"),
             ("release-settle", null, "changes"),
             ("review-scope", "map", "changes"),
