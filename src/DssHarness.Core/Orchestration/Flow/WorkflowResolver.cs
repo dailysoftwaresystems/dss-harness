@@ -329,7 +329,9 @@ public static class WorkflowResolver
 
         try
         {
-            called = WorkflowFileParser.Parse(path, text);
+            // A workflow inside a remote one the run began with is one an earlier release may have kept, read as one: what it
+            // drops is said where the run's frozen definition, which holds the same steps, is read (FrozenDefinition.Read).
+            called = WorkflowFileParser.Parse(path, text, place.Remote?.Reading);
         }
         catch (HarnessException refused)
         {
@@ -400,7 +402,9 @@ public static class WorkflowResolver
 
         try
         {
-            called = WorkflowFileParser.Parse(source.File, resolution.Definition);
+            // A remote workflow the run began with is one an earlier release may have kept, read as one: what it drops is
+            // said where the run's frozen definition, which holds the same steps, is read (FrozenDefinition.Read).
+            called = WorkflowFileParser.Parse(source.File, resolution.Definition, resolution.Reading);
         }
         catch (HarnessException refused)
         {

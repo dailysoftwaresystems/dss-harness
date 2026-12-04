@@ -71,6 +71,12 @@ public sealed class AgentRule
     public string Text => $"{Verb}({Pattern})";
 
     /// <summary>
+    /// Why a <c>Run</c> rule no longer applies (<see cref="IsRetired"/>): the reason a declared one is refused with, and
+    /// the reason one an earlier release kept is said with as it is dropped (<see cref="Orchestration.Flow.FrozenDefinition.Dropped"/>).
+    /// </summary>
+    public const string RetiredWhy = "no agent runs a command - the leg tools run only what config.json declares";
+
+    /// <summary>
     /// Why <paramref name="rule"/> is no rule a configuration, a definition or a workflow may declare, or
     /// <see langword="null"/> where it is one: the sentence the file is refused with, whole - a <c>Run</c> rule among them,
     /// which no agent's command is left to meet (<see cref="IsRetired"/>).
@@ -79,7 +85,9 @@ public sealed class AgentRule
 
     /// <summary>
     /// Whether <paramref name="rule"/> is a <c>Run</c> rule: one an earlier release read, which this one refuses where it is
-    /// declared - no agent runs a command - and drops from a run an earlier release froze, never applied.
+    /// declared - no agent runs a command - and drops, saying so, from what an earlier release kept: a run's frozen definition
+    /// (<see cref="Orchestration.Flow.FrozenDefinition"/>) and a file it kept (<see cref="Orchestration.Flow.DefinitionReading.Kept"/>),
+    /// never applied.
     /// </summary>
     public static bool IsRetired(string? rule)
     {
@@ -114,7 +122,7 @@ public sealed class AgentRule
         // Said before its pattern is read: a retired rule is deleted, whatever its pattern says.
         if (declared && IsRetired(text))
         {
-            return $"'{text}' is no longer read: no agent runs a command - the leg tools run only what config.json declares; delete the rule";
+            return $"'{text}' is no longer read: {RetiredWhy}; delete the rule";
         }
 
         if (pattern.Length == 0)

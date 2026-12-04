@@ -1560,7 +1560,10 @@ every source at once, and never remove one another's. A restriction is one strin
 gitignore reads them, matched against the path as it stands under each of the agent's roots, and
 `Web` one domain, the domain and every name under it, or `Web(*)` the web whole. A `Run(...)` rule an
 earlier release read is refused wherever it is written, saying to delete it: no agent runs a command,
-and the leg tools run only what `config.json` declares. A repository declares them under
+and the leg tools run only what `config.json` declares. One that release kept - in a run's frozen
+definition, or in the remote workflow a run began with or its agents' files, which nobody edits - is
+dropped instead, never refused, and the session that goes on with the run says each it dropped. A
+repository declares them under
 `agentPolicy.restrictions`, and a workflow's definitions and steps add their own to them, all applied
 together - each read where its file is, a rule that does not read refused there; `agentPolicy.webDomains` is the allow list beside them of the
 pages an agent reads and the results a search gives, a search source's own requests held to the

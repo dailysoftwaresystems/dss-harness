@@ -241,7 +241,10 @@ public static partial class HelpTopics
         builder.AppendLine("agent's roots; Web one domain, the domain and every name under it, or Web(*) the web");
         builder.AppendLine("whole. A Run(...) rule an earlier release read is refused wherever it is written, saying");
         builder.AppendLine("to delete it: no agent runs a command, and the leg tools run only what config.json");
-        builder.AppendLine("declares. Declared under agentPolicy.restrictions in config.json, and a workflow's");
+        builder.AppendLine("declares. One that release kept - in a run's frozen definition, or in the remote workflow");
+        builder.AppendLine("a run began with or its agents' files, which nobody edits - is dropped instead, never");
+        builder.AppendLine("refused, and the session that goes on with the run says each it dropped.");
+        builder.AppendLine("Declared under agentPolicy.restrictions in config.json, and a workflow's");
         builder.AppendLine("definitions and steps add their own to them, all applied together - each read where its");
         builder.AppendLine("file is, a rule that does not read refused there. agentPolicy.webDomains");
         builder.AppendLine("is the allow list beside them: left out, any address, the machine's own and its network's");

@@ -28,6 +28,11 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// </param>
 /// <param name="Moving">Whether the ref was a branch, allowed by <c>pin: any</c>, which moves.</param>
 /// <param name="FromLastResolved">Whether the forge could not be reached and the cache's newest resolution of the ref was used.</param>
+/// <param name="BegunWith">
+/// Whether the commit is the one a run's own record names for the use (<see cref="WorkflowRecordedUse"/>): the workflow the
+/// run began with, kept by whichever release began it, so its files are read as an earlier release's kept files are
+/// (<see cref="DefinitionReading.Kept"/>) - never as one resolved afresh, which a person can still change.
+/// </param>
 public sealed record WorkflowRemoteResolution(
     WorkflowRemoteSource Source,
     string Commit,
@@ -35,8 +40,15 @@ public sealed record WorkflowRemoteResolution(
     string Definition,
     IReadOnlyDictionary<string, byte[]> Files,
     bool Moving = false,
-    bool FromLastResolved = false)
+    bool FromLastResolved = false,
+    bool BegunWith = false)
 {
+    /// <summary>
+    /// How the workflow's files are read (<see cref="DefinitionReading"/>): kept where the run began with this commit
+    /// (<see cref="BegunWith"/>), as a person edits them where it was resolved afresh.
+    /// </summary>
+    public DefinitionReading Reading => BegunWith ? DefinitionReading.Kept() : DefinitionReading.Edited;
+
     /// <summary>The name the workflow goes by inside the run (<see cref="WorkflowRemote.Name(WorkflowRemoteSource, string)"/>).</summary>
     public string Name => WorkflowRemote.Name(Source, Commit);
 
@@ -158,6 +170,21 @@ public sealed class WorkflowRemoteFetcher(
     /// workflow cache that could not be named, written or read, or whose lock was held (<see cref="WorkflowCache.FailedExit"/>).
     /// </exception>
     public async Task<WorkflowRemoteResolution> ResolveAsync(
+        WorkflowRemoteSource source,
+        WorkflowSourcesConfig? settings,
+        Func<string, string?> environment,
+        WorkflowRecordedUse? recorded,
+        CancellationToken cancellationToken)
+    {
+        // A run's own record of the use names the commit the run began with, wherever its files come from: the workflow
+        // an earlier release may have kept, read as one (WorkflowRemoteResolution.BegunWith).
+        var resolution = await ResolvedAsync(source, settings, environment, recorded, cancellationToken).ConfigureAwait(false);
+
+        return recorded is null ? resolution : resolution with { BegunWith = true };
+    }
+
+    /// <inheritdoc cref="ResolveAsync"/>
+    private async Task<WorkflowRemoteResolution> ResolvedAsync(
         WorkflowRemoteSource source,
         WorkflowSourcesConfig? settings,
         Func<string, string?> environment,

@@ -3848,7 +3848,8 @@ on its standard output, a line at a time, and its log - both streams - beside it
 its every text refused where the verb's parser would read it as an option or a file of words; edits through `EditedText` over `EncodedText` (the encoding rule the graph's `CodeFileText` reads
 by too, its lines cut by `CodeFileText.Spans`); no command - the leg tools run what `config.json` declares through the
 services a leg step runs by, bounded as a leg step is, `agentPolicy.commandTimeoutSeconds` and
-`maxCommandTimeoutSeconds` retired and refused by `MisplacedKeys`, a `Run(...)` rule by `AgentRule.Problem`, and a
+`maxCommandTimeoutSeconds` retired and refused by `MisplacedKeys`, a `Run(...)` rule by `AgentRule.Problem` - one an
+earlier release kept dropped and said instead (`DefinitionReading`, `FrozenDefinition.Dropped`) - and a
 call of a tool an earlier release gave answered from `AgentTools.RetiredTools` - each part of its work by the tool that
 does it now, and of those only the ones the step is given (`AgentRetiredTool.Refusal`) - which `ClaudeCodeTools.ServedAs` and
 `AgentStreamAccount` read a stream that release stored by; a child's environment `AgentChildEnvironment`'s, every name
@@ -6536,7 +6537,11 @@ earlier release left out, as it left out every null and had none of the members 
 member a new definition is refused for naming, which an earlier release's may hold (`FrozenDefinition.Retired`: the
 advisor's `kinds`, the codebase graph's `maxFileBytes`), read in its shape and ignored, each value of a list a new
 definition is refused for naming (`FrozenDefinition.RetiredValues`: a step's `Run(...)` rule) dropped from the list as
-it is read, the rest kept as written, and each member written in a
+it is read, the rest kept as written - a retired member that held a value and each retired value dropped
+each said by the session that reads it to go on (`FrozenDefinition.Dropped`), as a warning, and the remote
+workflows the run began with, read at the commits it recorded, and their agents' files read the same way, a
+retired key or rule dropped and never refused (`WorkflowRemoteResolution.BegunWith`, `DefinitionReading.Kept`),
+the agents' said with the definition's (`WorkflowCheck.Dropped`), for nobody edits a commit - and each member written in a
 shape this build changed (`FrozenDefinition.Reshaped`: a sweep's `arms`, a test step's `filter`) held to the shape that
 release wrote it in and read as what this build's parser makes of the same words - a sweep's list of arm ids, written
 empty on every step that named none, read as no arms, every arm swept, and the ids it listed as the list they are; a

@@ -2021,6 +2021,89 @@ public sealed class RemoteWorkflowUseTests
     }
 
     /// <summary>
+    /// A run release 0.7.2 began of a remote workflow whose step and agent each held a Run(...) rule - retired since, for no
+    /// agent runs a command - goes on: the check reads the workflow at the commit the run recorded as files an earlier
+    /// release kept, each rule dropped and never refused - nobody can delete a line from a commit - and each session says
+    /// what it dropped, the frozen definition's step's rule and the agent's, before it stops at the question the run
+    /// left open or answers it. The same workflow resolved afresh is one a person edits, and is refused for its rule.
+    /// </summary>
+    [Fact]
+    public async Task ARunA0_7_2ReleaseBeganOfARemoteWorkflowHoldingRunRules_GoesOn_SayingEachRuleItDrops()
+    {
+        const string Fixing = "name: security-review\nsteps:\n  - name: fix\n    type: reason\n    agent: reviewer\n    prompt: prompts/fix.md\n    outputs: schemas/fix.json\n    restrictions: [Read(secrets/**)]\n  - name: review\n    type: pause\n    dependsOn: [fix]\n    question: go on?\n    options: [stay, go]\n";
+        const string Agent = "---\nname: reviewer\ndescription: reviews the paths\n---\nYou review.\n";
+        const string Schema = """{ "type": "object", "properties": { "done": { "type": "boolean" } }, "required": ["done"], "additionalProperties": false }""";
+        const string Rule = "Run(npm *)";
+        const string Why = ", which this build no longer reads: no agent runs a command - the leg tools run only what config.json declares; it is dropped, and the run goes on without it";
+        using var temp = new TempDirectory();
+        var (remote, cache, fetcher, _) = Fixture(temp);
+        var began = await remote.CommitAsync(("security-review.yml", Fixing), ("agents/reviewer.md", Agent), ("prompts/fix.md", "Fix the paths.\n"), ("schemas/fix.json", Schema));
+        await remote.TagAsync("v1", began);
+        var (repository, _) = await FlowServiceTests.RepositoryAsync(
+            $"name: flow\nsteps:\n  - name: scan\n    use: {Source}\n",
+            new HarnessConfig { Workflows = [FlowServiceTests.Workflow], WorkflowSources = Allowed(), Defaults = new HarnessDefaults { AgentTier = TestAdvice.AgentTier }, Providers = TestAdvice.Providers, TierConfig = TestAdvice.TierConfig });
+        using var disposed = repository;
+        var harness = repository.Harness;
+        var validation = new WorkflowValidationService(
+            harness.ContextLoader,
+            harness.FileSystem,
+            harness.Platform,
+            new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform),
+            DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild,
+            fetcher,
+            cache);
+        var service = FlowServiceTests.Service(harness, new Pausing(), validation: validation);
+        var run = FlowServiceTests.RunOf(repository);
+
+        Assert.Equal(FlowExit.Paused, (await service.RunAsync(repository.Path, FlowServiceTests.Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(FlowServiceTests.Bound, Token)).ExitCode);
+
+        // What release 0.7.2 began: the same workflow at a commit whose step and agent each hold the rule, which that
+        // release read - every record of the run naming that commit, and the step's rule frozen with it.
+        var ruled = await remote.CommitAsync(
+            ("security-review.yml", Fixing.Replace("[Read(secrets/**)]", $"[Read(secrets/**), {Rule}]", StringComparison.Ordinal)),
+            ("agents/reviewer.md", Agent.Replace("---\nYou", $"restrictions: [{Rule}]\n---\nYou", StringComparison.Ordinal)),
+            ("prompts/fix.md", "Fix the paths.\n"),
+            ("schemas/fix.json", Schema));
+        await remote.TagAsync("v1", ruled);
+
+        foreach (var file in System.IO.Directory.EnumerateFiles(run.Directory, "*", SearchOption.AllDirectories)
+            .Where(file => !file.StartsWith(run.RemoteWorkflowsDirectory + Path.DirectorySeparatorChar, StringComparison.Ordinal)))
+        {
+            var text = File.ReadAllText(file);
+
+            if (text.Contains(began, StringComparison.Ordinal))
+            {
+                File.WriteAllText(file, text.Replace(began, ruled, StringComparison.Ordinal));
+            }
+        }
+
+        _ = EarlierRelease.Freeze(run, EarlierRelease.WithRunRule(EarlierRelease.Frozen(run), Rule));
+
+        int Said(string sentence) => harness.StandardError.ToString().Split(sentence).Length - 1;
+
+        var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(FlowServiceTests.Bound, Token);
+
+        // Stopped by the question the run left open, and by nothing it began with.
+        Assert.Equal(HarnessExit.Refused, resumed.ExitCode);
+        Assert.StartsWith("nothing of this run can run until the question of step ", resumed.Message, StringComparison.Ordinal);
+        Assert.Equal(1, Said($"step 'fix' of the run's definition holds the restriction '{Rule}'{Why}"));
+        Assert.Equal(1, Said($"agent 'reviewer' holds the restriction '{Rule}'{Why}"));
+
+        var answered = await service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(FlowServiceTests.Bound, Token);
+
+        Assert.Equal((HarnessExit.Success, "done"), (answered.ExitCode, answered.Message));
+        Assert.Equal(2, Said($"step 'fix' of the run's definition holds the restriction '{Rule}'{Why}"));
+        Assert.Equal(2, Said($"agent 'reviewer' holds the restriction '{Rule}'{Why}"));
+
+        // Resolved afresh, the commit is one a person edits: refused for the rule, and nothing said dropped.
+        var afresh = Assert.Single((await validation.CheckAsync(repository.Path, FlowServiceTests.Workflow, Token)).Workflows);
+
+        Assert.False(afresh.Holds);
+        Assert.Contains(afresh.Lines, line => line.Contains($"'{Rule}' is no longer read: no agent runs a command", StringComparison.Ordinal));
+        Assert.Empty(afresh.Dropped);
+    }
+
+    /// <summary>
     /// A run's later session checks the remote workflows it began with by the run's own copy first, as its steps read
     /// them: the user's cache pruned since, and then the network not there - or the tag moved to another commit, and the
     /// one the run began with reached by no branch or tag of the repository any more - takes nothing from the run, which

@@ -114,8 +114,9 @@ public sealed class AdvisorRunner(
         var files = WorkflowNamedFiles.OfRun(fileSystem, platform.PathComparison, layout);
 
         // The advisor's own definition and prompt, read as the definition's check reads them - the file the
-        // orchestrator names, which the check holds to be there.
-        var (definition, problems) = AgentDefinitionParser.Parse(files.ReadText(context.Layout, call.Workflow, $"agents/{call.Advisor.Agent}.md", "an agent definition"), call.Advisor.Agent);
+        // orchestrator names, which the check holds to be there; a remote workflow's from the run's own copy, as an
+        // earlier release may have kept it.
+        var (definition, problems) = AgentDefinitionParser.Parse(files.ReadText(context.Layout, call.Workflow, $"agents/{call.Advisor.Agent}.md", "an agent definition"), call.Advisor.Agent, DefinitionReading.OfRun(call.Workflow));
 
         if (problems.Count > 0 || definition is null)
         {

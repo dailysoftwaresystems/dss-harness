@@ -836,7 +836,9 @@ public sealed class ReasonStepRunner(
     /// <summary>
     /// The agent definition <paramref name="agent"/> names, read whole; null where none is named. The file that does
     /// read and holds problems, or is not there, is refused - the definition's check said its problems when the run
-    /// began, and this says where they are again.
+    /// began, and this says where they are again. A remote workflow's is read from the run's own copy, as an earlier
+    /// release may have kept it (<see cref="DefinitionReading.OfRun"/>): what this build retired since is dropped, said by
+    /// the session that went on with the run.
     /// </summary>
     /// <param name="files">Reads the files the workflow names.</param>
     /// <param name="layout">The repository's layout.</param>
@@ -849,7 +851,7 @@ public sealed class ReasonStepRunner(
             return null;
         }
 
-        var (definition, problems) = AgentDefinitionParser.Parse(files.ReadText(layout, workflow, $"agents/{agent}.md", "an agent definition"), agent);
+        var (definition, problems) = AgentDefinitionParser.Parse(files.ReadText(layout, workflow, $"agents/{agent}.md", "an agent definition"), agent, DefinitionReading.OfRun(workflow));
 
         if (problems.Count > 0 || definition is null)
         {

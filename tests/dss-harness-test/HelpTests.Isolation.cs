@@ -43,7 +43,9 @@ public sealed partial class HelpTests
                 + "patterns as gitignore reads them, matched against the path as it stands under each of the agent's roots; Web "
                 + "one domain, the domain and every name under it, or Web(*) the web whole. A Run(...) rule an earlier release "
                 + "read is refused wherever it is written, saying to delete it: no agent runs a command, and the leg tools run "
-                + "only what config.json declares.",
+                + "only what config.json declares. One that release kept - in a run's frozen definition, or in the remote "
+                + "workflow a run began with or its agents' files, which nobody edits - is dropped instead, never refused, and "
+                + "the session that goes on with the run says each it dropped.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains("Declared under agentPolicy.restrictions in config.json", prose, StringComparison.Ordinal);
