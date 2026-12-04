@@ -215,9 +215,10 @@ public sealed class ClaudeToolDeciderTests : IDisposable
 
     /// <summary>
     /// The engine's tool server's tools, as Claude Code names them: every tool of the tool runtime - its file tools, its
-    /// command tool and the web's - and the run's graph and leg tools, each the runtime's name behind the server's prefix;
-    /// a step's are every one the runtime offers it - its search where it has a source, its command tool where it runs
-    /// commands, the file tools of its read and write.
+    /// reads and the web's - and the run's graph and leg tools, each the runtime's name behind the server's prefix; a
+    /// step's are every one the runtime offers it - its search where it has a source, the file tools of its read and write,
+    /// and no tool by run alone, which gives the leg tools where the repository declares legs. A retired tool's served
+    /// name is still read as the runtime's name of it, for an earlier release's streams hold it.
     /// </summary>
     [Fact]
     public void TheServersTools_AreEveryToolOfTheRuntime_ByTheServersNames()
@@ -226,11 +227,11 @@ public sealed class ClaudeToolDeciderTests : IDisposable
             [
                 AgentTools.ViewFile, AgentTools.FindFiles, AgentTools.SearchFiles, AgentTools.ReadResult, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.CreateFile, AgentTools.ReplaceInFile,
                 AgentTools.InsertInFile, AgentTools.CreateDirectory, AgentTools.DeleteFile, AgentTools.DeleteDirectory, AgentTools.MovePath,
-                AgentTools.RunCommand, AgentTools.WebFetch, AgentTools.WebSearch, AgentGraphSupport.ToolName, AgentMeasureSupport.ToolName,
+                AgentTools.WebFetch, AgentTools.WebSearch, AgentGraphSupport.ToolName, AgentMeasureSupport.ToolName,
                 AgentLegCalls.BuildToolName, AgentLegCalls.RunRunnerToolName,
             ],
             ClaudeCodeTools.ServerTools);
-        Assert.Contains(AgentTools.RunCommand, ClaudeCodeTools.ServerTools);
+        Assert.DoesNotContain("run_command", ClaudeCodeTools.ServerTools);
         Assert.Contains(AgentTools.ViewFile, ClaudeCodeTools.ServerTools);
         Assert.Contains(AgentTools.WebFetch, ClaudeCodeTools.ServerTools);
         Assert.Equal("mcp__dssharness__web_search", ClaudeCodeTools.ServedName(AgentTools.WebSearch));
@@ -240,14 +241,14 @@ public sealed class ClaudeToolDeciderTests : IDisposable
         Assert.Equal(AgentGraphSupport.ToolName, ClaudeCodeTools.ServedAs("mcp__dssharness__graph"));
         Assert.Equal(AgentMeasureSupport.ToolName, ClaudeCodeTools.ServedAs("mcp__dssharness__measure"));
         Assert.Equal(AgentTools.ViewFile, ClaudeCodeTools.ServedAs("mcp__dssharness__view_file"));
-        Assert.Equal(AgentTools.RunCommand, ClaudeCodeTools.ServedAs("mcp__dssharness__run_command"));
+        Assert.Equal("run_command", ClaudeCodeTools.ServedAs("mcp__dssharness__run_command"));
         Assert.Null(ClaudeCodeTools.ServedAs("mcp__dssharness__no_such_tool"));
         Assert.Null(ClaudeCodeTools.ServedAs("mcp__other__web_fetch"));
         Assert.Null(ClaudeCodeTools.ServedAs("web_fetch"));
         Assert.Null(ClaudeCodeTools.ServedAs("WebFetch"));
 
         Assert.Equal(["mcp__dssharness__view_file", "mcp__dssharness__find_files", "mcp__dssharness__search_files", "mcp__dssharness__read_result", "mcp__dssharness__git_history", "mcp__dssharness__harness_read"], ClaudeCodeTools.ServedOf(AgentCapability.Read));
-        Assert.Equal(["mcp__dssharness__run_command"], ClaudeCodeTools.ServedOf(AgentCapability.Run));
+        Assert.Empty(ClaudeCodeTools.ServedOf(AgentCapability.Run));
         Assert.Equal(
             [AgentTools.ViewFile, AgentTools.FindFiles, AgentTools.SearchFiles, AgentTools.ReadResult, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.CreateFile, AgentTools.ReplaceInFile, AgentTools.InsertInFile, AgentTools.CreateDirectory, AgentTools.DeleteFile, AgentTools.DeleteDirectory, AgentTools.MovePath],
             ClaudeCodeTools.FileTools);
@@ -255,16 +256,16 @@ public sealed class ClaudeToolDeciderTests : IDisposable
         var ground = PolicyGrounds.Of(_worktree, [_worktree], [_worktree], [], [], []);
         var search = new AgentWebSearch([WebSearchFixtures.Source("alpha", """{ "kind": "json-api", "url": "https://alpha.example.test/?q={query}", "items": "$.items", "title": "{@.title}", "link": "{@.link}" }""")], 60, new Dictionary<string, DssHarness.Core.Web.Search.WebSearchKey>());
         Assert.Equal(
-            [AgentTools.CreateDirectory, AgentTools.CreateFile, AgentTools.DeleteDirectory, AgentTools.DeleteFile, AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.InsertInFile, AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile, AgentTools.RunCommand, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch],
+            [AgentTools.CreateDirectory, AgentTools.CreateFile, AgentTools.DeleteDirectory, AgentTools.DeleteFile, AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.InsertInFile, AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch],
             ClaudeCodeTools.Served(AgentTools.Offered(ground, new AgentToolOffer())));
         Assert.Equal(
-            [AgentTools.CreateDirectory, AgentTools.CreateFile, AgentTools.DeleteDirectory, AgentTools.DeleteFile, AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.InsertInFile, AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile, AgentTools.RunCommand, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch, AgentTools.WebSearch],
+            [AgentTools.CreateDirectory, AgentTools.CreateFile, AgentTools.DeleteDirectory, AgentTools.DeleteFile, AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.InsertInFile, AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch, AgentTools.WebSearch],
             ClaudeCodeTools.Served(AgentTools.Offered(ground, new AgentToolOffer { WebSearch = search })));
         Assert.Equal(
             [AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile],
             ClaudeCodeTools.Served(AgentTools.Offered(ground with { Capabilities = [AgentCapability.Read] }, new AgentToolOffer { WebSearch = search })));
         Assert.Equal(
-            [AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.RunCommand, AgentTools.SearchFiles, AgentTools.ViewFile],
+            [AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile],
             ClaudeCodeTools.Served(AgentTools.Offered(ground with { Capabilities = [AgentCapability.Read, AgentCapability.Run] }, new AgentToolOffer())));
     }
 

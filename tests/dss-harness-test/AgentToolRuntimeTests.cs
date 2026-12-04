@@ -80,7 +80,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     {
         Assert.Equal(
             [AgentTools.CreateDirectory, AgentTools.CreateFile, AgentTools.DeleteDirectory, AgentTools.DeleteFile, AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.InsertInFile,
-             AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile, AgentTools.RunCommand, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch],
+             AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch],
             Names(Open()));
         Assert.Equal([AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile], Names(Open(capabilities: [AgentCapability.Read])));
         Assert.Equal([AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch], Names(Open(capabilities: [AgentCapability.Read, AgentCapability.Web])));
@@ -90,8 +90,8 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     }
 
     /// <summary>
-    /// The run's measure tool, where its run is given one: offered among the harness's own to a ground that runs
-    /// commands - one that does not is not offered it, nor is the run's reporter, by the one rule the Claude Code client
+    /// The run's measure tool, where its run is given one: offered among the harness's own to a ground given run - one
+    /// that is not is not offered it, nor is the run's reporter, by the one rule the Claude Code client
     /// serves it by - standing alone in its turn (Barrier), for a measurement is a build and a test run, never a read
     /// beside others. Its call is handed its own id, as the stored stream records it, and where its records go - the
     /// call's own folder of the step's directory, by that id - and is answered with what the cell showed - a red leg's entry
@@ -215,13 +215,14 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     {
         var runtime = Open(capabilities: [AgentCapability.Read]);
 
-        var result = await Call(runtime, AgentTools.RunCommand, ("program", "git"));
+        var result = await Call(runtime, AgentTools.CreateFile, ("path", "a.txt"), ("content", "x"));
 
         Assert.False(result.Ok);
-        Assert.Equal("'run_command' is no tool this step is given: it is given find_files, git_history, harness_read, read_result, search_files, view_file", result.Text);
+        Assert.Equal("'create_file' is no tool this step is given: it is given find_files, git_history, harness_read, read_result, search_files, view_file", result.Text);
+        Assert.False(File.Exists(Path.Combine(_worktree, "a.txt")));
 
         var denied = Assert.Single(_events.All.OfType<PermissionDenied>());
-        Assert.Equal((AgentTools.RunCommand, AgentTools.RunCommand, AgentToolRuntime.ToolsRule), (denied.Tool, denied.Subject, denied.Rule));
+        Assert.Equal((AgentTools.CreateFile, AgentTools.CreateFile, AgentToolRuntime.ToolsRule), (denied.Tool, denied.Subject, denied.Rule));
 
         var finished = Assert.Single(_events.All.OfType<ToolCallFinished>());
         Assert.Equal(("call_1", false, result.Text), (finished.Id, finished.Ok, finished.Result));
@@ -231,6 +232,28 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         runtime.Dispose();
         var line = JsonNode.Parse(Assert.Single(File.ReadAllLines(Path.Combine(_step, AgentCallRecords.DenialsFileName))))!;
         Assert.Equal(AgentToolRuntime.ToolsRule, line["rule"]!.GetValue<string>());
+    }
+
+    /// <summary>
+    /// A call of a tool an earlier release gave - run_command, which a conversation that release began may still call - is
+    /// refused on a step given every capability, saying why the tool is gone and what does its work now, and recorded as
+    /// every denial is; nothing is started.
+    /// </summary>
+    [Fact]
+    public async Task ACallOfARetiredTool_IsRefusedSayingWhatDoesItsWorkNow_NothingStarted()
+    {
+        var processes = new Uncontaining();
+        var runtime = Open(processes: processes);
+
+        var result = await Call(runtime, "run_command", ("program", "git"), ("args", new[] { "status" }));
+
+        Assert.Equal((false, false), (result.Ok, result.Ran));
+        Assert.Equal(AgentTools.Retired("run_command")!.Refusal, result.Text);
+        Assert.StartsWith("run_command is retired: no agent runs a command; build with build_leg, test with measure, ", result.Text, StringComparison.Ordinal);
+
+        var denied = Assert.Single(_events.All.OfType<PermissionDenied>());
+        Assert.Equal(("run_command", "run_command", AgentToolRuntime.ToolsRule), (denied.Tool, denied.Subject, denied.Rule));
+        Assert.Empty(processes.Started);
     }
 
     /// <summary>An input that is no JSON, or does not hold to the tool's schema, fails and says how the tool is called.</summary>
@@ -857,8 +880,8 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     }
 
     /// <summary>
-    /// A step whose writes narrow it takes back what its own commands made: a file a command wrote in its worktree - one
-    /// git does not track, that the worktree did not hold as the step's run began - is deleted outside its writes, and a
+    /// A step whose writes narrow it takes back what its own builds made: a file a leg tool's build or a runner wrote in its
+    /// worktree - one git does not track, that the worktree did not hold as the step's run began - is deleted outside its writes, and a
     /// directory holding only such files with them, on an API client's call and on a call the engine's tool server serves
     /// Claude Code alike, and moved away from where it was made; an untracked file that was there as the step began, and a
     /// file git tracks, are refused, each refusal saying what may be taken back. A write over what the step made leaves a
@@ -866,7 +889,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     /// writes stop its item at the fold, asking a person to delete what the agent itself made.
     /// </summary>
     [Fact]
-    public async Task AStepWhoseWritesNarrowIt_TakesBackWhatItsOwnCommandsMade_AndNothingElse()
+    public async Task AStepWhoseWritesNarrowIt_TakesBackWhatItsOwnBuildsMade_AndNothingElse()
     {
         await _harness.InitializeGitRepositoryAsync(_worktree, Token);
         Write("Makefile", "all:\n");
@@ -886,12 +909,11 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.Equal(["old.o"], start!.Untracked);
 
         var runtime = Open(writes: ["Makefile"], stepStart: start);
-        var (program, arguments) = OperatingSystem.IsWindows()
-            ? ("powershell", new[] { "-NoProfile", "-Command", "Set-Content -Path calc.o -Value made; Set-Content -Path str.o -Value made; New-Item -ItemType Directory -Path obj | Out-Null; Set-Content -Path obj/deps.o -Value made" })
-            : ("sh", new[] { "-c", "echo made > calc.o && echo made > str.o && mkdir obj && echo made > obj/deps.o" });
 
-        var made = await Call(runtime, AgentTools.RunCommand, ("program", program), ("args", arguments));
-        Assert.True(made.Ok, made.Text);
+        // What a build of the step's made as it ran: a leg tool's, or a runner's that writes the tree.
+        Write("calc.o", "made\n");
+        Write("str.o", "made\n");
+        Write(Path.Combine("obj", "deps.o"), "made\n");
 
         // A write over what the step made would leave it standing outside the step's writes: refused in a write's words.
         var overwritten = await Call(runtime, AgentTools.CreateFile, ("path", "calc.o"), ("content", "x"), ("overwrite", true));
@@ -1492,44 +1514,11 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.Equal(Math.Max(1, Environment.ProcessorCount / CodebaseGraphService.ReadShare), AgentToolRuntime.MostTogether);
     }
 
-    /// <summary>A command runs where it is asked to start, given its input, and answers how it ended and what it printed, its log kept whole.</summary>
-    [Fact]
-    public async Task RunCommand_RunsAProgram_AndAnswersHowItEnded()
-    {
-        Directory.CreateDirectory(Path.Combine(_worktree, "sub"));
-        var runtime = Open();
-
-        var (program, arguments) = Shell("echo hello", "echo hello");
-        var said = await Call(runtime, AgentTools.RunCommand, "c1", ("program", program), ("args", arguments));
-        Assert.True(said.Ok, said.Text);
-        Assert.Matches(@"^exit 0, after \d+\.\d s:\nhello$", said.Text);
-        Assert.Equal(AgentCallRecords.ResultFile(_step, "c1"), said.File);
-        Assert.True(File.Exists(said.File));
-
-        var (inProgram, inArguments) = Shell("sort", "cat");
-        var given = await Call(runtime, AgentTools.RunCommand, "c2", ("program", inProgram), ("args", inArguments), ("stdin", "fed\n"));
-        Assert.EndsWith(":\nfed", given.Text, StringComparison.Ordinal);
-
-        var (cdProgram, cdArguments) = Shell("cd", "pwd");
-        var started = await Call(runtime, AgentTools.RunCommand, "c3", ("program", cdProgram), ("args", cdArguments), ("cwd", "sub"));
-        Assert.EndsWith($":\n{Path.Combine(_worktree, "sub")}", started.Text, StringComparison.Ordinal);
-
-        var (failProgram, failArguments) = Shell("exit 3", "exit 3");
-        var failed = await Call(runtime, AgentTools.RunCommand, "c4", ("program", failProgram), ("args", failArguments));
-        Assert.False(failed.Ok);
-        Assert.Matches(@"^exit 3, after \d+\.\d s; it printed nothing$", failed.Text);
-
-        var missing = await Call(runtime, AgentTools.RunCommand, "c5", ("program", "dh-no-such-program-7f3"));
-        Assert.False(missing.Ok);
-        Assert.StartsWith("'dh-no-such-program-7f3' could not be started: ", missing.Text, StringComparison.Ordinal);
-    }
-
     /// <summary>
-    /// Every call's answer, and its end in the stream, says whether its tool ran, apart from whether it succeeded: a
-    /// command that started ran however it exited - grep, rg and git grep exit 1 finding nothing, and that is a search
-    /// made - as a search that matched no line did; a call refused, one whose input does not hold, one whose search is no
-    /// pattern or has no directory to search, and a command that could not be started or has no directory to start in did
-    /// none of their work. What a closing record cites as a search is held to it.
+    /// Every call's answer, and its end in the stream, says whether its tool ran, apart from whether it succeeded: a verb
+    /// harness_read started ran however its program exited, as a search that matched no line did; a call refused, one
+    /// whose input does not hold, one whose search is no pattern or has no directory to search, and a verb whose program
+    /// could not be started did none of their work. What a closing record cites as a search is held to it.
     /// </summary>
     [Fact]
     public async Task EveryCallSaysWhetherItsToolRan_ApartFromWhetherItSucceeded()
@@ -1537,17 +1526,15 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var runtime = Open(restrictions: [Restriction("Read(secret.txt)")]);
         Write("a.txt", "alpha\n");
 
-        var (failProgram, failArguments) = Shell("exit 1", "exit 1");
         var answers = new[]
         {
-            await Call(runtime, AgentTools.RunCommand, "exited", ("program", failProgram), ("args", failArguments)),
+            await Call(runtime, AgentTools.HarnessRead, "exited", ("verb", "read-orchestrator-report"), ("orchestrator", "absent")),
             await Call(runtime, AgentTools.SearchFiles, "unmatched", ("pattern", "zeta")),
             await Call(runtime, AgentTools.ViewFile, "refused", ("path", "secret.txt")),
             await runtime.RunAsync(new AgentToolCallRequest("unheld", AgentTools.ViewFile, "{}"), Token),
             await Call(runtime, AgentTools.SearchFiles, "no-pattern", ("pattern", "(")),
             await Call(runtime, AgentTools.FindFiles, "no-directory", ("pattern", "*"), ("path", "nope")),
-            await Call(runtime, AgentTools.RunCommand, "unstarted", ("program", "dh-no-such-program-7f3")),
-            await Call(runtime, AgentTools.RunCommand, "nowhere", ("program", "git"), ("cwd", "nope")),
+            await Call(Open(self: () => ("dh-no-such-program-7f3", Array.Empty<string>())), AgentTools.HarnessRead, "unstarted", ("verb", "queue")),
         };
 
         Assert.Equal(
@@ -1559,7 +1546,6 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
                 ("no-pattern", false, false),
                 ("no-directory", false, false),
                 ("unstarted", false, false),
-                ("nowhere", false, false),
             ],
             answers.Select(answer => (answer.Id, answer.Ok, answer.Ran)));
 
@@ -1570,231 +1556,54 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     }
 
     /// <summary>
-    /// A command is decided with the input its call writes it: a program that reads its script from its input is refused
-    /// where the call gives one, and nothing of it runs.
+    /// A verb harness_read runs that prints nothing for the step's bound on silence is ended whole, and the answer says so
+    /// before what the verb printed.
     /// </summary>
     [Fact]
-    public async Task RunCommand_GivenAnInput_IsDecidedAsTheProgramReadsIt()
+    public async Task HarnessRead_EndsAVerbSilentPastItsBound()
     {
-        var runtime = Open();
+        IReadOnlyList<string> prefix = OperatingSystem.IsWindows()
+            ? ["-NoProfile", "-Command", "Start-Sleep -Seconds 30; #"]
+            : ["-c", "sleep 30", "sh"];
+        var runtime = Open(
+            limits: new AgentLimits(null, null, null, StallSeconds: 1),
+            self: () => (OperatingSystem.IsWindows() ? "powershell" : "sh", prefix));
 
-        var given = await Call(runtime, AgentTools.RunCommand, "c1", ("program", "sh"), ("stdin", "echo hi\n"));
-
-        Assert.False(given.Ok);
-        Assert.Equal("this tool could not decide 'sh' ('sh' reads the script it runs from its input, which this does not read): it denies what it cannot decide", given.Text);
-    }
-
-    /// <summary>A program named by a relative path is the one where the command starts, never one in this process's directory.</summary>
-    [Fact]
-    public async Task RunCommand_ReadsARelativeProgramWhereItStarts()
-    {
-        var name = OperatingSystem.IsWindows() ? "run.cmd" : "run.sh";
-        Write(Path.Combine("sub", name), OperatingSystem.IsWindows() ? "@echo from-sub\r\n" : "#!/bin/sh\necho from-sub\n");
-
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(Path.Combine(_worktree, "sub", name), (UnixFileMode)Convert.ToInt32("755", 8));
-        }
-
-        var ran = await Call(Open(), AgentTools.RunCommand, ("program", "./" + name), ("cwd", "sub"));
-
-        Assert.True(ran.Ok, ran.Text);
-        Assert.EndsWith(":\nfrom-sub", ran.Text, StringComparison.Ordinal);
-    }
-
-    /// <summary>A command that prints nothing for the step's bound on silence is ended whole, and says so.</summary>
-    [Fact]
-    public async Task RunCommand_EndsACommandSilentPastItsBound()
-    {
-        var runtime = Open(limits: new AgentLimits(null, null, null, StallSeconds: 1));
-        var (program, arguments) = OperatingSystem.IsWindows()
-            ? ("powershell", new[] { "-NoProfile", "-Command", "Start-Sleep -Seconds 30" })
-            : Shell(string.Empty, "sleep 30");
-
-        var stopped = await Call(runtime, AgentTools.RunCommand, ("program", program), ("args", arguments));
+        var stopped = await Call(runtime, AgentTools.HarnessRead, ("verb", "queue"));
 
         Assert.False(stopped.Ok);
-        Assert.StartsWith("stopped: it printed nothing for 1 s, after ", stopped.Text, StringComparison.Ordinal);
+        Assert.StartsWith("stopped: it printed nothing for 1 s:\n", stopped.Text, StringComparison.Ordinal);
     }
 
-    /// <summary>A command runs contained, in a session recorded beside the step, and what its container could not reach is kept.</summary>
+    /// <summary>
+    /// A verb harness_read runs is started contained, in a session recorded beside the step, and what its container could
+    /// not reach is kept by the verb's line.
+    /// </summary>
     [Fact]
-    public async Task RunCommand_RunsContained_AndKeepsWhatItsContainerCouldNotReach()
+    public async Task HarnessRead_RunsContained_AndKeepsWhatItsContainerCouldNotReach()
     {
         var processes = new Uncontaining();
         var runtime = Open(processes: processes);
 
-        var ran = await Call(runtime, AgentTools.RunCommand, ("program", "tool"), ("args", new[] { "go" }));
+        var ran = await Call(runtime, AgentTools.HarnessRead, ("verb", "queue"));
 
         Assert.True(ran.Ok, ran.Text);
         var request = Assert.Single(processes.Started);
         Assert.True(request.Contained);
         Assert.NotNull(request.SessionRecord);
-        Assert.Equal(["tool go: a process outside the job"], runtime.Tally.Uncontained);
+        Assert.Equal(["queue --json: a process outside the job"], runtime.Tally.Uncontained);
     }
 
-    /// <summary>
-    /// A command runs inside the isolation its launch was given for commands - the profile that hides the Claude Code
-    /// directories, never the one a whole Claude Code runs in - and with none where the launch was given none.
-    /// </summary>
+    /// <summary>A verb the run's own stop ends still keeps what its container could not reach, and the stop goes on.</summary>
     [Fact]
-    public async Task RunCommand_RunsInsideTheLaunchsIsolationForCommands()
-    {
-        var processes = new Uncontaining();
-        var mechanism = new PassThroughMechanism();
-        var commands = new DssHarness.Core.Processes.IsolationProfile([new DssHarness.Core.Processes.IsolatedPath("/home/me/.claude", Directory: true)], []);
-        var launch = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, commands, null, null);
-        var runtime = Open(processes: processes, isolation: launch);
-
-        var ran = await Call(runtime, AgentTools.RunCommand, ("program", "tool"), ("args", new[] { "go" }));
-
-        Assert.True(ran.Ok, ran.Text);
-        Assert.Equal(new DssHarness.Core.Processes.ProcessIsolation(mechanism, commands), Assert.Single(processes.Started).Isolation);
-
-        var bare = new Uncontaining();
-        var plain = Open(processes: bare);
-
-        Assert.True((await Call(plain, AgentTools.RunCommand, ("program", "tool"), ("args", new[] { "go" }))).Ok);
-        Assert.Null(Assert.Single(bare.Started).Isolation);
-    }
-
-    /// <summary>A command the run's own stop ends still keeps what its container could not reach, and the stop goes on.</summary>
-    [Fact]
-    public async Task ACommandTheRunsStopEnds_StillKeepsWhatItsContainerCouldNotReach()
+    public async Task AVerbTheRunsStopEnds_StillKeepsWhatItsContainerCouldNotReach()
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
         var runtime = Open(processes: new Uncontaining(stop));
 
-        await Assert.ThrowsAsync<ProcessStoppedException>(() => runtime.RunAsync(Request("call_1", AgentTools.RunCommand, ("program", "tool"), ("args", new[] { "go" })), stop.Token));
+        await Assert.ThrowsAsync<ProcessStoppedException>(() => runtime.RunAsync(Request("call_1", AgentTools.HarnessRead, ("verb", "queue")), stop.Token));
 
-        Assert.Equal(["tool go: a process outside the job"], runtime.Tally.Uncontained);
-    }
-
-    /// <summary>A command's paths are read where it starts: one that reaches a Claude Code directory from there is refused, the same words elsewhere not.</summary>
-    [Fact]
-    public async Task RunCommand_ReadsItsPathsWhereItStarts()
-    {
-        Directory.CreateDirectory(Path.Combine(_worktree, "sub"));
-        var runtime = Open(claudeCodeDirectories: [Path.Combine(_worktree, "cc")]);
-
-        var fromSub = await Call(runtime, AgentTools.RunCommand, ("program", "cat"), ("args", new[] { "../cc/settings.json" }), ("cwd", "sub"));
-        Assert.False(fromSub.Ok);
-        Assert.Single(_events.All.OfType<PermissionDenied>());
-
-        await Call(runtime, AgentTools.RunCommand, ("program", "cat"), ("args", new[] { "../cc/settings.json" }));
-        Assert.Single(_events.All.OfType<PermissionDenied>());
-    }
-
-    /// <summary>
-    /// A command whose call names no time, where the configuration names none, runs until it ends: past the two minutes a
-    /// command was once stopped at, by the clock it is timed by, it is still running, and it ends as it ends.
-    /// </summary>
-    [Fact]
-    public async Task ACommandRunsPastTwoMinutes_WhenNoTimeIsNamed()
-    {
-        var clock = new ManualClock(DateTimeOffset.Parse("2026-11-19T10:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
-        var processes = new ClockedCommand(clock, TimeSpan.FromHours(3));
-        var runtime = Open(processes: processes, clock: clock);
-        var (program, arguments) = Shell("echo built", "echo built");
-
-        var built = await Call(runtime, AgentTools.RunCommand, "build", ("program", program), ("args", arguments));
-
-        Assert.True(built.Ok, built.Text);
-        Assert.Null(processes.Timeout);
-        Assert.StartsWith("exit 0, after ", built.Text, StringComparison.Ordinal);
-        Assert.Contains("after 10800.0 s", built.Text, StringComparison.Ordinal);
-
-        var configured = Open(processes: processes, clock: clock, commands: AgentCommandSettings.Default with { CommandTimeoutSeconds = 600 });
-        await Call(configured, AgentTools.RunCommand, "timed", ("program", program), ("args", arguments));
-        Assert.Equal(TimeSpan.FromSeconds(600), processes.Timeout);
-
-        await Call(configured, AgentTools.RunCommand, "asked", ("program", program), ("args", arguments), ("timeout_seconds", 7200));
-        Assert.Equal(TimeSpan.FromSeconds(7200), processes.Timeout);
-    }
-
-    /// <summary>A command that runs past its time is ended whole, and says so.</summary>
-    [Fact]
-    public async Task RunCommand_EndsACommandPastItsTime()
-    {
-        var runtime = Open();
-        var (program, arguments) = Shell("ping -n 30 127.0.0.1", "sleep 30");
-
-        var stopped = await Call(runtime, AgentTools.RunCommand, ("program", program), ("args", arguments), ("timeout_seconds", 1));
-
-        Assert.False(stopped.Ok);
-        Assert.StartsWith("stopped: it ran past its 1 s, after ", stopped.Text, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A command is refused before it runs: a time out of bounds, a line that holds the run's secret, a start outside the
-    /// roots or not there, and a Run rule that matches it.
-    /// </summary>
-    [Fact]
-    public async Task RunCommand_IsRefused_BeforeItRuns()
-    {
-        var runtime = Open(mask: new Masking("s3cr3t"), restrictions: [Restriction("Run(npm publish *)")]);
-
-        Assert.Equal("timeout_seconds is 0, and is 1 to 2147483, what a command's timer holds; leave it out to run the command until it ends", (await Call(runtime, AgentTools.RunCommand, ("program", "git"), ("timeout_seconds", 0))).Text);
-        Assert.Equal("timeout_seconds is 2147484, and is 1 to 2147483, what a command's timer holds; leave it out to run the command until it ends", (await Call(runtime, AgentTools.RunCommand, ("program", "git"), ("timeout_seconds", 2147484L))).Text);
-        Assert.Equal("program is empty: name the program to run", (await Call(runtime, AgentTools.RunCommand, ("program", string.Empty))).Text);
-
-        var secret = await Call(runtime, AgentTools.RunCommand, ("program", "curl"), ("args", new[] { "-H", "token: s3cr3t" }));
-        Assert.Equal("the command holds a secret of this run's, which a command's line never carries: give it through what the program reads instead", secret.Text);
-
-        var outside = await Call(runtime, AgentTools.RunCommand, ("program", "git"), ("args", new[] { "status" }), ("cwd", _outside));
-        Assert.StartsWith($"'{_outside}' is outside the roots of this agent: ", outside.Text, StringComparison.Ordinal);
-
-        Assert.Equal("there is no directory at 'nope' to start in", (await Call(runtime, AgentTools.RunCommand, ("program", "git"), ("cwd", "nope"))).Text);
-
-        var published = await Call(runtime, AgentTools.RunCommand, ("program", "npm"), ("args", new[] { "publish", "--tag", "next" }));
-        Assert.False(published.Ok);
-
-        var denials = _events.All.OfType<PermissionDenied>().ToList();
-        Assert.Equal([AgentToolRuntime.MaskRule, ConfinedPaths.RootsRule, "Run(npm publish *)"], denials.Select(denial => denial.Rule));
-        Assert.Equal("curl -H token: ***", denials[0].Subject);
-
-        runtime.Dispose();
-        Assert.DoesNotContain("s3cr3t", File.ReadAllText(Path.Combine(_step, AgentCallRecords.DenialsFileName)), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A command's environment loses every name appointed for a key and every secret-shaped name, but those
-    /// agentPolicy.keepEnvironment gives back; the rest of the tool's environment it keeps.
-    /// </summary>
-    [Fact]
-    public async Task RunCommand_GivesTheChildEnvironmentOfAnAgent()
-    {
-        var tag = "DH_RT_" + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
-        string[] names = [$"{tag}_API_KEY", $"{tag}_TOKEN", $"{tag}_APPOINTED", $"{tag}_PLAIN"];
-
-        foreach (var name in names)
-        {
-            Environment.SetEnvironmentVariable(name, "value");
-        }
-
-        try
-        {
-            var runtime = Open(
-                commands: AgentCommandSettings.Default with { KeepEnvironment = [$"{tag}_TOKEN"] },
-                withheld: [$"{tag}_APPOINTED"]);
-
-            var (program, arguments) = Shell(
-                "echo " + string.Join(string.Empty, names.Select(name => $"[%{name}%]")),
-                $"echo \"{string.Join(string.Empty, names.Select(name => $"[${name}]"))}\"");
-            var result = await Call(runtime, AgentTools.RunCommand, ("program", program), ("args", arguments));
-
-            var expected = OperatingSystem.IsWindows()
-                ? $"[%{tag}_API_KEY%][value][%{tag}_APPOINTED%][value]"
-                : "[][value][][value]";
-            Assert.EndsWith($":\n{expected}", result.Text, StringComparison.Ordinal);
-        }
-        finally
-        {
-            foreach (var name in names)
-            {
-                Environment.SetEnvironmentVariable(name, null);
-            }
-        }
+        Assert.Equal(["queue --json: a process outside the job"], runtime.Tally.Uncontained);
     }
 
     /// <summary>
@@ -2168,8 +1977,8 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
 
     /// <summary>
     /// The runtime's host and the harness's fetch are registered in AddDssHarness, each built from what it registers - the
-    /// host's process slots among them, so an agent's heavy command holds one of this machine's; the host's git runs no
-    /// filter the configuration names, while the process's own runs them but where it carries the agent's mark.
+    /// host's phase runner among them, which harness_read's verbs run through; the host's git runs no filter the
+    /// configuration names, while the process's own runs them but where it carries the agent's mark.
     /// </summary>
     [Fact]
     public void TheHostAndTheFetch_AreRegistered_InAddDssHarness()
@@ -2184,7 +1993,6 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.Same(provider.GetRequiredService<HarnessFetch>(), provider.GetRequiredService<AgentToolHost>().Fetch);
         Assert.Same(provider.GetRequiredService<DssHarness.Core.Web.Search.HarnessWebSearch>(), provider.GetRequiredService<AgentToolHost>().Search);
         Assert.Same(provider.GetRequiredService<PhaseRunner>(), provider.GetRequiredService<AgentToolHost>().Phases);
-        Assert.Same(provider.GetRequiredService<CommandSlots>(), provider.GetRequiredService<AgentToolHost>().CommandSlots);
         Assert.IsType<SystemWebNames>(provider.GetRequiredService<IWebNames>());
 
         // The claude-code client serves its steps' web from the same host.
@@ -2316,10 +2124,6 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     }
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
-
-    /// <summary>A program and its arguments that run <paramref name="windows"/> in cmd on Windows, <paramref name="unix"/> in sh elsewhere.</summary>
-    private static (string Program, string[] Arguments) Shell(string windows, string unix)
-        => OperatingSystem.IsWindows() ? ("cmd", ["/c", windows]) : ("sh", ["-c", unix]);
 
     private static AgentRestriction Restriction(string text) => new(text, AgentPolicySource.Config);
 
@@ -2521,31 +2325,6 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     }
 
     /// <summary>
-    /// A side-task's <c>run_command</c> that leaves a process running after it ends - a script that runs one in the
-    /// background, a program that keeps what it starts apart - is refused by the side-task's policy before anything starts,
-    /// as on Claude Code: the session a contained command ends does not reach what left it.
-    /// </summary>
-    [Fact]
-    public async Task ASideTasksRunCommandThatLeavesAProcessBehind_IsRefused_NothingStarted()
-    {
-        var processes = new Uncontaining();
-        var runtime = Open(sideTask: true, processes: processes);
-
-        var backgrounded = await Call(runtime, AgentTools.RunCommand, ("program", "sh"), ("args", new[] { "-c", "make &" }));
-        var detached = await Call(runtime, AgentTools.RunCommand, ("program", "setsid"), ("args", new[] { "make" }));
-
-        Assert.Equal((false, DssHarness.Core.Orchestration.MainTreeWriteLock.LeftBehind("sh -c make &").Reason), (backgrounded.Ok, backgrounded.Text));
-        Assert.Equal((false, DssHarness.Core.Orchestration.MainTreeWriteLock.LeftBehind("setsid make").Reason), (detached.Ok, detached.Text));
-        Assert.Empty(processes.Started);
-        Assert.Equal(2, runtime.Tally.Denials);
-
-        var ran = await Call(runtime, AgentTools.RunCommand, ("program", "sh"), ("args", new[] { "-c", "make && make test > test.log 2>&1" }));
-
-        Assert.True(ran.Ok, ran.Text);
-        Assert.Single(processes.Started);
-    }
-
-    /// <summary>
     /// What stands alone in its turn and what holds a side-task's lock are two questions: a graph <c>wholeFile</c> stands
     /// alone - the narrowed reads beside it are answered by what it lifts, so they run before or after it as the model
     /// ordered them - and holds no lock, for it writes nothing; an <c>edit</c> of the graph's and every tool that writes or
@@ -2572,20 +2351,33 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     }
 
     /// <summary>
-    /// A side-task's command holds the main tree's lock while it runs, as its write does, and lets it go at its end: the
-    /// command finds the lock held, and the tree's lock is free once the call has answered.
+    /// A side-task's leg tool holds the main tree's lock while it runs, as its write does, and lets it go at its end: the
+    /// runner it runs finds the lock held, and the tree's lock is free once the call has answered.
     /// </summary>
     [Fact]
-    public async Task ASideTasksCommand_HoldsTheMainTreesLockWhileItRuns_AndLetsItGoAtItsEnd()
+    public async Task ASideTasksLegTool_HoldsTheMainTreesLockWhileItRuns_AndLetsItGoAtItsEnd()
     {
         var name = DssHarness.Core.Orchestration.MainTreeWriteLock.NameFor(_worktree);
-        var processes = new ProbingTheLock(name);
-        var runtime = Open(sideTask: true, processes: processes);
+        var found = new List<string>();
+        var legs = new AgentLegs
+        {
+            RunRunner = (_, _) =>
+            {
+                using (var taken = DssHarness.Core.Platform.MachineWideMutex.TryHold(name, "a test's runner"))
+                {
+                    found.Add(taken is null ? "held" : "free");
+                }
 
-        var ran = await Call(runtime, AgentTools.RunCommand, ("program", "tool"), ("args", new[] { "go" }));
+                return Task.FromResult(new AgentLegRun(new JsonObject { ["passed"] = true }, Refusal: null));
+            },
+            Runners = ["generate"],
+        };
+        var runtime = Open(sideTask: true, legs: legs);
+
+        var ran = await Call(runtime, AgentLegCalls.RunRunnerToolName, ("runner", "generate"));
 
         Assert.True(ran.Ok, ran.Text);
-        Assert.Equal(["held"], processes.Found);
+        Assert.Equal(["held"], found);
 
         using var free = DssHarness.Core.Platform.MachineWideMutex.TryHold(name, "a test as the engine");
 
@@ -2670,15 +2462,20 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     }
 
     /// <summary>
-    /// Each write and each command of the run's is followed by its graph's sync, by what it wrote: a file created or edited
-    /// by its path, both ends of a move, a directory deleted whole by the directory - which names every file the graph held
-    /// beneath it - and a command, which may have written anything, by no path; a read is followed by nothing.
+    /// Each write of the run's is followed by its graph's sync, by what it wrote: a file created or edited by its path, both
+    /// ends of a move, a directory deleted whole by the directory - which names every file the graph held beneath it - and a
+    /// runner that writes the tree, which may have written anything, by no path; a read is followed by nothing.
     /// </summary>
     [Fact]
-    public async Task EachWriteAndCommand_IsFollowedByTheGraphsSync_ByWhatItWrote()
+    public async Task EachWrite_IsFollowedByTheGraphsSync_ByWhatItWrote()
     {
         var synced = new List<(string Tool, IReadOnlyList<string>? Paths)>();
-        var runtime = Open(processes: new Uncontaining(), graph: new AgentGraphSupport(null, AfterWriteAsync: (write, _) =>
+        var legs = new AgentLegs
+        {
+            RunRunner = (_, _) => Task.FromResult(new AgentLegRun(new JsonObject { ["passed"] = true }, Refusal: null) { Wrote = true }),
+            Runners = ["generate"],
+        };
+        var runtime = Open(legs: legs, graph: new AgentGraphSupport(null, AfterWriteAsync: (write, _) =>
         {
             synced.Add((write.Tool, write.Paths));
             return Task.CompletedTask;
@@ -2689,7 +2486,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.True((await Replace(runtime, "src/a.txt", "alpha", "beta")).Ok);
         Assert.True((await Call(runtime, AgentTools.MovePath, ("from", "src"), ("to", "lib"))).Ok);
         Assert.True((await Call(runtime, AgentTools.DeleteDirectory, ("path", "lib"), ("recursive", true))).Ok);
-        Assert.True((await Call(runtime, AgentTools.RunCommand, ("program", "tool"), ("args", new[] { "go" }))).Ok);
+        Assert.True((await Call(runtime, AgentLegCalls.RunRunnerToolName, ("runner", "generate"))).Ok);
 
         Assert.Equal(
             [
@@ -2697,7 +2494,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
                 (AgentTools.ReplaceInFile, Path.Combine(_worktree, "src", "a.txt")),
                 (AgentTools.MovePath, Path.Combine(_worktree, "src") + " | " + Path.Combine(_worktree, "lib")),
                 (AgentTools.DeleteDirectory, Path.Combine(_worktree, "lib")),
-                (AgentTools.RunCommand, (string?)null),
+                (AgentLegCalls.RunRunnerToolName, (string?)null),
             ],
             synced.Select(write => (write.Tool, write.Paths is { } paths ? string.Join(" | ", paths) : null)));
     }
@@ -2823,7 +2620,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         string? reporterRoot = null,
         IReadOnlyList<string>? writable = null,
         Masking? mask = null,
-        AgentCommandSettings? commands = null,
+        AgentChildSettings? child = null,
         IReadOnlyList<string>? withheld = null,
         WebEndpoint? endpoint = null,
         IReadOnlyList<string>? claudeCodeDirectories = null,
@@ -2834,7 +2631,6 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         TimeProvider? clock = null,
         AgentWebSearch? webSearch = null,
         AgentNativeAsk? native = null,
-        DssHarness.Core.Agents.Isolation.LaunchIsolation? isolation = null,
         bool sideTask = false,
         Func<string?>? liveRun = null,
         AgentGraphSupport? graph = null,
@@ -2873,7 +2669,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
             // This test process is no such program as the tool: a verb harness_read runs is the build's own tool, as a host runs it.
             Self = self ?? (() => (TestHost.DotnetExecutable, ["exec", CliRunner.CliAssemblyPath])),
         };
-        var runtime = host.Open(AgentRuns.Of(_step, working, mask, ground, limits, commands, withheld, webSearch) with { NativeSearch = native is null ? null : new NoWire(), Isolation = isolation?.Processes, Graph = graph, Legs = legs }, _events, native);
+        var runtime = host.Open(AgentRuns.Of(_step, working, mask, ground, limits, child, withheld, webSearch) with { NativeSearch = native is null ? null : new NoWire(), Graph = graph, Legs = legs }, _events, native);
 
         _opened.Add(fetch);
         _opened.Add(runtime);
@@ -2911,43 +2707,6 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
 
     private static HttpResponseMessage SearchAnswer(string body, HttpStatusCode status = HttpStatusCode.OK)
         => new(status) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
-
-    /// <summary>
-    /// A command that takes <paramref name="takes"/> by <paramref name="clock"/> - moved on by as much as it runs - and
-    /// ends well, keeping the time it was given.
-    /// </summary>
-    private sealed class ClockedCommand(ManualClock clock, TimeSpan takes) : IProcessRunner
-    {
-        public TimeSpan? Timeout { get; private set; }
-
-        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
-        {
-            Timeout = request.Timeout;
-            clock.Advance(takes);
-
-            return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, takes, TimedOut: false));
-        }
-
-        public string? FindExecutable(string command) => command;
-    }
-
-    /// <summary>A command that finds, as it runs, whether the lock <paramref name="name"/> is held - <c>held</c> or <c>free</c> - and ends at once.</summary>
-    private sealed class ProbingTheLock(string name) : IProcessRunner
-    {
-        public List<string> Found { get; } = [];
-
-        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
-        {
-            using (var taken = DssHarness.Core.Platform.MachineWideMutex.TryHold(name, "a test's command"))
-            {
-                Found.Add(taken is null ? "held" : "free");
-            }
-
-            return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
-        }
-
-        public string? FindExecutable(string command) => command;
-    }
 
     /// <summary>
     /// A process runner that starts nothing: each command ends at once, having printed nothing, its container having

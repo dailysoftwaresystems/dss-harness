@@ -153,6 +153,37 @@ public sealed class ToolLoopTests : IDisposable
     }
 
     /// <summary>
+    /// A conversation a release that gave run_command began goes on with the tools it began with, byte for byte -
+    /// run_command among them, as every request of it sends them - and a call of it is refused with what the retired table
+    /// says: no agent runs a command, and the leg tools and the reads that do its work now.
+    /// </summary>
+    [Fact]
+    public async Task AConversationBegunWithRunCommand_GoesOnWithItsTools_AndACallOfItIsAnsweredRetired()
+    {
+        _chat.Answer(FakeChat.Said("first"));
+
+        var first = await Ran(Run());
+
+        // The tools as that release wrote them as the conversation began: its run_command among them.
+        var given = Path.Combine(_sessions, first.Session!, StoredConversation.ToolsFileName);
+        var earlier = JsonNode.Parse(File.ReadAllText(given))!.AsArray();
+        earlier.Add(new JsonObject { ["name"] = "run_command" });
+        File.WriteAllText(given, earlier.ToJsonString());
+
+        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", "run_command", ("program", "git"), ("args", new JsonArray("status"))))).Answer(FakeChat.Said("second"));
+
+        var second = await Ran(Run(userPrompt: "the next task", conversation: new AgentSessionRef("claude-api", "anthropic", first.Session!)));
+
+        Assert.Equal((AgentRunStatus.Completed, "second"), (second.Status, second.FinalText));
+        Assert.Equal(3, _chat.Requests.Count);
+        Assert.All(_chat.Requests.Skip(1), request => Assert.Equal(earlier.ToJsonString(), request.Tools));
+        Assert.Equal(
+            (false, "run_command is retired: no agent runs a command; build with build_leg, test with measure, run a runner config.json declares with run_runner, read history with git_history and this tool's own reads with harness_read"),
+            Answer(_chat.Requests[2].Messages, "c1"));
+        Assert.Equal(AgentTools.Retired("run_command")!.Refusal, Answer(_chat.Requests[2].Messages, "c1").Text);
+    }
+
+    /// <summary>
     /// Every request sends the conversation whole - the one asked again after a failure, and a later step's that goes on
     /// in it, among them, each holding the last one's messages first - and carries the context of the model asked, for a
     /// provider that keeps its own count of the conversation to send none past it.
@@ -604,16 +635,15 @@ public sealed class ToolLoopTests : IDisposable
     }
 
     /// <summary>
-    /// A handoff asked while a turn's calls run cuts them: a command in flight is ended and answered as interrupted, a call
-    /// queued behind it answered as not run - each counted and finished as every call is - the turn stored with those
-    /// answers, and the handoff asked next.
+    /// A handoff asked while a turn's calls run cuts them: a child in flight - a verb harness_read runs - is ended and
+    /// answered as interrupted, a write queued behind it answered as not run - each counted and finished as every call is -
+    /// the turn stored with those answers, and the handoff asked next.
     /// </summary>
     [Fact]
     public async Task AHandoffAskedWhileCallsRun_CutsThem_AndStoresTheTurnWhole()
     {
-        Write("a.txt", "alpha");
         var run = Run();
-        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.RunCommand, ("program", "tool"), ("args", new JsonArray("go"))), View("c2", "a.txt"))).Answer(FakeChat.Said("left it running"));
+        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.HarnessRead, ("verb", "help")), Made("c2"))).Answer(FakeChat.Said("left it running"));
 
         var result = await Ran(run, loop: Loop(processes: new Blocking(() =>
         {
@@ -631,6 +661,7 @@ public sealed class ToolLoopTests : IDisposable
         Assert.Equal((false, AgentToolRuntime.Interrupted(ToolLoop.Pausing)), Answer(messages, "c1"));
         Assert.Equal((false, AgentToolRuntime.NotRun(ToolLoop.Pausing)), Answer(messages, "c2"));
         Assert.Equal(["user", "assistant"], Roles(stored[1]));
+        Assert.False(File.Exists(Path.Combine(_worktree, "made.txt")));
     }
 
     /// <summary>
@@ -679,16 +710,15 @@ public sealed class ToolLoopTests : IDisposable
     }
 
     /// <summary>
-    /// The person's interrupt while a turn's calls run cuts them as a handoff does - a command in flight answered as
-    /// interrupted, a call queued behind it as not run, each saying the turn was cut - the turn stored whole with those
+    /// The person's interrupt while a turn's calls run cuts them as a handoff does - a child in flight answered as
+    /// interrupted, a write queued behind it as not run, each saying the turn was cut - the turn stored whole with those
     /// answers, and the run ends Cancelled with no request sent after it.
     /// </summary>
     [Fact]
     public async Task ThePersonsInterrupt_WhileCallsRun_CutsThem_StoresTheTurnWhole_AndEndsCancelled()
     {
-        Write("a.txt", "alpha");
         var run = Run() with { Interrupt = new AgentTurnInterrupt() };
-        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.RunCommand, ("program", "tool"), ("args", new JsonArray("go"))), View("c2", "a.txt")));
+        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.HarnessRead, ("verb", "help")), Made("c2")));
 
         var result = await Ran(run, loop: Loop(processes: new Blocking(() => run.Interrupt!.Interrupt()))).WaitAsync(TimeSpan.FromSeconds(30), Token);
 
@@ -699,6 +729,7 @@ public sealed class ToolLoopTests : IDisposable
         var messages = JsonNode.Parse(Assert.Single(stored))!.AsArray().Select(message => message!.ToJsonString()).ToList();
         Assert.Equal((false, AgentToolRuntime.Interrupted(AgentTurnInterrupt.Cut)), Answer(messages, "c1"));
         Assert.Equal((false, AgentToolRuntime.NotRun(AgentTurnInterrupt.Cut)), Answer(messages, "c2"));
+        Assert.False(File.Exists(Path.Combine(_worktree, "made.txt")));
     }
 
     /// <summary>
@@ -2067,7 +2098,7 @@ public sealed class ToolLoopTests : IDisposable
     [Fact]
     public async Task AStepPastItsTimeWhileCallsRun_CutsThem_AndEndsTimedOut()
     {
-        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.RunCommand, ("program", "tool"), ("args", new JsonArray("go")))));
+        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.HarnessRead, ("verb", "help"))));
 
         var result = await Ran(Run(limits: Limits(maxDuration: TimeSpan.FromMilliseconds(300))), loop: Loop(processes: new Blocking(() => { })));
 
@@ -2456,7 +2487,7 @@ public sealed class ToolLoopTests : IDisposable
     public async Task AHandoffAskedAsTheCallsAreCutForTime_HandsOff()
     {
         var run = Run(limits: Limits(maxDuration: TimeSpan.FromMilliseconds(300)));
-        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.RunCommand, ("program", "tool"), ("args", new JsonArray("go"))))).Answer(FakeChat.Said("handed"));
+        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.HarnessRead, ("verb", "help")))).Answer(FakeChat.Said("handed"));
 
         var result = await Ran(run, loop: Loop(processes: new Blocking(() => { })), sink: new Reacting(_events, @event => @event is ToolCallFinished, () => run.Handoff.Ask()));
 
@@ -2493,6 +2524,9 @@ public sealed class ToolLoopTests : IDisposable
     private static readonly AgentOutput Schema = new("result", """{ "type": "object", "additionalProperties": false, "required": ["a"], "properties": { "a": { "type": "string" } } }""");
 
     private static ChatCall View(string id, string path) => FakeChat.Call(id, AgentTools.ViewFile, ("path", path));
+
+    /// <summary>A call that writes <c>made.txt</c> in the worktree: one that stands alone in its turn, after the calls before it.</summary>
+    private static ChatCall Made(string id) => FakeChat.Call(id, AgentTools.CreateFile, ("path", "made.txt"), ("content", "x"));
 
     private static async IAsyncEnumerable<ChatPart> Slowly(ChatTurn turn, TimeSpan each, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {

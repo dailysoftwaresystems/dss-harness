@@ -49,7 +49,7 @@ public sealed partial class HelpTests
             "the tools of the agent's capabilities and no other, each served by the engine's tool server - read: mcp__dssharness__view_file, "
                 + "mcp__dssharness__find_files, mcp__dssharness__search_files, mcp__dssharness__read_result, mcp__dssharness__git_history, mcp__dssharness__harness_read; write: mcp__dssharness__create_file, "
                 + "mcp__dssharness__replace_in_file, mcp__dssharness__insert_in_file, mcp__dssharness__create_directory, mcp__dssharness__delete_file, "
-                + "mcp__dssharness__delete_directory, mcp__dssharness__move_path; run: mcp__dssharness__run_command; web: mcp__dssharness__web_fetch, "
+                + "mcp__dssharness__delete_directory, mcp__dssharness__move_path; web: mcp__dssharness__web_fetch, "
                 + "mcp__dssharness__web_search; and a step that has a codebase graph (graph: tools) takes mcp__dssharness__graph, only where its "
                 + "step is given one, and a step or a side-task whose agent runs, of a repository that declares legs, takes mcp__dssharness__measure, which measures one cell of the universe "
                 + "a class of the item names on one of the run's legs, mcp__dssharness__build_leg, which builds legs, and where the repository declares runners "
@@ -68,8 +68,8 @@ public sealed partial class HelpTests
         Assert.Contains(
             "None of Claude Code's own tools is given: --tools names none (--tools \"\"), so its shell and its file tools (Read, Grep, Glob, "
                 + "Write, Edit, NotebookEdit, Bash) reach no launch, and a side-task alone keeps Claude Code's own WebFetch and WebSearch beside the "
-                + "engine's; each call is asked of the engine and run by the tool runtime below as on the API clients - a command by run_command, "
-                + "under the isolation of the agent's commands, its output kept whole and paged - and every launch is given "
+                + "engine's; each call is asked of the engine and run by the tool runtime below as on the API clients - an answer longer than a "
+                + "page kept whole and paged - and every launch is given "
                 + "MAX_MCP_OUTPUT_TOKENS=98304, three times the 32768 characters of a page of a tool's answer: a page reaches Claude Code as JSON, "
                 + "escaped, inside its answer's envelope, and a token is never less than one character, so Claude Code never cuts an answer the "
                 + "engine paged.",
@@ -206,7 +206,7 @@ public sealed partial class HelpTests
             "the tools of the agent's capabilities and no other, each served by the engine's tool server (`read`: `mcp__dssharness__view_file`, "
                 + "`mcp__dssharness__find_files`, `mcp__dssharness__search_files`, `mcp__dssharness__read_result`, `mcp__dssharness__git_history`, `mcp__dssharness__harness_read`; `write`: `mcp__dssharness__create_file`, "
                 + "`mcp__dssharness__replace_in_file`, `mcp__dssharness__insert_in_file`, `mcp__dssharness__create_directory`, `mcp__dssharness__delete_file`, "
-                + "`mcp__dssharness__delete_directory`, `mcp__dssharness__move_path`; `run`: `mcp__dssharness__run_command`; `web`: `mcp__dssharness__web_fetch`, "
+                + "`mcp__dssharness__delete_directory`, `mcp__dssharness__move_path`; `web`: `mcp__dssharness__web_fetch`, "
                 + "`mcp__dssharness__web_search`), never one that starts agents, loads skills, asks a person or plans.",
             readme,
             StringComparison.Ordinal);
@@ -221,7 +221,7 @@ public sealed partial class HelpTests
         Assert.Contains(
             "None of Claude Code's own tools is given: `--tools` names none (`--tools \"\"`), so its shell and its file tools reach no launch, and a "
                 + "side-task alone keeps Claude Code's own `WebFetch` and `WebSearch` beside the engine's; each call is asked of the engine and run by the tool "
-                + "runtime below as on the API clients - a command by `run_command`, under the isolation of the agent's commands, its output kept whole and "
+                + "runtime below as on the API clients - an answer longer than a page kept whole and "
                 + "paged - and every launch is given `MAX_MCP_OUTPUT_TOKENS=98304`, three times the 32768 characters of a page of a tool's answer, so Claude "
                 + "Code never cuts an answer the engine paged.",
             readme,
@@ -229,8 +229,8 @@ public sealed partial class HelpTests
         Assert.Contains(
             "On Linux and macOS a `claude-code` launch's own process runs apart from its agent's commands, reading its login and the key it is handed "
                 + "there, and runs none of them: it is given no shell and no file tool of its own - `--tools` names none (`--tools \"\"`), a side-task's own "
-                + "`WebFetch` and `WebSearch` alone - and the engine's tool server serves the tool runtime's in their place, each command started by "
-                + "`run_command` inside a layer of its own, as on the API clients, so no command reaches Claude Code's directories, its login or its environment.",
+                + "`WebFetch` and `WebSearch` alone - and the engine's tool server serves the tool runtime's in their place, as on the API clients - no "
+                + "tool of which runs a command - so nothing the agent asks reaches Claude Code's directories, its login or its environment.",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(

@@ -144,7 +144,7 @@ public static partial class HelpTopics
             + $"of the pages each part of it is on, and how {Agents.Runtime.AgentTools.ReadResult} with id "
             + $"'{Agents.Runtime.KeptResults.ContinuationId}' gives every page of it; what it reads is copied to the step's own "
             + $"{Orchestration.OrchestratorLayout.HandedDirectoryName}/{Agents.AgentContinuation.CopiesFolder}/, "
-            + "which the tool alone writes and the agent reads, never where its commands write. The keys of "
+            + "which the tool alone writes and the agent reads, never where it writes. The keys of "
             + "agentContext.continuation that once bounded it are retired and refused, naming what replaces them - and the "
             + "first user message holds the parts in their order: the run context, the plan updates, the continuation record "
             + "and the step's prompt as the task. The record is sent only where the conversation is a new one - every launch "

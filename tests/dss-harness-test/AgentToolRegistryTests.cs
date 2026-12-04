@@ -21,7 +21,7 @@ public sealed class AgentToolRegistryTests
             [
                 (AgentTools.ViewFile, false), (AgentTools.FindFiles, false), (AgentTools.SearchFiles, false), (AgentTools.ReadResult, false), (AgentTools.GitHistory, false), (AgentTools.HarnessRead, false),
                 (AgentTools.CreateFile, false), (AgentTools.ReplaceInFile, false), (AgentTools.InsertInFile, false), (AgentTools.CreateDirectory, false),
-                (AgentTools.DeleteFile, false), (AgentTools.DeleteDirectory, false), (AgentTools.MovePath, false), (AgentTools.RunCommand, false),
+                (AgentTools.DeleteFile, false), (AgentTools.DeleteDirectory, false), (AgentTools.MovePath, false),
                 (AgentTools.WebFetch, false), (AgentTools.WebSearch, false), (AgentGraphSupport.ToolName, true), (AgentMeasureSupport.ToolName, true),
                 (AgentLegCalls.BuildToolName, true), (AgentLegCalls.RunRunnerToolName, true),
             ],
@@ -70,7 +70,7 @@ public sealed class AgentToolRegistryTests
     }
 
     /// <summary>
-    /// A step whose reads are held to one root - the run's reporter and its report analyst, which run no command at all -
+    /// A step whose reads are held to one root - the run's reporter and its report analyst, which build and test nothing -
     /// is offered the reads a decision of a path holds alone: never git_history nor harness_read, which read a repository's
     /// history and this tool's own state past that root.
     /// </summary>
