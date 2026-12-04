@@ -132,31 +132,38 @@ public static partial class CommandAnalysis
     }
 
     /// <summary>
-    /// Every script <paramref name="argv"/> hands a shell to read, as the reading of
-    /// <see cref="Commands(IReadOnlyList{string}, bool, bool)"/> goes into it - read as a runner's step and a set-up's line
-    /// are, given no input - each as its text stood when it was handed on, before any script it runs in turn: <c>sh -c</c>'s
-    /// and the words after it, which the script may run; <c>cmd /c</c>'s, <c>pwsh -Command</c>'s, <c>eval</c>'s; the
-    /// command line ssh hands the remote shell, a git setting git runs, a variable naming a program another runs; and each
-    /// script one of them runs in turn. What stands in one is read by a shell as commands, whatever it holds. And, after
-    /// the scripts of each command read, the inline code each interpreter it runs is given on its command line, by the one
-    /// table of them (<see cref="InlineCodeReadings"/>): <c>python -c</c>'s, <c>node -e</c>'s, <c>perl -e</c>'s and their
-    /// kind, which the interpreter runs as code, whatever it holds.
+    /// Everything <paramref name="argv"/> hands on to run where a value would be read as what runs rather than as a value,
+    /// as the reading of <see cref="Commands(IReadOnlyList{string}, bool, bool)"/> goes into it - read as a runner's step and
+    /// a set-up's line are, given no input - each as it stood when it was handed on, in the order the reading meets it: every
+    /// script it hands a shell to read, before any script that one runs in turn - <c>sh -c</c>'s and the words after it,
+    /// which the script may run; <c>cmd /c</c>'s, <c>pwsh -Command</c>'s, <c>eval</c>'s; the command line ssh hands the
+    /// remote shell, a git setting git runs, a variable naming a program another runs; and each script one of them runs in
+    /// turn - and each script file a shell runs by its name (<c>bash x.sh</c>, <c>source x.sh</c>); then, for each command
+    /// read, each word that may be the program it runs (<see cref="ProgramsAt"/>), with the words after it, and what each
+    /// interpreter and package runner it runs is handed, by the one table of them (<see cref="InterpreterReadings"/>): the
+    /// code it runs (<c>python -c</c>'s, <c>node -e</c>'s), and the script, module, package, command or program it runs or
+    /// what it loads (<c>node x.js</c>, <c>python -m x</c>, <c>node -r x</c>, <c>npx x</c>). What stands in one is what
+    /// runs, whatever it holds.
     /// </summary>
     /// <param name="argv">The command: a program and its arguments, never a shell string.</param>
-    /// <exception cref="NotSupportedException">The command holds what this does not read, named.</exception>
-    public static IReadOnlyList<HandedScript> Scripts(IReadOnlyList<string> argv)
+    /// <exception cref="NotSupportedException">
+    /// The command holds what this does not read, named: a wrapper's, a runner's or an interpreter's option its grammar does
+    /// not name among it.
+    /// </exception>
+    public static IReadOnlyList<HandedRun> Handed(IReadOnlyList<string> argv)
     {
         ArgumentNullException.ThrowIfNull(argv);
 
-        var scripts = new List<HandedScript>();
+        var handed = new List<HandedRun>();
 
-        foreach (var command in Flattened(FromArgv(argv, splitByItsProgram: false, inputGiven: false), script => scripts.Add(new HandedScript(script))))
+        foreach (var command in Flattened(FromArgv(argv, splitByItsProgram: false, inputGiven: false), handed.Add))
         {
             Uncut(command.Whole);
-            scripts.AddRange(InlineCode(command.Words, command.Quoted));
+            handed.AddRange(ProgramsHanded(command.Words, command.Quoted));
+            handed.AddRange(Interpreted(command.Words, command.Quoted));
         }
 
-        return scripts;
+        return handed;
     }
 
     /// <summary>
@@ -691,7 +698,16 @@ public static partial class CommandAnalysis
             // A script the command names, gone into: sh -c 'a && b' and the words after its script, a
             // here-string or here-document a shell reads, cmd /c a & b, powershell -Command and a
             // decoded -EncodedCommand, trap's, watch's, script's and flock's command line, and cross-env-shell's.
-            if (Into(name, words, masks, redirects, program: true, inputGiven: inputGiven) is { } scripts)
+            var files = new List<string>();
+            var scripts = Into(name, words, masks, redirects, program: true, inputGiven: inputGiven, files);
+
+            // A script file it runs by its name, unseen here: the word names what runs.
+            foreach (var file in files)
+            {
+                yield return Step.Naming(new HandedRun(file, name, $"the script '{name}' runs"));
+            }
+
+            if (scripts is not null)
             {
                 if (redirects.Count > 0)
                 {
@@ -2203,7 +2219,8 @@ public static partial class CommandAnalysis
     /// <param name="redirects">The redirects the shell makes for the command the words stand in.</param>
     /// <param name="program">Whether the words are a command's own, its program first, rather than another program's arguments.</param>
     /// <param name="inputGiven">Whether the command's input is given by what stands around it (<see cref="AnalyzedCommand.InputGiven"/>).</param>
-    private static IReadOnlyList<string>? Into(string name, IReadOnlyList<string> words, IReadOnlyList<string> quoted, IReadOnlyList<ShellRedirect> redirects, bool program, bool inputGiven = true)
+    /// <param name="files">Where each script file it runs by its name is added, unseen here (<see cref="ScriptFile"/>); none where null.</param>
+    private static IReadOnlyList<string>? Into(string name, IReadOnlyList<string> words, IReadOnlyList<string> quoted, IReadOnlyList<ShellRedirect> redirects, bool program, bool inputGiven = true, List<string>? files = null)
     {
         if (Is(name, "fish"))
         {
@@ -2230,12 +2247,12 @@ public static partial class CommandAnalysis
         // A shell's words before its script are read by its own grammar (ShellGrammars), a help or a version running nothing.
         if (Is(name, Shells))
         {
-            return ShellScripts(name, words, quoted, redirects, program, inputGiven);
+            return ShellScripts(name, words, quoted, redirects, program, inputGiven, files);
         }
 
         if (Is(name, "source", "."))
         {
-            return words.Count > 1 ? ScriptFile(words[1], name, redirects, program, quoted: At(quoted, 1), inputGiven: inputGiven) : null;
+            return words.Count > 1 ? ScriptFile(words[1], name, redirects, program, quoted: At(quoted, 1), inputGiven: inputGiven, files: files) : null;
         }
 
         if (Is(name, "cmd"))
@@ -2322,7 +2339,7 @@ public static partial class CommandAnalysis
                 {
                     return at + 1 >= words.Count ? null
                         : words[at + 1] == "-" ? Input(name, redirects, program, PowerShellAsPosix, inputGiven: inputGiven)
-                        : ScriptFile(words[at + 1], name, redirects, program, PowerShellAsPosix, inputGiven: inputGiven);
+                        : ScriptFile(words[at + 1], name, redirects, program, PowerShellAsPosix, inputGiven: inputGiven, files: files);
                 }
 
                 // Windows PowerShell's other parameters: a valued one's value passed, a switch alone; one it does not
@@ -2350,7 +2367,7 @@ public static partial class CommandAnalysis
                 }
             }
 
-            return file is not null ? ScriptFile(file, name, redirects, program, PowerShellAsPosix, inputGiven: inputGiven)
+            return file is not null ? ScriptFile(file, name, redirects, program, PowerShellAsPosix, inputGiven: inputGiven, files: files)
                 : Input(name, redirects, program, PowerShellAsPosix, inputGiven: inputGiven);
         }
 
@@ -2415,9 +2432,9 @@ public static partial class CommandAnalysis
     /// <c>source $F</c>) or another open descriptor does (<c>/dev/fd/3</c>), where the words are a
     /// command's own, for what it runs is what another command printed. The expansion is read where
     /// the shell would make it: a file named in quotes is a file of that name, not one a variable
-    /// gave.
+    /// gave. A file named plainly is added to <paramref name="files"/>, where its word names what runs.
     /// </summary>
-    private static IReadOnlyList<string>? ScriptFile(string file, string name, IReadOnlyList<ShellRedirect> redirects, bool program, Func<string, string>? spelled = null, string? quoted = null, bool inputGiven = true)
+    private static IReadOnlyList<string>? ScriptFile(string file, string name, IReadOnlyList<ShellRedirect> redirects, bool program, Func<string, string>? spelled = null, string? quoted = null, bool inputGiven = true, List<string>? files = null)
     {
         // A word whose braces spell several files names each of them: none an expansion names is a script this reads,
         // and none of what they spell either.
@@ -2431,12 +2448,23 @@ public static partial class CommandAnalysis
                 }
             }
 
+            files?.Add(file);
             return null;
         }
 
-        return Folded(file) is "/dev/stdin" or "/dev/fd/0" or "/proc/self/fd/0" ? Input(name, redirects, program, spelled, inputGiven)
-            : program && Unread(file, quoted) is { } unread ? throw new NotSupportedException($"'{file}' names the script it runs by {unread}, which this does not read")
-            : null;
+        if (Folded(file) is "/dev/stdin" or "/dev/fd/0" or "/proc/self/fd/0")
+        {
+            return Input(name, redirects, program, spelled, inputGiven);
+        }
+
+        if (program && Unread(file, quoted) is { } unread)
+        {
+            throw new NotSupportedException($"'{file}' names the script it runs by {unread}, which this does not read");
+        }
+
+        // A file named plainly: what runs is what it holds, unseen here, which the word names.
+        files?.Add(file);
+        return null;
     }
 
     /// <summary>
@@ -2958,12 +2986,13 @@ public static partial class CommandAnalysis
     /// stands (<see cref="CommandAt"/>) through a view of the words from it on (<see cref="CommandWords"/>), nothing copied;
     /// each word walked from once, however many readings of cmd's start reach it - so the walk is linear in the words,
     /// however many wrappers stand in it. A runner whose word it reads before its command may itself be the command, as a
-    /// newer version reads it (<see cref="WrapperReading.BeforeMayRun"/>: chrt's priority), is walked on both ways.
+    /// newer version reads it (<see cref="WrapperReading.BeforeMayRun"/>: chrt's priority), is walked on both ways. Why
+    /// that first word's own words cannot be read is said as its reading says it, where one cannot.
     /// </summary>
     /// <param name="command">A command's words, its environment before them.</param>
     /// <param name="quoted">How each word's characters stand to the shell, in step with the words; null where that was not kept.</param>
     /// <param name="named">The word each program the walk reaches is read as, by where it stands; each as it is where null.</param>
-    private static (IReadOnlySet<int> At, IReadOnlyList<int> Run, int? Unread) Programs(IReadOnlyList<string> command, IReadOnlyList<string>? quoted, Func<int, string, string>? named = null)
+    private static (IReadOnlySet<int> At, IReadOnlyList<int> Run, int? Unread, string? Why) Programs(IReadOnlyList<string> command, IReadOnlyList<string>? quoted, Func<int, string, string>? named = null)
     {
         ArgumentNullException.ThrowIfNull(command);
 
@@ -2971,6 +3000,7 @@ public static partial class CommandAnalysis
         var run = new List<int>();
         var walks = new Stack<int>();
         int? unread = null;
+        string? why = null;
 
         walks.Push(EnvironmentOf(command));
 
@@ -2999,9 +3029,15 @@ public static partial class CommandAnalysis
                         also = next is null ? null : AlsoAt(name, words);
                     }
                 }
-                catch (NotSupportedException)
+                catch (NotSupportedException exception)
                 {
-                    // Its own words this cannot read: any word after it may be the program it runs.
+                    // Its own words this cannot read: any word after it may be the program it runs - the first such word's
+                    // reading saying why.
+                    if (unread is null || at < unread)
+                    {
+                        why = exception.Message;
+                    }
+
                     unread = Math.Min(unread ?? at, at);
 
                     for (var after = at + 1; after < command.Count; after++)
@@ -3040,7 +3076,7 @@ public static partial class CommandAnalysis
         }
 
         run.Sort();
-        return (programs, run, unread);
+        return (programs, run, unread, why);
     }
 
     /// <summary>
@@ -3185,15 +3221,19 @@ public static partial class CommandAnalysis
     /// <summary>
     /// One step of reading what a command runs: a command read (<see cref="Command"/>), or what a script or a program
     /// another runs holds, read next as steps of its own (<see cref="Inner"/>) - known by its text where it is a script
-    /// (<see cref="Script"/>), and run in the background where the command that runs it is (<see cref="Background"/>).
+    /// (<see cref="Script"/>), and run in the background where the command that runs it is (<see cref="Background"/>) - or
+    /// a word that names what runs, unseen here (<see cref="Named"/>): a script file a shell runs by its name.
     /// </summary>
-    private readonly record struct Step(AnalyzedCommand? Command, IEnumerable<Step>? Inner, string? Script, bool Background)
+    private readonly record struct Step(AnalyzedCommand? Command, IEnumerable<Step>? Inner, string? Script, bool Background, HandedRun? Named = null)
     {
         /// <summary>A command read.</summary>
         public static Step Of(AnalyzedCommand command) => new(command, null, null, false);
 
         /// <summary>What a script or a program another runs holds, read next.</summary>
         public static Step Into(IEnumerable<Step> inner, string? script = null, bool background = false) => new(null, inner, script, background);
+
+        /// <summary>A word that names what runs, unseen here.</summary>
+        public static Step Naming(HandedRun named) => new(null, null, null, false, named);
     }
 
     /// <summary>What a script gone into is known by while it is read (<see cref="Flattened"/>): its text, apart from every words' key.</summary>
@@ -3215,9 +3255,10 @@ public static partial class CommandAnalysis
     /// going into overflows the stack or is refused. A script whose text is met again while it is still being read - one
     /// that runs itself - is not gone into again: the reading in progress reads every command it holds, and what it would
     /// add is that reading's again. What a command in the background runs is in the background with it. Each script gone
-    /// into is told to <paramref name="goneInto"/> as it is, before a command of it is read.
+    /// into is told to <paramref name="handed"/> as it is, before a command of it is read, and each word a step names what
+    /// runs by (<see cref="Step.Named"/>) as the reading meets it.
     /// </summary>
-    private static IEnumerable<AnalyzedCommand> Flattened(IEnumerable<Step> steps, Action<string>? goneInto = null)
+    private static IEnumerable<AnalyzedCommand> Flattened(IEnumerable<Step> steps, Action<HandedRun>? handed = null)
     {
         var reading = new Stack<(IEnumerator<Step> Steps, string? Script, bool Background)>();
         var inProgress = new HashSet<string>(StringComparer.Ordinal);
@@ -3251,14 +3292,20 @@ public static partial class CommandAnalysis
                     continue;
                 }
 
+                if (step.Named is { } named)
+                {
+                    handed?.Invoke(named);
+                    continue;
+                }
+
                 if (step.Inner is not { } inner || (step.Script is { } text && !inProgress.Add(text)))
                 {
                     continue;
                 }
 
-                if (goneInto is not null && step.Script is { } key && key.StartsWith(ScriptKeyStart, StringComparison.Ordinal))
+                if (handed is not null && step.Script is { } key && key.StartsWith(ScriptKeyStart, StringComparison.Ordinal))
                 {
-                    goneInto(key[ScriptKeyStart.Length..]);
+                    handed(new HandedRun(key[ScriptKeyStart.Length..]));
                 }
 
                 reading.Push((inner.GetEnumerator(), step.Script, background || step.Background));

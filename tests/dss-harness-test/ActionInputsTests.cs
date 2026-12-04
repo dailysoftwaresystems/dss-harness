@@ -225,8 +225,8 @@ public sealed class ActionInputsTests
                 $"input 'message', given by an agent's call, is spliced into the script step 'greet' hands a shell in 'sh -c \"echo {{message}} {{label}}\"', {Read}",
                 $"input 'path', given by an agent's call, is spliced into the script step 'list' hands a shell in 'sh -c \"ls $1\" sh {{path}}', {Read}",
                 "input 'tool', given by an agent's call, stands in 'sh -c \"$RUNNER {tool}\"' of step 'dir', which cannot be read whole - '$RUNNER' "
-                    + "names the program it runs by a variable, which this does not read - so a shell may read it as commands or an interpreter run "
-                    + "it as code: an agent's call gives none there unless the input declares a pattern",
+                    + "names the program it runs by a variable, which this does not read - so what the value would be read as cannot be told: an "
+                    + "agent's call gives none there unless the input declares a pattern",
                 $"input 'depth' of step 'list', given by an agent's call, is spliced into the script step 'list' hands a shell in 'pwsh -NoProfile -Command Get-ChildItem -Depth {{depth}}', {Read}",
                 $"input 'folder' of step 'dir', given by an agent's call, is spliced into the script step 'dir' hands a shell in 'cmd /d /c dir {{folder}}', {Read}",
             ],
@@ -353,11 +353,130 @@ public sealed class ActionInputsTests
                 Code("mike", "python3", "env PYTHONDONTWRITEBYTECODE=1 timeout 60 python3 -c \"{mike}\""),
                 "input 'sierra', given by an agent's call, stands in 'node --harmony app.js {sierra}' of step 'unread', which cannot be read whole - "
                     + "'--harmony' is no option node reads, which reads each of its own by its exact spelling, a whole word: node refuses it or runs "
-                    + "it, or another of its name may take it as one of its own, which this does not read - so a shell may read it as commands or an "
-                    + "interpreter run it as code: an agent's call gives none there unless the input declares a pattern",
+                    + "it, or another of its name may take it as one of its own, which this does not read - so what the value would be read as cannot "
+                    + "be told: an agent's call gives none there unless the input declares a pattern",
             ],
             agent.Refused);
         Assert.Equal(Given([.. values.Select(name => (name, "x"))]), agent.Action);
+
+        var person = ActionInputs.Resolve(file, given, Given(), InputsGivenBy.Person);
+
+        Assert.Empty(person.Refused);
+        Assert.Equal(given, person.Action);
+    }
+
+    /// <summary>
+    /// An agent's value never stands where a step's line names what runs, by the one reading of what a line hands on to run:
+    /// the program a command runs, the script file it hands a shell - bash's, pwsh -File's - and each place the one table of
+    /// interpreters and package runners names: node's script and what its -r and --import load, python's -m module, deno
+    /// run's script, npx's package, npm run's script; nor after a program another input's value names - a pattern's among
+    /// them - or a package one runs, which reads it by a grammar of its own, where a leg's own path ({buildDir}) is no
+    /// input's value; nor in a line whose runner or package runner is
+    /// given an option its grammar does not name, refused as not read. Each unless the input declares a pattern, the
+    /// person's own word on what it may be. A value a program is handed as its own argument is taken, and every value a
+    /// person gives.
+    /// </summary>
+    [Fact]
+    public void AnAgentsValueWhereALineNamesWhatRuns_IsRefusedNamingThePlace_UnlessTheInputDeclaresAPattern()
+    {
+        var file = ActionKit.Parse("probe.yml", """
+            inputs:
+              tool:
+                description: a program
+              script:
+                description: a script
+              loaded:
+                description: a module
+              imported:
+                description: a module
+              module:
+                description: a module
+              url:
+                description: a script
+              pkg:
+                description: a package
+              pkgarg:
+                description: a value
+              npmscript:
+                description: a script
+              file:
+                description: a script
+              psfile:
+                description: a script
+              runner:
+                pattern: '[a-z]+'
+              argument:
+                description: a value
+              entered:
+                description: a value
+              frob:
+                description: a value
+              plain:
+                description: a value
+            steps:
+              - name: pick
+                run: |
+                  {tool} -c "print(1)"
+                  node {script}
+                  node -r {loaded} app.js
+                  node --import={imported} app.js
+                  python3 -m {module}
+                  deno run {url}
+                  npx {pkg} {pkgarg}
+                  npm run {npmscript}
+                  bash {file}
+                  pwsh -NoProfile -File {psfile}
+                  {runner} run {argument}
+                  {buildDir}/tool {plain}
+              - name: unread
+                run: |
+                  nsenter -aW /w ls {entered}
+                  npx --frob {frob}
+            """);
+        string[] inputs = ["tool", "script", "loaded", "imported", "module", "url", "pkg", "pkgarg", "npmscript", "file", "psfile", "runner", "argument", "entered", "frob", "plain"];
+        var given = Given([.. inputs.Select(name => (name, "x"))]);
+        const string Unless = "an agent's call gives none there unless the input declares a pattern";
+
+        static string Names(string input, string named, string line)
+            => $"input '{input}', given by an agent's call, stands where step 'pick' names {named} in '{line}', so the value would choose what runs: {Unless}";
+
+        static string After(string input, string program, string line)
+            => $"input '{input}', given by an agent's call, stands after '{program}' in '{line}' of step 'pick', where the program that value names reads it "
+                + $"by a grammar of its own, which cannot be told: {Unless}";
+
+        static string Unread(string input, string line, string why)
+            => $"input '{input}', given by an agent's call, stands in '{line}' of step 'unread', which cannot be read whole - {why} - so what the value would "
+                + $"be read as cannot be told: {Unless}";
+
+        var agent = ActionInputs.Resolve(file, given, Given(), InputsGivenBy.Agent);
+
+        Assert.Equal(
+            [
+                Names("tool", "the program the command runs", "{tool} -c \"print(1)\""),
+                Names("script", "the script 'node' runs", "node {script}"),
+                Names("loaded", "what 'node' loads by '-r'", "node -r {loaded} app.js"),
+                Names("imported", "what 'node' loads by '--import'", "node --import={imported} app.js"),
+                Names("module", "the module 'python3' runs by '-m'", "python3 -m {module}"),
+                Names("url", "the script 'deno run' runs", "deno run {url}"),
+                Names("pkg", "the package 'npx' runs", "npx {pkg} {pkgarg}"),
+                After("pkgarg", "{pkg}", "npx {pkg} {pkgarg}"),
+                Names("npmscript", "the script 'npm run' runs", "npm run {npmscript}"),
+                Names("file", "the script 'bash' runs", "bash {file}"),
+                Names("psfile", "the script 'pwsh' runs", "pwsh -NoProfile -File {psfile}"),
+                After("argument", "{runner}", "{runner} run {argument}"),
+                Unread(
+                    "entered",
+                    "nsenter -aW /w ls {entered}",
+                    "'-aW' gives nsenter '-W' with no value in its own word, which one nsenter takes from the next word and another does not, which this "
+                        + "does not read"),
+                Unread(
+                    "frob",
+                    "npx --frob {frob}",
+                    "'--frob' is no option npx reads, which reads each of its own by its exact spelling, a whole word: npx refuses it or runs it, or "
+                        + "another of its name may take it as one of its own, which this does not read"),
+            ],
+            agent.Refused);
+        Assert.Equal(Given(("runner", "x"), ("plain", "x")), agent.Action);
 
         var person = ActionInputs.Resolve(file, given, Given(), InputsGivenBy.Person);
 

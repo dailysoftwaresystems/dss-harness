@@ -435,8 +435,9 @@ public static partial class CommandAnalysis
     };
 
     /// <summary>
-    /// How a wrapper or a runner reads its own words before the command it runs - and an interpreter its own before its
-    /// script, the code they may give it among them (<see cref="InlineCodeReadings"/>). Most read them as getopt_long does, up to
+    /// How a wrapper or a runner reads its own words before the command it runs - and an interpreter or a package runner its
+    /// own before what it runs, the code and the names of what it runs or loads they may give it among them
+    /// (<see cref="InterpreterReadings"/>). Most read them as getopt_long does, up to
     /// the first word that is no option of their own, or past a <c>--</c>: short options clustered in a word, one that takes
     /// a value taking the rest of its word or the next, one that takes one glued alone the rest of its word (xargs'
     /// <c>-i</c>), and long options named by their whole name or by any start of it that names one alone, taking the next

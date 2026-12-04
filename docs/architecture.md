@@ -1498,7 +1498,7 @@ where it is not, BusyBox's among them, as the table's remarks record; an option 
 another from the next word, nsenter's `-W`, is refused given none in its own word; the same grammar reads each
 interpreter's own words before its script - Perl's and Ruby's digits options, `-l` and `-0`, Python's `-c` and `-m`,
 whose value ends them, and Node's, Deno's and Bun's options by their exact spelling, a long one's value after an `=`
-too - in the one table of an interpreter's inline code, `CommandAnalysis.InlineCodeReadings`), ssh's by its own
+too - in the one table of interpreters and package runners, `CommandAnalysis.InterpreterReadings`), ssh's by its own
 (`CommandAnalysis.SshCommand`,
 read again past its destination, as OpenSSH reads it), wsl's (`CommandAnalysis.WslCommandAt`) and cmd's start's
 (`CommandAnalysis.StartOptionsEnd`), so `nice -n10`, `nice --adjustment=5`, `exec -a NAME`, `time -f FORMAT` or
@@ -3955,8 +3955,9 @@ configuration the legs run with (`RunnerLegsRequest.WritesTheTree`), never decid
 followed as every write is (`AfterWrites`, by `LegRunResult.WritesTheTree`); its inputs are held to what an agent's
 call may give (`InputsGivenBy.Agent`, read by `ActionInputs` here and, by `--inputs-of-an-agent`, on the machine each
 leg runs on): never a value the runner's `.env` or secrets supply, never one a step's line splices into the script
-it hands a shell or the code it hands an interpreter, or names in a line that reading cannot read whole, where its
-input declares no pattern (`CommandAnalysis.Scripts`), never one beginning with `-` its input's pattern does not
+it hands a shell or the code it hands an interpreter, or stands where it names what runs, or after a program another
+input's value names, or names in a line that reading cannot read whole, where its input declares no pattern
+(`CommandAnalysis.Handed`), never one beginning with `-` its input's pattern does not
 take; each answers a leg step's own output (`LegStepRunner.Output`) with the run's summary and its isolation, its
 records in `builds/<call id>/` or `runner-runs/<call id>/` of the step's directory (`AgentLegCalls.RecordsOf`,
 `call.json` holding the answer). A red leg's entry - in a leg step's output, a `measure` answer's `red` and the other
@@ -12490,16 +12491,26 @@ sibling directory whose name merely starts the same way is outside, not inside.
   hands a shell - every script the reader of heavy commands reads, `sh -c`'s and the words after
   it, `cmd /c`'s, `pwsh -Command`'s, `ssh`'s remote command - or into the code it hands an
   interpreter on its command line - `python -c`'s, `node -e`'s and `--eval`'s, `perl -e`'s,
-  `ruby -e`'s, `php -r`'s, `Rscript -e`'s, `deno eval`'s, `bun -e`'s and each other the one table
-  of them holds (`CommandAnalysis.InlineCodeReadings`, listed by `help runners`): each
-  interpreter, by its name with its version or none (`CommandAnalysis.IsVersionOf`, which
-  `PythonStart` and the phase parsers read Python's name by too), wherever the command may run a
-  program (`CommandAnalysis.ProgramsAt`), its own words read by its grammar as a wrapper's are
-  (`WrapperReading`, whole: an option it does not name is refused, for whether code follows
-  cannot be told), each code option's value before its first operand its code, and the first
-  operand after `deno eval` - each read with each name in its place as a mark of its own
-  (`CommandAnalysis.Scripts`), the first script that holds a name saying why it is refused; or
-  names anywhere in a line that reader cannot read whole, unless the input declares a pattern,
+  `ruby -e`'s, `php -r`'s, `Rscript -e`'s, `deno eval`'s, `bun -e`'s - or that stands where the
+  line names what runs: each word that may be the program a command runs
+  (`CommandAnalysis.ProgramsAt`), a shell's script file (`bash x.sh`, `source x.sh`,
+  `pwsh -File x.ps1`), and the script, module, package, command, program or loaded file an
+  interpreter or a package runner is given - `node x.js`, `node -r x`, `node --import x`,
+  `python -m x`, `deno run x`, `npx x`, `npm run x`, `R CMD x` - each place the one table of
+  interpreters and package runners holds (`CommandAnalysis.InterpreterReadings`, listed by
+  `help runners`): each interpreter, by its name with its version or none
+  (`CommandAnalysis.IsVersionOf`, which `PythonStart` and the phase parsers read Python's name by
+  too), wherever the command may run a program, its own words read by its grammar as a wrapper's
+  are (`WrapperReading`, whole: an option it does not name is refused, for what follows it cannot
+  be told), each option's value that holds code or names what it runs or loads before its first
+  operand, then that operand or, past a subcommand that runs something (`deno run`,
+  `npm exec`), the one after it, a program, package or command it runs by its name read in turn
+  where it stands; or that stands after a program another input's value names, or a program,
+  package or command an interpreter runs by its name, which reads it by a grammar of its own -
+  each read with each name in its place as a mark of its own (`CommandAnalysis.Handed`), the
+  first place that holds a name saying why it is refused; or names anywhere in a line that
+  reader cannot read whole - a wrapper's, a runner's or an interpreter's option its grammar does
+  not name among what leaves one unread, said as not read - unless the input declares a pattern,
   the person's own word on what the value may be; never one beginning with `-` unless the
   input's own pattern takes it - and a host running
   one of its legs is told so with the hidden
@@ -13130,7 +13141,8 @@ cmd.exe would read again as its own an argument of a batch file or, on Windows, 
 `node --test` by `node` given `--test` before any file; pytest by itself or `python -m pytest`, and unittest by
 `python -m unittest` alone, Python's own options before the module read by one rule (`PythonStart`), by the one owner
 of Python's options and of its name with its version (`CommandAnalysis.PythonValued`, `PythonFlags`, `IsVersionOf`),
-which Python's inline code is read by too; past one with which Python prints and ends, or stays, no module's tests run.
+which the one table of interpreters reads Python's words by too; past one with which Python prints and ends, or stays,
+no module's tests run.
 
 A run whose strategy knows its report by name says so (`ShardRun.Report`), and only that file is read: coverage, or
 another program's report, may stand beside it. A report the command writes has to be below `{resultsDir}`, each shard's

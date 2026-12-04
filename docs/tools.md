@@ -322,16 +322,21 @@ and every member of its input.
 - **Input:** `runner` (required); `legs` (among the runner's own where its declaration names them; the runner's own
   where it is left out); `inputs` (a list of `name` and `value`, one for each of the runner's action inputs given; the
   rest take what the runner's `.env` supplies, else their defaults). An agent's value never stands in for one the
-  runner's `.env` or its secrets supply; never stands where a shell reads it as commands or an interpreter runs it as
-  code - spliced by a step's line into the script it hands a shell (`sh -c`'s and the words after it, which the script
-  may run, `cmd /c`'s, `pwsh -Command`'s, the command line `ssh` hands the remote shell: each script the reader of heavy
-  commands reads), or into the code it hands an interpreter on its command line (`python -c`'s, `node -e`'s,
-  `perl -e`'s, `ruby -e`'s, `php -r`'s, `Rscript -e`'s, `deno eval`'s, `bun -e`'s and each other the one table of them
-  holds, which `help runners` lists), or named anywhere in a line that reader cannot read whole - unless the input
-  declares a `pattern`, the person's own word on what its value may be; and never begins with `-` - which the program
-  it reaches would read as an option - unless the input's declared `pattern` takes it. Each is refused naming the
-  input, and a line that splices it with its step; a person's own `run --input` is held to none of these. A
-  refusal of an input with no value, or of a name no step reads, speaks of the call's `inputs`, never `--input`.
+  runner's `.env` or its secrets supply; never stands where a shell reads it as commands, an interpreter runs it as
+  code or it chooses what runs - spliced by a step's line into the script it hands a shell (`sh -c`'s and the words
+  after it, which the script may run, `cmd /c`'s, `pwsh -Command`'s, the command line `ssh` hands the remote shell:
+  each script the reader of heavy commands reads), or into the code it hands an interpreter on its command line
+  (`python -c`'s, `node -e`'s, `perl -e`'s, `ruby -e`'s, `php -r`'s, `Rscript -e`'s, `deno eval`'s, `bun -e`'s), or
+  standing where the line names what runs: the program a command runs, a shell's script file (`bash x.sh`), and the
+  script, module, package or loaded file an interpreter or a package runner is given (`node x.js`, `python -m x`,
+  `node -r x`, `deno run x`, `npx x`, `npm run x`), each place the one table of interpreters and package runners
+  holds, which `help runners` lists; or after a program another input's value names, which reads it by a grammar of
+  its own; or named anywhere in a line that reader cannot read whole, an option of a wrapper's, a runner's or an
+  interpreter's that it does not name among what leaves one unread - unless the input declares a `pattern`, the
+  person's own word on what its value may be; and never begins with `-` - which the program it reaches would read as
+  an option - unless the input's declared `pattern` takes it. Each is refused naming the input, and a line that
+  splices it with its step; a person's own `run --input` is held to none of these. A refusal of an input with no
+  value, or of a name no step reads, speaks of the call's `inputs`, never `--input`.
 - **Answers:** JSON: `runner`, `legs` and `inputs` said back, then what a run step answers, as `build_leg` gives it; or
   `passed` false and `refused` with why nothing ran.
 - **Reaches:** what a person's `run` of the runner reaches: the runner's own `.env` values and its secrets on the

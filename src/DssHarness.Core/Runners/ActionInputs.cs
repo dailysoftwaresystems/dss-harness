@@ -461,8 +461,10 @@ public static class ActionInputs
         /// where it came from; null where it may - every value a person gives, whatever its declaration says of it then.
         /// An agent's call never overrides what the runner's <c>.env</c> supplies here - the match a value is supplied by,
         /// exact - or names one of its secrets - matched as the environment a secret is handed in may match it, whatever
-        /// the case - never gives one that a step's line hands a shell as commands or an interpreter as code
-        /// (<see cref="Spliced"/>) unless the input
+        /// the case - never gives one that a step's line lets choose what runs: a shell's commands, an interpreter's
+        /// code, or a word where a program, a script, a module, a package or what an interpreter loads goes, or one
+        /// after a program another input's value names, or one in a line read by an option nothing reads
+        /// (<see cref="Spliced"/>) - unless the input
         /// declares a pattern, the person's own word on what its value may be, and never one that begins with <c>-</c>,
         /// which its program would read as an option, unless the input's pattern takes it.
         /// </summary>
@@ -500,14 +502,18 @@ public static class ActionInputs
     }
 
     /// <summary>
-    /// Each name a run line of <paramref name="file"/> holds where a shell reads it as commands or an interpreter runs it as
-    /// code, with why - its step and its line named: in a script the line hands a shell - <c>sh -c</c>'s and the words after
-    /// it, which the script may run, <c>bash -c</c>'s, <c>cmd /c</c>'s, <c>pwsh -Command</c>'s, the command line ssh hands
-    /// the remote shell - or in the code it hands an interpreter on its command line - <c>python -c</c>'s,
-    /// <c>node -e</c>'s, <c>perl -e</c>'s and each other the one table of them holds: each script the one owner of what a
-    /// script is reads (<see cref="CommandAnalysis.Scripts"/>), the first that holds a name saying why - or anywhere in a
-    /// line that reading cannot read whole, where it may. A value there is spliced into the commands the shell runs or the
-    /// code the interpreter runs, so what it holds is a command line or a program of its giver's.
+    /// Each name a run line of <paramref name="file"/> holds where what runs would read it as what runs, with why - its step
+    /// and its line named: in a script the line hands a shell - <c>sh -c</c>'s and the words after it, which the script may
+    /// run, <c>bash -c</c>'s, <c>cmd /c</c>'s, <c>pwsh -Command</c>'s, the command line ssh hands the remote shell - in the
+    /// code it hands an interpreter on its command line - <c>python -c</c>'s, <c>node -e</c>'s, <c>perl -e</c>'s - or where
+    /// it names what runs: the program a command runs, a shell's script file, and the script, module, package, command,
+    /// program or loader an interpreter or a package runner runs or loads (<c>node x.js</c>, <c>python -m x</c>,
+    /// <c>node -r x</c>, <c>npx x</c>), each the one table of them names: each the one owner of what a line hands on to run
+    /// reads (<see cref="CommandAnalysis.Handed"/>), the first that holds a name saying why. And, after a program the line
+    /// names by an input's value, each name in the words that program is handed, which it reads by a grammar of its own,
+    /// unknown - or anywhere in a line that reading cannot read whole, where it may be any of these. A value there is
+    /// spliced into the commands a shell runs or the code an interpreter runs, or chooses what runs, so what it holds is a
+    /// command line or a program of its giver's.
     /// </summary>
     /// <param name="file">The steps one run runs on one machine.</param>
     /// <remarks>
@@ -523,6 +529,9 @@ public static class ActionInputs
 
         foreach (var step in file.Steps)
         {
+            // The names a value is given for - the action's inputs and the step's own - as against the names the tool fills.
+            var valued = file.Inputs.Concat(step.Inputs).Select(input => input.Name).ToHashSet(StringComparer.Ordinal);
+
             foreach (var command in step.Commands)
             {
                 var names = command.Arguments.SelectMany(LegPathNames.NamesIn).Distinct(StringComparer.Ordinal).ToList();
@@ -534,16 +543,36 @@ public static class ActionInputs
 
                 var stem = Marks.Stem(command.Arguments);
                 var filled = names.Select((name, at) => (name, at)).ToDictionary(named => named.name, named => Marks.Of(stem, named.at), StringComparer.Ordinal);
-                var spliced = new HandedScript?[names.Count];
+                var spliced = new HandedRun?[names.Count];
+                var after = new int?[names.Count];
                 string? unread = null;
 
                 try
                 {
-                    foreach (var script in CommandAnalysis.Scripts([.. command.Arguments.Select(word => LegPathNames.Fill(word, filled, $"'{step.Name}' run line"))]))
+                    foreach (var handed in CommandAnalysis.Handed([.. command.Arguments.Select(word => LegPathNames.Fill(word, filled, $"'{step.Name}' run line"))]))
                     {
-                        foreach (var at in Marks.In(script.Text, stem, names.Count))
+                        int? program = null;
+
+                        foreach (var at in Marks.In(handed.Text, stem, names.Count))
                         {
-                            spliced[at] ??= script;
+                            spliced[at] ??= handed;
+
+                            if (program is null && valued.Contains(names[at]))
+                            {
+                                program = at;
+                            }
+                        }
+
+                        // A program a value names reads the words after it by a grammar of its own, which nothing here knows.
+                        if (program is not null)
+                        {
+                            foreach (var word in handed.After)
+                            {
+                                foreach (var at in Marks.In(word, stem, names.Count))
+                                {
+                                    after[at] ??= program;
+                                }
+                            }
                         }
                     }
                 }
@@ -556,7 +585,11 @@ public static class ActionInputs
                 {
                     if (unread is not null)
                     {
-                        yield return (names[at], $"stands in '{command.Line}' of step '{step.Name}', which cannot be read whole - {unread} - so a shell may read it as commands or an interpreter run it as code: {Unless}");
+                        yield return (names[at], $"stands in '{command.Line}' of step '{step.Name}', which cannot be read whole - {unread} - so what the value would be read as cannot be told: {Unless}");
+                    }
+                    else if (spliced[at] is { Names: { } named })
+                    {
+                        yield return (names[at], $"stands where step '{step.Name}' names {named} in '{command.Line}', so the value would choose what runs: {Unless}");
                     }
                     else if (spliced[at] is { Interpreter: { } interpreter })
                     {
@@ -565,6 +598,10 @@ public static class ActionInputs
                     else if (spliced[at] is not null)
                     {
                         yield return (names[at], $"is spliced into the script step '{step.Name}' hands a shell in '{command.Line}', where it is read as commands, not as a value: {Unless}");
+                    }
+                    else if (after[at] is { } program)
+                    {
+                        yield return (names[at], $"stands after '{{{names[program]}}}' in '{command.Line}' of step '{step.Name}', where the program that value names reads it by a grammar of its own, which cannot be told: {Unless}");
                     }
                 }
             }

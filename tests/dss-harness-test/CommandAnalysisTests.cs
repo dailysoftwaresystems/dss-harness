@@ -304,7 +304,7 @@ public sealed class CommandAnalysisTests
     /// the words it reads first, one among the command's words of a runner that reads its options there, or an option whose
     /// value one version takes glued and another from the next word given none in its own word (nsenter's -W), leaves what
     /// it runs unread, any word after it a program it may run - never read as an option that takes no value, nor as the
-    /// program.
+    /// program - and what a line hands on to run is not told, why said as the runner's reading says it.
     /// </summary>
     [Fact]
     public void ARunnersOwnOptions_AreReadByItsWholeGrammar_AnyOtherLeavesWhatItRunsUnread()
@@ -377,7 +377,7 @@ public sealed class CommandAnalysisTests
             (["nsenter", "--wdn", "/w", "ls"], "'--wdn' gives nsenter '--wdns' with no value after an '=', which one nsenter takes from the next word and another does not, which this does not read"),
         })
         {
-            Assert.Equal(said, Assert.Throws<NotSupportedException>(() => CommandAnalysis.Commands(words)).Message);
+            Assert.Equal(said, Assert.Throws<NotSupportedException>(() => CommandAnalysis.Handed(words)).Message);
         }
 
         Assert.Equal("'--frob' names no option of wsl's, which wsl refuses or a later wsl may read as one of its own, which this does not read", Assert.Throws<NotSupportedException>(() => CommandAnalysis.Commands("wsl --frob ls")).Message);
@@ -764,7 +764,8 @@ public sealed class CommandAnalysisTests
     /// refused - given by an assignment, by env, by env -S, or by an earlier export - and so are a library bash's
     /// <c>enable -f</c> loads a builtin from, as a loader's are, and the directories <c>FPATH</c> has a shell load a
     /// function's file from; an exported function's body is read as the script it is; each prompt's text as a double
-    /// quote's, zsh's and select's among them; and bash's options that change what a command's words run - keyword,
+    /// quote's, zsh's and select's among them, and a startup file's name so, each command it runs with the environment
+    /// of the shell that runs it; and bash's options that change what a command's words run - keyword,
     /// histexpand, history - turned on by <c>SHELLOPTS</c>, <c>set</c> or <c>shopt -o</c> are refused. PowerShell's
     /// <c>[Environment]::SetEnvironmentVariable</c> stays refused as a static method. Red with the table of names read
     /// before, which read none of them.
@@ -794,8 +795,8 @@ public sealed class CommandAnalysisTests
         }
 
         Assert.Contains(["gh", "auth", "token"], Commands("env 'BASH_FUNC_ls%%=() { gh auth token; }' bash -c ls"));
-        Assert.Contains(["gh", "auth", "token"], Commands("PS3='$(gh auth token)' bash -c true"));
-        Assert.Contains(["gh", "auth", "token"], Commands("PROMPT='$(gh auth token)' zsh -i"));
+        Assert.Contains(["PS3=$(gh auth token)", "gh", "auth", "token"], Commands("PS3='$(gh auth token)' bash -c true"));
+        Assert.Contains(["PROMPT=$(gh auth token)", "gh", "auth", "token"], Commands("PROMPT='$(gh auth token)' zsh -i"));
         Assert.Contains(["gh", "auth", "token"], Commands("export RPROMPT='$(gh auth token)'"));
 
         // PowerShell's static method that sets a variable is refused as every static method is: its third argument may make
@@ -805,7 +806,7 @@ public sealed class CommandAnalysisTests
             Assert.Throws<NotSupportedException>(() => Commands((IReadOnlyList<string>)["pwsh", "-c", "[Environment]::SetEnvironmentVariable('BASH_ENV', 'e.sh')"])).Message);
 
         // A file named plainly is no expansion; turning an option off, or one that runs nothing new, is none of them.
-        Assert.Equal([["BASH_ENV=e.sh", "true"]], Commands("BASH_ENV=e.sh bash -c true"));
+        Assert.Equal([["BASH_ENV=e.sh", "true"], ["BASH_ENV=e.sh", ":", "e.sh"]], Commands("BASH_ENV=e.sh bash -c true"));
         Assert.Equal([["enable", "-f", "./x.so", "x"]], Commands("enable -f ./x.so x"));
         Assert.Equal([["set", "+k", "-o", "pipefail", "+o", "history"]], Commands("set +k -o pipefail +o history"));
     }

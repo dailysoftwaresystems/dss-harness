@@ -326,7 +326,8 @@ public static partial class CommandAnalysis
     /// <summary>
     /// The scripts a shell runs with <paramref name="words"/> (<see cref="Into"/>): the command line <c>-c</c> gives it and the
     /// words after it, its script file, or its input - and each script file its options name, which it runs as it starts
-    /// (<see cref="ShellOptionsRead.Files"/>), read as its script file is. Null where it runs nothing this reads.
+    /// (<see cref="ShellOptionsRead.Files"/>), read as its script file is. Null where it runs nothing this reads. Each script
+    /// file named plainly is added to <paramref name="files"/>, unseen here.
     /// </summary>
     /// <exception cref="NotSupportedException">
     /// Where the words are a command's own: what <see cref="ShellOptions"/> refuses; a csh or tcsh that runs a script, whose
@@ -334,7 +335,7 @@ public static partial class CommandAnalysis
     /// file or its input, where it replaces a word that begins with '!' by one of an earlier command's before it runs it - a
     /// command line given by <c>-c</c> is run with none so replaced.
     /// </exception>
-    private static IReadOnlyList<string>? ShellScripts(string name, IReadOnlyList<string> words, IReadOnlyList<string> quoted, IReadOnlyList<ShellRedirect> redirects, bool program, bool inputGiven)
+    private static IReadOnlyList<string>? ShellScripts(string name, IReadOnlyList<string> words, IReadOnlyList<string> quoted, IReadOnlyList<ShellRedirect> redirects, bool program, bool inputGiven, List<string>? files = null)
     {
         if (ShellOptions(name, words, program) is not { } read)
         {
@@ -361,11 +362,11 @@ public static partial class CommandAnalysis
 
         foreach (var file in read.Files)
         {
-            started.AddRange(ScriptFile(file, name, redirects, program, inputGiven: inputGiven) ?? []);
+            started.AddRange(ScriptFile(file, name, redirects, program, inputGiven: inputGiven, files: files) ?? []);
         }
 
         var scripts = read.Command ? (read.At < words.Count ? ScriptAndArguments(words[read.At], words.Skip(read.At + 1)) : null)
-            : fromFile ? ScriptFile(words[read.At], name, redirects, program, quoted: At(quoted, read.At), inputGiven: inputGiven)
+            : fromFile ? ScriptFile(words[read.At], name, redirects, program, quoted: At(quoted, read.At), inputGiven: inputGiven, files: files)
             : Input(name, redirects, program, inputGiven: inputGiven);
 
         return started.Count > 0 ? [.. started, .. scripts ?? []] : scripts;
