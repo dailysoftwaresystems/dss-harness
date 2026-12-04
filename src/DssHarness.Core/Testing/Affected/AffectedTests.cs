@@ -335,6 +335,10 @@ public static class AffectedTests
     /// <param name="named">What it listed of the units every leg is given, given them together as a filter is given; <see langword="null"/> where it was not asked them.</param>
     /// <param name="namedBy">What each of those names alone chooses of <paramref name="named"/> (<see cref="ITestShardStrategy.Named"/>).</param>
     /// <param name="unnamed">Why the leg's runner cannot be given the units every leg is given as its filter, where it cannot.</param>
+    /// <param name="asRan">
+    /// Whether <paramref name="kept"/> is what the run that found the leg red chose of it, run again so (<see cref="AgainAsk.Ran"/>):
+    /// the choice says so (<see cref="AffectedLeg.AsRan"/>), not that the run's work items kept it.
+    /// </param>
     /// <exception cref="ArgumentException"><paramref name="kept"/> runs the leg whole; or <paramref name="listing"/> is not given, and nothing leaves the leg whole; or <paramref name="named"/> is given without <paramref name="namedBy"/>.</exception>
     public static AffectedLeg Kept(
         string leg,
@@ -343,7 +347,8 @@ public static class AffectedTests
         TestListing? listing,
         TestListing? named = null,
         Func<string, NamedChoice>? namedBy = null,
-        string? unnamed = null)
+        string? unnamed = null,
+        bool asRan = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(leg);
         ArgumentNullException.ThrowIfNull(kept);
@@ -372,7 +377,9 @@ public static class AffectedTests
                 Unlisted = unlisted,
                 Untold = [.. untold, .. RanNowhere(strategy, outside)],
                 Runner = strategy.Runner,
-                ByItems = true,
+                ByItems = !asRan,
+                Again = asRan,
+                AsRan = asRan,
             };
         }
 
@@ -421,7 +428,9 @@ public static class AffectedTests
             Gone = [.. gone.Distinct(StringComparer.Ordinal)],
             NamedUnits = namedUnits,
             Runner = strategy.Runner,
-            ByItems = true,
+            ByItems = !asRan,
+            Again = asRan,
+            AsRan = asRan,
         };
     }
 
@@ -618,7 +627,11 @@ public static class AffectedTests
     /// <param name="leg">The leg, as the configuration names it.</param>
     /// <param name="kept">What the run's work items kept on it.</param>
     /// <param name="why">Why its runner is given no choice, as a clause.</param>
-    public static AffectedLeg Unserved(string leg, AffectedTogether kept, string why)
+    /// <param name="asRan">
+    /// Whether <paramref name="kept"/> is what the run that found the leg red chose of it, run again so (<see cref="Kept"/>):
+    /// none of its tests then runs, for what that run chose is never run whole (<see cref="AffectedLeg.AsRan"/>).
+    /// </param>
+    public static AffectedLeg Unserved(string leg, AffectedTogether kept, string why, bool asRan = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(leg);
         ArgumentNullException.ThrowIfNull(kept);
@@ -630,7 +643,9 @@ public static class AffectedTests
         {
             WholeBecause = runner.Said,
             Untold = [.. kept.Named.Select(name => new AffectedUntold(name, NotListed))],
-            ByItems = true,
+            ByItems = !asRan,
+            Again = asRan,
+            AsRan = asRan,
         };
     }
 

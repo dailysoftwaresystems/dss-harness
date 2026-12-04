@@ -107,6 +107,20 @@ public static class MainTreeWriteLock
     }
 
     /// <summary>
+    /// Takes the tree's lock for the engine's work - a fold, a commit, the making or the taking away of a copy of a commit -
+    /// waiting as long as <paramref name="cancellationToken"/>, the command's or the step's own stop, leaves it, and ending
+    /// with that stop where it ends the wait: nothing weighed, written or taken away. Once held, the work it guards is never
+    /// interrupted by it. The one owner of the engine's wait, so no wait of the engine's outlasts its stop.
+    /// </summary>
+    /// <param name="mainCheckoutRoot">The tree the lock is named for.</param>
+    /// <param name="cancellationToken">The command's or the step's stop, which ends the wait where the lock was not taken.</param>
+    /// <returns>The hold, which says how long it waited; disposed, the engine's work is alone in the tree.</returns>
+    /// <exception cref="OperationCanceledException">The stop ended the wait.</exception>
+    /// <exception cref="Results.HarnessException">The mutex could not be opened, as <see cref="MachineWideMutex.Open(string, string)"/> says.</exception>
+    public static async Task<MachineWideHold> TakeAsync(string mainCheckoutRoot, CancellationToken cancellationToken)
+        => await HoldAsync(mainCheckoutRoot, cancellationToken).ConfigureAwait(false) ?? throw new OperationCanceledException(cancellationToken);
+
+    /// <summary>
     /// What a side-task's chat says of its write's or command's wait for the lock, where it waited - the one form of it on
     /// every client: the seconds to a tenth, in the invariant culture, or "a moment" for a wait shorter than a tenth would
     /// show; null where it did not wait.

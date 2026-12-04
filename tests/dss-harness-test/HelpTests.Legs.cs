@@ -293,12 +293,14 @@ public sealed partial class HelpTests
                 + "shard that ran it. They are listed beneath the table, and --json carries them on the leg as red: tests, each one's "
                 + "name, class, source and project as its report named it, its unit and its shard, and unknown, which says why "
                 + "which tests are red is not known, or not all of it - "
-                + $"'{DssHarness.Core.Testing.LegRed.NoReport}', a report that could not be read whole, or a unit a shard did not report whole - never that "
+                + $"'{DssHarness.Core.Testing.LegRed.NoReport}', a report that could not be read whole, a unit a shard did not report whole, or a "
+                + "failure a report names by no test its runner can be given, as Mocha's for a hook that threw, which is no red test, or a process, "
+                + "a shard or the whole command that failed though its reports name no red test - never that "
                 + "none was. The digest beside them keeps the first failures for a reader; this list cuts none.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "A leg's red tests can be run again, to tell who broke them: the leg lists its tests on its own build and runs only the units that hold them, each found in its listing by the names its runner lists a test its report named by; one no unit holds is absent, and never given to the runner. Where nothing names a red test of it - its build failed, or its tests write no report of each test - the leg itself is the one red test, and it runs whole, as it does where no strategy serves its runner. Its line says it ran its red tests again, they are listed beneath the table with how each came out - passed, red, skipped, absent, or unreported where it ran and no report named it - and --json carries them on the leg as again: each one's name, unit and came.",
+            "A leg's red tests can be run again, to tell who broke them: the leg lists its tests on its own build and runs only the units that hold them, each found in its listing by the names its runner lists a test its report named by; one no unit holds is absent, and never given to the runner; it runs whole where no strategy serves its runner. Where nothing names a red test of it - its build failed, or which of its tests are red is not known whole - the leg itself is the one red test, and it runs again as the run that found it red ran it, never more, so a red elsewhere in the leg never stands for it: the units that run chose, each found by its name and dealt as a shard of them is, those named for its work item listed again by the names they were named by - none of its tests runs where none of them is listed now, or they cannot be chosen so - or every test the filter it was given chooses, or every test where it ran whole. Its line says it ran its red tests again, they are listed beneath the table with how each came out - passed, red, skipped, absent, or unreported where it ran and no report named it - and --json carries them on the leg as again: each one's name, unit and came.",
             prose,
             StringComparison.Ordinal);
 
@@ -307,7 +309,9 @@ public sealed partial class HelpTests
                 + "listing that holds it and the shard that ran it where its tests ran in shards or were chosen - lists them under the "
                 + "ledger, and carries them in `--json` as `red`, with `unknown` saying why which tests are red is not known, or not all "
                 + "of it, where it is not: its tests write no report of each test the harness reads, a report could not be read "
-                + "whole, or a shard did not report a unit it was dealt whole. A test is red where its report says it failed, errored, "
+                + "whole, a shard did not report a unit it was dealt whole, a report names a failure by no test its runner can be "
+                + "given - as Mocha's for a hook that threw - which is no red test, or a process, a shard or the whole command failed "
+                + "though its reports name no red test, so its failure is none of their tests'. A test is red where its report says it failed, errored, "
                 + "timed out or crashed, by the rule the digest reads that form's failures by where it reads them, so the digest's "
                 + "first failures are among them; the digest keeps the first for a reader, and this list cuts none.",
             Prose.Document("README.md"),
@@ -330,9 +334,11 @@ public sealed partial class HelpTests
         Assert.Contains(
             "A leg's red tests can be run again, to tell who broke them: the leg lists its tests on its own build and runs only the "
                 + "units that hold them, each found by the names its runner lists a test its report named by - one no unit holds is "
-                + "absent, never given to the runner - or runs whole where nothing names a red test of it, or no strategy serves its "
-                + "runner. Its line says how each came out - passed, red, skipped, absent or unreported - beneath the ledger and in "
-                + "`--json` as `again`.",
+                + "absent, never given to the runner - or runs whole where no strategy serves its runner. Where nothing names a red "
+                + "test of it, the leg itself is the one red test, and it runs again as the run that found it red ran it, never more, "
+                + "so a red elsewhere in the leg never stands for it: the units that run chose, by their names - none of its tests "
+                + "where none of them is listed now - or under the filter it was given, or whole where it ran whole. Its line says "
+                + "how each came out - passed, red, skipped, absent or unreported - beneath the ledger and in `--json` as `again`.",
             Prose.Document("README.md"),
             StringComparison.Ordinal);
 
@@ -349,6 +355,7 @@ public sealed partial class HelpTests
             $"{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy)}.{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy.ListedAs)}",
             $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.Unknown)}",
             $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.NoReport)}",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.Unexplained)}",
             $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.Of)}",
             $"{nameof(DssHarness.Core.Testing.Shards.TestsRan)}.{nameof(DssHarness.Core.Testing.Shards.TestsRan.Red)}",
             $"{nameof(DssHarness.Core.Testing.Shards.TestsRan)}.{nameof(DssHarness.Core.Testing.Shards.TestsRan.RedUnread)}",
@@ -361,6 +368,14 @@ public sealed partial class HelpTests
             $"{nameof(DssHarness.Core.Testing.Affected.AffectedTests)}.{nameof(DssHarness.Core.Testing.Affected.AffectedTests.Again)}",
             $"{nameof(DssHarness.Core.Testing.Affected.AffectedTests)}.{nameof(DssHarness.Core.Testing.Affected.AffectedTests.AgainWhole)}",
             $"{nameof(DssHarness.Core.Testing.Affected.AgainAsk)}.{nameof(DssHarness.Core.Testing.Affected.AgainAsk.ItsLeg)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AgainAsk)}.{nameof(DssHarness.Core.Testing.Affected.AgainAsk.AsRan)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AgainAsk)}.{nameof(DssHarness.Core.Testing.Affected.AgainAsk.Ran)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AgainAsk)}.{nameof(DssHarness.Core.Testing.Affected.AgainAsk.Filters)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AffectedLeg)}.{nameof(DssHarness.Core.Testing.Affected.AffectedLeg.AsRan)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AffectedLeg)}.{nameof(DssHarness.Core.Testing.Affected.AffectedLeg.NamedFor)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AffectedTests)}.{nameof(DssHarness.Core.Testing.Affected.AffectedTests.Kept)}",
+            "TestService.Filtered",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.Unnamed)}",
             $"{nameof(DssHarness.Core.Testing.Affected.AgainOutcomes)}.{nameof(DssHarness.Core.Testing.Affected.AgainOutcomes.Tell)}",
             $"{nameof(LegEntry)}.{nameof(LegEntry.Again)}",
             nameof(DssHarness.Core.Testing.Affected.LegAgainTest),

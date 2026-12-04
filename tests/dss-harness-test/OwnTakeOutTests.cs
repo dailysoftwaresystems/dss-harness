@@ -1,4 +1,5 @@
 using System.Text;
+using DssHarness.Core.Anchors;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
@@ -29,6 +30,28 @@ public sealed class OwnTakeOutTests
     private const string TheirsAlone = "1\n2\n3\n4\n5\nsix\n7\n";
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    /// <summary>
+    /// An anchor registry the item's rows changed is taken out by row, never merged as text: another item's row filed
+    /// beside the item's - which a merge of the text finds in conflict, its line touching the item's - is left, and the
+    /// item's taken out; a registry that holds none of the item's rows takes nothing out, and holds what it held.
+    /// </summary>
+    /// <param name="holdsTheItems">Whether the registry holds the item's row.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARegistrysRows_AreTakenOutByRow_LeavingAnotherItemsFiledBesideThem(bool holdsTheItems)
+    {
+        const string One = "| `D-AREA-TOPIC-ONE` | P1 | OPEN | first | work | refs |";
+        const string Items = "| `D-AREA-TOPIC-ITEM` | P2 | OPEN | the item's | work | refs |";
+        const string Others = "| `D-AREA-TOPIC-OTHER` | P2 | OPEN | another's | work | refs |";
+        static string Registry(params string[] rows) => string.Join("\n", ["# Registry", string.Empty, AnchorRegistryDocument.TableHeader, AnchorRegistryDocument.SeparatorRow, .. rows, string.Empty, "Footer."]) + "\n";
+        using var kit = await Kit.MakeAsync();
+
+        var taken = await kit.TakeOutAsync(kit.Held(holdsTheItems ? Registry(One, Items, Others) : Registry(One, Others)), kit.Sides(Registry(One), Registry(One, Items), rows: true));
+
+        Assert.Equal((holdsTheItems, (string?)null, Registry(One, Others)), (taken.Taken, taken.Untaken, Kit.Read(taken.Holds)));
+    }
 
     /// <summary>A tree holding what the item made is to hold what was before it; one holding what was before needs nothing.</summary>
     [Fact]
@@ -178,8 +201,8 @@ public sealed class OwnTakeOutTests
         public string Combine(string name) => Path.Combine(_tree.Path, name);
 
         /// <summary>The item's sides of the file, as a fold of it kept them: what was before and what it made, null for none.</summary>
-        public ItemFileSides Sides(string? before, string? after, bool madeExecutable = false)
-            => new(Named, Side(before, executable: false), Side(after, madeExecutable), "a1", Fold: "f1", Partly: false, OwnerKnown: true, Rows: false);
+        public ItemFileSides Sides(string? before, string? after, bool madeExecutable = false, bool rows = false)
+            => new(Named, Side(before, executable: false), Side(after, madeExecutable), "a1", Fold: "f1", Partly: false, OwnerKnown: true, rows);
 
         /// <summary>What the tree holds, kept as a file of the run's own; null for no file.</summary>
         public ViewFile? Held(string? text, bool executable = false)
@@ -187,7 +210,7 @@ public sealed class OwnTakeOutTests
 
         public Task<TakenOut> TakeOutAsync(ViewFile? held, params ItemFileSides[] newestFirst)
             => new OwnTakeOut(Harness.GitClient, Harness.FileSystem, Harness.FilePermissions)
-                .OfAsync(_tree.Path, Item, Named, held, newestFirst, Directory.CreateDirectory(Path.Combine(_own.Path, "scratch")).FullName, Token);
+                .OfAsync(_tree.Path, Item, Named, held, newestFirst, new AnchorIdRules("D", 3), Directory.CreateDirectory(Path.Combine(_own.Path, "scratch")).FullName, Token);
 
         public static string? Read(ViewFile? file) => file is null ? null : File.ReadAllText(file.File);
 

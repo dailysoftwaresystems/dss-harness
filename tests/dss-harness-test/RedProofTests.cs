@@ -4,6 +4,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Affected;
@@ -71,6 +72,99 @@ public sealed class RedProofTests
         Assert.Equal(
             [Path.Combine(Directory(kit), OrchestratorLayout.ProofDirectoryName, "1"), Path.Combine(Directory(kit), OrchestratorLayout.ProofDirectoryName, "2"), Path.Combine(Directory(kit), OrchestratorLayout.ProofDirectoryName, "3")],
             asked.Select(run => run.Records));
+    }
+
+    /// <summary>
+    /// A doubt of what another agent of the item holds unfolded - its worktree gone, so what it changed cannot be weighed - is
+    /// of no tree but that agent's, as what it holds is: this agent's view is decided all the same, and the test the item's
+    /// own change breaks is its own. Red where doubts are kept by no rule of whose tree they are in, and the view is untold
+    /// for what is in another's.
+    /// </summary>
+    [Fact]
+    public async Task ADoubtOfWhatAnotherAgentOfTheItemHoldsUnfolded_LeavesThisAgentsViewDecided()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items, context) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Rate, "broken\n");
+        var other = await kit.CreateAgentAsync("a2");
+        items.Record(ItemSteps.Making($"{ItemSteps.One}.second", "a2"));
+        kit.Harness.FileSystem.DeleteDirectory(other);
+
+        var doubt = Assert.Single((await items.ChangesAsync(ItemSteps.One, sides: true)).Doubts);
+        Assert.Equal(("<none>", "<none>", "a2"), (doubt.Path ?? "<none>", doubt.Fold ?? "<none>", doubt.Agent));
+        Assert.StartsWith("what agent 'a2' changed could not be weighed: ", doubt.Why, StringComparison.Ordinal);
+
+        var asked = new List<RedRun>();
+        var proof = (await kit.Harness.RedProof.ProveAsync(Ask(kit, items, context, mine, Named(RateTest)), Runs(asked, Breaks), Token))!;
+
+        var test = Assert.Single(Assert.Single(proof.Legs).Tests);
+        Assert.Equal((FlowProofVerdicts.Own, ItemSteps.One, "it passed without its changes, twice"), (test.Verdict, test.Owner, test.Why));
+        Assert.Equal(3, asked.Count);
+        var view = Assert.Single(proof.Views);
+        Assert.Equal(["src/rate.txt"], view.TakenOut);
+        Assert.Null(view.Untold);
+    }
+
+    /// <summary>
+    /// A leg whose one red test is the leg itself - which of its tests are red is not known whole - runs again as the step's
+    /// run ran it, never more: the units it chose for the item, or under the filter the step gave it. An older red elsewhere
+    /// in the leg, in a unit that run did not run, so never makes the item's own red before: it passed without the item's
+    /// changes, twice.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALegWhoseOneRedTestIsItself_RunsAgainAsItsRunRanIt_SoAnOlderRedElsewhereInItIsNotBefore(bool chose)
+    {
+        using var temp = new TempDirectory();
+        var (kit, items, context) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Rate, "broken\n");
+        var asked = new List<RedRun>();
+        var line = new LegEntry
+        {
+            Leg = Leg,
+            Verdict = LegVerdict.Failed,
+            Red = new LegRed([], "a hook threw"),
+            Affected = chose ? new AffectedLeg(Leg, 2, [new AffectedUnit(RateUnit, AffectedSources.Changes, [], [], [])], [], Whole: false, []) : null,
+        };
+
+        // Red where it runs the price unit, whose test was red before any item, or the rate unit of a broken rate.
+        bool Red(string tree, AgainAsk ask)
+        {
+            IReadOnlyList<string> units = ask.Ran?.Units ?? (ask.Filters.Count > 0 ? ask.Filters : [RateUnit, "Shop.PriceTests"]);
+
+            return units.Contains("Shop.PriceTests") || (units.Contains(RateUnit) && Broken(tree, Rate));
+        }
+
+        var proof = (await kit.Harness.RedProof.ProveAsync(
+            Ask(kit, items, context, mine, line) with { Filters = chose ? [] : [RateUnit] },
+            (run, _) =>
+            {
+                asked.Add(run);
+                var ask = Assert.Single(run.Asks);
+                var entry = new LegEntry { Leg = ask.Key, Verdict = Red(run.Tree, ask.Value) ? LegVerdict.Failed : LegVerdict.Passed, Again = [] };
+
+                return Task.FromResult<LegRunResult?>(new LegRunResult("test", RunId.New(), null, LedgerReport.From([entry], 0), 0, "ran", Cancelled: false, Unfinished: [], Details: []));
+            },
+            Token))!;
+
+        var test = Assert.Single(Assert.Single(proof.Legs).Tests);
+        Assert.Equal((Leg, FlowProofVerdicts.Own, ItemSteps.One, "it passed without its changes, twice"), (test.Test, test.Verdict, test.Owner, test.Why));
+        Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, AgainOutcomes.Passed, AgainOutcomes.Passed), test.Runs);
+        Assert.Equal(3, asked.Count);
+
+        IReadOnlyList<string>? units = chose ? [RateUnit] : null;
+        IReadOnlyList<string> filters = chose ? [] : [RateUnit];
+
+        Assert.All(asked, run =>
+        {
+            var each = Assert.Single(run.Asks).Value;
+
+            Assert.Equal(units, each.Ran?.Units);
+            Assert.Equal(filters, each.Filters);
+        });
     }
 
     /// <summary>
@@ -143,6 +237,73 @@ public sealed class RedProofTests
     }
 
     /// <summary>
+    /// A test another item's fold breaks only beside a third item's is never put on that item alone: taking out its fold
+    /// alone makes the test pass, but with its changes alone - every other item's folded changes taken out, this item's own
+    /// too - it passes as well, so the third item, whose record selected nothing, is tried and found needed too, and both
+    /// are named together, neither alone. Where the third item's fold is not needed, the test is red with the breaker's
+    /// changes alone, and the breaker is named; the third item is tried only for a test the breaker alone does not make red.
+    /// </summary>
+    /// <param name="needsThird">Whether the test is red only beside the third item's fold.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATestAnotherItemsFoldBreaksOnlyBesideAThirds_IsNeverPutOnThatItemAlone(bool needsThird)
+    {
+        using var temp = new TempDirectory();
+        var (kit, items, context) = await ReadyAsync(temp);
+        var two = await items.AgentAsync(ItemSteps.Two, "a2");
+        OrchestrationKit.Write(two, Rate, "broken\n");
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        var three = await items.AgentAsync(Three, "a3");
+        OrchestrationKit.Write(three, Price, "broken\n");
+        await items.FoldAsync($"{Three}.fold", "a3");
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Own, "one's\n");
+        Selected(kit, (ItemSteps.Two, "two"));
+        var asked = new List<RedRun>();
+
+        var proof = (await kit.Harness.RedProof.ProveAsync(Ask(kit, items, context, mine, Named(RateTest)), Runs(asked, (tree, _) => Broken(tree, Rate) && (!needsThird || Broken(tree, Price)) ? AgainOutcomes.Red : AgainOutcomes.Passed), Token))!;
+
+        var test = Assert.Single(Assert.Single(proof.Legs).Tests);
+        const string Two = "work item 'two' (rounds#1.items[1])";
+        const string ThreeSaid = $"work item '{Three}'";
+        var needed = new FlowProofCandidate(ItemSteps.Two, Two, FlowProofCandidateVerdicts.Needed, $"it passed without {Two}'s changes, twice", Known: true, AgainOutcomes.Passed, AgainOutcomes.Passed);
+
+        if (needsThird)
+        {
+            Assert.Equal(
+                (FlowProofVerdicts.Before, (string?)null, $"it was red without them, twice; it is red only with {Two}'s and {ThreeSaid}'s changes together: taking out either made it pass, so neither is blamed alone"),
+                (test.Verdict, test.Owner, test.Why));
+            Assert.Equal([needed, new FlowProofCandidate(Three, ThreeSaid, FlowProofCandidateVerdicts.Needed, $"it passed without {ThreeSaid}'s changes, twice", Known: true, AgainOutcomes.Passed, AgainOutcomes.Passed)], test.Candidates);
+            Assert.Equal([ItemSteps.Two], Assert.IsType<FlowProofAlone>(test.Alone).Items);
+            Assert.Equal((AgainOutcomes.Passed, AgainOutcomes.Passed, (string?)null), (test.Alone!.Without, test.Alone.WithoutAgain, test.Alone.Untold));
+        }
+        else
+        {
+            Assert.Equal((FlowProofVerdicts.Before, ItemSteps.Two, $"it was red without them, twice; {Two} broke it: it passed without {Two}'s changes, twice"), (test.Verdict, test.Owner, test.Why));
+            Assert.Equal([needed], test.Candidates);
+            Assert.Equal((AgainOutcomes.Red, AgainOutcomes.Red, (string?)null), (test.Alone!.Without, test.Alone.WithoutAgain, test.Alone.Untold));
+        }
+
+        // Again in its tree; twice without its own changes, twice without the breaker's fold, twice with the breaker's
+        // changes alone - its own and the third item's taken out in one view - and, where that passed, twice without the
+        // third item's fold.
+        List<(string Without, string Also)> views = [(ItemSteps.One, string.Empty), (ItemSteps.Two, string.Empty), (ItemSteps.One, Three)];
+
+        if (needsThird)
+        {
+            views.Add((Three, string.Empty));
+        }
+
+        Assert.Equal(needsThird ? 9 : 7, asked.Count);
+        Assert.Equal(views, proof.Views.Select(view => (view.Without, string.Join(", ", view.Also))));
+        Assert.Equal(["src/one.txt", "src/price.txt"], proof.Views[2].TakenOut);
+        Assert.Equal(
+            [$"with {Two}'s changes alone, every other work item's taken out, built there", $"with {Two}'s changes alone, every other work item's taken out, once more on that build"],
+            proof.Runs.Skip(5).Take(2).Select(run => run.Why));
+    }
+
+    /// <summary>
     /// A test the item's own change breaks, where another item folded the very same edit first: it passes without the
     /// item's changes twice, so it is the item's to mend, but nobody is named, for what was taken out may be the other's.
     /// </summary>
@@ -209,8 +370,58 @@ public sealed class RedProofTests
     }
 
     /// <summary>
+    /// Nothing of the item's changes in its tree - its agent changed nothing - tells nothing: a test red there and green in
+    /// the copy is untold, saying so, never the item's own, and nothing is run without changes that are not there.
+    /// </summary>
+    [Fact]
+    public async Task ATestRedWhereNothingOfTheItemsChangesIsInTheTree_CouldNotBeTold_AndNamesNoOne()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items, context) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        var asked = new List<RedRun>();
+
+        var proof = (await kit.Harness.RedProof.ProveAsync(Ask(kit, items, context, mine, Named(RateTest)), Runs(asked, (tree, _) => tree == mine ? AgainOutcomes.Red : AgainOutcomes.Passed), Token))!;
+
+        var test = Assert.Single(Assert.Single(proof.Legs).Tests);
+        Assert.Equal((FlowProofVerdicts.Untold, (string?)null, "nothing of the item's own changes is in this tree, so taking them out tells nothing"), (test.Verdict, test.Owner, test.Why));
+        Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, null, null), test.Runs);
+        Assert.Single(asked);
+        Assert.Empty(Assert.Single(proof.Views).TakenOut);
+    }
+
+    /// <summary>
+    /// Another item nothing of whose fold is in the tree - folded after this item's tree was made - is tried by the same
+    /// rule and told nothing: untold for the test, saying so, never needed and never named; nothing is run without it.
+    /// </summary>
+    [Fact]
+    public async Task AnotherItemNothingOfWhoseFoldIsInTheTree_IsUntoldForTheTest_AndNeverNamed()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items, context) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Own, "one's\n");
+        var two = await items.AgentAsync(ItemSteps.Two, "a2");
+        OrchestrationKit.Write(two, Price, "broken\n");
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        Selected(kit, (ItemSteps.Two, "two"));
+        var asked = new List<RedRun>();
+
+        var proof = (await kit.Harness.RedProof.ProveAsync(Ask(kit, items, context, mine, Named(RateTest)), Runs(asked, (_, _) => AgainOutcomes.Red), Token))!;
+
+        var test = Assert.Single(Assert.Single(proof.Legs).Tests);
+        const string Two = "work item 'two' (rounds#1.items[1])";
+        Assert.Equal(
+            [new FlowProofCandidate(ItemSteps.Two, Two, FlowProofVerdicts.Untold, $"nothing of {Two}'s changes is in this tree, so taking them out tells nothing", Known: false, null, null)],
+            test.Candidates);
+        Assert.Equal((FlowProofVerdicts.Before, (string?)null), (test.Verdict, test.Owner));
+        Assert.Equal(3, asked.Count);
+    }
+
+    /// <summary>
     /// A leg red at its build - its run named no test and read no report - is proved as one test, its build: not built again
-    /// in its tree, built once in the copy without the item's changes, and its own where it builds there.
+    /// in its tree, built once in the copy without the item's changes - its second run there not run, and never said to be -
+    /// and its own where it builds there.
     /// </summary>
     [Fact]
     public async Task ALegRedAtItsBuild_IsProvedAsOneTest_BuiltOnceWithoutTheChanges()
@@ -227,9 +438,51 @@ public sealed class RedProofTests
         var proved = Assert.Single(proof.Legs);
         var test = Assert.Single(proved.Tests);
         Assert.Equal("its run named no test red and read no report: it was red at build, so its build is its one red test", proved.Whole);
-        Assert.Equal((Leg, (string?)null, FlowProofVerdicts.Own, ItemSteps.One), (test.Test, test.Unit, test.Verdict, test.Owner));
-        Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, FlowProofOutcomes.NotRun, AgainOutcomes.Passed, AgainOutcomes.Passed), test.Runs);
+        Assert.Equal((Leg, (string?)null, FlowProofVerdicts.Own, ItemSteps.One, "it built without its changes"), (test.Test, test.Unit, test.Verdict, test.Owner, test.Why));
+        Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, FlowProofOutcomes.NotRun, AgainOutcomes.Passed, FlowProofOutcomes.NotRun), test.Runs);
         Assert.Equal([(kit.Layout.RerunCopy("a1"), true, false)], asked.Select(run => (run.Tree, run.Build, run.SkipBuild)));
+    }
+
+    /// <summary>
+    /// A leg red at its build whose build fails in the copy without the item's changes too was red before them only where
+    /// that build failed with the same first error - its code in its file - as in the step's tree; with another, it could
+    /// not be told, both errors named, for the copy's build may fail for a reason of its own. Built there once.
+    /// </summary>
+    /// <param name="code">The code of the copy's build's first error.</param>
+    /// <param name="path">The file it names.</param>
+    [Theory]
+    [InlineData("CS0103", "src/rate.cs")]
+    [InlineData("CS0246", "src/rate.cs")]
+    [InlineData("CS0103", "src/other.cs")]
+    public async Task ALegRedAtItsBuild_WhoseCopyFailsToo_IsBeforeOnlyWithTheSameFirstError(string code, string path)
+    {
+        using var temp = new TempDirectory();
+        var (kit, items, context) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Own, "one's\n");
+        static ResultDigest Failing(string code, string path) => ResultDigest.Of([new Diagnostic("csc", "error", code, "it does not build", path)], [], []);
+        var line = new LegEntry { Leg = Leg, Verdict = LegVerdict.Failed, TailPhase = "build", Digest = Failing("CS0103", "src/rate.cs") };
+        var asked = new List<RedRun>();
+
+        var proof = (await kit.Harness.RedProof.ProveAsync(
+            Ask(kit, items, context, mine, line),
+            (run, _) =>
+            {
+                asked.Add(run);
+                var entry = new LegEntry { Leg = Leg, Verdict = LegVerdict.Failed, TailPhase = "build", Digest = Failing(code, path) };
+
+                return Task.FromResult<LegRunResult?>(new LegRunResult("build", RunId.New(), null, LedgerReport.From([entry], 0), 1, "ran", Cancelled: false, Unfinished: [], Details: []));
+            },
+            Token))!;
+
+        var test = Assert.Single(Assert.Single(proof.Legs).Tests);
+        Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, FlowProofOutcomes.NotRun, AgainOutcomes.Red, FlowProofOutcomes.NotRun), test.Runs);
+        Assert.Equal(
+            code == "CS0103" && path == "src/rate.cs"
+                ? (FlowProofVerdicts.Before, "its build failed without them too; no other work item whose folded changes this tree holds selected it, so who broke it is not known")
+                : (FlowProofVerdicts.Untold, $"its build failed without the item's own changes too, but there its first error is {code} in '{path}', and in the step's tree CS0103 in 'src/rate.cs': the copy's build may fail for a reason of its own"),
+            (test.Verdict, test.Why));
+        Assert.Equal([(kit.Layout.RerunCopy("a1"), true)], asked.Select(run => (run.Tree, run.Build)));
     }
 
     /// <summary>A step with no red leg proves nothing, and whatever an earlier attempt kept in its directory is taken away.</summary>
@@ -422,16 +675,102 @@ public sealed class RedProofTests
         var test = Assert.Single(Assert.Single(proof.Legs).Tests);
         const string Two = "work item 'two' (rounds#1.items[1])";
         Assert.Equal(
-            (Leg, FlowProofVerdicts.Red, ItemSteps.Two, $"its build failed, and a build reads the same inputs in the same tree; {Two} broke it: it passed without {Two}'s changes, twice"),
+            (Leg, FlowProofVerdicts.Red, ItemSteps.Two, $"its build failed, and a build reads the same inputs in the same tree; {Two} broke it: it built without {Two}'s changes"),
             (test.Test, test.Verdict, test.Owner, test.Why));
+        Assert.Equal(
+            [new FlowProofCandidate(ItemSteps.Two, Two, FlowProofCandidateVerdicts.Needed, $"it built without {Two}'s changes", Known: true, AgainOutcomes.Passed, FlowProofOutcomes.NotRun)],
+            test.Candidates);
         Assert.Equal([(RedProof.UnitsSource, (string?)AgainOutcomes.Passed)], test.Evidence.Select(reach => (reach.Source, reach.Came)));
         Assert.True(test.CombinedOnly);
         Assert.Equal([(kit.Layout.RerunCopy(null), true, false)], asked.Select(run => (run.Tree, run.Build, run.SkipBuild)));
     }
 
     /// <summary>
+    /// A red test whose run named no unit takes the unit the run again's listing gives it, and is matched by it to the item
+    /// whose record chose that unit; where no listing gives one, it says whose choices of the leg's units could not be
+    /// matched to it - never that no work item selected it.
+    /// </summary>
+    /// <param name="listed">Whether the run again's listing gives the test its unit.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AGateRedTestWithNoUnit_TakesItsUnitFromTheListing_OrSaysWhoseChoicesCouldNotBeMatched(bool listed)
+    {
+        using var temp = new TempDirectory();
+        var (kit, items, context) = await ReadyAsync(temp);
+        var two = await items.AgentAsync(ItemSteps.Two, "a2");
+        OrchestrationKit.Write(two, Rate, "broken\n");
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        Record(kit, Entry(ItemSteps.Two, "two", OwnRun(AgainOutcomes.Passed, ItemSteps.Two)));
+        var line = new LegEntry { Leg = Leg, Verdict = LegVerdict.Failed, Red = new LegRed([new LegRedTest(RateTest, null)]) };
+
+        var proof = (await kit.Harness.RedProof.ProveAsync(
+            GateAsk(kit, items, context, line),
+            (run, _) =>
+            {
+                IReadOnlyList<LegEntry> entries =
+                [
+                    .. run.Asks.Select(ask =>
+                    {
+                        IReadOnlyList<LegAgainTest> tests = [.. ask.Value.Tests.Select(test => new LegAgainTest(test.Name, listed ? RateUnit : null, Breaks(run.Tree, test.Name)))];
+
+                        return new LegEntry { Leg = ask.Key, Verdict = tests.Any(test => test.Came == AgainOutcomes.Red) ? LegVerdict.Failed : LegVerdict.Passed, Again = tests };
+                    }),
+                ];
+
+                return Task.FromResult<LegRunResult?>(new LegRunResult("test", RunId.New(), null, LedgerReport.From(entries, 0), 0, "ran", Cancelled: false, Unfinished: [], Details: []));
+            },
+            Token))!;
+
+        var test = Assert.Single(Assert.Single(proof.Legs).Tests);
+        const string Two = "work item 'two' (rounds#1.items[1])";
+
+        if (listed)
+        {
+            Assert.Equal(((string?)RateUnit, (string?)ItemSteps.Two, $"it was red when run again in the same tree; {Two} broke it: it passed without {Two}'s changes, twice"), (test.Unit, test.Owner, test.Why));
+            Assert.Equal([ItemSteps.Two], test.Evidence.Select(reach => reach.Item));
+        }
+        else
+        {
+            Assert.Equal(
+                ((string?)null, (string?)null, $"it was red when run again in the same tree; no listing of its leg named the unit that holds it, so whether {Two}'s choice of the leg's units selected it is not known, and who broke it is not told"),
+                (test.Unit, test.Owner, test.Why));
+            Assert.Empty(test.Evidence);
+            Assert.Empty(test.Candidates);
+        }
+    }
+
+    /// <summary>
+    /// At the gate, an item that keeps its own results in two entries - its choice's, and the units a later step of it kept
+    /// under its name - is read by the newest of them, whichever entry keeps it: an older red in its choice never stands for
+    /// a newer pass.
+    /// </summary>
+    [Fact]
+    public async Task AGateRedTest_ReadsAnItemsNewestOwnResult_WhicheverEntryKeepsIt()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items, context) = await ReadyAsync(temp);
+        OrchestrationKit.Write(kit.Main, Rate, "broken\n");
+        var at = DateTimeOffset.UtcNow;
+        Record(
+            kit,
+            Entry(ItemSteps.Two, "two", OwnRun(AgainOutcomes.Red, ItemSteps.Two, (RateTest, FlowProofVerdicts.Own)) with { At = at }),
+            new FlowAffectedTests("two", [RateUnit], $"{ItemSteps.Two}.reverify", at)
+            {
+                Item = ItemSteps.Two,
+                Ran = [new FlowAffectedRan(Leg, RateUnit, AgainOutcomes.Passed, [], $"{ItemSteps.Two}.reverify", at.AddMinutes(1))],
+            });
+
+        var proof = (await kit.Harness.RedProof.ProveAsync(GateAsk(kit, items, context, Named(RateTest)), Runs([], Breaks), Token))!;
+
+        var reach = Assert.Single(Assert.Single(Assert.Single(proof.Legs).Tests).Evidence);
+        Assert.Equal((ItemSteps.Two, (string?)AgainOutcomes.Passed, (string?)null, (string?)$"{ItemSteps.Two}.reverify"), (reach.Item, reach.Came, reach.Verdict, reach.By));
+    }
+
+    /// <summary>
     /// The one table: passed again in its tree, changing; anything but red there, untold; a view that could not be made,
-    /// untold; passed twice without the changes, own; red twice, before; once each, changing; anything else there, untold.
+    /// untold; passed twice without the changes - or a build built once there - own; red twice, or that build failed,
+    /// before; once each, changing; anything else there, untold.
     /// </summary>
     [Theory]
     [InlineData("passed", null, null, null, "changing", "it passed when run again in the same tree")]
@@ -439,12 +778,14 @@ public sealed class RedProofTests
     [InlineData("stopped", null, null, null, "untold", "run again in the same tree it was stopped: its leg's run ended otherwise than by its tests")]
     [InlineData("red", "a path could not be taken out", null, null, "untold", "a path could not be taken out")]
     [InlineData("red", null, "passed", "passed", "own", "it passed without its changes, twice")]
-    [InlineData("notRun", null, "passed", "passed", "own", "it passed without its changes, twice")]
+    [InlineData("notRun", null, "passed", "notRun", "own", "it built without its changes")]
+    [InlineData("notRun", null, "red", "notRun", "before", "its build failed without them too")]
     [InlineData("red", null, "red", "red", "before", "it was red without them, twice")]
     [InlineData("red", null, "passed", "red", "changing", "without the item's own changes it passed once and was red once")]
     [InlineData("red", null, "red", "passed", "changing", "without the item's own changes it passed once and was red once")]
     [InlineData("red", null, "unbuilt", null, "untold", "without the item's own changes it was not built: its leg's build failed")]
-    [InlineData("red", null, "absent", null, "untold", "without the item's own changes it was absent: no unit of its leg's listing holds it")]
+    [InlineData("red", null, "absent", null, "untold", "the test is not there without the item's own changes: no unit of its leg's listing holds it")]
+    [InlineData("red", null, "unreported", "unreported", "untold", "the test is not there without the item's own changes: no report of what ran of its leg names it")]
     [InlineData("red", null, "passed", "skipped", "untold", "without the item's own changes it was skipped: every report that names it says it did not run")]
     [InlineData("red", null, "red", "unreported", "untold", "without the item's own changes it was unreported: no report read whole names it")]
     public void EachRedTest_IsJudgedByTheOneTable(string again, string? untold, string? without, string? withoutAgain, string verdict, string why)
@@ -473,7 +814,8 @@ public sealed class RedProofTests
     [Fact]
     public void AnotherItemIsNamed_OnlyWhereItAloneIsNeeded_AndKnown()
     {
-        static FlowProofCandidate Candidate(string item, string verdict, bool known = true) => new(item, $"work item '{item}'", verdict, "why", known, null, null);
+        static FlowProofCandidate Candidate(string item, string verdict, bool known = true)
+            => new(item, $"work item '{item}'", verdict, verdict == FlowProofCandidateVerdicts.Needed ? $"it passed without work item '{item}''s changes, twice" : "why", known, null, null);
 
         Assert.Equal((null, "no other work item whose folded changes this tree holds selected it, so who broke it is not known"), RedProof.OwnerOf([]));
         Assert.Equal((null, "taking out no other work item's changes alone made it pass, so who broke it is not known"), RedProof.OwnerOf([Candidate("b", FlowProofCandidateVerdicts.NotNeeded), Candidate("c", FlowProofVerdicts.Untold)]));
@@ -487,15 +829,56 @@ public sealed class RedProofTests
     }
 
     /// <summary>
-    /// How a red test came out of a run's line: stopped with no line or a verdict that proves nothing; a leg's build passed
-    /// where it built and red where it did not; a leg's tests by its verdict, not built where its build failed; a named test
-    /// as the run again said it, not built where its leg's build failed.
+    /// Needing an item is not being red with it alone: one needed item is named only where the test was red twice with its
+    /// changes alone, every other item's taken out; where it passed there too and no other was found needed, nobody is
+    /// named; where another was found needed with it, both are said together; where it changed or could not be told,
+    /// nobody is named, saying why; and three needed are said together, none alone.
+    /// </summary>
+    [Fact]
+    public void ANeededItemIsNamed_OnlyWhereItsChangesAloneMakeTheTestRed()
+    {
+        static FlowProofCandidate Needed(string item) => new(item, $"work item '{item}'", FlowProofCandidateVerdicts.Needed, $"it passed without work item '{item}''s changes, twice", Known: true, AgainOutcomes.Passed, AgainOutcomes.Passed);
+        static FlowProofAlone Alone(string? first, string? second, string? untold = null, params string[] items) => new(items.Length == 0 ? ["b"] : items, first, second, untold);
+
+        Assert.Equal(("b", "work item 'b' broke it: it passed without work item 'b''s changes, twice"), RedProof.OwnerOf([Needed("b")], alone: Alone(AgainOutcomes.Red, AgainOutcomes.Red)));
+        Assert.Equal(
+            (null, "it passed without work item 'b''s changes, twice, but it passed with work item 'b''s changes alone too, every other work item's taken out: it is red only with another's changes as well, and taking out no other's alone made it pass, so who broke it is not known"),
+            RedProof.OwnerOf([Needed("b")], alone: Alone(AgainOutcomes.Passed, AgainOutcomes.Passed)));
+        Assert.Equal(
+            (null, "it is red only with work item 'b''s and work item 'c''s changes together: taking out either made it pass, so neither is blamed alone"),
+            RedProof.OwnerOf([Needed("b"), Needed("c")], alone: Alone(AgainOutcomes.Passed, AgainOutcomes.Passed)));
+        Assert.Equal(
+            (null, "taking out each of work item 'b''s and work item 'c''s changes alone made it pass, but it passed with work item 'b''s and work item 'c''s changes alone too, every other work item's taken out: it is red only with another's changes as well, and taking out no other's alone made it pass, so who broke it is not known"),
+            RedProof.OwnerOf([Needed("b"), Needed("c")], alone: Alone(AgainOutcomes.Passed, AgainOutcomes.Passed, null, "b", "c")));
+        Assert.Equal(
+            (null, "it passed without work item 'b''s changes, twice, but whether work item 'b''s changes alone make it red could not be told: without every other work item's changes it passed once and was red once"),
+            RedProof.OwnerOf([Needed("b")], alone: Alone(AgainOutcomes.Passed, AgainOutcomes.Red)));
+        Assert.Equal(
+            (null, "it passed without work item 'b''s changes, twice, but whether work item 'b''s changes alone make it red could not be told: the tree could not be made"),
+            RedProof.OwnerOf([Needed("b")], alone: Alone(null, null, "the tree could not be made")));
+        Assert.Equal(
+            (null, "it is red only with work item 'b''s and work item 'c''s and work item 'd''s changes together: taking out any one of them made it pass, so none is blamed alone"),
+            RedProof.OwnerOf([Needed("b"), Needed("c"), Needed("d")]));
+    }
+
+    /// <summary>
+    /// How a red test came out of a run's line: absent where the run again found no unit of its leg's listing that holds it,
+    /// or none of the units the run that found its leg red chose, whatever its leg came to - never stopped; stopped with no
+    /// line or a verdict that proves nothing; a leg's build passed where it built and red where it did not; a leg's tests by
+    /// its verdict, not built where its build failed; a named test as the run again said it, not built where its leg's
+    /// build failed.
     /// </summary>
     [Fact]
     public void HowARedTestCameOut_IsReadFromItsLegsLine()
     {
-        static LedgerLine Line(LegVerdict verdict, IReadOnlyList<LegAgainTest>? again = null, LegRed? red = null)
-            => Assert.Single(LedgerReport.From([new LegEntry { Leg = Leg, Verdict = verdict, Again = again, Red = red }], 0).Lines);
+        static LedgerLine Line(LegVerdict verdict, IReadOnlyList<LegAgainTest>? again = null, LegRed? red = null, AffectedLeg? affected = null)
+            => Assert.Single(LedgerReport.From([new LegEntry { Leg = Leg, Verdict = verdict, Again = again, Red = red, Affected = affected }], 0).Lines);
+
+        var gone = new AffectedLeg(Leg, 1, [], [], Whole: false, []) { Again = true, AsRan = true, Gone = [RateUnit] };
+
+        Assert.Equal(AgainOutcomes.Absent, RedProof.Came(Line(LegVerdict.SkippedNotSelected, again: [new LegAgainTest(RateTest, null, AgainOutcomes.Absent)]), RateTest, whole: false, build: false));
+        Assert.Equal(AgainOutcomes.Absent, RedProof.Came(Line(LegVerdict.SkippedNotSelected, again: [], affected: gone), Leg, whole: true, build: false));
+        Assert.Equal(FlowProofOutcomes.Stopped, RedProof.Came(Line(LegVerdict.SkippedNotSelected, again: [new LegAgainTest(RateTest, "R", AgainOutcomes.Unreported)]), RateTest, whole: false, build: false));
 
         Assert.Equal(FlowProofOutcomes.Stopped, RedProof.Came(null, RateTest, whole: false, build: false));
         Assert.Equal(FlowProofOutcomes.Stopped, RedProof.Came(Line(LegVerdict.Unwitnessed), RateTest, whole: false, build: false));

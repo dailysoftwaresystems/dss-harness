@@ -109,10 +109,9 @@ public sealed class FlowItems
     /// <param name="instance">The item's instance, as the record names it.</param>
     public string? OwnerNamed(string instance) => ItemOf(instance) is { } item && !_untold.Contains(item) ? item : null;
 
-    /// <summary>Whether a step of <paramref name="item"/> made <paramref name="agent"/> or worked in it.</summary>
-    /// <param name="item">The item, as <see cref="ItemOf"/> names it.</param>
+    /// <summary>Each work item a step of which made <paramref name="agent"/> or worked in it, as <see cref="ItemOf"/> names it.</summary>
     /// <param name="agent">The agent.</param>
-    public bool Works(string item, string agent) => _itemsOf[agent].Contains(item, StringComparer.Ordinal);
+    public IEnumerable<string> Working(string agent) => _itemsOf[agent].OfType<string>();
 
     /// <summary>
     /// Whether a step made <paramref name="agent"/> as one whose work is folded: never where it was only given its name, nor

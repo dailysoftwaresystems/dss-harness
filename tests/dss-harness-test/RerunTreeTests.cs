@@ -1,8 +1,13 @@
 using System.Text;
+using DssHarness.Core.Anchors;
+using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Worktrees;
+using NSubstitute;
 
 namespace DssHarness.Tests;
 
@@ -10,7 +15,8 @@ namespace DssHarness.Tests;
 /// The copy a tree's red tests are run again in without one work item's changes, over a real repository whose attributes
 /// convert nothing: the item's changes taken out and everyone else's left, only what differs written, what the last view
 /// held and this one does not put back to the commit, what cannot be taken out said and left as the tree holds it, the copy
-/// kept between views and made again where its commit moves, and taken away leaving nothing.
+/// kept between views and moved in place where its commit moves, and taken away leaving nothing, its wait for the main
+/// tree's lock ended by the step's stop.
 /// </summary>
 public sealed class RerunTreeTests
 {
@@ -116,7 +122,7 @@ public sealed class RerunTreeTests
         var commit = await kit.CommitAsync("the item");
         var without = Kit.Without(kit.Sides("a.txt", Lines, Its)) with
         {
-            Doubts = [new ItemDoubt("b.txt", "its sides could not be kept", "f1"), new ItemDoubt(null, "an agent of it could not be weighed", null)],
+            Doubts = [new ItemDoubt("b.txt", "its sides could not be kept", "f1", "a1"), new ItemDoubt(null, "an agent of it could not be weighed", null, Agent: null)],
         };
         const string Again = "1\nTWO\n3\n4\n5\n6\n7\n";
         kit.Write("a.txt", Again);
@@ -133,6 +139,28 @@ public sealed class RerunTreeTests
         Assert.Equal("an agent of it could not be weighed", view.Untold);
         Assert.Empty(view.TakenOut);
         Assert.Equal(Again, kit.InCopy("a.txt"));
+    }
+
+    /// <summary>
+    /// A file a build looks for above what it builds that the item made, and the view takes away, is looked for above the
+    /// copy - which stands inside the main checkout - and the main checkout holds one there, the item's own, folded: the
+    /// view is not the tree without the item, and says the copy would read the main tree's.
+    /// </summary>
+    [Fact]
+    public async Task AFileABuildLooksForAbove_TakenAwayWhereTheMainCheckoutHoldsOneAboveTheCopy_IsUntaken()
+    {
+        using var kit = await Kit.MakeAsync();
+        kit.Write("Directory.Build.props", "<Project />\n");
+        var commit = await kit.CommitAsync("the item");
+
+        var view = await kit.ViewAsync(commit, Kit.Without(kit.Sides("Directory.Build.props", null, "<Project />\n")));
+
+        Assert.Equal(["Directory.Build.props"], view.TakenOut);
+        Assert.Equal(
+            [("Directory.Build.props", "it is taken away, and a build looks for it above what it builds, where the main checkout holds 'Directory.Build.props' above the copy: the copy would read the main tree's")],
+            view.Untaken.Select(path => (path.Path, path.Why)));
+        Assert.False(view.Whole);
+        Assert.Null(kit.InCopy("Directory.Build.props"));
     }
 
     /// <summary>Two folds of one file, kept oldest first, are taken out newest first, each over what the one after it left.</summary>
@@ -152,11 +180,15 @@ public sealed class RerunTreeTests
     }
 
     /// <summary>
-    /// The copy is kept between views - what its builds left, which git ignores, is still there - and made again where the
-    /// commit the tree stands on moves, standing on the new one.
+    /// The copy is kept between views - what its builds left, which git ignores, is still there - and, where the commit the
+    /// tree stands on moves, moved to the new one in place, what its builds left kept, so they stay incremental; made again,
+    /// its builds cold, only where it cannot be moved, saying why: here, no longer a worktree, its .git file gone.
     /// </summary>
-    [Fact]
-    public async Task TheCopy_IsKeptBetweenViews_AndMadeAgainWhereItsCommitMoves()
+    /// <param name="unmovable">Whether the copy is no longer a worktree when its commit moves.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheCopy_IsKeptBetweenViews_AndMovedInPlaceWhereItsCommitMoves_MadeAgainOnlyWhereItCannotBe(bool unmovable)
     {
         using var kit = await Kit.MakeAsync();
         var first = await kit.HeadAsync();
@@ -171,9 +203,18 @@ public sealed class RerunTreeTests
 
         kit.Write("e.txt", "moved\n");
         var moved = await kit.CommitAsync("the base moves");
+
+        if (unmovable)
+        {
+            File.Delete(Path.Combine(view.Copy, ".git"));
+        }
+
         await kit.ViewAsync(moved, Kit.Without());
 
-        Assert.False(File.Exists(built));
+        Assert.Equal(!unmovable, File.Exists(built));
+        Assert.Equal(
+            unmovable ? new[] { "rerun: WARN - the copy red tests are run again in is made again, its builds cold: its directory holds no .git file of a worktree, so git cannot move it" } : Array.Empty<string>(),
+            kit.Harness.StandardError.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.TrimEnd('\r')).Where(line => line.Contains("WARN", StringComparison.Ordinal)));
         Assert.Equal(moved, await kit.Harness.GitClient.ResolveCommitAsync(view.Copy, "HEAD", Token));
         Assert.Equal("moved\n", kit.InCopy("e.txt"));
     }
@@ -185,10 +226,55 @@ public sealed class RerunTreeTests
         using var kit = await Kit.MakeAsync();
         var view = await kit.ViewAsync(await kit.HeadAsync(), Kit.Without());
 
-        Assert.Null(await kit.Rerun().TakeAwayAsync(kit.Layout, kit.Main, null));
+        Assert.Null(await kit.Rerun().TakeAwayAsync(kit.Layout, kit.Main, null, Token));
         Assert.False(Directory.Exists(view.Copy));
         Assert.Null(await kit.Harness.WorktreeService.FindCopyAsync(kit.Main, view.Copy, Token));
-        Assert.Null(await kit.Rerun().TakeAwayAsync(kit.Layout, kit.Main, null));
+        Assert.Null(await kit.Rerun().TakeAwayAsync(kit.Layout, kit.Main, null, Token));
+    }
+
+    /// <summary>
+    /// The copy's taking away waits for the main tree's lock as long as the step's stop leaves it, and no longer: a stop that
+    /// meets the lock held - a side-task's write or command - ends the wait, and the taking away with it, nothing taken
+    /// away: no removal asked, the copy left for the next making or the run's deletion. With the lock free, it is taken
+    /// away, once. Red where the wait takes no stop: it is then seen to wait, the lock is let go, and the copy is taken away.
+    /// </summary>
+    [Fact]
+    public async Task TheCopysTakingAway_WaitingForTheTreesLock_EndsWithTheStepsStop_NothingTakenAway()
+    {
+        using var kit = await Kit.MakeAsync();
+        var view = await kit.ViewAsync(await kit.HeadAsync(), Kit.Without());
+        var removals = 0;
+        var worktrees = Substitute.For<IWorktreeService>();
+        _ = worktrees.RemoveCopyAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(call =>
+        {
+            removals++;
+            return kit.Harness.WorktreeService.RemoveCopyAsync(call.ArgAt<string>(0), call.ArgAt<string>(1));
+        });
+        var rerun = new RerunTree(worktrees, kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.FilePermissions, kit.Harness.Platform, kit.Harness.Output, new OwnTakeOut(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.FilePermissions));
+        var tree = MainTreeWriteLock.NameFor(kit.Main);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        await stop.CancelAsync();
+
+        using (var sideTask = MachineWideMutex.TryHold(tree, "a test as a side-task"))
+        {
+            Assert.NotNull(sideTask);
+
+            // A take whose stop ends its wait never begins to wait; one that does is let go of, so nothing waits for ever.
+            var waits = MachineWideHold.WaitBegins(tree);
+            var takingAway = Task.Run(() => rerun.TakeAwayAsync(kit.Layout, kit.Main, null, stop.Token), Token);
+
+            await Task.WhenAny(takingAway, waits);
+            sideTask.Dispose();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => takingAway);
+        }
+
+        Assert.Equal(0, removals);
+        Assert.True(Directory.Exists(view.Copy));
+
+        Assert.Null(await rerun.TakeAwayAsync(kit.Layout, kit.Main, null, Token));
+        Assert.Equal(1, removals);
+        Assert.False(Directory.Exists(view.Copy));
     }
 
     /// <summary>
@@ -249,7 +335,7 @@ public sealed class RerunTreeTests
             => new(path, Side(before), Side(after), "a1", fold, Partly: false, OwnerKnown: true, Rows: false);
 
         public Task<RerunView> ViewAsync(string commit, ItemOwnChanges without, IFileSystem? files = null)
-            => Rerun(files).ViewAsync(Layout, Main, Main, null, commit, without, Token);
+            => Rerun(files).ViewAsync(Layout, Main, Main, null, commit, without, AnchorIdRules.From(new AnchorSettings()), Token);
 
         public RerunTree Rerun(IFileSystem? files = null)
         {

@@ -587,7 +587,7 @@ public sealed class ItemSidesTests
         }
 
         Assert.Equal([("open.txt", "file one\ntwo", "file mine too", "f1")], await SidesAsync(items, ItemSteps.One));
-        Assert.Equal([new ItemDoubt("a.txt", why, "f1")], (await items.ChangesAsync(ItemSteps.One, sides: true)).Doubts);
+        Assert.Equal([new ItemDoubt("a.txt", why, "f1", "a1")], (await items.ChangesAsync(ItemSteps.One, sides: true)).Doubts);
         Assert.Empty((await items.ChangesAsync(ItemSteps.One)).Doubts);
     }
 
@@ -692,7 +692,7 @@ public sealed class ItemSidesTests
         Assert.Equal(
             [("a.txt", "handed\n", "mine\n"), ("z.txt", null, "handed\n")],
             changes.Sides.Select(sides => (sides.Path, sides.Before is { } before ? File.ReadAllText(before.File) : null, File.ReadAllText(sides.After!.File))));
-        Assert.Equal([new ItemDoubt("a.txt", "as it was before the change, no copy of what both trees held was kept", Fold: null)], changes.Doubts);
+        Assert.Equal([new ItemDoubt("a.txt", "as it was before the change, no copy of what both trees held was kept", Fold: null, "a1")], changes.Doubts);
     }
 
     /// <summary>

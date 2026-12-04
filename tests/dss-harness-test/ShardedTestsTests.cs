@@ -691,6 +691,31 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// A part of the leg's run that failed though its reports, read whole, name no red test - a shard beside one that named
+    /// its red test, or the whole command its shards are held to - failed for what none of its tests' reports name: which of
+    /// the leg's tests are red is said not to be known whole, naming the part, beside those another part did name.
+    /// </summary>
+    /// <param name="whole">Whether the part is the whole command, its shards passed, rather than a shard.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APartThatFailedThoughItsReportsNameNoRedTest_SaysWhichTestsAreRedIsNotKnownWhole(bool whole)
+    {
+        using var kit = new Kit(Units(("A", 3), ("B", 2)));
+
+        kit.Exits = process => whole ? process == "whole" ? 1 : 0 : 1;
+        kit.Fails = test => !whole && test == "A.1";
+
+        var result = await kit.RunAsync(new ShardSplit(2, null, Proves: whole));
+
+        Assert.Equal(LegVerdict.Failed, result.Entry.Verdict);
+        Assert.Equal(whole ? Array.Empty<LegRedTest>() : [new LegRedTest("A.1", "A", 1) { Class = "A" }], result.Entry.Red!.Tests);
+        Assert.Equal(
+            $"{(whole ? "the leg's whole command" : "s2of2")} failed, yet no report of it names a red test, so which of its tests are red, if any, is not known",
+            result.Entry.Red.Unknown);
+    }
+
+    /// <summary>
     /// A test the leg's whole command reports red, its shards held to it, is kept with the unit that holds it and no shard:
     /// the command ran every unit.
     /// </summary>
@@ -2289,6 +2314,51 @@ public sealed class ShardedTestsTests
             "ran whole to run its red tests again: no shard strategy of this build lists what 'suite' runs, so nothing says which unit holds each red test",
             unread.Entry.Affected!.Describe());
         Assert.Equal([new LegAgainTest("A.1", null, AgainOutcomes.Red), new LegAgainTest("B.1", null, AgainOutcomes.Passed)], unread.Entry.Again);
+    }
+
+    /// <summary>
+    /// A leg whose one red test is the leg itself runs again as the run that found it red ran it, never more: the units that
+    /// run chose, each found by its name in what its runner lists now and dealt as a shard of them is - one it lists no more
+    /// ran nowhere, which its line says - or, where it chose none, under the filter it was given. Where none of those units
+    /// is listed, or they cannot be chosen so, none of its tests runs, saying why: it never runs whole for them.
+    /// </summary>
+    [Fact]
+    public async Task ALegWhoseRedIsItself_RunsAgainAsItsRunRanIt_ItsChosenUnitsByName_OrUnderItsFilter_NeverWhole()
+    {
+        using var chose = new Kit(Units(("A", 1), ("B", 2), ("C", 1))) { Again = new AgainAsk([]) { Ran = new AffectedTogether(["B", "Z"], []) } };
+        using var gone = new Kit(Units(("A", 1))) { Again = new AgainAsk([]) { Ran = new AffectedTogether(["Z"], []) } };
+        using var cannot = new Kit(Units(("A", 1), ("B", 1))) { Again = new AgainAsk([]) { Ran = new AffectedTogether(["B"], []) } };
+        using var filtered = new Kit(Units(("A", 1), ("B", 1))) { Again = new AgainAsk([]) { Filters = ["B"] } };
+
+        cannot.Strategy.Cannot = "it takes no list of its tests";
+
+        var ran = await chose.RunAsync(split: null);
+        var none = await gone.RunAsync(split: null);
+        var unchosen = await cannot.RunAsync(split: null);
+        var under = await filtered.RunAsync(split: null);
+
+        Assert.Equal(["s1of1: B.1 B.2"], chose.Ran);
+        Assert.DoesNotContain("--only", chose.Commands.Single(command => command.Process == "s1of1").Arguments);
+        Assert.Equal([("B", AffectedSources.Kept)], ran.Entry.Affected!.Units.Select(unit => (unit.Name, unit.Source)));
+        Assert.Equal((true, true, false, (string?)null), (ran.Entry.Affected.Again, ran.Entry.Affected.AsRan, ran.Entry.Affected.ByItems, ran.Entry.Affected.Problem()));
+        Assert.Equal(
+            "ran 1 of its 3 unit(s) again, those the run that found it red chose, to run its one red test - the leg itself - as that run ran it; that run ran 'Z', which its runner lists no more: it ran nowhere here",
+            ran.Entry.Affected.Describe());
+
+        Assert.Empty(gone.Ran);
+        Assert.Equal(
+            (LegVerdict.SkippedNotSelected, "its runner lists none of the units the run that found it red chose now, nor any for the units named for its work item", "ran none of its 1 unit(s) again, those the run that found it red chose, to run its one red test - the leg itself - as that run ran it; that run ran 'Z', which its runner lists no more: it ran nowhere here"),
+            (none.Entry.Verdict, none.Entry.Detail, none.Entry.Affected!.Describe()));
+
+        const string Cannot = "runner: a runner of the test's own cannot be given a choice of its tests: it takes no list of its tests";
+        Assert.Empty(cannot.Ran);
+        Assert.Equal(
+            (LegVerdict.SkippedNotSelected, $"the units the run that found it red chose cannot be chosen so now, and it is never run whole for them: {Cannot}", $"ran none of its tests again: the run that found it red chose units of it, which cannot be chosen so now: {Cannot}"),
+            (unchosen.Entry.Verdict, unchosen.Entry.Detail, unchosen.Entry.Affected!.Describe()));
+
+        Assert.Equal(["test: A.1 B.1"], filtered.Ran);
+        Assert.Equal(["--only", "B"], filtered.Commands.Single(command => command.Process == "test").Arguments.SkipWhile(argument => argument != "--only").Take(2));
+        Assert.Equal($"ran whole to run its red tests again: {AgainAsk.ItsLeg}, run under the filter the run that found it red was given: B", under.Entry.Affected!.Describe());
     }
 
     /// <summary>

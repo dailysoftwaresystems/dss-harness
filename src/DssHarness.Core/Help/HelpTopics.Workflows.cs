@@ -407,19 +407,25 @@ public static partial class HelpTopics
         AppendWrapped(
             builder,
             "A test step of a work item proves each red leg before it answers, with no model and no key to turn it off: each "
-            + "test its run reported red - or the leg itself, where its run named none, its build where it failed at its build - "
-            + "runs again in the same tree on the build its run made, then twice in a copy of that tree with the item's own "
-            + "changes taken out ('help space'), built there, then on that build. Each red test gets one verdict - own, passed "
-            + "without them twice; before, red without them too, twice; changing, a result that changes from run to run; untold, "
-            + "saying why it could not be told - and an owner only where it is proved: the item, where all that was taken out is "
-            + "known to be its own; or, for a test red before its changes, the one other work item whose own record selected it "
-            + "and whose folded changes alone, taken out, made it pass twice - where two do, neither is named, for it is red only "
-            + "with their changes together. Each red entry's tests says each verdict, the step keeps the proof in its directory "
-            + $"({OrchestratorLayout.ProofFileName}, each run's ledger under {OrchestratorLayout.ProofDirectoryName}/), and "
-            + "run.red says each after its leg. A leg whose every red test is before fails nothing, as failOn never holds one: "
-            + "the step ends done, its output's passed false, its red said. It costs one more run of what is red in the tree, a "
-            + "build of the copy - incremental after the first - and two runs there, and for each other item tried a view, a "
-            + "build and two runs; the step holds its tree until it is done.");
+            + "test its run reported red - or the leg itself, where its run named none, run again as that run ran it, its build "
+            + "where it failed at its build - runs again in the same tree on the build its run made, then twice in a copy of that "
+            + "tree with the item's own changes taken out ('help space'), built there, then on that build; a build is built "
+            + "there once. Each red test gets one verdict - own, passed without them twice, or built without them; before, red "
+            + "without them too, twice, or its build failed there with the same first error, its code in its file; changing, a "
+            + "result that changes from run to run; untold, saying why it could not be told, as where nothing of the item's "
+            + "changes is in the tree, or the copy's build fails with another first error - and an owner only where it is proved: "
+            + "the item, where all that was taken out is known to be its own; or, for a test red before its changes, the one other "
+            + "work item whose own record selected it, whose folded changes alone, taken out, made it pass twice, and whose "
+            + "changes alone - every other work item's folded changes taken out, the item's own too - make it red. Where they do "
+            + "not, the test needs another's changes as well: each other work item whose folded changes the tree may hold is "
+            + "tried, and every item it needs is named with it; where two or more are needed, none is named alone, for it is red "
+            + "only with their changes together. Each red entry's tests says each verdict, the step keeps the proof in its "
+            + $"directory ({OrchestratorLayout.ProofFileName}, each run's ledger under {OrchestratorLayout.ProofDirectoryName}/), "
+            + "and run.red says each after its leg. A leg whose every red test is before fails nothing, as failOn never holds "
+            + "one: the step ends done, its output's passed false, its red said. It costs one more run of what is red in the "
+            + "tree, a build of the copy - incremental after the first - and two runs there, for each other item tried a view, a "
+            + "build and two runs, and where items are needed one more of each for their changes alone, and for each other item "
+            + "tried for a test they alone do not make red; the step holds its tree until it is done.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -428,10 +434,14 @@ public static partial class HelpTopics
             + "selected it, with how the test came out in that item's own run - each item's test step keeps, under its item in "
             + "the run's affected tests, how each unit it ran came out, each red test with its verdict, the newest kept - and "
             + "says it is red only in the combined code where each of them passed it in its own run, or that no work item "
-            + "selected it. Each of them whose folded changes the tree holds is tried as at an item's step, without them in the "
-            + "copy of that tree ('help space'), and named only where it alone is needed; where two are, neither is named, for "
-            + "the test is red only with their changes together. Each red entry's tests says each, with selectedBy and "
-            + "combinedOnly. It costs one more run of what is red, and for each item tried a view, a build and two runs.");
+            + "selected it; a test no run's listing named the unit of says whose choices of its leg's units could not be matched "
+            + "to it. Each of them whose folded changes the tree holds is tried as at an item's step, without them in the copy of "
+            + "that tree ('help space'), and named only where it alone is needed and its changes alone - every other work "
+            + "item's folded changes taken out - make the test red; where they do not, each other item it needs is found and "
+            + "named with it, and where two or more are needed none is named, for the test is red only with their changes "
+            + "together. Each red entry's tests says each, with selectedBy and combinedOnly. It costs one more run of what is "
+            + "red, for each item tried a view, a build and two runs, and as at an item's step for the needed items' changes "
+            + "alone.");
         builder.AppendLine();
         AppendWrapped(
             builder,

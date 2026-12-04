@@ -81,8 +81,7 @@ public sealed class CommitStepRunner(
         // committed is what they weighed - a side-task's write or command waits it out, as the step waits out theirs, and
         // what the step waited out for it is what its record says. The step's own stop ends the wait, nothing read or
         // staged. One hold for all of it: a second take on another thread would wait on this one forever.
-        using var tree = await MainTreeWriteLock.HoldAsync(main, cancellationToken).ConfigureAwait(false)
-            ?? throw new OperationCanceledException(cancellationToken);
+        using var tree = await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false);
 
         // The run's work is committed on the branch it started on, or not at all.
         if (place.OffItsBranch(run.Instance, await git.GetBranchAsync(main, cancellationToken).ConfigureAwait(false), "staged") is { } off)

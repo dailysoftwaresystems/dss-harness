@@ -4266,8 +4266,7 @@ public sealed class AgentService(
     /// <exception cref="OperationCanceledException">The command was stopped while it waited.</exception>
     private static async Task<MachineWideHold> TreeAsync(string main, HoldersMet met, CancellationToken cancellationToken)
     {
-        var tree = await MainTreeWriteLock.HoldAsync(main, cancellationToken).ConfigureAwait(false)
-            ?? throw new OperationCanceledException(cancellationToken);
+        var tree = await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false);
 
         met.Waited = tree.Waited;
         return tree;

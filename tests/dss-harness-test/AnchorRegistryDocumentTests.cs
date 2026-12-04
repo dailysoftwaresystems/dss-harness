@@ -216,6 +216,41 @@ public sealed class AnchorRegistryDocumentTests
         Assert.Equal(second, Rules.Identify($"~~{second}~~"));
     }
 
+    /// <summary>
+    /// A change of a registry's rows is taken out by row, each by its id: a row the change added is taken away, one it
+    /// changed goes back to what it was, and one it took away is put back at the table's end - every other row left as it
+    /// is, another's filed beside the change's among them, and nothing taken where none of the change's rows is in; a row
+    /// another changed since, or one held twice, cannot be taken out without theirs, and nothing is.
+    /// </summary>
+    /// <param name="before">The rows before the change, by a <c>|</c> of their names.</param>
+    /// <param name="after">The rows the change left.</param>
+    /// <param name="held">The rows the registry holds now.</param>
+    /// <param name="left">The rows it is to hold once the change is taken out; none where nothing is taken out.</param>
+    /// <param name="untaken">Why it cannot be; none where it can.</param>
+    [Theory]
+    [InlineData("open", "open|new", "open|new|other", "open|other", null)]
+    [InlineData("open", "open|new", "open|other", null, null)]
+    [InlineData("open|closed", "shut|closed", "shut|other|closed", "open|other|closed", null)]
+    [InlineData("open|closed", "open", "open|other", "open|other|closed", null)]
+    [InlineData("open", "shut", "reopened", null, "the row of 'D-AREA-TOPIC-ONE' was changed by another since the change was made, so it cannot be put back without theirs")]
+    [InlineData("open", "open|new", "open|new|new", null, "a registry holds the row of 'D-AREA-TOPIC-NEW' twice, so which is the change's is not known")]
+    public void TakeOut_TakesAChangeOfTheRowsOutByRow_LeavingEveryOtherRow(string before, string after, string held, string? left, string? untaken)
+    {
+        static string Rows(string names) => Registry([.. names.Split('|').Select(name => name switch
+        {
+            "open" => OpenRow,
+            "shut" => OpenRow.Replace("🟠 OPEN", "✅ CLOSED", StringComparison.Ordinal),
+            "reopened" => OpenRow.Replace("first", "first, again", StringComparison.Ordinal),
+            "closed" => ClosedRow,
+            "new" => NewRow,
+            _ => "| `D-AREA-TOPIC-OTHER` | P3 | ⏳ GATED | another's | - | - |",
+        })]);
+
+        var taken = AnchorRegistryDocument.TakeOut(Rows(held), Rows(before), Rows(after), Rules);
+
+        Assert.Equal((left is null ? null : Rows(left), untaken), (taken.Text, taken.Untaken));
+    }
+
     private static AnchorRegistryDocument Parse(string text) => AnchorRegistryDocument.Parse(text, Rules);
 
     private static string Registry(params string[] rows)

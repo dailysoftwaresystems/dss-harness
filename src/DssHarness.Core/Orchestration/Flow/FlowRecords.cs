@@ -1377,6 +1377,9 @@ public sealed record FlowAffectedTests(
             legs = later.Legs is null && joined.Count == 0 ? null : joined;
         }
 
+        // Each result by its leg and its unit, the later visit's read once.
+        var ranLater = later.Ran.Select(ran => (ran.Leg, ran.Unit)).ToHashSet();
+
         return later with
         {
             Units = [.. Units.Concat(later.Units).Distinct(StringComparer.Ordinal)],
@@ -1384,57 +1387,25 @@ public sealed record FlowAffectedTests(
             Name = later.Name ?? Name,
             Named = NamedWith(later.Named),
             Legs = legs,
-            Ran = [.. Ran.Where(earlier => !later.Ran.Any(newer => string.Equals(newer.Leg, earlier.Leg, StringComparison.Ordinal) && string.Equals(newer.Unit, earlier.Unit, StringComparison.Ordinal))), .. later.Ran],
+            Ran = [.. Ran.Where(earlier => !ranLater.Contains((earlier.Leg, earlier.Unit))), .. later.Ran],
             Unasked = Unasked && later.Unasked,
         };
     }
 
     /// <summary>
-    /// How <paramref name="test"/> on <paramref name="leg"/> came out in the newest of the item's test steps that ran it,
-    /// with that step: a test of <paramref name="unit"/> by the newest result of that unit, or of the leg run whole
-    /// (<see cref="FlowAffectedRan.Of(string)"/>); the leg itself, where it is the one red test (<paramref name="itself"/>), passed
-    /// where every result the newest step that ran the leg kept of it passed, and otherwise as the first that did not. Null
-    /// where none of its test steps ran it, or kept how it came out.
+    /// How <paramref name="test"/> on <paramref name="leg"/> came out in the newest of the item's test steps that ran it, as
+    /// <see cref="FlowAffectedResults.RanOf"/> reads it: its results read for this one ask - a reader that asks of many tests
+    /// reads them once (<see cref="Results"/>).
     /// </summary>
     /// <param name="leg">The leg, as the configuration names it.</param>
     /// <param name="unit">The unit that holds the test; null where its run named none.</param>
     /// <param name="test">The test, as a run named it red; the leg's name where the leg itself is the one red test.</param>
     /// <param name="itself">Whether the leg itself is the one red test.</param>
-    public (string Came, string? Verdict, string By)? RanOf(string leg, string? unit, string test, bool itself)
-    {
-        ArgumentNullException.ThrowIfNull(test);
+    public FlowAffectedResult? RanOf(string leg, string? unit, string test, bool itself) => Results.RanOf(leg, unit, test, itself);
 
-        if (!itself)
-        {
-            if (Ran.LastOrDefault(ran => string.Equals(ran.Leg, leg, StringComparison.Ordinal) && (ran.Unit is null || string.Equals(ran.Unit, unit, StringComparison.Ordinal))) is not { } kept)
-            {
-                return null;
-            }
-
-            var (came, verdict) = kept.Of(test);
-            return (came, verdict, kept.By);
-        }
-
-        if (Ran.LastOrDefault(ran => string.Equals(ran.Leg, leg, StringComparison.Ordinal)) is not { } newest)
-        {
-            return null;
-        }
-
-        foreach (var ran in Ran.Where(ran => string.Equals(ran.Leg, leg, StringComparison.Ordinal) && string.Equals(ran.By, newest.By, StringComparison.Ordinal)))
-        {
-            if (ran.Red.FirstOrDefault(red => string.Equals(red.Test, test, StringComparison.Ordinal)) is { } red)
-            {
-                return (Testing.Affected.AgainOutcomes.Red, red.Verdict, newest.By);
-            }
-
-            if (ran.Came != Testing.Affected.AgainOutcomes.Passed)
-            {
-                return (ran.Came, null, newest.By);
-            }
-        }
-
-        return (Testing.Affected.AgainOutcomes.Passed, null, newest.By);
-    }
+    /// <summary>Its results (<see cref="Ran"/>), read once: each looked up by its leg and its unit.</summary>
+    [JsonIgnore]
+    public FlowAffectedResults Results => new(Ran);
 
     /// <summary>
     /// It with <paramref name="named"/> - units a check named for its work item - joined to the units named for it, each once
@@ -1574,7 +1545,10 @@ public sealed record FlowAffectedRan(
             _ => FlowProofOutcomes.Stopped,
         };
 
-        FlowAffectedRanTest Proved(string test) => new(test, proved?.Tests.FirstOrDefault(each => string.Equals(each.Test, test, StringComparison.Ordinal))?.Verdict);
+        // What the proof made of each of the leg's red tests, read once.
+        var verdicts = (proved?.Tests ?? []).GroupBy(each => each.Test, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First().Verdict, StringComparer.Ordinal);
+
+        FlowAffectedRanTest Proved(string test) => new(test, verdicts.GetValueOrDefault(test));
 
         // A leg red with no test named is its own one red test, of every unit it ran.
         IReadOnlyList<FlowAffectedRanTest> itself = line.Verdict == Execution.LegVerdict.Failed && named is null ? [Proved(line.Leg)] : [];
@@ -1631,6 +1605,100 @@ public sealed record FlowAffectedRan(
             : Red.FirstOrDefault(red => red.Verdict is { } verdict && !FlowProofVerdicts.All.Contains(verdict, StringComparer.Ordinal)) is { } unproved ? $"the result of {Said(Leg, Unit)} says its test '{unproved.Test}' was proved '{unproved.Verdict}', which is none of {string.Join(", ", FlowProofVerdicts.All)}"
             : !FlowInstanceId.IsWellFormed(By) ? $"the result of {Said(Leg, Unit)} names '{By}', which is not an instance id"
             : null;
+}
+
+/// <summary>How a test came out in the newest of a work item's own test steps that ran it (<see cref="FlowAffectedResults.RanOf"/>).</summary>
+/// <param name="Came">How it came out (<see cref="FlowAffectedRan.Outcomes"/>).</param>
+/// <param name="Verdict">What that step's proof made of it, where it was red there and the proof ended; null otherwise.</param>
+/// <param name="By">That step.</param>
+/// <param name="At">When the engine kept that result.</param>
+public sealed record FlowAffectedResult(string Came, string? Verdict, string By, DateTimeOffset At);
+
+/// <summary>
+/// The results one entry of the run's record of affected tests keeps (<see cref="FlowAffectedTests.Ran"/>), read once, each
+/// by its leg and its unit: the one owner of how a test came out in the item's own test steps, which each test asked of
+/// looks up and never reads them all again.
+/// </summary>
+public sealed class FlowAffectedResults
+{
+    /// <summary>For each leg and unit - none for the leg run whole - the newest result of it, with its place among them.</summary>
+    private readonly Dictionary<(string Leg, string? Unit), (FlowAffectedRan Ran, int At)> _newest = [];
+
+    /// <summary>Each leg's results, in the order kept.</summary>
+    private readonly Dictionary<string, List<FlowAffectedRan>> _ofLeg = new(StringComparer.Ordinal);
+
+    /// <summary>The results <paramref name="ran"/> holds, the newest last.</summary>
+    /// <param name="ran">The results, as the entry keeps them.</param>
+    public FlowAffectedResults(IReadOnlyList<FlowAffectedRan> ran)
+    {
+        ArgumentNullException.ThrowIfNull(ran);
+
+        for (var at = 0; at < ran.Count; at++)
+        {
+            _newest[(ran[at].Leg, ran[at].Unit)] = (ran[at], at);
+
+            if (!_ofLeg.TryGetValue(ran[at].Leg, out var of))
+            {
+                _ofLeg[ran[at].Leg] = of = [];
+            }
+
+            of.Add(ran[at]);
+        }
+    }
+
+    /// <summary>
+    /// How <paramref name="test"/> on <paramref name="leg"/> came out in the newest of the item's test steps that ran it,
+    /// with that step: a test of <paramref name="unit"/> by the newest result of that unit, or of the leg run whole
+    /// (<see cref="FlowAffectedRan.Of(string)"/>); the leg itself, where it is the one red test (<paramref name="itself"/>), passed
+    /// where every result the newest step that ran the leg kept of it passed, and otherwise as the first that did not. Null
+    /// where none of its test steps ran it, or kept how it came out.
+    /// </summary>
+    /// <param name="leg">The leg, as the configuration names it.</param>
+    /// <param name="unit">The unit that holds the test; null where its run named none.</param>
+    /// <param name="test">The test, as a run named it red; the leg's name where the leg itself is the one red test.</param>
+    /// <param name="itself">Whether the leg itself is the one red test.</param>
+    public FlowAffectedResult? RanOf(string leg, string? unit, string test, bool itself)
+    {
+        ArgumentNullException.ThrowIfNull(leg);
+        ArgumentNullException.ThrowIfNull(test);
+
+        if (!itself)
+        {
+            // The newer of the unit's own result and the leg's run whole.
+            (FlowAffectedRan Ran, int At)? whole = _newest.TryGetValue((leg, null), out var ofLeg) ? ofLeg : null;
+            (FlowAffectedRan Ran, int At)? ofUnit = unit is not null && _newest.TryGetValue((leg, unit), out var held) ? held : null;
+
+            if ((ofUnit is { } one && (whole is not { } other || one.At > other.At) ? one : whole)?.Ran is not { } kept)
+            {
+                return null;
+            }
+
+            var (came, verdict) = kept.Of(test);
+            return new FlowAffectedResult(came, verdict, kept.By, kept.At);
+        }
+
+        if (!_ofLeg.TryGetValue(leg, out var results))
+        {
+            return null;
+        }
+
+        var newest = results[^1];
+
+        foreach (var ran in results.Where(ran => string.Equals(ran.By, newest.By, StringComparison.Ordinal)))
+        {
+            if (ran.Red.FirstOrDefault(red => string.Equals(red.Test, test, StringComparison.Ordinal)) is { } red)
+            {
+                return new FlowAffectedResult(Testing.Affected.AgainOutcomes.Red, red.Verdict, newest.By, newest.At);
+            }
+
+            if (ran.Came != Testing.Affected.AgainOutcomes.Passed)
+            {
+                return new FlowAffectedResult(ran.Came, null, newest.By, newest.At);
+            }
+        }
+
+        return new FlowAffectedResult(Testing.Affected.AgainOutcomes.Passed, null, newest.By, newest.At);
+    }
 }
 
 /// <summary>One test a work item's test step named red, as its entry's result keeps it (<see cref="FlowAffectedRan.Red"/>).</summary>

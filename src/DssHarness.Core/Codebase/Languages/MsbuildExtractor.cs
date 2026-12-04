@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using DssHarness.Core.Build;
 using DssHarness.Core.Text;
 using System.Xml;
 
@@ -30,21 +31,11 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
     /// <summary>The closed scope a project's own properties are declared in: the project's alone.</summary>
     private const string OwnProperties = "PropertyGroup";
 
-    /// <summary>
-    /// What a build looks for in the directory of a project or a solution and in each above it: MSBuild's response file,
-    /// the SDK's version, NuGet's sources - in each spelling it reads where case tells names apart - the tools the
-    /// repository installs, and the settings a test run takes by itself.
-    /// </summary>
-    private static readonly string[] Above =
-    [
-        "Directory.Build.rsp", "global.json", "nuget.config", "NuGet.config", "NuGet.Config", ".config/dotnet-tools.json", ".runsettings",
-    ];
+    /// <summary>What a build looks for in the directory of a project and in each above it (<see cref="UpwardLookups"/>, the one owner of those names).</summary>
+    private static IReadOnlyList<string> AboveProject => UpwardLookups.AboveProject;
 
-    /// <summary>What it looks for there of a project besides.</summary>
-    private static readonly string[] AboveProject = ["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", .. Above];
-
-    /// <summary>What it looks for there of a solution besides.</summary>
-    private static readonly string[] AboveSolution = ["Directory.Solution.props", "Directory.Solution.targets", .. Above];
+    /// <summary>What it looks for there of a solution.</summary>
+    private static IReadOnlyList<string> AboveSolution => UpwardLookups.AboveSolution;
 
     /// <summary>The configuration a project's program reads, in both spellings the SDK takes.</summary>
     private static readonly string[] ProgramConfiguration = ["app.config", "App.config"];

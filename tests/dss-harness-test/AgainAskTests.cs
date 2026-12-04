@@ -43,6 +43,68 @@ public sealed class AgainAskTests
     }
 
     /// <summary>
+    /// A leg whose one red test is the leg itself is asked again as the run that found it red ran it: the units it chose -
+    /// those named for its item given again by the names they were named by, whatever each listed - or, where it chose none,
+    /// the filter it was given; none where it ran whole for its item. The ask crosses to a host whole, and one that says
+    /// what that run ran beside red tests, or both its units and a filter, or a filter or a unit that is empty, is refused.
+    /// </summary>
+    [Fact]
+    public void AWholeAsk_IsWhatItsRunRan_ItsChosenUnitsOrItsFilter_AndNothingElse()
+    {
+        var chose = new AffectedLeg(
+            "linux",
+            4,
+            [new AffectedUnit("U1", AffectedSources.Changes, [], [], []), new AffectedUnit("U2", AffectedSources.Named, [], [], [])],
+            [],
+            false,
+            [])
+        {
+            NamedUnits = [new AffectedNamedUnits("n1", ["U2"])],
+            Untold = [new AffectedUntold("n2", "not known")],
+            Unlisted = ["n3"],
+        };
+        var whole = new AffectedLeg("linux", 0, [], [], true, []) { WholeBecause = "a doubt" };
+
+        var unchosen = AgainAsk.AsRan(null, ["F"]);
+        var ran = AgainAsk.AsRan(chose, ["F"]);
+
+        var all = AgainAsk.AsRan(whole, ["F"]);
+
+        Assert.Null(unchosen.Ran);
+        Assert.Equal(["F"], unchosen.Filters);
+        Assert.Null(all.Ran);
+        Assert.Empty(all.Filters);
+        Assert.Equal(["U1"], ran.Ran!.Units);
+        Assert.Equal(["n1", "n2", "n3"], ran.Ran.Named);
+        Assert.Empty(ran.Filters);
+        Assert.True(ran.Whole);
+
+        var read = AgainAsk.OfCarried(Convert.ToBase64String(ran.Carried()));
+        var filtered = AgainAsk.OfCarried(Convert.ToBase64String(unchosen.Carried()));
+
+        Assert.Equal(ran.Ran.Units, read.Ran!.Units);
+        Assert.Equal(ran.Ran.Named, read.Ran.Named);
+        Assert.Equal(["F"], filtered.Filters);
+
+        static string Refused(AgainAsk ask) => Assert.Throws<HarnessException>(() => AgainAsk.OfCarried(Convert.ToBase64String(ask.Carried()))).Message;
+
+        const string Head = "--again carries no red tests to run again this build reads, so no test was run: ";
+        Assert.Equal(
+            $"{Head}it names red tests, and what the run that found the leg red ran of it beside them, which is asked only where the leg itself is the one red test.",
+            Refused(Asked with { Ran = ran.Ran }));
+        Assert.Equal(
+            $"{Head}it names red tests, and what the run that found the leg red ran of it beside them, which is asked only where the leg itself is the one red test.",
+            Refused(Asked with { Filters = ["F"] }));
+        Assert.Equal(
+            $"{Head}it says both the units the run that found the leg red chose and a filter it was given, and that run was given a filter only where it chose nothing.",
+            Refused(ran with { Filters = ["F"] }));
+        Assert.Equal($"{Head}it says the filter the run that found the leg red was given, and not all of it.", Refused(unchosen with { Filters = [" "] }));
+        Assert.Equal(
+            $"{Head}what the run that found the leg red chose of it: it gives a unit that is empty, or spaces alone.",
+            Refused(ran with { Ran = new AffectedTogether([" "], []) }));
+    }
+
+    /// <summary>
     /// A host that runs a leg is given that leg's red tests as the hidden option and the bytes they are kept as; a leg the
     /// request gives none is given nothing more, and a work item's ask goes as ever.
     /// </summary>

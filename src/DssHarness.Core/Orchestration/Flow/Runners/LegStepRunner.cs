@@ -103,8 +103,8 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
 
         // A type whose legs work on a copy of their own - a sweep of an item's own arms, on the bytes its fold landed
         // as - makes it here, and it goes when the legs are done with it, however they ended: a stop or a pause among
-        // them, whose cancellation never reaches the taking away. What could not be taken away is said in the step's
-        // output. One that cannot make its copy - no commit of the item's in the ledger, a worktree git refused - is
+        // them, which ends only a wait for the main tree's lock, never the taking away once held. What could not be taken
+        // away is said in the step's output. One that cannot make its copy - no commit of the item's in the ledger, a worktree git refused - is
         // refused, nothing run.
         FlowStepTree? copy;
 
@@ -131,7 +131,7 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
         }
         finally
         {
-            left = await copy.TakeAwayAsync().ConfigureAwait(false);
+            left = await copy.TakeAwayAsync(cancellationToken).ConfigureAwait(false);
         }
 
         if (result.Output is JsonObject said)
@@ -762,8 +762,9 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
     /// <inheritdoc/>
     /// <remarks>
     /// Each run of the proof runs the step's legs as it ran them - its exclusions and labels, its keep-going - with their red
-    /// tests to run again (<see cref="TestLegsRequest.Again"/>), on the build there or building first; a leg whose one red
-    /// test is its build is built alone (<see cref="IBuildLegs"/>).
+    /// tests to run again (<see cref="TestLegsRequest.Again"/>), on the build there or building first: a leg whose one red
+    /// test is the leg itself as the step's run ran it - the units it chose, or under the filter it was given
+    /// (<see cref="FiltersOf"/>) - and one whose one red test is its build built alone (<see cref="IBuildLegs"/>).
     /// </remarks>
     protected override Task<FlowProof?> ProveAsync(FlowStepRun run, FlowRunPlace place, HarnessContext context, OrchestratorLayout layout, string tree, IReadOnlyList<LedgerLine> lines, CancellationToken cancellationToken)
     {
@@ -771,7 +772,7 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
         ArgumentNullException.ThrowIfNull(layout);
 
         return proof.ProveAsync(
-            new RedProofAsk(place, context, run.Instance, run.Attempt, run.WorksIn, run.Step.Affected is { Length: > 0 } name ? name : null, tree, layout.InstanceDirectory(run.Instance, run.WorksIn), lines),
+            new RedProofAsk(place, context, run.Instance, run.Attempt, run.WorksIn, run.Step.Affected is { Length: > 0 } name ? name : null, tree, layout.InstanceDirectory(run.Instance, run.WorksIn), lines) { Filters = FiltersOf(run) },
             (again, token) => RunAgainAsync(
                 run,
                 context,
@@ -942,6 +943,13 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
             Ran = [.. lines.SelectMany(line => FlowAffectedRan.Of(line, run.Step.Filter?.Written, proof, run.Instance))],
         };
 
+    /// <summary>
+    /// The filter the step's legs are given - the one owner of it, read by their run and by the proof that runs a leg whose
+    /// one red test is the leg itself again as that run ran it: the step's own, where it does not run the run's work items
+    /// together; none where it does, for each leg is given what they kept on it instead (<see cref="TestLegsRequest.Together"/>).
+    /// </summary>
+    private static IReadOnlyList<string> FiltersOf(FlowStepRun run) => run.Together is null ? run.Step.Filter?.Written ?? [] : [];
+
     /// <inheritdoc/>
     protected override Task<LegRunResult> RunLegsAsync(FlowStepRun run, HarnessContext context, string tree, ILegRunWatch watch, ILegIsolation isolation, CancellationToken cancellationToken)
     {
@@ -956,7 +964,7 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
                 // The engine hands a step whose units are its work item's changes', or the run's work items', no filter: each
                 // leg chooses by the ask after its own build - every test of it where there was no item to ask of - or is
                 // given what the items kept on it.
-                Filters = run.Step.Filter?.Written ?? [],
+                Filters = FiltersOf(run),
                 Affected = run.Asked,
                 Together = run.Together is { } together ? together.Of : null,
                 Excludes = run.Step.Exclude,
@@ -1121,7 +1129,7 @@ public sealed class SweepStepRunner(IHarnessContextLoader contextLoader, IHostPl
         // The copy is made and taken away under the main tree's lock, for its making writes into the repository's git
         // directory as a fold's commit does; the sweep itself runs on the frozen bytes, holding nothing. The one owner
         // makes it, taking away first a copy an earlier attempt of this instance left - a stop, a pause or a crash.
-        using (await MainTreeWriteLock.HoldAsync(main, cancellationToken).ConfigureAwait(false) ?? throw new OperationCanceledException(cancellationToken))
+        using (await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false))
         {
             var made = await worktrees.CreateCopyAsync(main, path, commit, cancellationToken).ConfigureAwait(false);
 
@@ -1135,11 +1143,11 @@ public sealed class SweepStepRunner(IHarnessContextLoader contextLoader, IHostPl
 
         return new FlowStepTree(
             path,
-            async () =>
+            async stop =>
             {
-                // Taken away whatever ended the legs - a stop or a pause among them - so nothing of the step's own token
-                // reaches it: the lock is waited for, and the removal is never interrupted.
-                using (await MainTreeWriteLock.HoldAsync(main, CancellationToken.None).ConfigureAwait(false))
+                // Taken away whatever ended the legs - a stop or a pause among them: the step's stop ends only a wait for
+                // the lock, nothing taken away, and once held the removal is never interrupted.
+                using (await MainTreeWriteLock.TakeAsync(main, stop).ConfigureAwait(false))
                 {
                     var removed = await worktrees.RemoveCopyAsync(main, path).ConfigureAwait(false);
 
@@ -1184,16 +1192,23 @@ public sealed class SweepStepRunner(IHarnessContextLoader contextLoader, IHostPl
 /// <summary>
 /// A tree of its own that a step's legs work on, made where they start and taken away when they are done with it: the
 /// copy of a commit an item's own sweep runs on, so other items' folds never move the bytes under it. What could not be
-/// taken away is said in the step's output; an attempt that never took it away - a crash - leaves it for the next
-/// attempt's making, which takes it away first, or for the run's deletion.
+/// taken away is said in the step's output; an attempt that never took it away - a crash, or a stop that ended its wait
+/// for the main tree's lock - leaves it for the next attempt's making, which takes it away first, or for the run's deletion.
 /// </summary>
 /// <param name="Path">The copy's directory, a detached worktree of the commit it was made of.</param>
-/// <param name="takeAway">Takes the copy away, called once the step is done with it, however its legs ended; answers what was left, or null.</param>
-public sealed class FlowStepTree(string Path, Func<Task<string?>> takeAway)
+/// <param name="takeAway">
+/// Takes the copy away, called once the step is done with it, however its legs ended, with the step's stop, which ends
+/// only its wait for the main tree's lock; answers what was left, or null.
+/// </param>
+public sealed class FlowStepTree(string Path, Func<CancellationToken, Task<string?>> takeAway)
 {
     /// <summary>The copy's directory.</summary>
     public string Path { get; } = Path;
 
-    /// <summary>Takes the copy away, never interrupted; why it could not be, or null where it was.</summary>
-    public Task<string?> TakeAwayAsync() => takeAway();
+    /// <summary>
+    /// Takes the copy away, never interrupted once the main tree's lock is held; why it could not be, or null where it was.
+    /// </summary>
+    /// <param name="cancellationToken">The step's stop, which ends the wait for the lock alone.</param>
+    /// <exception cref="OperationCanceledException">The stop ended the wait, and nothing was taken away.</exception>
+    public Task<string?> TakeAwayAsync(CancellationToken cancellationToken) => takeAway(cancellationToken);
 }

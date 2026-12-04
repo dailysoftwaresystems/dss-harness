@@ -819,7 +819,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             added.Count == 0 ? null : added,
             passed ? null : process.Phase.Phase);
 
-        return (new WholeRan(fact, reached, [new TestProcess(process.Phase, results)]) { Red = red, RedUnread = unread ?? unnamed, Came = came }, process);
+        return (new WholeRan(fact, reached, [new TestProcess(process.Phase, results)]) { Red = red, RedUnread = unread ?? unnamed ?? LegRed.Unexplained("the leg's whole command", reached.Verdict == LegVerdict.Failed, red.Count > 0), Came = came }, process);
     }
 
     /// <summary>
@@ -959,12 +959,16 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         };
 
         // A unit it was dealt and did not report whole may hold a red test no report names: which are red is then not known
-        // whole, as where a report could not be read, or one named a failure by no test its runner can be given.
+        // whole, as where a report could not be read, one named a failure by no test its runner can be given, or it failed
+        // though its reports name no red test.
         return new ShardRan(fact, reached, processes)
         {
             Red = red,
             Came = outcomes,
-            RedUnread = unread ?? (unreported.Count == 0 ? null : $"{dealt.Name} did not report {ReportText.Counted(unreported.Count, "unit")} it was dealt whole: {string.Join(", ", unreported)}") ?? unnamed,
+            RedUnread = unread
+                ?? (unreported.Count == 0 ? null : $"{dealt.Name} did not report {ReportText.Counted(unreported.Count, "unit")} it was dealt whole: {string.Join(", ", unreported)}")
+                ?? unnamed
+                ?? LegRed.Unexplained(dealt.Name, reached.Verdict == LegVerdict.Failed, red.Count > 0),
         };
     }
 

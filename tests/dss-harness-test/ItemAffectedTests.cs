@@ -59,7 +59,7 @@ public sealed class ItemAffectedTests
     [Fact]
     public void ADoubtOfAFile_IsAChangeOfAllItDeclares_AndADoubtOfItsProjects()
     {
-        var own = Own(doubts: [new ItemDoubt(Cart, "its side could not be kept", "2")]);
+        var own = Own(doubts: [new ItemDoubt(Cart, "its side could not be kept", "2", "a1")]);
 
         var (changes, before, untold) = ItemAffected.Affecting(own, Tree.Queries);
 
@@ -80,7 +80,7 @@ public sealed class ItemAffectedTests
     [Fact]
     public void ADoubtOfNoFile_IsOneNoProjectBounds()
     {
-        var own = Own(doubts: [new ItemDoubt(null, "the agent could not be weighed", null)]);
+        var own = Own(doubts: [new ItemDoubt(null, "the agent could not be weighed", null, "a1")]);
 
         var (changes, before, untold) = ItemAffected.Affecting(own, Tree.Queries);
 

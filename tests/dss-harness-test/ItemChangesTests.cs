@@ -2252,7 +2252,8 @@ public sealed class ItemChangesTests
                 new ItemDoubt(
                     Registry,
                     $"as it was before the change, it could not be read as it was weighed: '{held}' holds other content now than when it was measured - SHA-256 {now}, where it was {weighedAs[^1]} - so it was not copied",
-                    null),
+                    null,
+                    "a1"),
             ],
             changes.Doubts);
     }

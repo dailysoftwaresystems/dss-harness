@@ -1,3 +1,5 @@
+using System.Text;
+using DssHarness.Core.Anchors;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Platform;
@@ -36,8 +38,11 @@ public sealed record TakenOut(string Path, ViewFile? Holds, bool Taken, string? 
 /// as the side merged in (<see cref="IGitClient.MergeAsync"/>) - clean, it keeps all they did, its bit as a merge's is
 /// (<see cref="TwoChanges.MergedBit"/>); in conflict, not merged, of a path whose <c>merge</c> attribute asks for another
 /// merge, or where a side is a link or none is there to merge from, the change cannot be taken out without theirs, and it
-/// says so. Nothing is written into the tree here: what the path is to hold is answered, a merged file checked out as the
-/// tree's rules check it out into the scratch directory given.
+/// says so. An anchor registry the rows an item filed changed (<see cref="ItemFileSides.Rows"/>) is never merged as text:
+/// where it holds neither side, the item's rows are taken out by row, through the registry's owner
+/// (<see cref="AnchorRegistryDocument.TakeOut"/>) - every other row left as it is, another item's filed beside the item's
+/// among them, and nothing taken where none of the item's rows is in. Nothing is written into the tree here: what the path
+/// is to hold is answered, a merged file checked out as the tree's rules check it out into the scratch directory given.
 /// </summary>
 /// <param name="git">Merges, and checks a merged blob out.</param>
 /// <param name="fileSystem">Reads what a merge gave, and keeps it in the scratch directory.</param>
@@ -56,14 +61,16 @@ public sealed class OwnTakeOut(IGitClient git, IFileSystem fileSystem, IFilePerm
     /// <param name="path">The path, relative to the tree's root with forward separators.</param>
     /// <param name="held">What the path holds before any is taken out, a file of the run's own; null where it holds no file.</param>
     /// <param name="newestFirst">The item's sides of the path, the newest first.</param>
+    /// <param name="rules">The repository's rules of an anchor id, which a registry's rows are read by.</param>
     /// <param name="scratch">A directory of the caller's that each merged file is kept in until it is written.</param>
     /// <param name="cancellationToken">Cancels the reads and the git processes.</param>
-    public async Task<TakenOut> OfAsync(string tree, string item, string path, ViewFile? held, IReadOnlyList<ItemFileSides> newestFirst, string scratch, CancellationToken cancellationToken = default)
+    public async Task<TakenOut> OfAsync(string tree, string item, string path, ViewFile? held, IReadOnlyList<ItemFileSides> newestFirst, AnchorIdRules rules, string scratch, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tree);
         ArgumentException.ThrowIfNullOrWhiteSpace(item);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(newestFirst);
+        ArgumentNullException.ThrowIfNull(rules);
         ArgumentException.ThrowIfNullOrWhiteSpace(scratch);
 
         var now = held;
@@ -88,6 +95,27 @@ public sealed class OwnTakeOut(IGitClient git, IFileSystem fileSystem, IFilePerm
 
                 if (Holds(now, sides.Before))
                 {
+                    continue;
+                }
+
+                if (sides is { Rows: true, Before: { } weighed, After: { } applied } && now is not null)
+                {
+                    var rows = AnchorRegistryDocument.TakeOut(await TextAsync(now.File, now.Root, cancellationToken).ConfigureAwait(false), await TextAsync(weighed.File, null, cancellationToken).ConfigureAwait(false), await TextAsync(applied.File, null, cancellationToken).ConfigureAwait(false), rules);
+
+                    if (rows.Untaken is { } why)
+                    {
+                        return Untaken($"{item}'s rows of '{path}' cannot be taken out: {why}");
+                    }
+
+                    if (rows.Text is { } text)
+                    {
+                        var kept = Path.Combine(scratch, Guid.NewGuid().ToString("N"));
+                        var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(text);
+
+                        await fileSystem.WriteAllBytesAtomicAsync(kept, bytes, cancellationToken).ConfigureAwait(false);
+                        (now, taken) = (new ViewFile(kept, FileContentHash.Of(bytes), now.Executable), true);
+                    }
+
                     continue;
                 }
 
@@ -163,6 +191,19 @@ public sealed class OwnTakeOut(IGitClient git, IFileSystem fileSystem, IFilePerm
         }
 
         return new TakenOut(path, now, taken, null);
+    }
+
+    /// <summary>The text of <paramref name="file"/>, read below <paramref name="root"/> with no link on the way where one is given.</summary>
+    private async Task<string> TextAsync(string file, string? root, CancellationToken cancellationToken)
+    {
+        var stream = root is null ? fileSystem.OpenRead(file) : UnfollowedFiles.OpenRead(fileSystem, root, file);
+
+        await using (stream.ConfigureAwait(false))
+        {
+            using var reader = new StreamReader(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), detectEncodingFromByteOrderMarks: false);
+
+            return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>

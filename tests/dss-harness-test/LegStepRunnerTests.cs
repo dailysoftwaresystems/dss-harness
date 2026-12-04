@@ -1340,6 +1340,47 @@ public sealed partial class LegStepRunnerTests : IDisposable
     }
 
     /// <summary>
+    /// A stop that meets the main tree's lock held - a side-task's write or command - as a sweep's legs end ends the step's
+    /// wait for it: the step ends with the stop, and its copy is left, never taken away part way, for the next attempt's
+    /// making, which takes it away first, or for the run's deletion. Red where the wait takes no stop: it is then seen to
+    /// wait, the lock is let go, and the copy is taken away.
+    /// </summary>
+    [Fact]
+    public async Task ASweepStoppedWhileTheTreesLockIsHeld_EndsWithTheStop_ItsCopyLeft()
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var commit = (await harness.GitClient.ResolveCommitAsync(repository.Path, "HEAD", Token))!;
+        var layout = OrchestratorLayout.Of(new HarnessLayout(repository.Path, repository.Path), "r1");
+        var path = Path.Combine(layout.TempDirectory, SweepStepRunner.CopyNameOf("rounds#1.items[0].item-arms"));
+        var step = new WorkflowStep { Name = "item-arms", Type = "check-mutations", Base = commit };
+        var tree = MainTreeWriteLock.NameFor(repository.Path);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        MachineWideHold? sideTask = null;
+        var stopped = new FakeLegs
+        {
+            WhileItRuns = _ =>
+            {
+                sideTask = MachineWideMutex.TryHold(tree, "a test as a side-task");
+                stop.Cancel();
+                throw new OperationCanceledException(stop.Token);
+            },
+        };
+
+        // A take whose stop ends its wait never begins to wait; one that does is let go of, so nothing waits for ever.
+        var waits = MachineWideHold.WaitBegins(tree);
+        var running = new SweepStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, stopped, new TestIsolation(), harness.WorktreeService, harness.GraphSyncs)
+            .RunAsync(Run(step, repository.Path, instance: "rounds#1.items[0].item-arms"), stop.Token);
+
+        await Task.WhenAny(running, waits);
+        Assert.NotNull(sideTask);
+        sideTask.Dispose();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
+        Assert.True(Directory.Exists(path), $"{path} was taken away though the stop ended the wait for the main tree's lock");
+        Assert.Single(await CopiesOfAsync(harness, repository.Path));
+    }
+
+    /// <summary>
     /// A sweep whose arms expression yielded none - the item's record arms nothing - sweeps nothing and is done, saying
     /// so: no copy is made and no leg is asked, for an empty list is never every arm. A sweep that names no arms at all
     /// still sweeps every arm.
@@ -1631,6 +1672,29 @@ public sealed partial class LegStepRunnerTests : IDisposable
         Assert.Equal(FlowProofVerdicts.Untold, output["red"]![0]!["tests"]![0]!["verdict"]!.GetValue<string>());
         Assert.Equal(1, output["proof"]![FlowProofVerdicts.Untold]!.GetValue<int>());
         Assert.Empty(JsonSchemaSubset.Problems(JsonNode.Parse(WorkflowStepTypes.Find("test")!.Output!)!, output));
+    }
+
+    /// <summary>
+    /// A work item's test step run under a filter, whose red leg's one red test is the leg itself, runs it again under that
+    /// filter, as its run ran it: the proof is given the filter the step's run was given, never the leg whole. Red where the
+    /// proof is given none, and the leg's other tests run again beside it.
+    /// </summary>
+    [Fact]
+    public async Task AFilteredTestStepsLegThatIsItsOneRedTest_RunsAgainUnderTheStepsFilter()
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        _ = await AgentAsync(harness, repository);
+        var red = Result([new LegEntry { Leg = "native", Verdict = LegVerdict.Failed, Red = new DssHarness.Core.Testing.LegRed([], "a hook threw") }], HarnessExit.CommandFailed, "red");
+        var legs = new FakeLegs { Answer = red, WhileItRuns = watch => watch.Placed([new LegPlace("native", InACopy: true)]) };
+        var runner = new TestStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, harness.ItemAffected, legs, harness.RedProof);
+        var step = new WorkflowStep { Name = "verify", Type = "test", In = "make", Filter = new FlowList(["fast", "smoke"], Expression: null) };
+
+        _ = await runner.RunAsync(Run(step, repository.Path, new Said(), worksIn: "a1", instance: "rounds#1.items[0].verify"), Token);
+
+        var again = Assert.IsType<TestLegsRequest>(legs.Asked[1]).Again!("native")!;
+        Assert.Empty(again.Tests);
+        Assert.Null(again.Ran);
+        Assert.Equal(["fast", "smoke"], again.Filters);
     }
 
     /// <summary>

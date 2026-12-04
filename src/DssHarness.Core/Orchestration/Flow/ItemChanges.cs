@@ -112,12 +112,66 @@ public sealed class ItemChanges(
 
         List<ItemPart> parts =
         [
-            .. Recorded(layout, ledger, items, item, doubts),
+            .. Recorded(layout, ledger, items, new HashSet<string>([item], StringComparer.Ordinal), _ => doubts)[item],
             .. unfolded.Select(part => part with { Again = AgainOf(ToldAgain.Of(store, layout, ledger, part.Agent, () => part.Told)) }),
         ];
         doubts.AddRange(unweighed);
 
         return ItemOwnChanges.Of(item, parts, sides ? await SidesAsync(parts, contents, doubts, cancellationToken).ConfigureAwait(false) : [], doubts);
+    }
+
+    /// <summary>
+    /// What work items of the run have folded of their own changes - their folds alone, with both sides of each file, and
+    /// none of what their agents hold unfolded, which is in no tree but theirs, nor any agent weighed: of the items
+    /// <paramref name="items"/> names, in its order, or of every item an entry of the run's ledger may be of but
+    /// <paramref name="except"/>, in the order the ledger first names them. An item none of whose folds the ledger records,
+    /// and of which nothing is in doubt, is left out. The ledger is read once, and each entry's record once, for all of them.
+    /// </summary>
+    /// <param name="place">The run's place.</param>
+    /// <param name="context">The repository's context.</param>
+    /// <param name="items">The items, as the run's records name them; null for every item the ledger's entries may be of.</param>
+    /// <param name="except">The items left out, where every item the ledger's entries may be of is asked for.</param>
+    /// <param name="cancellationToken">Stops the reads.</param>
+    public async Task<ItemsFolded> FoldedAsync(FlowRunPlace place, HarnessContext context, IReadOnlyCollection<string>? items, IReadOnlyCollection<string> except, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(place);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(except);
+
+        var layout = OrchestratorLayout.Of(context.Layout, place.Run);
+        using var contents = ContentsOf(layout, context);
+        var doubts = new List<ItemDoubt>();
+        var run = ItemsOf(layout, doubts);
+        var ledger = LedgerOf(layout, doubts);
+        var left = except.Select(run.ItemOf).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        List<string> asked = items is null
+            ? [
+                .. (ledger?.Folds ?? []).Select(fold => (fold.Instance, fold.Agent))
+                    .Concat((ledger?.Moves ?? []).Select(move => (move.Instance, move.Agent)))
+                    .SelectMany(entry => MayBeOf(run, entry.Instance, entry.Agent))
+                    .Distinct(StringComparer.Ordinal)
+                    .Where(item => !left.Contains(item)),
+            ]
+            : [.. items.Select(run.ItemOf).OfType<string>().Distinct(StringComparer.Ordinal)];
+        var wanted = asked.ToHashSet(StringComparer.Ordinal);
+        var theirs = asked.ToDictionary(item => item, _ => new List<ItemDoubt>(doubts), StringComparer.Ordinal);
+        var parts = Recorded(layout, ledger, run, wanted, item => theirs[item]);
+        var told = new List<ItemOwnChanges>();
+
+        foreach (var item in asked)
+        {
+            var own = theirs[item];
+
+            if (parts[item].Count > 0 || own.Count > 0)
+            {
+                told.Add(ItemOwnChanges.Of(item, parts[item], await SidesAsync(parts[item], contents, own, cancellationToken).ConfigureAwait(false), own));
+            }
+        }
+
+        // Where every item is asked for, and the run's record of its steps or its ledger does not read, not all are found.
+        var untold = items is null && doubts.Count > 0 ? string.Join("; ", doubts.Select(doubt => doubt.Why).Distinct(StringComparer.Ordinal)) : null;
+
+        return new ItemsFolded(told, untold);
     }
 
     /// <summary>
@@ -230,7 +284,7 @@ public sealed class ItemChanges(
 
                     if (there is null)
                     {
-                        doubts.Add(new ItemDoubt(sides.Path, said(why!), part.Fold));
+                        doubts.Add(new ItemDoubt(sides.Path, said(why!), part.Fold, part.Agent));
                     }
 
                     return (there, Gone: there is null);
@@ -262,11 +316,11 @@ public sealed class ItemChanges(
                 return FlowItems.Of(flow);
             }
 
-            doubts?.Add(new ItemDoubt(null, "the run holds no record of its steps, so which agents the item's steps worked in is not known", Fold: null));
+            doubts?.Add(new ItemDoubt(null, "the run holds no record of its steps, so which agents the item's steps worked in is not known", Fold: null, Agent: null));
         }
         catch (HarnessException ex)
         {
-            doubts?.Add(new ItemDoubt(null, $"the run's record of its steps does not read, so which agents the item's steps worked in is not known: {ex.Message.TrimEnd('.')}", Fold: null));
+            doubts?.Add(new ItemDoubt(null, $"the run's record of its steps does not read, so which agents the item's steps worked in is not known: {ex.Message.TrimEnd('.')}", Fold: null, Agent: null));
         }
 
         return FlowItems.Of(null);
@@ -281,7 +335,7 @@ public sealed class ItemChanges(
         }
         catch (HarnessException ex)
         {
-            doubts.Add(new ItemDoubt(null, $"the run's ledger of its folds does not read, so what the item folded is not known: {ex.Message.TrimEnd('.')}", Fold: null));
+            doubts.Add(new ItemDoubt(null, $"the run's ledger of its folds does not read, so what the item folded is not known: {ex.Message.TrimEnd('.')}", Fold: null, Agent: null));
             return null;
         }
     }
@@ -291,30 +345,33 @@ public sealed class ItemChanges(
         => again.ToDictionary(told => told.Path, told => told.Fold, StringComparer.Ordinal);
 
     /// <summary>
-    /// What each entry of <paramref name="folds"/> that counts took of the item's own change, oldest first - each fold whose
-    /// write began, and each refresh or rebase that recorded what it was about to take - and a doubt for each that told none
-    /// of it, or whose record is gone.
+    /// What each entry of <paramref name="folds"/> that counts took of each of <paramref name="wanted"/>'s own change, each
+    /// item's oldest first - each fold whose write began, and each refresh or rebase that recorded what it was about to take
+    /// - and a doubt of the item for each that told none of it, or whose record is gone: the ledger read once, and each
+    /// entry's record once, for all of them. Each part keeps its place among every entry the ledger holds
+    /// (<see cref="ItemPart.Place"/>), so the parts of several items are put in one order.
     /// </summary>
-    private List<ItemPart> Recorded(OrchestratorLayout layout, FlowFoldLedgerFile? folds, FlowItems items, string item, List<ItemDoubt> doubts)
+    private Dictionary<string, List<ItemPart>> Recorded(OrchestratorLayout layout, FlowFoldLedgerFile? folds, FlowItems items, IReadOnlySet<string> wanted, Func<string, List<ItemDoubt>> doubtsOf)
     {
-        // Each part by how many folds the ledger held once its entry was written, a fold's own before each move after it:
-        // in the order the entries were made, whatever the clock said.
-        var taken = new List<(int Folds, ItemPart Part)>();
+        var taken = wanted.ToDictionary(item => item, _ => new List<ItemPart>(), StringComparer.Ordinal);
+        var order = Placed(folds);
 
-        // Whether an entry may be of the item, by the run's record of its steps: a step of the item made it, or worked in
-        // its agent.
-        bool Touches(string? instance, string agent) => (instance is not null && items.ItemOf(instance) == item) || items.Works(item, agent);
+        // Which of the items an entry may be of, by the run's record of its steps: the one a step of which made it, and each
+        // whose steps worked in its agent.
+        List<string> Touched(string? instance, string agent) => [.. MayBeOf(items, instance, agent).Where(wanted.Contains).Distinct(StringComparer.Ordinal)];
 
         // Whose an entry is: as it says where it was told - the item, by the instance that first carried it as the run's
         // record now says it - else every item it may be of.
-        bool Counts(string? owner, string? instance, string agent) => owner is not null ? owner == item : Touches(instance, agent);
+        IEnumerable<string> Whose(string? owner, List<string> touched) => owner is not null ? wanted.Contains(owner) ? [owner] : [] : touched;
 
-        void Take(string id, int place, string? instance, string agent, bool partly, IReadOnlyList<FlowToldAgain> again)
+        void Take(string id, string? instance, string agent, bool partly, IReadOnlyList<FlowToldAgain> again)
         {
-            // An entry's owner is an item whose steps worked in its agent, so one that no step of this item touches is
-            // another's and is never read: what is read grows with this item's work alone. Where the run's record of its
+            var touched = Touched(instance, agent);
+
+            // An entry's owner is an item whose steps worked in its agent, so one that no step of these items touches is
+            // another's and is never read: what is read grows with these items' work alone. Where the run's record of its
             // steps was not read, only each entry says whose it is.
-            if (items.Known && !Touches(instance, agent))
+            if (items.Known && touched.Count == 0)
             {
                 return;
             }
@@ -334,37 +391,35 @@ public sealed class ItemChanges(
                 why = $"its record does not read: {ex.Message.TrimEnd('.')}";
             }
 
-            if (Counts(told is null ? items.OwnerOf(agent) : told.Owner, instance, agent))
+            foreach (var item in Whose(told is null ? items.OwnerOf(agent) : told.Owner, touched))
             {
                 if (told is null)
                 {
-                    doubts.Add(new ItemDoubt(null, $"what '{id}' took of agent '{agent}' is not known: {why}", id));
+                    doubtsOf(item).Add(new ItemDoubt(null, $"what '{id}' took of agent '{agent}' is not known: {why}", id, agent));
                 }
                 else
                 {
-                    taken.Add((place, new ItemPart(told, agent, id, partly) { Again = AgainOf(again) }));
+                    taken[item].Add(new ItemPart(told, agent, id, partly) { Again = AgainOf(again), Place = order[id] });
                 }
             }
         }
 
         void Doubted(string id, string? instance, string agent, IEnumerable<string> paths, string why)
         {
-            if (Counts(items.OwnerOf(agent), instance, agent))
+            var doubted = paths.ToList();
+
+            foreach (var item in Whose(items.OwnerOf(agent), Touched(instance, agent)))
             {
-                doubts.AddRange(paths.Select(path => new ItemDoubt(path, why, id)));
+                doubtsOf(item).AddRange(doubted.Select(path => new ItemDoubt(path, why, id, agent)));
             }
         }
 
-        var places = new Dictionary<string, int>(StringComparer.Ordinal);
-
         foreach (var fold in folds?.Folds ?? [])
         {
-            places.Add(fold.Id, places.Count + 1);
-
             switch (fold)
             {
                 case { Told: true, Began: true }:
-                    Take(fold.Id, places.Count, fold.Instance, fold.Agent, partly: fold.State != FlowFoldEntry.Applied, fold.Again ?? []);
+                    Take(fold.Id, fold.Instance, fold.Agent, partly: fold.State != FlowFoldEntry.Applied, fold.Again ?? []);
                     break;
 
                 // Its write never began: all of it is in the agent still, told from there, or was taken back unfolded.
@@ -388,7 +443,7 @@ public sealed class ItemChanges(
         {
             if (move.Told == true)
             {
-                Take(move.Id, move.After is { } fold ? places[fold] : 0, move.Instance, move.Agent, partly: false, again: []);
+                Take(move.Id, move.Instance, move.Agent, partly: false, again: []);
             }
             else
             {
@@ -403,7 +458,42 @@ public sealed class ItemChanges(
             }
         }
 
-        return [.. taken.OrderBy(entry => entry.Folds).Select(entry => entry.Part)];
+        return taken.ToDictionary(item => item.Key, item => item.Value.OrderBy(part => part.Place).ToList(), StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Each work item an entry of the run's ledger may be of, by the run's record of its steps: the one a step of which made
+    /// it - <paramref name="instance"/>, where it names one - and each whose steps worked in its <paramref name="agent"/>.
+    /// </summary>
+    private static IEnumerable<string> MayBeOf(FlowItems items, string? instance, string agent)
+        => new[] { instance is null ? null : items.ItemOf(instance) }.Concat(items.Working(agent)).OfType<string>();
+
+    /// <summary>
+    /// Each entry of <paramref name="folds"/> by its place among them all, from 0: in the order the entries were made,
+    /// whatever the clock said - each fold by how many folds the ledger held once it was written, each move after the fold
+    /// it follows and before the next, moves after the same fold in the order the ledger keeps them.
+    /// </summary>
+    private static Dictionary<string, int> Placed(FlowFoldLedgerFile? folds)
+    {
+        var after = (folds?.Moves ?? []).ToLookup(move => move.After ?? string.Empty, StringComparer.Ordinal);
+        var placed = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        foreach (var move in after[string.Empty])
+        {
+            placed.Add(move.Id, placed.Count);
+        }
+
+        foreach (var fold in folds?.Folds ?? [])
+        {
+            placed.Add(fold.Id, placed.Count);
+
+            foreach (var move in after[fold.Id])
+            {
+                placed.Add(move.Id, placed.Count);
+            }
+        }
+
+        return placed;
     }
 
     /// <summary>
@@ -433,7 +523,9 @@ public sealed class ItemChanges(
         }
         catch (HarnessException ex)
         {
-            doubts.Add(new ItemDoubt(null, $"what agent '{agent}' changed is not known: its record does not read: {ex.Message.TrimEnd('.')}", Fold: null));
+            // Without its record, nor whether a refresh, a rebase or a seed took its changes into other trees is known: a
+            // doubt of every tree.
+            doubts.Add(new ItemDoubt(null, $"what agent '{agent}' changed is not known: its record does not read: {ex.Message.TrimEnd('.')}", Fold: null, Agent: null));
             return null;
         }
 
@@ -441,7 +533,7 @@ public sealed class ItemChanges(
         {
             if (items.Made(agent))
             {
-                doubts.Add(new ItemDoubt(null, $"what agent '{agent}' changed is not known: its record is gone", Fold: null));
+                doubts.Add(new ItemDoubt(null, $"what agent '{agent}' changed is not known: its record is gone", Fold: null, Agent: null));
             }
 
             return null;
@@ -449,7 +541,7 @@ public sealed class ItemChanges(
 
         if (record is { Reads: false, ChangesKept: null })
         {
-            doubts.Add(new ItemDoubt(null, $"agent '{agent}' was made by an earlier release, which kept nothing of what a refresh, a rebase, a seed or a fold run by hand took of its changes", Fold: null));
+            doubts.Add(new ItemDoubt(null, $"agent '{agent}' was made by an earlier release, which kept nothing of what a refresh, a rebase, a seed or a fold run by hand took of its changes", Fold: null, Agent: null));
         }
 
         if (record is not { Reads: false, State: AgentStates.Live })
@@ -461,7 +553,8 @@ public sealed class ItemChanges(
 
         if (planned is null)
         {
-            doubts.Add(new ItemDoubt(null, $"what agent '{agent}' changed could not be weighed: {unweighed!.Message.TrimEnd('.')}", Fold: null));
+            // What it has not folded alone is not known, and that is in no tree but its own.
+            doubts.Add(new ItemDoubt(null, $"what agent '{agent}' changed could not be weighed: {unweighed!.Message.TrimEnd('.')}", Fold: null, agent));
             return null;
         }
 
@@ -746,6 +839,12 @@ internal sealed record ItemPart(FlowOwnChanges Told, string Agent, string? Fold,
 {
     /// <summary>The earlier fold that told and wrote the very change told again here, by its path (<see cref="ToldAgain"/>).</summary>
     public IReadOnlyDictionary<string, string> Again { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>
+    /// Its entry's place among every entry of the run's ledger, from 0, in the order they were made; for what is not folded,
+    /// after them all (<see cref="int.MaxValue"/>).
+    /// </summary>
+    public int Place { get; init; } = int.MaxValue;
 }
 
 /// <summary>Both sides of one file as a part of what an item changed names them, their contents found.</summary>
@@ -754,6 +853,11 @@ internal sealed record ItemPart(FlowOwnChanges Told, string Agent, string? Fold,
 /// <param name="Before">What the first names; null where nothing was there.</param>
 /// <param name="After">What the second names; null where nothing was there.</param>
 internal sealed record ItemPartSides(ItemPart Part, FlowOwnSides Named, ItemSide? Before, ItemSide? After);
+
+/// <summary>What the run's work items have folded of their own changes (<see cref="ItemChanges.FoldedAsync"/>).</summary>
+/// <param name="Items">Each item's folded changes, in the order the run made the items.</param>
+/// <param name="Untold">Why not every item of the run could be found, where every one was asked for; null where each was.</param>
+public sealed record ItemsFolded(IReadOnlyList<ItemOwnChanges> Items, string? Untold);
 
 /// <summary>
 /// What a work item changed itself (<see cref="ItemChanges"/>): each change as each fold of it took it, and as its agents
@@ -823,10 +927,31 @@ public sealed record ItemOwnChanges(
                     one.Part.Fold,
                     one.Part.Partly,
                     known[one.Part].Has(one.Named),
-                    one.Named.Rows == true)),
+                    one.Named.Rows == true)
+                {
+                    Place = one.Part.Place,
+                }),
             ],
             [.. parts.Where(part => part.Told.Before is not null || part.Told.Unheld is not null).Select(part => new ItemBefore(part.Told.Before, part.Told.Unheld, part.Fold))],
-            [.. doubts, .. parts.SelectMany(part => part.Told.Doubts.Select(doubt => new ItemDoubt(doubt.Path, doubt.Why, part.Fold)))]);
+            [.. doubts, .. parts.SelectMany(part => part.Told.Doubts.Select(doubt => new ItemDoubt(doubt.Path, doubt.Why, part.Fold, part.Agent)))]);
+    }
+
+    /// <summary>
+    /// What of it can be in <paramref name="agent"/>'s tree - or in the main tree, for none: what its folds and moves took,
+    /// and what that agent holds unfolded; what another agent of the item has not folded is in no tree but its own. Its sides
+    /// and its doubts by that one rule - a doubt of no agent's own unfolded work, as what the run's records could not tell,
+    /// is of every tree - so a doubt of what another agent holds never makes this tree's view untold.
+    /// </summary>
+    /// <param name="agent">The agent whose tree it is; null for the main tree.</param>
+    public ItemOwnChanges InTreeOf(string? agent)
+    {
+        bool InTree(string? fold, string? of) => fold is not null || of is null || string.Equals(of, agent, StringComparison.Ordinal);
+
+        return this with
+        {
+            Sides = [.. Sides.Where(side => InTree(side.Fold, side.Agent))],
+            Doubts = [.. Doubts.Where(doubt => InTree(doubt.Fold, doubt.Agent))],
+        };
     }
 
     /// <summary>What of one part an item is known to have made.</summary>
@@ -918,7 +1043,15 @@ public sealed record ItemOwnChanges(
 /// made of the file - so taking it out takes nothing another made.
 /// </param>
 /// <param name="Rows">Whether it is an anchor registry the rows its agent filed change, rather than a file the agent changed.</param>
-public sealed record ItemFileSides(string Path, ItemSide? Before, ItemSide? After, string Agent, string? Fold, bool Partly, bool OwnerKnown, bool Rows);
+public sealed record ItemFileSides(string Path, ItemSide? Before, ItemSide? After, string Agent, string? Fold, bool Partly, bool OwnerKnown, bool Rows)
+{
+    /// <summary>
+    /// Its fold's place among every entry of the run's ledger, from 0, in the order they were made; for what is not folded,
+    /// after them all (<see cref="int.MaxValue"/>): what puts the sides of several items' changes of one file in the order
+    /// they were made, so they are taken out newest first together (<see cref="RerunTree.ViewAsync(OrchestratorLayout, string, string, string?, string, IReadOnlyList{ItemOwnChanges}, CancellationToken)"/>).
+    /// </summary>
+    public int Place { get; init; } = int.MaxValue;
+}
 
 /// <summary>One side of a file's change by a work item: all that puts the file back as it was.</summary>
 /// <param name="File">A file of the run's records that holds its content, byte for byte: a link's is the target it names, as git stores it.</param>
@@ -971,4 +1104,9 @@ public sealed record ItemBefore(GraphBefore? Before, string? Unheld, string? Fol
 /// <param name="Path">The file it is of; null where it is of no one file, and any may have changed.</param>
 /// <param name="Why">Why it could not be told.</param>
 /// <param name="Fold">The entry it is of; null where it is of none.</param>
-public sealed record ItemDoubt(string? Path, string Why, string? Fold);
+/// <param name="Agent">
+/// The agent whose change it is of; null where it is of no one agent's - what the run's records could not tell, or an
+/// agent's record that could not tell what it took into other trees - and so of every tree's view
+/// (<see cref="ItemOwnChanges.InTreeOf"/>).
+/// </param>
+public sealed record ItemDoubt(string? Path, string Why, string? Fold, string? Agent);

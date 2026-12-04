@@ -54,9 +54,19 @@ public sealed record AffectedLeg(
 
     /// <summary>
     /// Whether it is the choice of a run again of the leg's red tests (<see cref="AgainAsk"/>), not of a work item's changes:
-    /// its units each hold red tests it runs again (<see cref="AffectedSources.Again"/>), by their names.
+    /// its units each hold red tests it runs again (<see cref="AffectedSources.Again"/>), by their names - or, where the leg
+    /// itself is its one red test, are those the run that found it red chose (<see cref="AsRan"/>).
     /// </summary>
     public bool Again { get; init; }
+
+    /// <summary>
+    /// Whether it is the choice of a run again of a leg whose one red test is the leg itself, as the run that found it red
+    /// chose its units (<see cref="AgainAsk.Ran"/>): each found again by its name, and those named for its work item listed
+    /// again as they were named - a unit of them its runner lists no more ran nowhere (<see cref="Gone"/>). It never runs
+    /// whole: where the units cannot be chosen so, none of its tests runs.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AsRan { get; init; }
 
     /// <summary>
     /// Of a run again, the red tests no unit of its listing holds, in the order they were asked: none ran, and none is ever
@@ -112,6 +122,14 @@ public sealed record AffectedLeg(
     public IReadOnlyList<string> Names => Whole ? [] : [.. Units.Select(unit => unit.Name)];
 
     /// <summary>
+    /// Of a choice that is not whole, the units named for its work item - or given every leg - as its runner takes them after
+    /// its filter option, each once: every name it was given, whatever it listed for each - something
+    /// (<see cref="NamedUnits"/>), not known (<see cref="Untold"/>) or nothing (<see cref="Unlisted"/>).
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> NamedFor => [.. NamedUnits.Select(named => named.Unit).Concat(Untold.Select(untold => untold.Unit)).Concat(Unlisted).Distinct(StringComparer.Ordinal)];
+
+    /// <summary>
     /// The choice as the leg's line says it: that its item's changes select nothing, so nothing of it was listed; that it ran
     /// whole, and why; or how many of its listed units were chosen - for the item's changes, or kept by the run's work items
     /// - those named for the item among them, and those that hold no test the codebase graph knows
@@ -123,6 +141,14 @@ public sealed record AffectedLeg(
         if (ReachedNothing)
         {
             return $"{AffectedAsk.SelectsNone}: nothing of it was listed, and none of its tests runs";
+        }
+
+        if (AsRan)
+        {
+            return (Whole
+                    ? $"ran none of its tests again: the run that found it red chose units of it, which cannot be chosen so now: {WholeBecause}"
+                    : $"ran {(Names.Count == 0 ? "none" : Number(Names.Count))} of its {ReportText.Counted(Listed, "unit")} again, those the run that found it red chose, to run its one red test - the leg itself - as that run ran it")
+                + (Gone.Count == 0 ? string.Empty : $"; that run ran {Quoted(Gone)}, which its runner lists no more: {(Gone.Count == 1 ? "it" : "each")} ran nowhere here");
         }
 
         if (Again)
@@ -200,7 +226,7 @@ public sealed record AffectedLeg(
             : Unlisted.Concat(Untold.Select(untold => untold.Unit)).Any(string.IsNullOrWhiteSpace) ? $"leg '{Leg}' says of a name named for its item that is empty"
             : Unlisted.Intersect(Untold.Select(untold => untold.Unit), StringComparer.Ordinal).FirstOrDefault() is { } both ? $"leg '{Leg}' says both that its runner lists nothing for '{both}' and that it is not known"
             : Absent.Count > 0 && !Again ? $"leg '{Leg}' says red tests absent from its listing, and is no run of them again"
-            : Units.Any(unit => unit.Source == AffectedSources.Again) != (Again && Units.Count > 0) ? $"leg '{Leg}' says a unit holds red tests it runs again, and is no run of them again, or the reverse"
+            : Units.Any(unit => unit.Source == AffectedSources.Again) != (Again && !AsRan && Units.Count > 0) ? $"leg '{Leg}' says a unit holds red tests it runs again, and is no run of them again, or the reverse"
             : null;
 
     private static string Quoted(IEnumerable<string> names) => string.Join(", ", names.Select(name => $"'{name}'"));

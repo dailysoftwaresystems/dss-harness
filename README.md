@@ -226,16 +226,21 @@ A leg whose tests failed names every test its run reported red, however many - b
 unit of the leg's listing that holds it and the shard that ran it where its tests ran in shards or
 were chosen - lists them under the ledger, and carries them in `--json` as `red`, with `unknown`
 saying why which tests are red is not known, or not all of it, where it is not: its tests write no
-report of each test the harness reads, a report could not be read whole, or a shard did not report
-a unit it was dealt whole. A test is red where its report says it failed, errored, timed out or
+report of each test the harness reads, a report could not be read whole, a shard did not report
+a unit it was dealt whole, a report names a failure by no test its runner can be given - as
+Mocha's for a hook that threw - which is no red test, or a process, a shard or the whole command
+failed though its reports name no red test, so its failure is none of their tests'. A test is red where its report says it failed, errored, timed out or
 crashed, by the rule the digest reads that form's failures by where it reads them, so the digest's
 first failures are among them; the digest keeps the first for a reader, and this list cuts none.
 
 A leg's red tests can be run again, to tell who broke them: the leg lists its tests on its own build
 and runs only the units that hold them, each found by the names its runner lists a test its report
-named by - one no unit holds is absent, never given to the runner - or runs whole where nothing
-names a red test of it, or no strategy serves its runner. Its line says how each came out - passed,
-red, skipped, absent or unreported - beneath the ledger and in `--json` as `again`.
+named by - one no unit holds is absent, never given to the runner - or runs whole where no strategy
+serves its runner. Where nothing names a red test of it, the leg itself is the one red test, and it
+runs again as the run that found it red ran it, never more, so a red elsewhere in the leg never
+stands for it: the units that run chose, by their names - none of its tests where none of them is
+listed now - or under the filter it was given, or whole where it ran whole. Its line says how each
+came out - passed, red, skipped, absent or unreported - beneath the ledger and in `--json` as `again`.
 
 What a red leg's phase that did not pass printed is digested, typed: a build's log by the parsers its
 toolchain chose, a test's structured results where its invocation names any and, beside them, its log
@@ -714,7 +719,7 @@ is enforced by tests that read the built command line itself. The
 .orchestrators/<o>/agents/<agent>/sessions/<id>/ ignored; API clients only: one conversation with the provider, in the provider's own form
 .orchestrators/<o>/steps/<instance>/         ignored; one step of a run that no agent owns, the create-agent that makes an agent included; every step's own record holds what its work measured (`measure` in `step.json` and `flow.json`: when it was ready, its waits by cause whole across sessions, its run time, its pause, and one entry per attempt - what served it, the price copied as its cost was counted, the tokens by kind, the dollars, the turns, the tools, the compactions, the pages past the first its graph calls asked for - with the advisor's spend beside them; the run's `spent` is the sum of its steps' and of what the advisor spent on the run's own question, its budget's - kept as `spent.advice`, its records under `steps/run/advice/<n>/`), and an attempt a crash cut off has its measure completed at the resume from the step's stored stream
 .orchestrators/<o>/temp/<launch>/            ignored; every temporary directory a run's launch and its children keep, one directory a launch (its children's and Claude Code's own process's beside it), made with the launch, held for the run's life and never in the user's own places; taken away whole with the run's directory
-.orchestrators/<o>/temp/rerun[-<agent>]/     ignored; the copy of the main tree, or of an agent's tree, that red tests are run again in without one work item's changes: a worktree of the commit the tree stands on, made again where that moves, holding what git ignores only as its own runs leave it; kept between runs so its builds stay incremental, and taken away with its agent and with the run
+.orchestrators/<o>/temp/rerun[-<agent>]/     ignored; the copy of the main tree, or of an agent's tree, that red tests are run again in without one work item's changes: a worktree of the commit the tree stands on, moved to it in place where that moves - made again only where it cannot be, saying why - holding what git ignores only as its own runs leave it; kept between runs and moves so its builds stay incremental, and taken away with its agent and with the run
 .orchestrators/<o>/artifacts/                ignored; the run's artifacts, made with the run and kept for its life: read and copied wherever they are asked for while it runs, and taken away with the run's directory
 .orchestrators/<o>/inputs/<input>/           ignored; the file one of the run's own file inputs named, copied as the run starts and kept for its life: what every step of every session reads for that input, whatever became of the file since, and every agent of the run reads; taken away with the run's directory
 .orchestrators/<o>/changes/<id>.json         ignored; what one fold, refresh or rebase of a run took of its agent's own change - each declaration and file, both sides of each file by their digests, what led from what it changed before it, as the graph told it or why it could not, and each doubt - written before the entry of folds.json that names it and kept for the run's life
@@ -1258,7 +1263,8 @@ a stop, a pause or a crash left behind is taken away before the sweep runs again
 orchestrator takes away any left still. Only the item's own release waits for its arms. An arm that
 is violated, survived or unattributed goes back to the builder as `rearm`, whose fix goes the way a
 rework's does - tested, its red tests mended, checked against the classes and repaired, folded,
-its fold's conflicts settled by the builder, and committed, tested again after each repair -
+its fold's conflicts settled by the builder, what it folded checked against the anchors and its
+citations repaired, and committed, tested again after each repair -
 before the sweep runs again on the bytes it landed as; any other failure of the sweep is the
 machine's, and goes where the item's other failures go. Every fold of an item, its release among
 them, is settled so: a conflict with what the main tree moved, or a path outside the item's own,
@@ -1447,34 +1453,45 @@ elsewhere, so `run.laterFilterFrom ?? input.affectedFrom` gives a later round's 
 
 Who broke a red test is proved, not guessed, by the engine and with no model, at every test step of a
 work item with a red leg - no key turns it off. Each test the leg's run reported red, or the leg
-itself where its run named none (its build, where it failed at its build), runs again in the same
-tree on the build its run made, then twice in a copy of that tree with the item's own changes taken
-out (`.orchestrators/<o>/temp/rerun-<agent>`), built there, then on that build. Each red test gets
-one verdict: `own`, it passed without the item's changes twice; `before`, it was red without them
-too, twice; `changing`, a result that changes from run to run; `untold`, saying why it could not be
-told - never "not mine". An owner is named only where it is proved: the item, where all that was
-taken out is known to be its own; or, for a test red before its changes, the one other work item
-whose own record selected it and whose folded changes alone, taken out, made it pass twice - where
-two do, neither is named, for it is red only with their changes together. Each red entry's `tests`
+itself where its run named none (run again as that run ran it; its build, where it failed at its
+build), runs again in the same tree on the build its run made, then twice in a copy of that tree
+with the item's own changes taken out (`.orchestrators/<o>/temp/rerun-<agent>`), built there, then
+on that build - a build is built there once. Each red test gets one verdict: `own`, it passed
+without the item's changes twice, or built without them; `before`, it was red without them too,
+twice, or its build failed there with the same first error (its code in its file); `changing`, a
+result that changes from run to run; `untold`, saying why it could not be told - as where nothing of
+the item's changes is in the tree, or the copy's build fails with another first error, both named -
+never "not mine". An owner is named only where it is proved: the item, where all that was taken out
+is known to be its own; or, for a test red before its changes, the one other work item whose own
+record selected it, whose folded changes alone, taken out, made it pass twice, and whose changes
+alone - every other work item's folded changes taken out, the item's own too - make it red. Needing
+an item is not being red with it alone: where its changes alone pass, each other work item whose
+folded changes the tree may hold is tried, and every item the test needs is named with it; where two
+or more are needed, none is named alone, for it is red only with their changes together. Each red entry's `tests`
 in the step's output says each verdict, the step keeps the proof in its directory (`proof.json`,
 each run's ledger under `proof/<n>/`), and `run.red` says each after its leg. `mend` is given only
 what is `own`, `changing` or `untold`: a leg whose every red test is `before` fails nothing, as
 `failOn: never` holds a red leg - the step ends done, its output's `passed` false, its red said and
 in the item's checkpoint's known red - and the round's gate runs it again on everyone's code
 together, where the self-audit judges it. It costs one more run of what is red in the tree, a build
-of the copy (incremental after the first) and two runs there, and for each other item tried a view,
-a build and two runs; the step holds its tree until it is done.
+of the copy (incremental after the first) and two runs there, for each other item tried a view, a
+build and two runs, and where items are needed one more of each for their changes alone, and for
+each other item tried for a test they alone do not make red; the step holds its tree until it is
+done.
 
 At the gate - a test step of no work item - a red test is proved too. It runs again in the same
 tree; red again there, its verdict is `red`, never `before`, so its leg fails as it would. It names
 every work item whose own record selected it, with how the test came out in that item's own run
 (each item's test step keeps, under the item's entry in `affected-tests.json`, how each unit it ran
 came out - `ran` - each red test with its verdict, the newest kept), and says it is red only in the
-combined code where each of them passed it in its own run, or that no work item selected it. Each of
-them whose folded changes the tree holds is tried as at an item's step, without them in the copy of
-the main tree (`.orchestrators/<o>/temp/rerun`), and named only where it alone is needed; where two
-are, neither is named, for the test is red only with their changes together. The gate's red entries
-say it in `tests` (`selectedBy`, `combinedOnly`), and `run.red` after each leg.
+combined code where each of them passed it in its own run, or that no work item selected it; a test
+no run's listing named the unit of says whose choices of its leg's units could not be matched to it.
+Each of them whose folded changes the tree holds is tried as at an item's step, without them in the
+copy of the main tree (`.orchestrators/<o>/temp/rerun`), and named only where it alone is needed and
+its changes alone - every other work item's folded changes taken out - make the test red; where they
+do not, each other item it needs is found and named with it, and where two or more are needed none
+is named, for the test is red only with their changes together. The gate's red entries say it in
+`tests` (`selectedBy`, `combinedOnly`), and `run.red` after each leg.
 
 The models a step runs on are the configuration's, under `providers`: each provider is a company
 whose models the tool will reach - its API's address, its keys' names, its client - and each model's

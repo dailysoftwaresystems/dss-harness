@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Anchors;
 using DssHarness.Core.Application;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Repository;
@@ -856,7 +857,7 @@ public sealed class FoldStepTests
         var worktree = await kit.CreateAgentAsync(Agent);
         var commit = (await kit.Harness.GitClient.ResolveCommitAsync(worktree, "HEAD", Token))!;
         var nothing = new ItemOwnChanges("item", [], [], [], [], []);
-        var view = await kit.Harness.RerunTree.ViewAsync(kit.Layout, kit.Main, worktree, Agent, commit, nothing, Token);
+        var view = await kit.Harness.RerunTree.ViewAsync(kit.Layout, kit.Main, worktree, Agent, commit, nothing, AnchorIdRules.From(new AnchorSettings()), Token);
 
         Assert.Equal(kit.Layout.RerunCopy(Agent), view.Copy);
         Assert.True(Directory.Exists(view.Copy));
@@ -882,7 +883,7 @@ public sealed class FoldStepTests
         Assert.Null(await kit.Harness.WorktreeService.FindCopyAsync(kit.Main, view.Copy, Token));
 
         // Made again behind a deletion's back, it goes with the attempt that finds its agent deleted.
-        await kit.Harness.RerunTree.ViewAsync(kit.Layout, kit.Main, kit.Main, Agent, (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!, nothing, Token);
+        await kit.Harness.RerunTree.ViewAsync(kit.Layout, kit.Main, kit.Main, Agent, (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!, nothing, AnchorIdRules.From(new AnchorSettings()), Token);
         var again = await Deleting(kit).RunAsync(Run(kit, Delete(), attempt: 2), Token);
 
         Assert.True(again.Passed, again.Error);

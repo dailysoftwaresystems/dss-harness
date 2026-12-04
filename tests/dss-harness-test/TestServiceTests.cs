@@ -404,7 +404,8 @@ public sealed partial class TestServiceTests
     /// <summary>
     /// A red leg whose tests wrote no report the harness reads of each test - its invocation names none, or what it names
     /// was never written - names no red test and says which are red is not known; one whose report breaks off names those
-    /// before the break and says it could not be read whole.
+    /// before the break and says it could not be read whole; and one that failed though its report, read whole, names no
+    /// red test says its failure is none of its tests' that report names, so which are red, if any, is not known.
     /// </summary>
     /// <param name="written">What the runner writes as its report; none where it writes nothing.</param>
     /// <param name="results">What the invocation names as its results, by a <c>|</c>; none where it names nothing.</param>
@@ -414,6 +415,7 @@ public sealed partial class TestServiceTests
     [InlineData(null, null, "", LegRed.NoReport)]
     [InlineData(null, "{resultsDir}/junit.xml", "", LegRed.NoReport)]
     [InlineData("<testsuite><testcase classname=\"demo\" name=\"one\"><failure/></testcase><testcase na", "{resultsDir}/junit.xml", "demo.one", "its report 'junit.xml' could not be read whole: it is no XML: ")]
+    [InlineData("<testsuite><testcase classname=\"demo\" name=\"one\"/></testsuite>", "{resultsDir}/junit.xml", "", "its run failed, yet no report of it names a red test, so which of its tests are red, if any, is not known")]
     public async Task ARedLegWhoseReportsNameNoTestOrBreakOff_SaysWhichAreRedIsNotKnown(string? written, string? results, string red, string unknown)
     {
         using var temp = new TempDirectory();

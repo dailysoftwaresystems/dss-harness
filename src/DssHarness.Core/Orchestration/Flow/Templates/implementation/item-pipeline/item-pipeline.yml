@@ -338,9 +338,9 @@ steps:
   # the sweep's own words for it, and its change goes the way a rework's does - tested, checked against the classes,
   # folded and committed, each check with the repair a rework's has: red tests to rearm-mend, the record's problems and a
   # missing home audit to rearm-close-class and rearm-home-audit, a fold that conflicts with what the main tree moved, or
-  # writes outside the item's paths, to rearm-reconcile, each going back through rearm-verify - before the sweep runs again
-  # on the bytes the fix landed as. Every other failure of the sweep is the machine's, not the arm's, and goes where the
-  # pipeline's machine failures go.
+  # writes outside the item's paths, to rearm-reconcile, the anchors' balance and citations of what it folded to
+  # rearm-cite, each going back through rearm-verify - before the sweep runs again on the bytes the fix landed as. Every
+  # other failure of the sweep is the machine's, not the arm's, and goes where the pipeline's machine failures go.
   - name: rearm
     on:
       step: item-arms
@@ -469,9 +469,38 @@ steps:
             graphFrom: changes
             prompt: prompts/reconcile.md
             outputs: schemas/implement.schema.json
+      - name: rearm-check
+        dependsOn: [rearm-fold]
+        when: 'input.orient.anchors'
+        gather: [findings]
+        onFailure: '{input.failTo}'
+        steps:
+          - name: balance
+            type: anchor-balance
+            base: '{input.orient.startCommit}'
+            rows: 'rearm-fold.rows'
+          - name: citations
+            type: anchor-citations
+            paths: 'rearm-fold.written'
+      - name: rearm-cite
+        type: reason
+        resume: implement
+        on:
+          step: rearm-check
+          outcome: failure
+          codes: [1]
+        then: rearm-verify
+        maxVisits: 2
+        retries: 3
+        backoffSeconds: 30
+        onFailure: pause
+        onPreExisting: triage-pre-existing-issue
+        graphFrom: changes
+        prompt: prompts/anchors.md
+        outputs: schemas/implement.schema.json
       - name: rearm-checkpoint
         type: commit
-        dependsOn: [rearm-fold]
+        dependsOn: [rearm-check]
         onFailure: '{input.failTo}'
         message: |-
           {input.item.title}: arms repaired

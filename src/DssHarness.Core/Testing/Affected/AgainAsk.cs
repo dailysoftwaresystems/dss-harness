@@ -11,7 +11,9 @@ namespace DssHarness.Core.Testing.Affected;
 /// each by its name and as its report named it, to be run again to tell who broke it. The leg lists its tests on its own
 /// build, runs only the units that hold them, and says each its listing holds no unit for as absent, never run under a
 /// filter; where nothing names a red test of it - its build failed, or its runner wrote no report of each test - the leg
-/// itself is the one red test, and it runs whole. Leg-independent and storable, so it travels to a host that runs the leg.
+/// itself is the one red test, and it runs again as the run that found it red ran it (<see cref="AsRan"/>): the units that
+/// run chose, found again by their names, or every test its filter gave it - whole only where that run ran it whole.
+/// Leg-independent and storable, so it travels to a host that runs the leg.
 /// </summary>
 /// <param name="Tests">The red tests, each once, as the leg's line named them (<see cref="LegRed.Tests"/>).</param>
 public sealed record AgainAsk(IReadOnlyList<LegRedTest> Tests)
@@ -31,9 +33,56 @@ public sealed record AgainAsk(IReadOnlyList<LegRedTest> Tests)
     /// <summary>The record's schema.</summary>
     public int Schema { get; init; } = CurrentSchema;
 
-    /// <summary>Whether it names no red test, so the leg itself is the one red test and runs whole (<see cref="ItsLeg"/>).</summary>
+    /// <summary>
+    /// Of an ask that names no red test, what the run that found the leg red chose of it, which it runs again so
+    /// (<see cref="AsRan"/>): the units it chose, each found again by its name in what the leg's runner lists now, and the
+    /// units named for its work item, as its runner takes them after its filter option - run as what the run's work items
+    /// kept on a leg is (<see cref="AffectedTests.Kept"/>), never whole. <see langword="null"/> where that run chose nothing.
+    /// </summary>
+    public AffectedTogether? Ran { get; init; }
+
+    /// <summary>
+    /// Of an ask that names no red test, the filter the run that found the leg red was given where it chose nothing, which
+    /// the leg runs again under (<see cref="AsRan"/>); none where it was given none, and where it chose.
+    /// </summary>
+    public IReadOnlyList<string> Filters { get; init; } = [];
+
+    /// <summary>
+    /// Whether it names no red test, so the leg itself is the one red test (<see cref="ItsLeg"/>), run again as the run that
+    /// found it red ran it (<see cref="AsRan"/>).
+    /// </summary>
     [JsonIgnore]
     public bool Whole => Tests.Count == 0;
+
+    /// <summary>
+    /// Why the leg of an ask that names no red test runs as it does: the leg itself is the one red test, run under the
+    /// filter the run that found it red was given, where it was given one.
+    /// </summary>
+    [JsonIgnore]
+    public string Why => Filters.Count == 0 ? ItsLeg : $"{ItsLeg}, run under the filter the run that found it red was given: {string.Join(", ", Filters)}";
+
+    /// <summary>
+    /// The ask that runs again a leg whose one red test is the leg itself as the run that found it red ran it - the one owner
+    /// of what that run ran: the units it chose (<paramref name="chose"/>), those named for its work item given again as
+    /// they were; else every test the filter it was given chooses (<paramref name="filters"/>) - every test of the leg where
+    /// it was given none, or where it ran whole for its work item.
+    /// </summary>
+    /// <param name="chose">What that run chose of the leg, as its line kept it (<see cref="Execution.LegEntry.Affected"/>); <see langword="null"/> where it chose nothing.</param>
+    /// <param name="filters">The filter that run was given, where it chose nothing.</param>
+    public static AgainAsk AsRan(AffectedLeg? chose, IReadOnlyList<string> filters)
+    {
+        ArgumentNullException.ThrowIfNull(filters);
+
+        return chose switch
+        {
+            null => new AgainAsk([]) { Filters = filters },
+            { Whole: true } => new AgainAsk([]),
+
+            // A unit named for its item is found again by the name it was named by, where its runner lists it then: as a
+            // unit of the listing alone, one its command runs only where it is named would be gone.
+            _ => new AgainAsk([]) { Ran = new AffectedTogether([.. chose.Units.Where(unit => unit.Source != AffectedSources.Named).Select(unit => unit.Name)], chose.NamedFor) },
+        };
+    }
 
     /// <summary>The names it asks of, each once: what a run again says how each came out by (<see cref="AgainOutcomes"/>).</summary>
     [JsonIgnore]
@@ -73,6 +122,10 @@ public sealed record AgainAsk(IReadOnlyList<LegRedTest> Tests)
         => Schema != CurrentSchema ? $"its schema is {Schema.ToString(CultureInfo.InvariantCulture)}, and this build reads {CurrentSchema.ToString(CultureInfo.InvariantCulture)}"
             : Tests is null ? "it says no list of red tests"
             : Tests.Any(test => test is null || string.IsNullOrWhiteSpace(test.Name)) ? "it names a red test by nothing"
+            : Filters is null || Filters.Any(string.IsNullOrWhiteSpace) ? "it says the filter the run that found the leg red was given, and not all of it"
+            : !Whole && (Ran is not null || Filters.Count > 0) ? "it names red tests, and what the run that found the leg red ran of it beside them, which is asked only where the leg itself is the one red test"
+            : Ran is not null && Filters.Count > 0 ? "it says both the units the run that found the leg red chose and a filter it was given, and that run was given a filter only where it chose nothing"
+            : Ran?.Problem() is { } ran ? $"what the run that found the leg red chose of it: {ran}"
             : null;
 }
 

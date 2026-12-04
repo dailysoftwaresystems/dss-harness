@@ -4565,8 +4565,8 @@ public sealed class ImplementationFlowTests
     }
 
     /// <summary>
-    /// Who broke a red test, told by the engine's own test steps over legs that read the tree each run is given: a test
-    /// another item's fold broke, one the item broke itself, and one red only with two items' changes together - each work
+    /// Who broke a red test, told by the engine's own test steps over legs that read the tree each run is given: a test two
+    /// other items' folds broke together, one the item broke itself, and one red only with two items' changes together - each work
     /// item tested on the units its plan names beside what its changes affect (affectedFrom both), every fold, commit and
     /// deletion of an agent the engine's own. A class of its own, so the shards spread the flow's batteries: each test runs
     /// a whole run for minutes on the slow runners.
@@ -4600,23 +4600,28 @@ public sealed class ImplementationFlowTests
         private const string CWrites = "src/c/c.txt";
 
         /// <summary>
-        /// A test another item's fold broke is held red-before by the item that meets it - never mended there - and the item
-        /// that broke it is named, by the item and by the gate. The items are built one at a time - the run's agents narrowed
-        /// to one open at once - so each is made from a main tree that holds every fold before it: a, then c, then b. Item
-        /// a's file turns RateTests red only beside item c's, and c runs PriceTests alone, so a's verify and c's are green;
-        /// b, made from a tree that holds both, finds RateTests red. Its proof runs it again in b's tree, red; twice without
-        /// b's own changes, red - so it was red before them - and twice without the folded changes of each other item that
-        /// selected it, a alone, green: a broke it. B's verify holds its red, as failOn never holds one: no mend, and the
-        /// item goes on to its fold. The gate meets it red again in the main tree, selected by a, which passed it in its own
-        /// run, and by b, red there before: taking out a's changes alone makes it pass and b's does not, so the gate names a
-        /// too. The rounds end at the first, their bound accepted, as a red gate leaves them.
+        /// A test two other items' folds broke together is held red-before by the item that meets it - never mended there -
+        /// and both are named together, never one alone, by the item and by the gate. The items are built one at a time - the
+        /// run's agents narrowed to one open at once - so each is made from a main tree that holds every fold before it: a,
+        /// then c, then b. Item a's file turns RateTests red only beside item c's, and c runs PriceTests alone, so a's verify
+        /// and c's are green; b, made from a tree that holds both, finds RateTests red. Its proof runs it again in b's tree,
+        /// red; twice without b's own changes, red - so it was red before them - and twice without the folded changes of a,
+        /// the one other item that selected it, green: a is needed. With a's changes alone - b's own and c's taken out - it
+        /// passes too, so it needs another's as well: c, whose record selected nothing of it, is tried, twice without its
+        /// folded changes, green. It is red only with a's and c's changes together, and neither is named alone. B's verify
+        /// holds its red, as failOn never holds one: no mend, and the item goes on to its fold. The gate meets it red again
+        /// in the main tree, selected by a, which passed it in its own run, and by b, red there before: taking out a's
+        /// changes alone makes it pass and b's does not; with a's alone it passes, and taking out c's makes it pass, so the
+        /// gate names a and c together too. The rounds end at the first, their bound accepted, as a red gate leaves them.
         /// </summary>
         [Fact]
-        public async Task WhoBrokeATestAnotherItemsFoldBroke_TheItemThatMeetsItHoldsItRedBefore_UnMended_AndTheBreakerIsNamed()
+        public async Task WhoBrokeATestTwoFoldsBrokeTogether_TheItemThatMeetsItHoldsItRedBefore_UnMended_AndBothAreNamedNeverOneAlone()
         {
             const string B = "rounds#1.items[2]";
             const string BSaid = "work item 'b' (rounds#1.items[2])";
-            const string Broke = $"{ASaid} broke it: it passed without {ASaid}'s changes, twice";
+            const string C = "rounds#1.items[1]";
+            const string CSaid = "work item 'c' (rounds#1.items[1])";
+            const string Together = $"it is red only with {ASaid}'s and {CSaid}'s changes together: taking out either made it pass, so neither is blamed alone";
 
             using var temp = new TempDirectory();
             var legs = new TreeLegs([Prices, Rates], (tree, unit) => unit == Rates && Holds(tree, AWrites) && Holds(tree, CWrites));
@@ -4650,20 +4655,35 @@ public sealed class ImplementationFlowTests
 
             Assert.Single(kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps, step => step.Instance.StartsWith($"{B}.verify", StringComparison.Ordinal));
             Assert.Equal(
-                [(RatesTest, (string?)Rates, FlowProofVerdicts.Before, (string?)A, false, $"red without {BSaid}'s own changes too: it was red without them, twice; {Broke}; also selected by {ASaid} (named; passed in its own run)")],
+                [(RatesTest, (string?)Rates, FlowProofVerdicts.Before, (string?)null, false, $"red without {BSaid}'s own changes too: it was red without them, twice; {Together}; also selected by {ASaid} (named; passed in its own run)")],
                 Told(verify));
 
             var proof = ProofOf(kit, verify)!;
             var test = Assert.Single(Assert.Single(proof.Legs, leg => leg.Leg == Leg).Tests);
 
             Assert.Equal((B, BSaid, true), (proof.Item, proof.ItemSaid, proof.Ended));
-            Assert.Equal((RatesTest, (string?)Rates, FlowProofVerdicts.Before, (string?)A, $"it was red without them, twice; {Broke}", false), (test.Test, test.Unit, test.Verdict, test.Owner, test.Why, test.CombinedOnly));
+            Assert.Equal((RatesTest, (string?)Rates, FlowProofVerdicts.Before, (string?)null, $"it was red without them, twice; {Together}", false), (test.Test, test.Unit, test.Verdict, test.Owner, test.Why, test.CombinedOnly));
             Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, AgainOutcomes.Red, AgainOutcomes.Red), test.Runs);
             Assert.Equal([(A, ASaid, AffectedSources.Named, 0, (string?)AgainOutcomes.Passed, (string?)null, (string?)"rounds#1.items[0].verify")], test.Evidence.Select(Reached));
-            Assert.Equal([new FlowProofCandidate(A, ASaid, FlowProofCandidateVerdicts.Needed, $"it passed without {ASaid}'s changes, twice", Known: true, AgainOutcomes.Passed, AgainOutcomes.Passed)], test.Candidates);
+            Assert.Equal(
+                [
+                    new FlowProofCandidate(A, ASaid, FlowProofCandidateVerdicts.Needed, $"it passed without {ASaid}'s changes, twice", Known: true, AgainOutcomes.Passed, AgainOutcomes.Passed),
+                    new FlowProofCandidate(C, CSaid, FlowProofCandidateVerdicts.Needed, $"it passed without {CSaid}'s changes, twice", Known: true, AgainOutcomes.Passed, AgainOutcomes.Passed),
+                ],
+                test.Candidates);
+            Assert.Equal([A], test.Alone!.Items);
+            Assert.Equal((AgainOutcomes.Passed, AgainOutcomes.Passed, (string?)null), (test.Alone.Without, test.Alone.WithoutAgain, test.Alone.Untold));
 
-            // Again in b's own tree, on its build; then twice in its copy without b's own changes, and twice without a's.
-            Assert.Equal([(B, BWrites, 0, (string?)null), (A, AWrites, 0, (string?)null)], proof.Views.Select(Viewed));
+            // Again in b's own tree, on its build; then twice in its copy without b's own changes, twice without a's, twice
+            // with a's alone - b's own and c's taken out at once - and twice without c's.
+            Assert.Equal(
+                [
+                    (B, string.Empty, BWrites, 0, (string?)null),
+                    (A, string.Empty, AWrites, 0, (string?)null),
+                    (B, C, $"{BWrites}, {CWrites}", 0, (string?)null),
+                    (C, string.Empty, CWrites, 0, (string?)null),
+                ],
+                proof.Views.Select(Viewed));
             Assert.Equal(
                 [
                     ("run again in the step's own tree, on the build its run made", true),
@@ -4671,22 +4691,27 @@ public sealed class ImplementationFlowTests
                     ($"without {BSaid}'s own changes, once more on that build", true),
                     ($"without {ASaid}'s folded changes, built there", false),
                     ($"without {ASaid}'s folded changes, once more on that build", true),
+                    ($"with {ASaid}'s changes alone, every other work item's taken out, built there", false),
+                    ($"with {ASaid}'s changes alone, every other work item's taken out, once more on that build", true),
+                    ($"without {CSaid}'s folded changes, built there", false),
+                    ($"without {CSaid}'s folded changes, once more on that build", true),
                 ],
                 proof.Runs.Select(run => (run.Why, run.SkipBuild)));
             Assert.Equal([proof.Views[0].Copy], proof.Runs.Skip(1).Select(run => run.Tree).Distinct());
             Assert.NotEqual(proof.Views[0].Copy, proof.Runs[0].Tree);
 
-            // The gate met it red again, and named a: the one item whose folded changes alone, taken out, made it pass.
+            // The gate met it red again, and named a and c together: taking out a's folded changes made it pass, and so,
+            // with a's alone passing too, did taking out c's.
             var gate = Done(kit, "rounds#1.gate");
             var atGate = ProofOf(kit, gate)!;
             var red = Assert.Single(Assert.Single(atGate.Legs, leg => leg.Leg == Leg).Tests);
-            const string GateWhy = $"it was red when run again in the same tree; {Broke}";
+            const string GateWhy = $"it was red when run again in the same tree; {Together}";
 
             Assert.Equal(
-                [(RatesTest, (string?)Rates, FlowProofVerdicts.Red, (string?)A, false, $"red: {GateWhy}; selected by {ASaid} (named; passed in its own run), {BSaid} (named; red in its own run (before))")],
+                [(RatesTest, (string?)Rates, FlowProofVerdicts.Red, (string?)null, false, $"red: {GateWhy}; selected by {ASaid} (named; passed in its own run), {BSaid} (named; red in its own run (before))")],
                 Told(gate));
             Assert.Equal(((string?)null, (string?)null, true), (atGate.Item, atGate.ItemSaid, atGate.Ended));
-            Assert.Equal((FlowProofVerdicts.Red, (string?)A, GateWhy, false), (red.Verdict, red.Owner, red.Why, red.CombinedOnly));
+            Assert.Equal((FlowProofVerdicts.Red, (string?)null, GateWhy, false), (red.Verdict, red.Owner, red.Why, red.CombinedOnly));
             Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, null, null), red.Runs);
             Assert.Equal(
                 [
@@ -4698,9 +4723,19 @@ public sealed class ImplementationFlowTests
                 [
                     new FlowProofCandidate(A, ASaid, FlowProofCandidateVerdicts.Needed, $"it passed without {ASaid}'s changes, twice", Known: true, AgainOutcomes.Passed, AgainOutcomes.Passed),
                     new FlowProofCandidate(B, BSaid, FlowProofCandidateVerdicts.NotNeeded, $"it was red without {BSaid}'s changes too, twice", Known: true, AgainOutcomes.Red, AgainOutcomes.Red),
+                    new FlowProofCandidate(C, CSaid, FlowProofCandidateVerdicts.Needed, $"it passed without {CSaid}'s changes, twice", Known: true, AgainOutcomes.Passed, AgainOutcomes.Passed),
                 ],
                 red.Candidates);
-            Assert.Equal([(A, AWrites, 0, (string?)null), (B, BWrites, 0, (string?)null)], atGate.Views.Select(Viewed));
+            Assert.Equal([A], red.Alone!.Items);
+            Assert.Equal((AgainOutcomes.Passed, AgainOutcomes.Passed, (string?)null), (red.Alone.Without, red.Alone.WithoutAgain, red.Alone.Untold));
+            Assert.Equal(
+                [
+                    (A, string.Empty, AWrites, 0, (string?)null),
+                    (B, string.Empty, BWrites, 0, (string?)null),
+                    (B, C, $"{BWrites}, {CWrites}", 0, (string?)null),
+                    (C, string.Empty, CWrites, 0, (string?)null),
+                ],
+                atGate.Views.Select(Viewed));
         }
 
         /// <summary>
@@ -4785,7 +4820,7 @@ public sealed class ImplementationFlowTests
             Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, AgainOutcomes.Passed, AgainOutcomes.Passed), test.Runs);
             Assert.Empty(test.Evidence);
             Assert.Empty(test.Candidates);
-            Assert.Equal([(B, BWrites, 0, (string?)null)], proof.Views.Select(Viewed));
+            Assert.Equal([(B, string.Empty, BWrites, 0, (string?)null)], proof.Views.Select(Viewed));
             Assert.Equal(
                 [
                     ("run again in the step's own tree, on the build its run made", true),
@@ -4910,7 +4945,7 @@ public sealed class ImplementationFlowTests
                     new FlowProofCandidate(B, BSaid, FlowProofCandidateVerdicts.Needed, $"it passed without {BSaid}'s changes, twice", Known: true, AgainOutcomes.Passed, AgainOutcomes.Passed),
                 ],
                 red.Candidates);
-            Assert.Equal([(A, AWrites, 0, (string?)null), (B, BWrites, 0, (string?)null)], atGate.Views.Select(Viewed));
+            Assert.Equal([(A, string.Empty, AWrites, 0, (string?)null), (B, string.Empty, BWrites, 0, (string?)null)], atGate.Views.Select(Viewed));
         }
 
         /// <summary>The paths each work item of these runs owns.</summary>
@@ -4987,9 +5022,9 @@ public sealed class ImplementationFlowTests
         private static (string Item, string Name, string Source, int Path, string? Came, string? Verdict, string? By) Reached(FlowProofReach reach)
             => (reach.Item, reach.Name, reach.Source, reach.Path.Count, reach.Came, reach.Verdict, reach.By);
 
-        /// <summary>A view as a test compares it: whose changes it took out, the paths it took them out of, how many it could not, and what it could not tell.</summary>
-        private static (string Without, string TakenOut, int Untaken, string? Untold) Viewed(FlowProofView view)
-            => (view.Without, string.Join(", ", view.TakenOut), view.Untaken.Count, view.Untold);
+        /// <summary>A view as a test compares it: whose changes it took out, and whose with them, the paths it took them out of, how many it could not, and what it could not tell.</summary>
+        private static (string Without, string Also, string TakenOut, int Untaken, string? Untold) Viewed(FlowProofView view)
+            => (view.Without, string.Join(", ", view.Also), string.Join(", ", view.TakenOut), view.Untaken.Count, view.Untold);
 
         /// <summary>
         /// Legs that run no tool and read the tree each run is given: every unit they list holds one test,

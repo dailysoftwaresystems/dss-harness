@@ -82,6 +82,20 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
     public const string NoReport = "its tests write no report of each test that the harness reads, so which of them are red is not known";
 
     /// <summary>
+    /// Why a part of a leg's run - one process, a shard, the whole command its shards are held to - says what of its red is
+    /// not known, where it failed though the reports it wrote, read whole, name no red test: its failure is none of its
+    /// tests' its reports name - a coverage bound missed, a failure its runner gives by its exit alone - so beside red tests
+    /// another part named, the leg's red is more than they stand for, and a proof takes the leg whole. <see langword="null"/>
+    /// where it did not fail, or a report of it names a red test. The one owner of a failure no report names, read by one
+    /// process's reader and by each shard's and the whole command's.
+    /// </summary>
+    /// <param name="part">The part, as its line names it; <see langword="null"/> for a leg's one process.</param>
+    /// <param name="failed">Whether it failed.</param>
+    /// <param name="namesRed">Whether a report of it names a red test.</param>
+    public static string? Unexplained(string? part, bool failed, bool namesRed)
+        => failed && !namesRed ? $"{part ?? "its run"} failed, yet no report of it names a red test, so which of its tests are red, if any, is not known" : null;
+
+    /// <summary>
     /// Why which of a leg's tests are red is not known whole for <paramref name="test"/>, as a clause says it: a red word of
     /// its report's of a failure it names no test by - what a source file set up or tore down threw - that the leg's runner
     /// lists by no name (<c>ITestShardStrategy.ListedAs</c>), as a Mocha hook's is. It is no red test, for nothing can run it

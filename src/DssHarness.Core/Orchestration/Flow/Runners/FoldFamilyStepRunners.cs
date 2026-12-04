@@ -751,7 +751,7 @@ public sealed class DeleteAgentStepRunner(IHarnessContextLoader contextLoader, I
 
         if (applied.Outcome.Succeeded)
         {
-            _ = await rerun.TakeAwayAsync(OrchestratorLayout.Of(context.Layout, call.Place.Run), context.Layout.MainCheckoutRoot, call.Agent).ConfigureAwait(false);
+            _ = await rerun.TakeAwayAsync(OrchestratorLayout.Of(context.Layout, call.Place.Run), context.Layout.MainCheckoutRoot, call.Agent, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -775,7 +775,7 @@ public sealed class DeleteAgentStepRunner(IHarnessContextLoader contextLoader, I
         }
 
         await graph.AfterDeleteAsync(call.Run, call.Place, context, cancellationToken).ConfigureAwait(false);
-        _ = await rerun.TakeAwayAsync(OrchestratorLayout.Of(context.Layout, call.Place.Run), context.Layout.MainCheckoutRoot, call.Agent).ConfigureAwait(false);
+        _ = await rerun.TakeAwayAsync(OrchestratorLayout.Of(context.Layout, call.Place.Run), context.Layout.MainCheckoutRoot, call.Agent, cancellationToken).ConfigureAwait(false);
         return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: record.Applied is { } applied ? MainTreeWriteLock.WaitedFor(applied.Waited, FoldOutputOf(applied.Folded)) : null);
     }
 

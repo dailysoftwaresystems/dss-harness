@@ -996,7 +996,9 @@ public sealed class WorkflowTemplatesTests
     /// repair raises goes on to rearm-verify. The class-closure check's own repairs are among them - close-class
     /// consolidates sites and arms the class, home-audit refactors the home and its callers - for a repair that went on to
     /// the check alone would fold code no test ran on, under a checkpoint naming the tests run before it; and the rearm's
-    /// are its siblings' in the review loop, one for one, so an arm's repair goes the way a rework's does.
+    /// are its siblings' in the review loop, one for one - read from revise's, so a repair revise has and the rearm lacks
+    /// is red - and so are the steps from its fold to its checkpoint, the anchors' check among them: an arm's repair goes
+    /// the way a rework's does.
     /// </summary>
     [Fact]
     public void EveryRepairThatGoesOnWithTheImplementation_GoesBackThroughTheItemsTests()
@@ -1010,25 +1012,44 @@ public sealed class WorkflowTemplatesTests
         Assert.Equal(
             [("unblock", "item-blocked"), ("mend", "item-blocked"), ("close-class", "item-blocked"), ("home-audit", "item-blocked"), ("reconcile", "item-blocked"), ("cite", "item-blocked"), ("rearm", "item-arms"), ("release-reconcile", "item-blocked")],
             [.. items.Steps.Where(step => step.On is not null && GoesOn(step)).Select(step => (step.Name, step.Then ?? string.Empty))]);
+        // A step of the review loop, as the rearm names its own: re-mend is rearm-mend, re-fold rearm-fold.
+        static string Own(string sibling) => $"rearm-{sibling[2..]}";
+
+        var repairs = revise.Steps.Where(step => step.On is not null && GoesOn(step)).ToList();
+
         Assert.Equal(
             [("remend", "reverify"), ("reclose-class", "reverify"), ("rehome-audit", "reverify"), ("rereconcile", "reverify"), ("recite", "reverify")],
-            [.. revise.Steps.Where(step => step.On is not null && GoesOn(step)).Select(step => (step.Name, step.Then ?? string.Empty))]);
+            [.. repairs.Select(step => (step.Name, step.Then ?? string.Empty))]);
         Assert.Equal(
-            [("rearm-mend", "rearm-verify"), ("rearm-close-class", "rearm-verify"), ("rearm-home-audit", "rearm-verify"), ("rearm-reconcile", "rearm-verify")],
+            [.. repairs.Select(step => (Own(step.Name), Own(step.Then!)))],
             [.. rearm.Steps.Where(step => step.On is not null && GoesOn(step)).Select(step => (step.Name, step.Then ?? string.Empty))]);
 
         // Each of the rearm's repairs is raised as its sibling in the review loop is, by the same check's same codes, on
         // the same prompt: only the names of the steps it reads and goes back to are the rearm's own.
-        foreach (var (own, sibling) in new[] { ("rearm-mend", "remend"), ("rearm-close-class", "reclose-class"), ("rearm-home-audit", "rehome-audit"), ("rearm-reconcile", "rereconcile") })
+        foreach (var theirs in repairs)
         {
-            var mine = StepAt(rearm.Steps, own);
-            var theirs = StepAt(revise.Steps, sibling);
+            var mine = StepAt(rearm.Steps, Own(theirs.Name));
 
             Assert.Equal(
                 (theirs.On!.Outcome, theirs.MaxVisits, theirs.Prompt, theirs.When?.Replace("refold", "rearm-fold", StringComparison.Ordinal)),
                 (mine.On!.Outcome, mine.MaxVisits, mine.Prompt, mine.When));
             Assert.Equal(theirs.On.Codes, mine.On.Codes);
         }
+
+        // From the fold to the checkpoint, the rearm's steps are revise's, one for one, and its anchors' check reads what
+        // its own fold folded as revise's reads its fold's.
+        static IEnumerable<string> FoldToCheckpoint(IReadOnlyList<WorkflowStep> steps, string fold, string checkpoint)
+            => steps.SkipWhile(step => step.Name != fold).TakeWhile(step => step.Name != checkpoint).Select(step => step.Name).Append(checkpoint);
+
+        Assert.Equal(
+            [.. FoldToCheckpoint(revise.Steps, "refold", "recheckpoint").Select(Own)],
+            FoldToCheckpoint(rearm.Steps, "rearm-fold", "rearm-checkpoint"));
+
+        static (string? When, string Gather, string Checks, string? Depends) Check(WorkflowStep check, string fold)
+            => (check.When, string.Join(",", check.Gather), string.Join(";", check.Steps.Select(step => $"{step.Name} {step.Type} {step.Base} {step.Rows?.Expression?.Replace(fold, "FOLD", StringComparison.Ordinal)} {step.Paths?.Expression?.Replace(fold, "FOLD", StringComparison.Ordinal)}")), string.Join(",", check.DependsOn).Replace(fold, "FOLD", StringComparison.Ordinal));
+
+        Assert.Equal(Check(StepAt(revise.Steps, "recheck"), "refold"), Check(StepAt(rearm.Steps, "rearm-check"), "rearm-fold"));
+        Assert.Equal(["rearm-check"], StepAt(rearm.Steps, "rearm-checkpoint").DependsOn);
     }
 
     /// <summary>

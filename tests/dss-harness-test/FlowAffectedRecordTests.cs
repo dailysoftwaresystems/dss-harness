@@ -445,7 +445,7 @@ public sealed class FlowAffectedRecordTests
         => new(leg, unit, came, [.. red.Select(test => new FlowAffectedRanTest(test.Test, test.Verdict))], by, At);
 
     /// <summary>A test's own result as text: how it came out, its verdict and the step; none where none is kept.</summary>
-    private static string Said((string Came, string? Verdict, string By)? ran) => ran is { } kept ? $"{kept.Came}:{kept.Verdict}:{kept.By}" : "none";
+    private static string Said(FlowAffectedResult? ran) => ran is { } kept ? $"{kept.Came}:{kept.Verdict}:{kept.By}" : "none";
 
     /// <summary>Results as text, each its leg, its unit, how it came out and each red test with its verdict.</summary>
     private static string Said(IEnumerable<FlowAffectedRan> ran)

@@ -431,16 +431,22 @@ public static partial class HelpTopics
             + "that holds it and the shard that ran it. They are listed beneath the table, and --json carries them on the leg "
             + "as red: tests, each one's name, class, source and project as its report named it, its unit and its shard, and "
             + "unknown, which says why which tests are red is not known, "
-            + $"or not all of it - '{Testing.LegRed.NoReport}', a report that could not be read whole, or a unit a shard did not report "
-            + "whole - never that none was. The digest beside them keeps the first failures for a reader; this list cuts none.");
+            + $"or not all of it - '{Testing.LegRed.NoReport}', a report that could not be read whole, a unit a shard did not report "
+            + "whole, a failure a report names by no test its runner can be given, as Mocha's for a hook that threw, which is no "
+            + "red test, or a process, a shard or the whole command that failed though its reports name no red test - never that "
+            + "none was. The digest beside them keeps the first failures for a reader; this list cuts none.");
         builder.AppendLine();
         AppendWrapped(
             builder,
             "A leg's red tests can be run again, to tell who broke them: the leg lists its tests on its own build and runs only "
             + "the units that hold them, each found in its listing by the names its runner lists a test its report named by; one "
-            + "no unit holds is absent, and never given to the runner. Where nothing names a red test of it - its build failed, or "
-            + "its tests write no report of each test - the leg itself is the one red test, and it runs whole, as it does where no "
-            + "strategy serves its runner. Its line says it ran its red tests again, they are listed beneath the table with how "
+            + "no unit holds is absent, and never given to the runner; it runs whole where no strategy serves its runner. Where "
+            + "nothing names a red test of it - its build failed, or which of its tests are red is not known whole - the leg itself "
+            + "is the one red test, and it runs again as the run that found it red ran it, never more, so a red elsewhere in the "
+            + "leg never stands for it: the units that run chose, each found by its name and dealt as a shard of them is, those "
+            + "named for its work item listed again by the names they were named by - none of its tests runs where none of them "
+            + "is listed now, or they cannot be chosen so - or every test the filter it was given chooses, or every test where "
+            + "it ran whole. Its line says it ran its red tests again, they are listed beneath the table with how "
             + "each came out - passed, red, skipped, absent, or unreported where it ran and no report named it - and --json carries "
             + "them on the leg as again: each one's name, unit and came.");
     }

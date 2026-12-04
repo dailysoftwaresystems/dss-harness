@@ -290,7 +290,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         var settled = new List<FlowFoldEntry>();
 
         using var tree = left.Any(entry => entry.WrittenUnrecorded)
-            ? await MainTreeWriteLock.HoldAsync(main, cancellationToken).ConfigureAwait(false) ?? throw new OperationCanceledException(cancellationToken)
+            ? await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false)
             : null;
 
         foreach (var entry in left)

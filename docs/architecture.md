@@ -2110,9 +2110,10 @@ never while a leg waits for its slot, so a least-priority wait in the queue neve
 side waits the other out, for a long command holds the folds back for as long as it runs, so nothing the engine weighed
 is changed under it before it writes, and the step's output says how long it waited and for what
 (`MainTreeWriteLock.WaitedFor`). The command's or the step's own stop ends the engine's wait, nothing weighed or
-written. A fold, and a deletion that folds, called by a step of a run, record in the run's ledger of its folds, under
-that hold and before they let it go, that their write begins and then what it left at each path - through the
-`FoldIntent` their request carries (`FoldLedger.Writing`, `FoldLedger.WrittenAsync`), also where the write throws part
+written - every wait of the engine's, a copy's making and taking away among them, taken through one owner
+(`MainTreeWriteLock.TakeAsync`), which ends with that stop; once held, the work is never interrupted. A fold, and a
+deletion that folds, called by a step of a run, record in the run's ledger of its folds, under that hold and before they
+let it go, that their write begins and then what it left at each path - through the `FoldIntent` their request carries (`FoldLedger.Writing`, `FoldLedger.WrittenAsync`), also where the write throws part
 way; a deletion lets the hold go before its transcripts, its evidence and its worktree's removal. So whatever comes after -
 the verb's answer, a throw, a crash, a side-task's write let in once the hold is let go - the ledger settles the fold by
 what it recorded, never by the tree after; a fold run by hand has no entry there, and nothing of its write is recorded -
@@ -3076,24 +3077,46 @@ them reads how they are chosen as one text, `affected.md` (`{text.affected}`).
 
 **Who broke a red test** is proved by the engine, with no model and no key to turn it off, at every test step of a work
 item with a red leg (`RedProof`, called by `TestStepRunner` once its legs ended and before it answers). Each test the
-leg's run reported red, by name (`LegEntry.Red`) - or the leg itself, where its run named none or not all of them, and
+leg's run reported red, by name (`LegEntry.Red`) - or the leg itself, where its run named none or not all of them, run
+as that run ran it (`AgainAsk.AsRan`: the units it chose, or under the filter `TestStepRunner.FiltersOf` gave it), and
 its build, where it failed at its build - runs again in the step's own tree on the build its run made (`R2`,
 `TestLegsRequest.Again` with `SkipBuild`; a leg red at its build is not built again there, for a build reads the same
 inputs), then twice in the copy of that tree without the item's own changes (`RerunTree.ViewAsync` over
-`ItemChanges.OfAsync` with sides: every part a fold or a move took, and the unfolded part of the agent whose tree it is),
-built there and then on that build (`W1`, `W2`; a build red at its build is built once). Each red test has one verdict
-by one table (`RedProof.VerdictOf`): passed again in its tree, `changing`; anything but red there, `untold`; a view that
-is not the tree without the item (`RerunView.Whole`) or a copy that could not be made, `untold`; passed twice without the
-changes, `own`; red twice, `before`; passed once and red once, `changing`; anything else there - not built, not
-there, skipped, stopped - `untold`, never "not mine". An owner is named only where it is proved: the item, for `own`,
+`ItemChanges.OfAsync` with sides: every part a fold or a move took, and the unfolded part of the agent whose tree it is -
+its sides and its doubts by that one rule, `ItemOwnChanges.InTreeOf`, each doubt carrying its agent, so a doubt of what
+another agent holds unfolded never makes this tree's view untold),
+built there and then on that build (`W1`, `W2`; a build red at its build is built once, its `W2` `notRun`). Each red
+test has one verdict by one table (`RedProof.VerdictOf`): passed again in its tree, `changing`; anything but red there,
+`untold`; a view that is not the tree without the item (`RerunView.Whole`) or a copy that could not be made, `untold`; a
+view that took nothing out, `untold` - nothing of the item's changes is in the tree, so taking them out tells nothing,
+one rule of the item's own changes and of each other item's (`RedProof.NothingTaken`), and an empty take-out is never
+known to be anyone's; passed twice without the changes, or built without them, `own`; red twice, `before`, and a build
+that failed there too only where it failed with the same first error as in the step's tree - its code in its file, from
+each build's digest (`ResultDigest.First`, `RedProof.SameError`) - else `untold`, both errors named, for the copy's build
+may fail for a reason of its own; passed once and red once, `changing`; anything else there - not built, not
+there (absent from its leg's listing, or named by no report of what ran: said not there, never stopped, for
+`RedProof.Came` reads an absent test before its leg's verdict), skipped, stopped - `untold`, never "not mine". An owner is named only where it is proved: the item, for `own`,
 where every side taken out is known to be its own (`ItemFileSides.OwnerKnown`); for `before`, each other work item
-whose own entry in `affected-tests.json` selects the test's unit on that leg is evidence (`FlowProofReach`), and each
-of them whose folded changes the tree holds is tried once for all its tests - the tree without its folded changes,
-built and run twice - and named only where it is the one that is needed, its sides known its own
-(`RedProof.OwnerOf`): two needed and neither is named, for the test is red only with their changes together. Every run
+whose own entry in `affected-tests.json` selects the test's unit on that leg is evidence (`FlowProofReach`; each item's
+entries read once for every test, `RedProof.Selector`, its results by leg and unit, `FlowAffectedResults`), and each
+of them whose folded changes the tree holds is tried once for all its tests - the tree without its folded changes
+(`ItemChanges.FoldedAsync`: an item's folds alone, the ledger read once for all the items asked of), built and run
+twice. Necessity is not sufficiency: where taking out some items' changes made a test pass, the proof asks whether
+their changes alone make it red (`FlowProofAlone`, `FlowProofTest.Alone`) - one view without every other item's folded
+changes the ledger records and the step's own item's (`RerunView` over several items at once, each path's sides of all
+of them taken out newest first by the order the ledger made them, `ItemFileSides.Place`), built and run twice once for
+all the tests that need the same items; none where no other item's change is there to take out, for the tree without
+the own item's changes is red already. Where the test passed there too, each other item whose folded changes the tree
+may hold is tried once for all such tests, and every item it needs is named with them. An item is named only where it
+is the one that is needed, its sides known its own, and its changes alone make the test red (`RedProof.OwnerOf`): two
+or more needed and none is named, for the test is red only with their changes together, and one whose changes alone do
+not make it red is never named alone. A red test whose run named no unit takes the unit the proof's runs' listings give
+it (`LegAgainTest.Unit`); where none does, it says whose choices of its leg's units could not be matched to it, never
+that no work item selected it. Every run
 goes through the step's own legs (`LegStepRunner.RunAgainAsync`: the step's isolation, process scope and the machine's
-queue, the engine told what holds them back), each run takes every test it is for at once and each other item is tried
-once, so the work grows with what is still to be told, with no cap and no clock. A step that proves its red holds its
+queue, the engine told what holds them back), each run takes every test it is for at once, each other item is tried
+once and the needed items' changes alone once for each set of needed items, so the work grows linearly with what is
+still to be told and the items whose folded changes the tree holds, with no cap and no clock. A step that proves its red holds its
 tree until its attempt ends - it never says every leg is placed (`LegStepRunner.ProvesItsRed`) - so the proof reads the
 tree its legs ran on. The proof is kept in the step's directory (`proof.json`, `FlowProof`, written through
 `OrchestrationStore.WriteProof` as each run ends and whole once it ended; each run's ledger under `proof/<n>/`), taken away as the next attempt proves; each red entry of the
@@ -3114,14 +3137,17 @@ itself is the one red test (its build), any unit of the leg (`RedProof.UnitsSour
 that item's own run (`FlowAffectedTests.RanOf`): each item's test step keeps under its entry how each unit each leg ran
 came out (`FlowAffectedTests.Ran`, `FlowAffectedRan.Of` from the leg's line and the step's proof, its keeper and time the
 engine's in `KeepChosen`), merged by leg and unit with the newest kept, so the gate reads the newest of the item's own
-results, a red test with its verdict. A step of the item given its filter's units (`filterFrom: named`) keeps how each
+results, a red test with its verdict - the newest by when it was kept (`FlowAffectedResult.At`) where the item keeps
+results in more than one entry. A step of the item given its filter's units (`filterFrom: named`) keeps how each
 came out in the entry it kept them in, under the key it filled (`TestStepRunner.KeptUnder`), and nowhere where it kept
 none; a unit given by name, its runner's filter's language, passed only where every red test its run named is held in
 one of the units given, else it is unreported. The item is named as its steps filled their `affected`
 (`FlowAffectedTests.ItemName`). A test each of whose selectors passed it in its own run is red only in the combined
 code (`FlowProofTest.CombinedOnly`); one no item selected says so. Each selector whose folded changes the tree holds is
-then tried as a candidate is at an item's step, in the main tree's copy, and named only where it alone is needed
-(`RedProof.OwnerOf`); two needed and neither is named. A record of release 0.7.2 keeps no own results and reads as it is.
+then tried as a candidate is at an item's step, in the main tree's copy, and named only where it alone is needed and
+its changes alone - every other item's folded changes taken out - make the test red (`RedProof.OwnerOf`); where they do
+not, each other item it needs is found and named with it, and two or more needed are named together, none alone. A
+record of release 0.7.2 keeps no own results and reads as it is.
 
 A step of a filter gives its units to
 `TestService` as a list (`TestRequest.Filters`) - the gate gives none, its legs given what was kept on each as a shard is
@@ -4387,20 +4413,23 @@ an id one arm whatever its case, as `MutationRegistry.Find` reads it). The copy 
 temp at a path of the instance's own (`SweepStepRunner.CopyNameOf`), made and taken away under `MainTreeWriteLock` by
 the one owner of such copies (`IWorktreeService.CreateCopyAsync`, `RemoveCopyAsync`): its making takes away first a
 copy an earlier attempt left at the path, directory and git's record of it - a stop, a pause, a crash - its taking away
-runs whatever ended the legs, never cancelled, by the same forced removal a worktree's deletion uses, and the step's
-`copy` says its path and what could not be taken away; `delete-orchestrator` takes away each copy git still records
-under the run's directory (`RemoveCopiesUnderAsync`). An item whose ledger holds no commit that was made is refused with
+runs whatever ended the legs, the step's stop ending only its wait for the lock (`MainTreeWriteLock.TakeAsync`, the
+copy then left for the next making or the run's deletion) and never the removal once held, by the same forced removal a
+worktree's deletion uses, and the step's `copy` says its path and what could not be taken away; `delete-orchestrator`
+takes away each copy git still records under the run's directory (`RemoveCopiesUnderAsync`). An item whose ledger holds no commit that was made is refused with
 nothing swept, and so is a base that names nothing as the step starts - a template whose value is blank is never read as
 no base, which would sweep the main tree as it moves; `base: item` in a step no `forEach` holds - the forEach of a
 workflow that uses its file among them, as the ledger attributes an item's commits to whichever instances carry it
 (`FlowItems.ItemOf`) - is
 refused where the file is read (`WorkflowValidator`). An arm that is not as it should be - violated (1), survived (2) or unattributed (8), the codes only an
 arm reaches - raises `rearm`, a group that goes on with the implementation on `prompts/rearm.md` and carries its change
-the way a rework's does - `rearm-verify`, `rearm-closure`, `rearm-fold`, `rearm-checkpoint` - each check with the repair
-its sibling in the review loop has, every one sending the run back to `rearm-verify`: a red test to `rearm-mend`, the
-record's problems (1) to `rearm-close-class` and a missing home audit (2) to `rearm-home-audit`, and a fold refused for a
-conflict or a path outside the item's own to `rearm-reconcile`, the agent caught up with the main tree and the builder
-settling what conflicts - before the sweep runs again; any other failure of the sweep is the machine's and goes to the
+the way a rework's does - `rearm-verify`, `rearm-closure`, `rearm-fold`, `rearm-check`, `rearm-checkpoint` - each check
+with the repair its sibling in the review loop has, every one sending the run back to `rearm-verify`: a red test to
+`rearm-mend`, the record's problems (1) to `rearm-close-class` and a missing home audit (2) to `rearm-home-audit`, a fold
+refused for a conflict or a path outside the item's own to `rearm-reconcile`, the agent caught up with the main tree and
+the builder settling what conflicts, and the anchors' balance of the rows it folded and the citations of what it wrote
+(`rearm-check`, as `recheck`) to `rearm-cite` on `prompts/anchors.md` - before the sweep runs again; a test over the
+shipped pipeline reads the rearm's repairs, and its steps from its fold to its checkpoint, from revise's, one for one; any other failure of the sweep is the machine's and goes to the
 pipeline's `failTo`. Every fold of an item - `fold`, `refold`, `rearm-fold` and `release`, the deletion that folds what
 no fold took - answers `foldConflicts` and `foldOutside` with `fail` and is settled by the item's own builder (`reconcile`,
 `rereconcile`, `rearm-reconcile`, `release-reconcile`: a `refresh` of its agent passed over on failure, then a reason
@@ -6257,24 +6286,35 @@ by git, carried by no sync, handed, folded, refreshed or rebased with no agent, 
 **The copy red tests are run again in** (`RerunTree`; a view of it a `RerunView`) is one kept copy per tree: a detached
 worktree of the commit the tree stands on, in the run's temp (`OrchestratorLayout.RerunCopy`: `rerun` for the main tree,
 `rerun-<agent>` for an agent's, so no agent's name makes one the other's), made by the one owner of such copies
-(`IWorktreeService.CreateCopyAsync`) under `MainTreeWriteLock`, and made again where git's record of it
-(`IWorktreeService.FindCopyAsync`) no longer stands detached on that commit - a rebase moved the base, or it was taken
-away. It is kept between views, so the builds of the legs run in it stay incremental; a `delete-agent` that deleted its
-agent takes it away (`RerunTree.TakeAwayAsync`, one that cannot be said and the deletion done all the same), and
-`delete-orchestrator` every one left (`RemoveCopiesUnderAsync`). A view (`RerunTree.ViewAsync`) is what each path of the
-copy is to hold: each path the tree holds otherwise than the commit, tracked or not (`GitDiffering.NamesAsync`, the one
+(`IWorktreeService.CreateCopyAsync`) under `MainTreeWriteLock`; where git's record of it
+(`IWorktreeService.FindCopyAsync`) stands detached on another commit - a checkpoint or a rebase moved the tree - it is
+moved to the new one in place (`IWorktreeService.MoveCopyAsync`: what git tracks checked out as the commit holds it, what
+git ignores, its builds' outputs, left where it is), and made again only where it cannot be moved, saying why, or where git
+no longer records it, or it is no worktree. It is kept between views and moves, so the builds of the legs run in it stay
+incremental; a `delete-agent` that deleted its agent takes it away (`RerunTree.TakeAwayAsync`, one that cannot be said
+and the deletion done all the same; the step's stop ends its wait for the lock, nothing taken away, and never the taking
+away once held), and `delete-orchestrator` every one left (`RemoveCopiesUnderAsync`). A view (`RerunTree.ViewAsync`) is
+what each path of the copy is to hold: each path the tree holds otherwise than the commit, tracked or not (`GitDiffering.NamesAsync`, the one
 owner of that pair of reads), with the tree's bytes and bit read once with no link on the way
 (`FileIdentity.OfUnfollowedAsync`, the one such read, a fold's among it; kept into the view's scratch where a side is
 taken out of it), and each of the item's sides taken out of it newest first by the rule above, built (`OwnTakeOut`: a
 merge only where the path's `merge` attribute asks for git's own merge of text, `TwoChanges.OtherMergeAsync` being the
-one reading of it, and its bit a merge's, `TwoChanges.MergedBit`). It is written where the copy holds other content or
+one reading of it, and its bit a merge's, `TwoChanges.MergedBit`). An anchor registry the rows an item filed changed
+(`ItemFileSides.Rows`) is never merged as text, for its sides are the main tree's file as the rows were weighed and that
+file with them applied, and another item's rows filed beside them would touch them: where it holds neither side, the
+item's rows are taken out by row, each by its id, through the registry's owner (`AnchorRegistryDocument.TakeOut`, read by
+the repository's id rules) - a row the item added taken away, one it changed put back as it was, one it took away put
+back at the table's end, every other row left as it is, nothing taken where none of the item's rows is in, and a row
+another changed since, or one held twice, untaken with why. It is written where the copy holds other content or
 another bit and nowhere else, so a path the last view left alike keeps its time (`VerifiedFileCopy.CopyUnfollowedAsync`
 from the tree, `RewriteUnfollowedAsync` from the run's own files, each read back before it is put in place); each path
 the copy holds apart from its commit that the view does not name goes back to the commit (`IGitClient.CheckOutAtAsync`,
 or removed where the commit holds no file there); and what is to hold no file goes first, with the directories that
 leaves empty. A path that cannot be taken out without what others made of the file is left as the tree holds it, never
 half taken out, and is untaken with why (`RerunView.Untaken`) - as is a doubt of the item at a path, a link the tree
-holds, a name that is not UTF-8, and a path that could not be read or written; a doubt of no path is untold
+holds, a name that is not UTF-8, a path that could not be read or written, and a file a build looks for above what it
+builds (`UpwardLookups`, the one owner of those names, which the codebase graph reads too) that the view takes away where
+the main checkout holds one of its name above the copy, which stands inside it: the copy would read the main tree's; a doubt of no path is untold
 (`RerunView.Untold`). A view with either is not the tree without the item (`RerunView.Whole`).
 
 Where the main tree moved on a path too, what of the agent's change is its own is proved, never taken as read, by one
@@ -15189,12 +15229,17 @@ and the shard that ran it, the whole command's with none; a leg run in one proce
 its results name, a file that names no test - a compiler's log beside them - none of them. Where
 which tests are red is not known whole, `LegRed.Unknown` says why - no report of each test the
 harness reads (`LegRed.NoReport`), a report that could not be read whole, a unit a shard did not
-report whole, a failure a report names by no test its runner can be given - never that none was. That
-last is a source file's red word its leg's runner lists by no name, as Mocha's for a hook that threw
+report whole, a failure a report names by no test its runner can be given, a part of the run that
+failed though its reports name no red test - never that none was. That fourth is a source file's red word its leg's runner lists by no name, as Mocha's for a hook that threw
 (`MochaShards.ListedAs` lists none): it is no red test, for nothing can run it again by its name and the
 tests the hook stood before did not run, so a proof takes its leg whole (`LegRed.Unnamed`, the one owner,
 read by the shards', the whole command's and one process's readers alike, each with the one strategy
 that serves the leg). A jest or Dart file's own failure is listed by its file, and stays a red test.
+The last is a process, a shard or the whole command its shards are held to that failed though its
+reports, read whole, name no red test - a coverage bound missed, a failure its runner gives by its exit
+alone: beside red tests another part named, the leg's red is more than they stand for, so a proof takes
+the leg whole, never holding it by those tests alone (`LegRed.Unexplained`, the one owner, read by one
+process's reader and by each shard's and the whole command's).
 The leg's red tests are listed beneath the table, and `--json`
 carries them as `red`: `tests`, each one's `name`, `class`, `source` and `project` as its report named
 it - its source named as its runner names it from where the leg's tests start, so a copy of the tree
@@ -15209,9 +15254,17 @@ the one rule a test a report named is (`ShardedTests.UnitOf`: the first name its
 `LegRedTest.Reported` giving the test back as its report named it, that a unit lists). Each unit that
 holds one runs once, whole, with the units it runs in one process with (`AffectedTests.Again`, its
 units of source `again`), through the sharded run as a work item's choice is; a red test no unit holds
-is `Absent`, never given to the runner as a filter. Where none is named - the leg itself is the one red
-test (`AgainAsk.ItsLeg`) - or no one strategy serves its runner, it cannot be given a choice or it could
-not list, the leg runs whole, saying why (`AffectedTests.AgainWhole`). What its reports say of each red
+is `Absent`, never given to the runner as a filter. Where no one strategy serves its runner, it cannot be
+given a choice or it could not list, the leg runs whole, saying why (`AffectedTests.AgainWhole`). Where
+none is named - the leg itself is the one red test (`AgainAsk.ItsLeg`) - it runs again as the run that
+found it red ran it, never more, so a red elsewhere in the leg never stands for it - the one owner of
+what that run ran is `AgainAsk.AsRan`, from that run's line (`LegEntry.Affected`) and the filter it was
+given: the units it chose (`AgainAsk.Ran`, an `AffectedTogether`), each found again by its name and those
+named for its item listed again by the names they were named by (`AffectedLeg.NamedFor`), run as what
+the run's work items kept on a leg is (`TestService.ChooseAsync` over `AffectedTests.Kept`, its choice
+`AffectedLeg.AsRan`) - a unit listed no more is `Gone`, and where none is listed, or they cannot be chosen
+so, none of its tests runs, saying why, never whole; else under the filter it was given (`AgainAsk.Filters`,
+the one filter its command is made with, `TestService.Filtered`), or whole where it ran whole. What its reports say of each red
 test asked of is kept as they are read, red over passed over skipped (`AgainOutcomes.Tell`), and the
 leg's line says how each came out (`LegEntry.Again`, each a `LegAgainTest`): passed, red, skipped,
 absent, or unreported where it ran and no report read whole named it - beneath the table, and in

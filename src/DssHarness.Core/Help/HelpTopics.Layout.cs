@@ -103,9 +103,9 @@ public static partial class HelpTopics
             + "and never in the user's own places; taken away whole with the run's directory"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/{OrchestratorLayout.RerunCopyName}[-<agent>]/",
             "ignored; the copy of the main tree, or of an agent's tree, that red tests are run again in without one work "
-            + "item's changes: a worktree of the commit the tree stands on, made again where that moves, holding what git "
-            + "ignores only as its own runs leave it; kept between runs so its builds stay incremental, and taken away with "
-            + "its agent and with the run"),
+            + "item's changes: a worktree of the commit the tree stands on, moved to it in place where that moves - made again "
+            + "only where it cannot be, saying why - holding what git ignores only as its own runs leave it; kept between runs "
+            + "and moves so its builds stay incremental, and taken away with its agent and with the run"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorArtifactsDirectoryName}/",
             "ignored; the run's artifacts, made with the run and kept for its life: read and copied wherever they "
             + "are asked for while it runs, and taken away with the run's directory"),

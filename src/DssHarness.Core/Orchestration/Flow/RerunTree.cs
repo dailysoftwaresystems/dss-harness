@@ -1,3 +1,5 @@
+using DssHarness.Core.Anchors;
+using DssHarness.Core.Build;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Output;
@@ -34,9 +36,10 @@ public sealed record RerunView(string Copy, IReadOnlyList<string> TakenOut, IRea
 /// <para>
 /// The copy is a detached worktree of the commit the tree stands on, in the run's temp (<see cref="OrchestratorLayout.RerunCopy"/>),
 /// made by the one owner of such copies (<see cref="IWorktreeService.CreateCopyAsync"/>) under the main tree's lock - its
-/// making writes into the repository's git directory, as a fold's commit does - and made again where git no longer records
-/// it standing on that commit: a rebase moved the base, or it was taken away. It is kept between views, so the builds of
-/// the legs run in it stay incremental, and taken away with its agent (<see cref="TakeAwayAsync"/>) or with the run.
+/// making writes into the repository's git directory, as a fold's commit does - moved to the commit in place where it
+/// stands on another (<see cref="IWorktreeService.MoveCopyAsync"/>), what its builds left kept, and made again only where
+/// it cannot be moved, saying why, or git no longer records it. It is kept between views and moves, so the builds of the
+/// legs run in it stay incremental, and taken away with its agent (<see cref="TakeAwayAsync"/>) or with the run.
 /// </para>
 /// <para>
 /// A view is what each path of the copy is to hold: every path the tree holds otherwise than the commit, tracked or not, as
@@ -65,7 +68,7 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
 
     /// <summary>
     /// The copy of <paramref name="tree"/> - <paramref name="agent"/>'s, or the main tree for none - brought to a view of it
-    /// without <paramref name="without"/>: the copy made, or made again, to stand on <paramref name="commit"/>, then each
+    /// without <paramref name="without"/>: the copy made, or moved, to stand on <paramref name="commit"/>, then each
     /// path written as this class says.
     /// </summary>
     /// <param name="layout">The run's layout, whose temp keeps the copy.</param>
@@ -74,38 +77,65 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
     /// <param name="agent">The agent whose tree it is; null for the main tree.</param>
     /// <param name="commit">The commit the tree stands on, as <see cref="IGitClient.ResolveCommitAsync"/> gives it.</param>
     /// <param name="without">What the item changed itself, its sides among it (<see cref="ItemChanges.OfAsync"/>).</param>
+    /// <param name="rules">The repository's rules of an anchor id, which an anchor registry's rows are taken out by.</param>
     /// <param name="cancellationToken">Stops the making, the reads and the writes between paths.</param>
     /// <exception cref="HarnessException">The copy could not be made, or git could not list what differs from the commit.</exception>
-    public async Task<RerunView> ViewAsync(OrchestratorLayout layout, string main, string tree, string? agent, string commit, ItemOwnChanges without, CancellationToken cancellationToken)
+    public Task<RerunView> ViewAsync(OrchestratorLayout layout, string main, string tree, string? agent, string commit, ItemOwnChanges without, AnchorIdRules rules, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(without);
+
+        return ViewAsync(layout, main, tree, agent, commit, [without], rules, cancellationToken);
+    }
+
+    /// <summary>
+    /// The copy of <paramref name="tree"/> brought to a view of it without the changes of each work item of
+    /// <paramref name="without"/> at once: as a view without one item's, every item's sides of a path taken out together,
+    /// newest first by the order the run made them (<see cref="ItemFileSides.Place"/>), each by its own item's rule.
+    /// </summary>
+    /// <param name="layout">The run's layout, whose temp keeps the copy.</param>
+    /// <param name="main">The main checkout's root, whose worktree the copy is.</param>
+    /// <param name="tree">The tree whose view it is: the agent's worktree, or the main checkout.</param>
+    /// <param name="agent">The agent whose tree it is; null for the main tree.</param>
+    /// <param name="commit">The commit the tree stands on, as <see cref="IGitClient.ResolveCommitAsync"/> gives it.</param>
+    /// <param name="without">What each item changed itself, its sides among it.</param>
+    /// <param name="rules">The repository's rules of an anchor id, which an anchor registry's rows are taken out by.</param>
+    /// <param name="cancellationToken">Stops the making, the reads and the writes between paths.</param>
+    /// <exception cref="HarnessException">The copy could not be made, or git could not list what differs from the commit.</exception>
+    public async Task<RerunView> ViewAsync(OrchestratorLayout layout, string main, string tree, string? agent, string commit, IReadOnlyList<ItemOwnChanges> without, AnchorIdRules rules, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentException.ThrowIfNullOrWhiteSpace(main);
         ArgumentException.ThrowIfNullOrWhiteSpace(tree);
         ArgumentException.ThrowIfNullOrWhiteSpace(commit);
         ArgumentNullException.ThrowIfNull(without);
+        ArgumentNullException.ThrowIfNull(rules);
 
         var copy = layout.RerunCopy(agent);
         await KeptAsync(main, copy, commit, cancellationToken).ConfigureAwait(false);
 
         var untaken = new List<RerunUntaken>();
-        var untold = without.Doubts.Where(doubt => doubt.Path is null).Select(doubt => doubt.Why).Distinct(StringComparer.Ordinal).ToList();
+        var doubts = without.SelectMany(item => item.Doubts).ToList();
+        var untold = doubts.Where(doubt => doubt.Path is null).Select(doubt => doubt.Why).Distinct(StringComparer.Ordinal).ToList();
 
-        // A path the item's changes doubt is never taken for taken out, whatever else is known of it.
-        untaken.AddRange(without.Doubts.Where(doubt => doubt.Path is not null).Select(doubt => new RerunUntaken(doubt.Path!, doubt.Why)));
+        // A path the items' changes doubt is never taken for taken out, whatever else is known of it.
+        untaken.AddRange(doubts.Where(doubt => doubt.Path is not null).Select(doubt => new RerunUntaken(doubt.Path!, doubt.Why)));
 
-        // Each path's sides, the newest first: the item's record keeps them oldest first.
-        var sides = new Dictionary<string, List<ItemFileSides>>(StringComparer.Ordinal);
+        // Each path's sides, the newest first, with whose each is: each item's record keeps them oldest first, and the
+        // run's order puts several items' in one.
+        var sides = new Dictionary<string, List<(string Item, ItemFileSides Side)>>(StringComparer.Ordinal);
 
-        for (var at = without.Sides.Count - 1; at >= 0; at--)
+        foreach (var (item, side) in without
+            .SelectMany(item => item.Sides.Select((side, at) => (Item: item.Item, Side: side, At: at)))
+            .OrderByDescending(each => each.Side.Place)
+            .ThenByDescending(each => each.At)
+            .Select(each => (each.Item, each.Side)))
         {
-            var side = without.Sides[at];
-
             if (!sides.TryGetValue(side.Path, out var of))
             {
                 sides[side.Path] = of = [];
             }
 
-            of.Add(side);
+            of.Add((item, side));
         }
 
         var fromTree = await GitDiffering.NamesAsync(git, tree, commit, cancellationToken).ConfigureAwait(false);
@@ -141,7 +171,7 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
                 continue;
             }
 
-            var outcome = await takeOut.OfAsync(copy, without.Item, path, held, newest, scratch.Path, cancellationToken).ConfigureAwait(false);
+            var outcome = await TakenOutAsync(copy, path, held, newest, rules, scratch.Path, cancellationToken).ConfigureAwait(false);
 
             if (outcome.Untaken is { } why)
             {
@@ -154,6 +184,13 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
             if (outcome.Taken)
             {
                 taken.Add(path);
+            }
+
+            // A file a build looks for above what it builds, taken away, is looked for above the copy: in the main checkout,
+            // which holds the copy, where one of its name stands there.
+            if (outcome is { Taken: true, Holds: null } && AboveCopy(main, copy, path) is { } above)
+            {
+                untaken.Add(new RerunUntaken(path, $"it is taken away, and a build looks for it above what it builds, where the main checkout holds '{above}' above the copy: the copy would read the main tree's"));
             }
 
             wanted.Add((path, outcome.Holds));
@@ -169,14 +206,84 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
     }
 
     /// <summary>
+    /// Where the main checkout <paramref name="main"/> holds a file of the name a build looks for above what it builds that
+    /// <paramref name="path"/> is (<see cref="UpwardLookups.LookedFor"/>), in a directory above the copy
+    /// <paramref name="copy"/> - which stands inside it - up to its root: the nearest, relative to the main checkout's root;
+    /// null where it holds none, or the path is no such name.
+    /// </summary>
+    private string? AboveCopy(string main, string copy, string path)
+    {
+        if (UpwardLookups.LookedFor(path) is not { } name)
+        {
+            return null;
+        }
+
+        var root = Path.GetFullPath(main);
+
+        for (var directory = Path.GetDirectoryName(Path.GetFullPath(copy)); directory is not null; directory = Path.GetDirectoryName(directory))
+        {
+            var file = Path.Combine(directory, name);
+
+            if (fileSystem.FileExists(file))
+            {
+                return Path.GetRelativePath(root, file).Replace('\\', '/');
+            }
+
+            if (string.Equals(directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), platform.PathComparison))
+            {
+                break;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// What <paramref name="path"/> is to hold once each side of <paramref name="newest"/> is taken out of
+    /// <paramref name="held"/>, newest first: each run of one item's sides by that item's rule (<see cref="OwnTakeOut"/>),
+    /// over what the one before it left; where one cannot be taken out, nothing is.
+    /// </summary>
+    private async Task<TakenOut> TakenOutAsync(string copy, string path, ViewFile? held, List<(string Item, ItemFileSides Side)> newest, AnchorIdRules rules, string scratch, CancellationToken cancellationToken)
+    {
+        var now = held;
+        var taken = false;
+
+        for (var at = 0; at < newest.Count;)
+        {
+            var item = newest[at].Item;
+            var end = at;
+
+            while (end < newest.Count && string.Equals(newest[end].Item, item, StringComparison.Ordinal))
+            {
+                end++;
+            }
+
+            var outcome = await takeOut.OfAsync(copy, item, path, now, [.. newest.GetRange(at, end - at).Select(each => each.Side)], rules, scratch, cancellationToken).ConfigureAwait(false);
+
+            if (outcome.Untaken is not null)
+            {
+                return outcome with { Taken = taken || outcome.Taken };
+            }
+
+            (now, taken, at) = (outcome.Holds, taken || outcome.Taken, end);
+        }
+
+        return new TakenOut(path, now, taken, null);
+    }
+
+    /// <summary>
     /// Takes away the copy of <paramref name="agent"/>'s tree - or of the main tree, for none - where one is there, as the
-    /// one owner of such copies takes one away (<see cref="IWorktreeService.RemoveCopyAsync"/>), under the main tree's lock
-    /// and never interrupted. What could not be taken away is said, and answered; null where it was, or none was there.
+    /// one owner of such copies takes one away (<see cref="IWorktreeService.RemoveCopyAsync"/>), under the main tree's lock:
+    /// its wait for the lock ends with the step's stop, nothing taken away - the copy left for the next making, which takes
+    /// it away first, or for the run's deletion (<see cref="MainTreeWriteLock.TakeAsync"/>) - and once held, the taking away
+    /// is never interrupted. What could not be taken away is said, and answered; null where it was, or none was there.
     /// </summary>
     /// <param name="layout">The run's layout.</param>
     /// <param name="main">The main checkout's root.</param>
     /// <param name="agent">The agent whose tree's copy it is; null for the main tree's.</param>
-    public async Task<string?> TakeAwayAsync(OrchestratorLayout layout, string main, string? agent)
+    /// <param name="cancellationToken">The step's stop, which ends the wait for the main tree's lock alone.</param>
+    /// <exception cref="OperationCanceledException">The stop ended the wait, and nothing was taken away.</exception>
+    public async Task<string?> TakeAwayAsync(OrchestratorLayout layout, string main, string? agent, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentException.ThrowIfNullOrWhiteSpace(main);
@@ -184,7 +291,7 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
         var copy = layout.RerunCopy(agent);
         string? left;
 
-        using (await MainTreeWriteLock.HoldAsync(main, CancellationToken.None).ConfigureAwait(false))
+        using (await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false))
         {
             try
             {
@@ -213,17 +320,47 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
 
     /// <summary>
     /// The copy at <paramref name="copy"/> standing on <paramref name="commit"/>: kept where git records it there, detached at
-    /// that commit, with its directory a worktree still; made - an old one taken away first - where not.
+    /// that commit, with its directory a worktree still; moved to it in place, what its builds left kept so they stay
+    /// incremental, where it stands detached on another; made - an old one taken away first - where git records none, and
+    /// where one it records cannot be moved, saying why its builds start cold.
     /// </summary>
     private async Task KeptAsync(string main, string copy, string commit, CancellationToken cancellationToken)
     {
-        using (await MainTreeWriteLock.HoldAsync(main, cancellationToken).ConfigureAwait(false) ?? throw new OperationCanceledException(cancellationToken))
+        using (await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false))
         {
-            if (await worktrees.FindCopyAsync(main, copy, cancellationToken).ConfigureAwait(false) is { Branch: null, Commit: { } stands }
-                && string.Equals(stands, commit, StringComparison.OrdinalIgnoreCase)
-                && fileSystem.KindOf(Path.Combine(copy, ".git")) == PathKind.File)
+            var found = await worktrees.FindCopyAsync(main, copy, cancellationToken).ConfigureAwait(false);
+            string? cold;
+
+            if (found is { Branch: null, Commit: { } stands } && fileSystem.KindOf(Path.Combine(copy, ".git")) == PathKind.File)
             {
-                return;
+                if (string.Equals(stands, commit, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                var moved = await worktrees.MoveCopyAsync(main, copy, commit, cancellationToken).ConfigureAwait(false);
+
+                if (moved.Succeeded)
+                {
+                    return;
+                }
+
+                cold = moved.Outcome.Message.TrimEnd('.');
+            }
+            else
+            {
+                cold = found switch
+                {
+                    null => null,
+                    { Branch: { } branch } => $"it stands on branch '{branch}', not detached on a commit",
+                    { Commit: null } => "git records no commit it stands on",
+                    _ => "its directory holds no .git file of a worktree, so git cannot move it",
+                };
+            }
+
+            if (cold is not null)
+            {
+                output.Warn(Command, $"the copy red tests are run again in is made again, its builds cold: {cold}");
             }
 
             var made = await worktrees.CreateCopyAsync(main, copy, commit, cancellationToken).ConfigureAwait(false);
