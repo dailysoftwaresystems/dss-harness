@@ -384,13 +384,16 @@ public sealed class RunReporterTests
         var (_, temp, reporter, service, run) = await PausedAsync(claudeCode: named, isolation: isolation);
         using var disposed = temp;
 
+        // The run's own launches - its gate's advisor among them - asked theirs before it paused: the reporter's is the one
+        // asked after.
+        var before = isolation.Asked.Count;
         var status = await service.AskStatusAsync(temp.Path, run, json: false, Token).WaitAsync(Bound, Token);
 
         Assert.Equal(HarnessExit.Success, status.ExitCode);
         Assert.Equal(
             "agentPolicy.isolation is \"required\" and bubblewrap is not here, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; install it",
             reporter.Asked.Single().Isolation!.Notice);
-        Assert.Equal([AgentCapability.Read], Assert.Single(isolation.Asked).Ground.Given);
+        Assert.Equal([AgentCapability.Read], Assert.Single(isolation.Asked.Skip(before)).Ground.Given);
     }
 
     /// <summary>Where this machine's dotnet is, as the system finds it: a program that answers <c>--version</c>, standing in for Claude Code.</summary>
