@@ -11251,10 +11251,12 @@ it. So:
     what is there is told by the name it has, as macOS itself says it, which takes other spellings of
     it for that one, and a place on macOS's data volume is below that volume's own name and what
     holds it, `/System/Volumes` and `/System`, as it is below its own name's parents. A name the
-    system takes for another where it ends a path - Windows takes a dot or a space off the end of one,
-    and a device's name for that device, though it keeps them on a name before another - is hidden,
-    and nothing is asked of what is there: the step would be judged by one entry and asked of by
-    another (`SpeltPath.TakesForAnother`, the one rule of such a name). A link that says bytes that
+    system takes for another where it ends a path - Windows takes a space or every dot off the end of
+    one, and a device's name for that device where it does so, though it keeps a space and more than
+    one dot on a name before another, as a whole path has them - is hidden, and nothing is asked of
+    what is there: the step would be judged by one entry and asked of by another
+    (`SpeltPath.TakesForAnother`, the one rule of such a name: the path made whole by the system's
+    rule, and with each name kept as it is spelt, `.` and `..` steps in both). A link that says bytes that
     are no UTF-8, which Linux keeps, leads to no place: read as the runtime reads them, each such
     byte as U+FFFD, they spell a name the system does not follow.
     A link the walk cannot follow is no hidden place, as the system may still follow it: one that
@@ -13337,8 +13339,8 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   the stat it takes of a link, listed or not, to know whether to walk into it fails there with `ENOENT`, which it lets
   pass - a link gone since, and a link whose name is no UTF-8, which Cypress's own search follows no more than here:
   Node's directory read gives such a name with each such byte as U+FFFD, and its stat of that name fails
-  (`CypressShards.Glob.Met`); a path looked for whose name the system takes for another refused too
-  (`CypressShards.Glob.Followed`), `dot` false - no `*`, `?` or `**` is the first `.` of a name the pattern does not
+  (`CypressShards.Glob.Met`); a path looked for in which the system takes a name for another refused too
+  (`CypressShards.Glob.Followed`) - one ending in a dot before another name too - `dot` false - no `*`, `?` or `**` is the first `.` of a name the pattern does not
   write - `**` with anything else in its part one `*`, an excluding pattern matched as though `dot` were true and,
   where it ends with `/**` or its last part names one name, leaving out each directory it matches below where a walk
   starts, asked of the directory's own path once, as fast-glob's deep filter asks it, in work linear in the

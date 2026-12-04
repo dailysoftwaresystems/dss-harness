@@ -64,25 +64,23 @@ internal static class SpeltPath
         }
 
         // Only a name with the mark is asked about, so each is made whole with another in its place that none of them has.
-        var said = new HashSet<char>(path + from);
-        var standIn = Enumerable.Range('\u0100', '\uD7FF' - '\u0100').Select(one => (char)one).FirstOrDefault(one => !said.Contains(one));
+        var standIn = StandIn(path + from);
 
-        return standIn == default
-            ? throw new PathTooLongException($"A path that says {said.Count} different characters is too long to be one.")
-            : Path.GetFullPath(path.Replace(ShortNameMark, standIn), from.Replace(ShortNameMark, standIn)).Replace(standIn, ShortNameMark);
+        return Path.GetFullPath(path.Replace(ShortNameMark, standIn), from.Replace(ShortNameMark, standIn)).Replace(standIn, ShortNameMark);
     }
 
     /// <summary>
-    /// Whether the system takes the last name of <paramref name="path"/> for another where a path that ends at it is asked
-    /// for: as Windows takes a dot or a space off the end of a name, and a device's name for that device, though it keeps
-    /// them on a name before another. What is there is then asked of by another name than its own - another entry, which
-    /// can be a link that leads anywhere, or a device - and nothing asked so tells what is at that name. A <c>.</c> or a
-    /// <c>..</c> is no name but a step of a path, which making it whole takes as it says. On Linux and macOS no name is
-    /// taken for another.
+    /// Whether the system takes a name of <paramref name="path"/> for another where the path is asked for: as Windows takes
+    /// a dot off the end of a name, and where it ends the path a space or every dot too, and a device's name for that device
+    /// where it does so. What is there is then asked of by another name than its own - another entry, which can be a link
+    /// that leads anywhere, or a device - and nothing asked so tells what is at that name. Told by making the path whole by
+    /// the system's own rule, as it is asked for, and again with each name kept as it is spelt, as what asks by exact names
+    /// does (Node): a <c>.</c> or a <c>..</c> is no name but a step, which both take as it says. On Linux and macOS no name
+    /// is taken for another.
     /// </summary>
     /// <param name="path">
-    /// A path from a root, as a directory read gives an entry's, or a path looked for is spelt; on Windows one from the root
-    /// of no drive is from the root of this process's.
+    /// A path, as a directory read gives an entry's, or a path looked for is spelt; on Windows one from the root of no drive
+    /// is from the root of this process's.
     /// </param>
     /// <exception cref="ArgumentException">It can be no path.</exception>
     /// <exception cref="IOException">It is too long to be one.</exception>
@@ -93,13 +91,29 @@ internal static class SpeltPath
             return false;
         }
 
-        var named = Path.TrimEndingDirectorySeparator(path);
-        var name = Path.GetFileName(named);
+        var asked = ByName(path);
 
-        // Each made whole from the same place, as one from the root of no drive is made whole on this one's.
-        return name is not ("" or "." or "..")
-            && Path.GetDirectoryName(named) is { } directory
-            && !string.Equals(ByName(named), Path.Join(ByName(directory), name), StringComparison.Ordinal);
+        // Each name kept by a character after it that none of them has, which the system takes off no name and makes no
+        // device's; the root as the system takes it either way.
+        var root = Path.GetPathRoot(path.AsSpan()).Length;
+        var keep = StandIn(path + Environment.CurrentDirectory);
+        var names = path[root..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
+        var spelt = ByName(path[..root] + string.Join(Path.DirectorySeparatorChar, names.Select(name => name is "" or "." or ".." ? name : name + keep)));
+
+        return !string.Equals(asked, spelt.Replace(keep.ToString(), string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
+    }
+
+    /// <summary>A character that none of <paramref name="said"/> is, to stand in a path for one that the system would read.</summary>
+    /// <param name="said">What the path says, and what it is made whole from.</param>
+    /// <exception cref="PathTooLongException">It says every character that could stand in.</exception>
+    private static char StandIn(string said)
+    {
+        var told = new HashSet<char>(said);
+        var standIn = Enumerable.Range('\u0100', '\uD7FF' - '\u0100').Select(one => (char)one).FirstOrDefault(one => !told.Contains(one));
+
+        return standIn == default
+            ? throw new PathTooLongException($"A path that says {told.Count} different characters is too long to be one.")
+            : standIn;
     }
 
     /// <summary><see cref="Whole"/>, where one that names nothing leaves what is read unknown.</summary>
