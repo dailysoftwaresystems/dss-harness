@@ -11245,27 +11245,40 @@ it. So:
     leads into or through one (`HiddenPlaces`). Each step of a path is asked whether it is in such a
     place by its name before the system is asked anything of it, and again by the name the system
     gives what was opened there; a link is followed by what it says, and one
-    that leads into one, or to no place that can be told, says where and leads to nothing; a volume
+    that leads into one, or to another machine or a device, says where and leads to nothing, and one
+    to no place that can be told raises (`LinkWalk.Nowhere`, below); a volume
     mounted on a directory is told by the name the system gives it, and hidden where it gives none;
     what is there is told by the name it has, as macOS itself says it, which takes other spellings of
     it for that one, and a place on macOS's data volume is below that volume's own name and what
     holds it, `/System/Volumes` and `/System`, as it is below its own name's parents. A name the
-    system takes for another where it ends a path - Windows takes a dot or a space off the end of one,
-    and a device's name for that device, though it keeps them on a name before another - is hidden,
-    and nothing is asked of what is there: the step would be judged by one entry and asked of by
-    another. A link that says bytes that are no UTF-8, which Linux keeps, leads to no place: read as
-    the runtime reads them, each such byte as U+FFFD, they spell a name the system does not follow.
-    A link the walk cannot follow - that one, one that says nothing or what is no path here, one gone
-    or no longer a link since it was opened, one whose target this process may not read - is no
-    hidden place, as the system may still follow it: the walk raises there what the walk by paths
-    raises, naming the link alone (`LinkWalk.Nowhere`), so a question through it is answered as one
-    through any link that cannot be followed, never as one of a hidden place. A listing that asks is
-    told each entry it leaves out as hidden - a hidden place's own name, a link its walk finds leads
-    into one, and a link it will not follow elsewhere: to another machine or a device, on Linux into
-    `/proc` or `/sys`, by a name Windows takes for another, by a stream of a file, or by a file's
-    number on macOS (`HiddenPlaces.Walk.Hides`) - by its own path, never what it is or where it leads,
-    from the one walk of the list (`IsolatedFiles.Below`,
-    `IFileSystem.EnumerateFiles(string, bool, Action<string>)`).
+    system takes for another where it ends a path - Windows takes a space or every dot off the end of
+    one, and a device's name for that device where it does so, though it keeps a space and more than
+    one dot on a name before another, as a whole path has them - is hidden, and nothing is asked of
+    what is there: the step would be judged by one entry and asked of by another
+    (`SpeltPath.TakesForAnother`, the one rule of such a name: the path made whole by the system's
+    rule, and with each name kept as it is spelt, `.` and `..` steps in both). A link that says bytes that
+    are no UTF-8, which Linux keeps, leads to no place: read as the runtime reads them, each such
+    byte as U+FFFD, they spell a name the system does not follow.
+    A link the walk cannot follow is no hidden place, as the system may still follow it: one that
+    says what is no path here - that one, one that says nothing - both walks raise, naming the link
+    alone (`LinkWalk.Nowhere`, the one owner), so a question through it is answered as one through
+    any link that cannot be followed, never as one of a hidden place. The held walk raises the same
+    where a link it opened is gone or no longer a link since, which only a walk by handles meets, and
+    where its reader says this process may not read where a link it found leads; a link that is
+    there whose target cannot be read otherwise each walk raises as its reader does, naming the link.
+    Where whether a link is there cannot be told at all - this process may not look up the step -
+    neither raises: the walk by paths takes it for no link, the rest as spelt (`LinkWalk.Unseen`),
+    as its reader says only then that it may not look, and the held walk, which may not pass through
+    the directory that holds the step, finds nothing at it. A listing that asks is told each entry it
+    leaves out as hidden, by its own path, never what it is or where it leads, from the one walk of
+    the list (`IsolatedFiles.Below`, `IFileSystem.EnumerateFiles(string, bool, Action<string>)`): on
+    every system an entry in a hidden place's own name; on Linux and macOS, where the listing takes
+    a link for what it leads to, a link its walk finds leads into one, and one it will not follow
+    elsewhere - into `/proc` or `/sys` on Linux, to a file by its number on macOS
+    (`HiddenPlaces.Walk.Hides`). On Windows, which keeps a link a file's or a directory's, the
+    listing lists a link by that kind of its own and never tells it: whether where it leads is
+    hidden is `IFileSystem.IsHidden`'s answer, asked of it, as the Cypress search asks of where each
+    link it follows ends (`CypressShards.Glob.Led`, `CypressShards.Glob.Unhidden`).
     A name that is no UTF-8, which Linux keeps too, a listing holds as the bytes the system gave it
     (`HeldName.Bytes`), and the name it reads as stands for no name the system takes: a directory so
     named is entered by its bytes, a tree holding one is emptied and removed by them, how such a file
@@ -13317,12 +13330,20 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   as the file but one whose stat fails - one that leads nowhere, round to itself, below a file or past what may be
   looked at - passed over where a walk meets it, as @nodelib/fs.scandir keeps such a link as the link it is, and an
   entry a directory read gives that the one ask of what is there finds nothing at - a name this machine cannot look at
-  again, as one whose bytes are no UTF-8 is on Linux, or one gone since - refused naming it, as fast-glob lists a file
-  by what the read said of it, but one among the files the walk would not list, asked about only as it would walk into
-  it, passed over, as fast-glob looks at no file it does not list (`CypressShards.Glob.Met`), `dot` false - no `*`, `?` or `**` is the first `.` of a name
-  the pattern does not write - `**` with anything else in its part one `*`, an excluding pattern matched as though `dot`
-  were true and, where it ends with `/**` or its last part names one name, leaving out each directory it matches below
-  where a walk starts, asked of the directory's own path once, as fast-glob's deep filter asks it, in work linear in the
+  again, as one whose bytes are no UTF-8 is on Linux, or one gone since - or finds hidden, or whose name the system
+  takes for another where it is asked for, asked of nothing - on Windows one that ends in a dot or a space, or a
+  device's name, which a look here takes for another entry and Node's, by the whole name, does not
+  (`SpeltPath.TakesForAnother`, the one rule of such a name, the held walk's too) - refused naming it, as fast-glob
+  lists a file by what the read said of it, but one among the files the walk would not list, asked about only as it
+  would walk into it, that has nothing at its own name passed over: fast-glob stats no plain file it does not list, and
+  the stat it takes of a link, listed or not, to know whether to walk into it fails there with `ENOENT`, which it lets
+  pass - a link gone since, and a link whose name is no UTF-8, which Cypress's own search follows no more than here:
+  Node's directory read gives such a name with each such byte as U+FFFD, and its stat of that name fails
+  (`CypressShards.Glob.Met`); a path looked for in which the system takes a name for another refused too
+  (`CypressShards.Glob.Followed`) - one ending in a dot before another name too - `dot` false - no `*`, `?` or `**` is the first `.` of a name the pattern does not
+  write - `**` with anything else in its part one `*`, an excluding pattern matched as though `dot` were true and,
+  where it ends with `/**` or its last part names one name, leaving out each directory it matches below where a walk
+  starts, asked of the directory's own path once, as fast-glob's deep filter asks it, in work linear in the
   directories walked (`CypressShards.Glob.Skipped`); `**/node_modules/**` left out unless the start or a pattern holds
   `node_modules`, and `*.hot-update.js` where the block writes no `excludeSpecPattern`. What that search reads in a way
   not read here is refused naming why: `[ ] ( ) ! | "` and `\` (but in a Windows leg's pattern), braces that are not

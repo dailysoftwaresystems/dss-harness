@@ -12,10 +12,13 @@ namespace DssHarness.Core.FileSystem;
 /// <para>
 /// A link is followed as <see cref="LinkWalk"/> follows one, taking what a path and a link say the same way
 /// (<see cref="LinkWalk.Put"/>): on Linux and macOS a name at a time from the directory the link is in, a <c>..</c> the
-/// directory the one held stands in now; on Windows whole, by what it says alone, from the root. One it cannot follow -
-/// gone or no longer a link since it was opened, one whose target this process may not read, one that says what is no
-/// path here - is no hidden place, which the system may still follow: the walk raises there what the walk by paths raises
-/// (<see cref="LinkWalk.Nowhere"/>).
+/// directory the one held stands in now; on Windows whole, by what it says alone, from the root. One it cannot follow is
+/// no hidden place, which the system may still follow. One that says what is no path here it raises as the walk by paths
+/// does (<see cref="LinkWalk.Nowhere"/>, the one owner); and so it raises one gone or no longer a link since it was
+/// opened, which only a walk by handles meets, and one whose target its reader says this process may not read - which
+/// the reader by paths says only where whether a link is there cannot be told, a step that walk takes for no link, as
+/// this one finds nothing at a step in a directory it may not pass through. A link that is there whose target cannot be
+/// read otherwise each walk raises as its reader does, naming the link.
 /// </para>
 /// <para>
 /// One walk of a path for each question, each name opened once: what was asked before stands for nothing now. A link met
@@ -289,8 +292,8 @@ internal abstract class HeldLinkWalk
                 return new Place(step, named, Hidden: false, PathKind.Link, Parent: parent, Name: name);
             }
 
-            // One this walk cannot follow is no hidden place, which the system may follow: raised as the walk by paths raises
-            // it, where a cycle is, so every directory held is let go.
+            // One this walk cannot follow is no hidden place, which the system may follow: raised by the one owner of what
+            // both walks raise at a link that says what is no path here, where a cycle is, so every directory held is let go.
             if (target.Kind == LinkTargetKind.NoPlace)
             {
                 throw LinkWalk.Nowhere(step);

@@ -187,7 +187,10 @@ internal class LinkWalk(IDictionary<string, LinkWalk.Place> known, Action<string
     /// What a walk of the links along a path raises where the link at <paramref name="step"/> leads to no place this walk
     /// can follow (<see cref="LinkTargetKind.NoPlace"/>): the one answer of both walks (<see cref="HeldLinkWalk"/> too), by
     /// the link's own path alone, nothing past it read - never taken for a place that is not there, nor for a hidden one,
-    /// as the system may still follow it.
+    /// as the system may still follow it. The walk by handles raises it too where a link it opened is gone or no longer a
+    /// link since - this walk opens nothing, and finds no link where none is there as it reads - and where its reader says
+    /// this process may not read where a link leads;
+    /// this walk's reader says it may not look only where whether a link is there cannot be told (<see cref="Unseen"/>).
     /// </summary>
     /// <param name="step">The link, with no link on the way to it.</param>
     internal static IOException Nowhere(string step)

@@ -408,7 +408,8 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     /// that is not there to look at again, a link it looks for, through - on its way too - or past that cannot be followed
     /// here, and, on a Windows leg, a link whose own kind, asked once the walk of links followed it, is gone since: where
     /// what the leg's system answers it cannot be told. An entry that is not there to look at again is refused the same
-    /// under a held isolation, as a leg's work runs.
+    /// under a held isolation, as a leg's work runs. So is an entry the walk would only walk into, were it a link to a
+    /// directory, that the one ask finds nothing at and this machine hides: hidden is never nothing there.
     /// </summary>
     [Theory]
     [InlineData(false, "'cypress/e2e/*/*.cy.js'", "directory", "cypress/e2e/sub", false, "its search cannot read the directory 'cypress/e2e/sub', and fails there")]
@@ -427,6 +428,8 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     [InlineData(false, "'cypress/e2e/*.cy.js'", "gone", "cypress/e2e/a.cy.js", true, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told", null, true)]
     [InlineData(false, "'cypress/e2e/*.cy.js'", "name", "cypress/e2e/sub", false, "what is at 'cypress/e2e/sub' cannot be looked at or followed here, so what Cypress's own search does there cannot be told", "'cypress/e2e/sub'")]
     [InlineData(true, "'cypress/e2e/*.cy.js'", "own", "cypress/e2e/b.cy.js", true, "what is at 'cypress/e2e/b.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
+    [InlineData(false, "'cypress/e2e/*/*.cy.js'", "hidden", "cypress/e2e/a.cy.js", false, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
+    [InlineData(false, "'cypress/e2e/*/*.cy.js'", "hidden", "cypress/e2e/a.cy.js", true, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
     public async Task What_cannot_be_read_here_is_refused_naming_it(bool files, string specPattern, string what, string place, bool windows, string why, string? excludeSpecPattern = null, bool held = false)
     {
         if (files)
@@ -608,6 +611,48 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
         {
             // By its bytes: the runtime's own removal of the tree cannot name it.
             TestLinks.RemoveByBytes(odd);
+        }
+    }
+
+    /// <summary>
+    /// On Windows a name the system takes for another where a path that ends at it is asked for - one that ends in a dot - is
+    /// refused naming it where Cypress's search would walk into it, were it a link to a directory, and where it looks for
+    /// it: a look here asks of another entry, and Node's, by the whole name, of that one. A file's link so named to a
+    /// directory, which a look at the other name finds nothing at, is never passed over. The same with nothing held and
+    /// under a held isolation, as a leg's work runs. A symbolic link, which Windows without developer mode does not let this
+    /// user make, where the test is skipped; on Linux and macOS every name is as it is spelt.
+    /// </summary>
+    [Theory]
+    [InlineData("'cypress/e2e/**/*.cy.js'", false)]
+    [InlineData("'cypress/e2e/**/*.cy.js'", true)]
+    [InlineData("'cypress/e2e/x./*.cy.js'", false)]
+    [InlineData("'cypress/e2e/x./*.cy.js'", true)]
+    public async Task A_name_the_system_takes_for_another_is_refused_naming_it(string specPattern, bool held)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows takes a dot or a space off the end of a name; on Linux and macOS every name is as it is spelt.");
+
+        _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
+        _temp.WriteFile("shared/c.cy.js", string.Empty);
+        _temp.WriteFile("cypress.config.ts", $"module.exports = {{ e2e: {{ specPattern: {specPattern} }} }};\n");
+
+        // By the whole name, which alone keeps the dot at the end of it.
+        var named = @"\\?\" + Path.Combine(Path.GetFullPath(_temp.Combine("cypress/e2e")), "x.");
+
+        TestLinks.OrSkip(() => File.CreateSymbolicLink(named, Path.GetFullPath(_temp.Combine("shared"))));
+
+        try
+        {
+            var tests = Tests("cypress|run") with { Files = new IsolatedFiles(new PhysicalFileSystem(FilePermissionsFactory.Create())), Platform = PlatformNames.Windows };
+
+            using var isolation = held ? TestIsolation.Hiding(_temp.Combine("hidden")) : null;
+
+            var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(tests, TestContext.Current.CancellationToken));
+
+            Assert.Equal("Cypress's spec files could not be found: what is at 'cypress/e2e/x.' cannot be looked at or followed here, so what Cypress's own search does there cannot be told. No test was run.", listed.Message);
+        }
+        finally
+        {
+            File.Delete(named);
         }
     }
 
@@ -1185,8 +1230,10 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     /// says: a directory's entries, what a name is - no file and no directory to the asks of whether one is there, as this
     /// machine answers them for a path this process may not look at - where a link leads, or, as <c>gone</c>, what an entry
     /// its directory read gives is, which the one ask finds nothing at, as at a name this machine cannot look at again, or,
-    /// as <c>own</c>, the kind a link is of itself, which the one look finds nothing at, as at a link gone since. Every other
-    /// ask is passed on to <paramref name="inner"/>, this machine's file system where none is given.
+    /// as <c>own</c>, the kind a link is of itself, which the one look finds nothing at, as at a link gone since, or, as
+    /// <c>hidden</c>, what an entry its directory read gives is, which the one ask finds nothing at and this machine hides,
+    /// as a held isolation can answer where its listing and its ask spell a name each its own way. Every other ask is
+    /// passed on to <paramref name="inner"/>, this machine's file system where none is given.
     /// </summary>
     private sealed class Unreadable(string what, string place, IFileSystem? inner = null) : PassThroughFileSystem(inner ?? new PhysicalFileSystem(FilePermissionsFactory.Create()))
     {
@@ -1198,7 +1245,9 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
 
         public override IEnumerable<string> EnumerateDirectories(string path) => Is("directory", path) ? throw Denied(path) : base.EnumerateDirectories(path);
 
-        public override PathKind KindOf(string path) => Is("name", path) ? throw Denied(path) : Is("gone", path) ? PathKind.None : base.KindOf(path);
+        public override PathKind KindOf(string path) => Is("name", path) ? throw Denied(path) : Is("gone", path) || Is("hidden", path) ? PathKind.None : base.KindOf(path);
+
+        public override bool IsHidden(string path) => Is("hidden", path) || base.IsHidden(path);
 
         public override PathKind KindOf(string path, bool linkKind) => linkKind && IsOwn(path) ? PathKind.None : base.KindOf(path, linkKind);
 
