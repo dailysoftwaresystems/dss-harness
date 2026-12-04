@@ -959,7 +959,7 @@ public sealed class TreeMirrorTests
 
         Assert.False(File.Exists(alternates));
         Assert.Equal(
-            [(".git/objects/info/alternates", $"a git directory's alternates the tool keeps no copy of: it names '{lent}', no pinned repository's object directory, whose alternates lead to '{objects}', one the work may write")],
+            [(Path.Join(".git", "objects", "info", "alternates"), $"a git directory's alternates the tool keeps no copy of: it names '{lent}', no pinned repository's object directory, whose alternates lead to '{objects}', one the work may write")],
             Sorted(mirror.LeftOut));
         Assert.Empty(mirror.Borrowed);
     }
@@ -1019,7 +1019,7 @@ public sealed class TreeMirrorTests
 
         Assert.False(File.Exists(Path.Combine(place, "git", "objects", "info", "alternates")));
         Assert.Equal(
-            [(".git/objects/info/alternates", $"a git directory's alternates the tool keeps no copy of: '{objects}' is reached through the link '{objects}', which the tool never follows in a place an isolated process writes")],
+            [(Path.Join(".git", "objects", "info", "alternates"), $"a git directory's alternates the tool keeps no copy of: '{objects}' is reached through the link '{objects}', which the tool never follows in a place an isolated process writes")],
             Sorted(mirror.LeftOut));
         Assert.Empty(Directory.Exists(Path.Combine(place, "borrowed")) ? Files(Path.Combine(place, "borrowed")) : []);
     }
