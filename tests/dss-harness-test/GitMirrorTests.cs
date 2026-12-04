@@ -2905,8 +2905,9 @@ public sealed class GitMirrorTests
 
     /// <summary>
     /// A pinned git directory with no <c>objects/info</c> - none made yet, or a file in its stead - borrows nothing, as git
-    /// finds no alternates there (<see cref="GitDirectoryFiles.Read"/>), on every system: what is not there is never taken
-    /// for what could not be read, which would meet every question over the tree's mirror.
+    /// finds no alternates there (<see cref="GitDirectoryFiles.Read(IFileSystem, string, string, Func{string, bool})"/>), on
+    /// every system: what is not there is never taken for what could not be read, which would meet every question over the
+    /// tree's mirror.
     /// </summary>
     [Theory]
     [InlineData(false)]
