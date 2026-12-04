@@ -261,5 +261,5 @@ internal class LinkWalk(IDictionary<string, LinkWalk.Place> known)
     /// <param name="path">The path walked.</param>
     /// <param name="step">The link met again.</param>
     internal static IOException Cycle(string path, string step)
-        => new($"The links along '{path}' lead back to '{step}', which is still being followed: they form a cycle.");
+        => new LinkCycleException(path, step);
 }
