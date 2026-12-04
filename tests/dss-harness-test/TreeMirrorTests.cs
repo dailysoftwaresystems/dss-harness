@@ -965,6 +965,66 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
+    /// A pinned repository's objects are held from the nearest place to them the work cannot replace
+    /// (<see cref="GitObjectStore.Anchor"/>), whichever pins name them, on every system: themselves where no live launch's
+    /// work writes any of their directories; the main checkout's tree where a side-task's work writes it, though the one pin
+    /// that names them is a linked worktree's, whose tree holds none of them. So a link the work put in their place is met on
+    /// the way, never followed: the copy of the alternates naming them is left out, said, and nothing of where the link leads
+    /// is linked.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AStoreTheWorkMayWrite_IsHeldFromTheNearestPlaceTheWorkCannotReplace_WhicheverPinsNameIt(bool mainPinned)
+    {
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var main = Directory.CreateDirectory(temp.Combine("main")).FullName;
+        var mainGit = Path.Combine(main, ".git");
+        var objects = Path.Combine(mainGit, "objects");
+        var record = Directory.CreateDirectory(Path.Combine(mainGit, "worktrees", "linked")).FullName;
+        var linked = Directory.CreateDirectory(temp.Combine("linked")).FullName;
+        var unrelated = temp.Combine("unrelated");
+        var pins = new GitDirectoryPins();
+
+        if (mainPinned)
+        {
+            pins.Pin(main, mainGit, mainGit, written: [unrelated]);
+        }
+
+        pins.Pin(linked, record, mainGit, written: [unrelated]);
+
+        Assert.Equal([new GitObjectStore(objects, objects, Written: false)], pins.ObjectStores);
+
+        // A side-task's work writes the main checkout, and has put a link in its objects' place.
+        pins.Pin(linked, record, mainGit, written: [main]);
+        var elsewhere = temp.Combine("elsewhere");
+        Directory.CreateDirectory(Path.Combine(elsewhere, "ab"));
+        File.WriteAllText(Path.Combine(elsewhere, "ab", "cdef"), "not the store's");
+        TestLinks.DirectoryLink(objects, elsewhere);
+        Write(temp, ".git/objects/info/alternates", objects + "\n");
+
+        Assert.Equal([new GitObjectStore(objects, main, Written: true)], pins.ObjectStores);
+
+        using var mirror = TreeMirror.Hold(
+            HeldDirectory.SystemNative,
+            new HiddenPlaces(new HarnessFactory().FileSystem, []),
+            tree,
+            Path.Combine(tree, ".git"),
+            place,
+            objects: () => pins.ObjectStores,
+            workWrites: pins.WorkWrites);
+
+        mirror.SyncGit(Token);
+
+        Assert.False(File.Exists(Path.Combine(place, "git", "objects", "info", "alternates")));
+        Assert.Equal(
+            [(".git/objects/info/alternates", $"a git directory's alternates the tool keeps no copy of: '{objects}' is reached through the link '{objects}', which the tool never follows in a place an isolated process writes")],
+            Sorted(mirror.LeftOut));
+        Assert.Empty(Directory.Exists(Path.Combine(place, "borrowed")) ? Files(Path.Combine(place, "borrowed")) : []);
+    }
+
+    /// <summary>
     /// A linked worktree's mirror holds its common git directory whole, its own record in it where git looks for it - the
     /// mirror's own .git leading there, never the tree's own .git file, which the walk of the tree passes - and its index read
     /// from that record; the mirror's own place in the record, and every other mirror's place, passed in silence.

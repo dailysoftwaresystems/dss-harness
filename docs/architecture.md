@@ -4883,7 +4883,12 @@ store the work may write never read, its alternates the work's (`GitAlternates.R
 names a real object directory from which git would reach one any live launch's work may write: the tree's own is the
 mirror's own objects; another pinned repository's that the work may write (its git directory the work's, or a place
 the work writes holding it, `GitObjectStore.Written`), or whose chain reaches one, a mirror of those objects the
-mirror keeps in its own place (`borrowed/`, `Walking.Borrowed`) - held as the git directories are, each regular file
+mirror keeps in its own place (`borrowed/`, `Walking.Borrowed`) - held as the git directories are, from the nearest
+place to it the work cannot replace (`GitObjectStore.Anchor`, `GitDirectoryPins.AnchorOf`, judged of the store alone
+whichever pins name it: the tree of a repository the work writes, though the pin that names the store is a linked
+worktree's or a submodule's whose tree holds none of it; the store itself where the work writes none of its
+directories; the root where a launch writes every place), every name below that by its handle, so a link the work put
+on the way, in the store's own place among it, is met and said and nothing of where it leads taken, each regular file
 linked by its handle and kept once told regular, a pipe left out and said, never opened, its own alternates made by
 the same rule, the work's where it may write the store and else the person's, judged as a sealed git directory's
 are, synced once a sync however many alternates name it and removed once none does (`TreeMirror.Borrowed`, named in

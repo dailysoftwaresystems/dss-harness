@@ -2062,7 +2062,8 @@ where what they name is a pinned repository's objects or a place the work cannot
 the whole chain git follows - each store's own alternates read in turn, every store once, as deep as
 it goes, a line git quoted read back as git reads it - a pinned repository's objects a running
 launch's work may write, or whose chain reaches such, named through a mirror of them the tool keeps
-beside the tree's, each file linked by its handle and a pipe left out and said, never the real
+beside the tree's, held from the nearest place to them the work cannot replace so a link the work put
+on the way is refused, said, each file linked by its handle and a pipe left out and said, never the real
 directory - wherever git meets the tree over its mirror. On Windows, where git reads a sealed
 configuration as it stands, every file each configuration git reads for the tree names to include -
 the tree's own, each submodule's at any depth, each linked worktree's - is sealed from the work by

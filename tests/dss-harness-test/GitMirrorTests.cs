@@ -2698,16 +2698,16 @@ public sealed class GitMirrorTests
         Assert.True(pins.WorkWrites(Path.Combine(linked, "x")));
         Assert.Equal(recorded, pins.WrittenHolding(Path.Combine(linked, "x")));
 
-        // A pinned repository's objects a written place holds are said written.
+        // A pinned repository's objects a written place holds are said written, held from the tree the work writes.
         other.Record([], [recorded, Real(tree)], [new GitWorkPin(tree, git, git, WritesGit: false, [], [theirs])]);
 
         Assert.Equal([new GitObjectStore(Path.Combine(git, "objects"), tree, Written: true)], pins.ObjectStores);
 
-        // That process has ended: what its launches wrote is written no more.
+        // That process has ended: what its launches wrote is written no more, and the objects are held from themselves.
         running.Remove(101);
 
         Assert.Equal((true, false, false), (pins.WorkWrites(mine), pins.WorkWrites(theirs), pins.WorkWrites(recorded)));
-        Assert.Equal([new GitObjectStore(Path.Combine(git, "objects"), tree, Written: false)], pins.ObjectStores);
+        Assert.Equal([new GitObjectStore(Path.Combine(git, "objects"), Path.Combine(git, "objects"), Written: false)], pins.ObjectStores);
 
         // A launch that names none of what its work writes writes every place, as one without the isolation does - and its
         // places add none a git is refused in by name.
@@ -2716,6 +2716,25 @@ public sealed class GitMirrorTests
 
         Assert.True(pins.WorkWrites(temp.Combine("sealed")));
         Assert.Null(pins.WrittenHolding(temp.Combine("sealed")));
+    }
+
+    /// <summary>
+    /// A repository's objects are one store however many pins name them, judged of the store alone: written where any pin
+    /// says its git directory is the work's (<see cref="GitDirectoryPin.GitMirrored"/>), though no place the work writes holds
+    /// them and the other pin, a linked worktree's, says none; and held from that git directory, the nearest place to them
+    /// whose own entry the work cannot replace where it writes none of the tree (<see cref="GitObjectStore.Anchor"/>).
+    /// </summary>
+    [Fact]
+    public void ARepositorysObjects_WhoseGitDirectoryTheWorkWrites_AreWrittenWhicheverPinNamesThem_AndHeldFromThatGitDirectory()
+    {
+        using var temp = new TempDirectory();
+        var main = temp.Combine("main");
+        var git = Path.Combine(main, ".git");
+        var pins = new GitDirectoryPins();
+        pins.Pin(temp.Combine("linked"), Path.Combine(git, "worktrees", "linked"), git, written: [temp.Combine("elsewhere")]);
+        pins.Pin(main, git, git, written: [temp.Combine("elsewhere")], writesGitDirectory: true);
+
+        Assert.Equal([new GitObjectStore(Path.Combine(git, "objects"), git, Written: true)], pins.ObjectStores);
     }
 
     /// <summary>

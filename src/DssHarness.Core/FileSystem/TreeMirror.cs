@@ -1886,8 +1886,9 @@ internal sealed partial class TreeMirror : IDisposable
         /// The mirror of <paramref name="store"/>, a pinned repository's object directory a live launch's work may write - or
         /// whose chain of alternates reaches one (<see cref="GitAlternates.Reached"/>) - kept in the mirror's own place
         /// (<see cref="BorrowedRoot"/>) under a name made of it (<see cref="HeldDirectory.KeyOf"/>), one for every spelling
-        /// of it, and synced now as the git directories are: held from its tree by handles, never through a link, each
-        /// regular file linked by its handle and kept only once told regular - a pipe, a socket or a device left out and
+        /// of it, and synced now as the git directories are: held by handles from the nearest place to it the work cannot
+        /// replace (<see cref="GitObjectStore.Anchor"/>), never through a link - one the work put on the way, its own place
+        /// among it, met and said, nothing of where it leads taken - each regular file linked by its handle and kept only once told regular - a pipe, a socket or a device left out and
         /// said - each directory stood since the last sync opened and not listed, and its own alternates made by the same
         /// rule (<see cref="MadeAlternates"/>) - the work's to write where it may write the store, else the person's, judged
         /// as a sealed git directory's are. Synced once a sync, however many alternates name it - a chain of them that comes
@@ -1916,7 +1917,7 @@ internal sealed partial class TreeMirror : IDisposable
             // What the syncs knew of it is no more until this one is done: one stopped part way lists every directory again.
             owner._knownBorrowed.Remove(whole);
 
-            var real = Anchored(owner._native, store.Tree, whole);
+            var real = Anchored(owner._native, store.Anchor, whole);
             string named;
 
             try
