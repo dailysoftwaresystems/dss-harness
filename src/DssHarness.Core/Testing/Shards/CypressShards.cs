@@ -1535,7 +1535,10 @@ public sealed class CypressShards : ITestShardStrategy
         /// the link is, to end a sentence; null where it does not. Windows keeps a link a file's or a directory's, and its
         /// own <see cref="IFileSystem.DirectoryExists"/> answers of the link alone there; what the stat Cypress's own search
         /// takes of such a link answers on Windows was not read, so the leg is refused, naming it, wherever the search would
-        /// list it or walk into it as either. Outside Windows a link is of no kind of its own.
+        /// list it or walk into it as either. Node 22.12, asked, answers that stat EPERM for a file's link to a directory
+        /// and ENOENT for a directory's link to a file, which would pass both over as links whose stat fails; but that is
+        /// not the Node Cypress bundles, whose answers were not read, so neither is passed over on its word. Outside
+        /// Windows a link is of no kind of its own.
         /// </summary>
         private static string? Crossed(SplitTests tests, string path, string link, (PathKind Kind, string? Target) met)
         {
