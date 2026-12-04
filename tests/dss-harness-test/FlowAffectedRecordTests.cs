@@ -292,7 +292,8 @@ public sealed class FlowAffectedRecordTests
             "the entry 'items[0]' holds the result of unit 'A.1' on leg 'native' twice",
             (entry with { Ran = [Ran("native", "A.1", AgainOutcomes.Passed, "items[0].verify"), Ran("native", "A.1", AgainOutcomes.Red, "items[0].verify")] }).Problem());
 
-        var kept = entry with { Ran = [Ran("native", "A.1", AgainOutcomes.Red, "items[0].verify", ("A.1.Holds", FlowProofVerdicts.Own)), Ran("wsl", null, AgainOutcomes.Passed, "items[0].verify")] };
+        // A leg run whole names no unit, and a red test whose proof did not end has no verdict: both read back as kept.
+        var kept = entry with { Ran = [Ran("native", "A.1", AgainOutcomes.Red, "items[0].verify", ("A.1.Holds", FlowProofVerdicts.Own), ("A.1.Cut", null)), Ran("wsl", null, AgainOutcomes.Passed, "items[0].verify")] };
 
         Assert.Equal(
             "its schema is 1, and its entry 'items[0]' says what only a record of schema 2 says",

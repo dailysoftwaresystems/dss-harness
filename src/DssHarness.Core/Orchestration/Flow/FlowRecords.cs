@@ -1432,7 +1432,7 @@ public sealed record FlowAffectedTests(
 /// <param name="At">When the engine kept it.</param>
 public sealed record FlowAffectedRan(
     string Leg,
-    string? Unit,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Unit,
     string Came,
     IReadOnlyList<FlowAffectedRanTest> Red,
     string By,
@@ -1526,7 +1526,7 @@ public sealed record FlowAffectedRan(
 /// <summary>One test a work item's test step named red, as its entry's result keeps it (<see cref="FlowAffectedRan.Red"/>).</summary>
 /// <param name="Test">The test, as its run named it; the leg's name where the leg itself was the one red test.</param>
 /// <param name="Verdict">What the step's proof made of it (<see cref="FlowProofVerdicts"/>); null where its proof did not end.</param>
-public sealed record FlowAffectedRanTest(string Test, string? Verdict);
+public sealed record FlowAffectedRanTest(string Test, [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Verdict);
 
 /// <summary>One issue the run found and left, with the proof of it.</summary>
 /// <param name="Id">The issue's id: <c>pe-&lt;n&gt;</c>, in the order added.</param>

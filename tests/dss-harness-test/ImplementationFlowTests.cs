@@ -4361,7 +4361,7 @@ public sealed class ImplementationFlowTests
                 temp,
                 ground: new Ground(Legs: true),
                 commits: true,
-                legs: new NoTests(),
+                legs: NoLegs.One,
                 script: agents =>
                 {
                     agents.Queue(

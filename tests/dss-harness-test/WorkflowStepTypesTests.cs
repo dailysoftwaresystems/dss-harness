@@ -173,7 +173,7 @@ public sealed class WorkflowStepTypesTests
                 ("graphify-codebase", "graph, view, commit, dirty, files, extracted, reused, removed, nodes, edges, languages, skipped, seconds"),
                 ("reason", null),
                 ("build", "passed, exitCode, verdicts, red, runDirectory, isolation"),
-                ("test", "passed, exitCode, verdicts, red, runDirectory, isolation"),
+                ("test", "passed, exitCode, verdicts, red, runDirectory, isolation, proof"),
                 ("run", "passed, exitCode, verdicts, red, runDirectory, isolation"),
                 ("check-mutations", "passed, exitCode, verdicts, red, runDirectory, isolation, swept, copy"),
                 ("shard-form", "passed, exitCode, verdicts, red, runDirectory, isolation"),

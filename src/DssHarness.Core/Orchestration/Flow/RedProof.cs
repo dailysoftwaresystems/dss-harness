@@ -78,7 +78,11 @@ public static class FlowProofCandidateVerdicts
 /// <param name="Again">Run again in the same tree, on the build the step's run made; null where it was not run.</param>
 /// <param name="Without">Run in a copy of the tree without the work item's own changes, built there; null where it was not run.</param>
 /// <param name="WithoutAgain">Run there once more, on that build; null where it was not run.</param>
-public sealed record FlowProofRuns(string With, string? Again, string? Without, string? WithoutAgain);
+public sealed record FlowProofRuns(
+    string With,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Again,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Without,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? WithoutAgain);
 
 /// <summary>Another work item a red test was tried without, as a candidate for the one that broke it (<see cref="RedProof.OwnerOf"/>).</summary>
 /// <param name="Item">The item, as the run's record keeps it: the instance that first carried it.</param>
@@ -88,7 +92,14 @@ public sealed record FlowProofRuns(string With, string? Again, string? Without, 
 /// <param name="Known">Whether all that was taken out of the tree for it is known to be its own, so it can be named.</param>
 /// <param name="Without">How the test came out without its changes, built there; null where it was not run.</param>
 /// <param name="WithoutAgain">How it came out there once more; null where it was not run.</param>
-public sealed record FlowProofCandidate(string Item, string Name, string Verdict, string Why, bool Known, string? Without, string? WithoutAgain);
+public sealed record FlowProofCandidate(
+    string Item,
+    string Name,
+    string Verdict,
+    string Why,
+    bool Known,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Without,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? WithoutAgain);
 
 /// <summary>
 /// A work item - another than the step's own - whose own record of affected tests selected a red test, with what
@@ -147,7 +158,13 @@ public sealed record FlowProofReach(string Item, string Name, string Source, IRe
 /// <param name="Owner">The work item proved to have broken it; null where none is proved.</param>
 /// <param name="Why">Why the verdict, and why the owner is not known where it is not, as clauses.</param>
 /// <param name="Runs">How it came out in each run of the proof.</param>
-public sealed record FlowProofTest(string Test, string? Unit, string Verdict, string? Owner, string Why, FlowProofRuns Runs)
+public sealed record FlowProofTest(
+    string Test,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Unit,
+    string Verdict,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Owner,
+    string Why,
+    FlowProofRuns Runs)
 {
     /// <summary>Each other work item the test was tried without, to find which broke it.</summary>
     public IReadOnlyList<FlowProofCandidate> Candidates { get; init; } = [];
@@ -190,7 +207,7 @@ public sealed record FlowProofTest(string Test, string? Unit, string Verdict, st
 /// <param name="Leg">The leg, as the configuration names it.</param>
 /// <param name="Tests">Each red test, in the order its run named them; the leg itself where its run named none.</param>
 /// <param name="Whole">Why the leg itself is its one red test; null where its run named its red tests.</param>
-public sealed record FlowProofLeg(string Leg, IReadOnlyList<FlowProofTest> Tests, string? Whole);
+public sealed record FlowProofLeg(string Leg, IReadOnlyList<FlowProofTest> Tests, [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Whole);
 
 /// <summary>A view of the step's tree a proof wrote into its copy: without which work item's changes, and what of them could not be taken out.</summary>
 /// <param name="Without">The work item whose changes were taken out.</param>
@@ -198,7 +215,7 @@ public sealed record FlowProofLeg(string Leg, IReadOnlyList<FlowProofTest> Tests
 /// <param name="TakenOut">Each path a side of the item's change was taken out of.</param>
 /// <param name="Untaken">Each path that may hold otherwise than the tree without the item's changes, with why.</param>
 /// <param name="Untold">What of the item's changes could not be told and names no path; null where everything was.</param>
-public sealed record FlowProofView(string Without, string Copy, IReadOnlyList<string> TakenOut, IReadOnlyList<RerunUntaken> Untaken, string? Untold);
+public sealed record FlowProofView(string Without, string Copy, IReadOnlyList<string> TakenOut, IReadOnlyList<RerunUntaken> Untaken, [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Untold);
 
 /// <summary>One run of legs a proof made.</summary>
 /// <param name="Number">Its number among the proof's runs, from 1: its records are kept under it.</param>
@@ -219,7 +236,7 @@ public sealed record FlowProofRun(int Number, string Tree, string Why, IReadOnly
 /// <param name="Attempt">The attempt whose red legs it proves.</param>
 /// <param name="Item">The work item the step is of, as the run's records keep it.</param>
 /// <param name="Legs">Each red leg, in the order its line was kept.</param>
-public sealed record FlowProof(int Schema, string Step, int Attempt, string? Item, IReadOnlyList<FlowProofLeg> Legs)
+public sealed record FlowProof(int Schema, string Step, int Attempt, [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Item, IReadOnlyList<FlowProofLeg> Legs)
 {
     /// <summary>The schema this build writes.</summary>
     public const int CurrentSchema = 1;
