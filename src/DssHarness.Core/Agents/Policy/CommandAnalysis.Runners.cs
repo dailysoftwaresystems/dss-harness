@@ -435,7 +435,8 @@ public static partial class CommandAnalysis
     };
 
     /// <summary>
-    /// How a wrapper or a runner reads its own words before the command it runs. Most read them as getopt_long does, up to
+    /// How a wrapper or a runner reads its own words before the command it runs - and an interpreter its own before its
+    /// script, the code they may give it among them (<see cref="InlineCodeReadings"/>). Most read them as getopt_long does, up to
     /// the first word that is no option of their own, or past a <c>--</c>: short options clustered in a word, one that takes
     /// a value taking the rest of its word or the next, one that takes one glued alone the rest of its word (xargs'
     /// <c>-i</c>), and long options named by their whole name or by any start of it that names one alone, taking the next
@@ -484,6 +485,18 @@ public static partial class CommandAnalysis
     /// none - so a word that may be either is read both ways (<see cref="WrapperRead.Also"/>): as what it reads first, and
     /// as the program it runs.
     /// </param>
+    /// <param name="Digits">
+    /// Its short options whose value is the digits right after them in their cluster - octal, a <c>0</c>'s also an <c>x</c>
+    /// and hex digits - the cluster read on after them: Perl's <c>-l</c> and <c>-0</c>, Ruby's <c>-0</c>.
+    /// </param>
+    /// <param name="Ends">
+    /// Its short options after whose value it reads no option of its own, the words after them those that value is handed:
+    /// Python's <c>-c</c> and <c>-m</c>.
+    /// </param>
+    /// <param name="EqualsValue">
+    /// Whether, reading each option by its exact spelling (<paramref name="Exact"/>), it takes a long one's value after an
+    /// <c>=</c> in its word too: Node's, Deno's and Bun's.
+    /// </param>
     private sealed record WrapperReading(
         string Valued,
         string[] LongValued,
@@ -503,7 +516,10 @@ public static partial class CommandAnalysis
         bool Permutes = false,
         string Either = "",
         string[]? LongEither = null,
-        bool BeforeMayRun = false)
+        bool BeforeMayRun = false,
+        string Digits = "",
+        string Ends = "",
+        bool EqualsValue = false)
     {
         /// <summary>
         /// Where the command begins among <paramref name="words"/>, the program's name first - their count where they end
@@ -563,23 +579,28 @@ public static partial class CommandAnalysis
 
                 if (Exact)
                 {
-                    var letter = word.Length == 2 && word[1] != '-' ? word[1] : (char?)null;
+                    // A long option's value after an '=' in its word, where it takes one so; else the word is the option whole.
+                    var equals = EqualsValue && word.StartsWith("--", StringComparison.Ordinal) ? word.IndexOf('=', StringComparison.Ordinal) : -1;
+                    var spelled = equals < 0 ? word : word[..equals];
+                    var letter = spelled.Length == 2 && spelled[1] != '-' ? spelled[1] : (char?)null;
 
-                    if (LongWithout?.Contains(word, StringComparer.Ordinal) == true || (letter is { } without && Without.Contains(without, StringComparison.Ordinal)))
+                    if (LongWithout?.Contains(spelled, StringComparer.Ordinal) == true || (letter is { } without && Without.Contains(without, StringComparison.Ordinal)))
                     {
                         return new WrapperRead(null, given, null);
                     }
 
-                    var valued = letter is { } short1 ? Valued.Contains(short1, StringComparison.Ordinal) : LongValued.Contains(word, StringComparer.Ordinal);
+                    var valued = letter is { } short1 ? Valued.Contains(short1, StringComparison.Ordinal) : LongValued.Contains(spelled, StringComparer.Ordinal);
 
-                    if (!valued && !(letter is { } short2 ? Flags.Contains(short2, StringComparison.Ordinal) : LongFlags.Contains(word, StringComparer.Ordinal)))
+                    if (!valued && !(letter is { } short2 ? Flags.Contains(short2, StringComparison.Ordinal) : LongFlags.Contains(spelled, StringComparer.Ordinal)))
                     {
                         throw new NotSupportedException($"'{word}' is no option {name} reads, which reads each of its own by its exact spelling, a whole word: {name} refuses it or runs it, or another of its name may take it as one of its own, which this does not read");
                     }
 
-                    needed |= letter == Needs || word == LongNeeds;
-                    given.Add((letter?.ToString() ?? word, valued && at + 1 < words.Count ? words[at + 1] : null));
-                    at += valued ? 1 : 0;
+                    var next = valued && equals < 0;
+
+                    needed |= letter == Needs || spelled == LongNeeds;
+                    given.Add((letter?.ToString() ?? spelled, equals >= 0 ? word[(equals + 1)..] : next && at + 1 < words.Count ? words[at + 1] : null));
+                    at += next ? 1 : 0;
                     continue;
                 }
 
@@ -634,7 +655,17 @@ public static partial class CommandAnalysis
 
                         given.Add((word[letter].ToString(), glued ? word[(letter + 1)..] : next && at + 1 < words.Count ? words[at + 1] : null));
                         at += next ? 1 : 0;
+                        ended = Ends.Contains(word[letter], StringComparison.Ordinal);
                         break;
+                    }
+
+                    if (Digits.Contains(word[letter], StringComparison.Ordinal))
+                    {
+                        var digits = DigitsAfter(word, letter + 1, hex: word[letter] == '0');
+
+                        given.Add((word[letter].ToString(), word.Substring(letter + 1, digits)));
+                        letter += digits;
+                        continue;
                     }
 
                     if (!Flags.Contains(word[letter], StringComparison.Ordinal))
@@ -643,6 +674,13 @@ public static partial class CommandAnalysis
                     }
 
                     given.Add((word[letter].ToString(), null));
+                }
+
+                // An option after whose value it reads none of its own (Python's -c): the words after it are that value's.
+                if (ended)
+                {
+                    at++;
+                    break;
                 }
             }
 
@@ -720,6 +758,34 @@ public static partial class CommandAnalysis
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// How many characters of <paramref name="word"/> from <paramref name="start"/> are a digits option's value
+        /// (<see cref="Digits"/>): its octal digits, or where <paramref name="hex"/> an <c>x</c> and the hex digits after it.
+        /// </summary>
+        private static int DigitsAfter(string word, int start, bool hex)
+        {
+            var at = start;
+
+            if (hex && at < word.Length && word[at] is 'x' or 'X')
+            {
+                at++;
+
+                while (at < word.Length && char.IsAsciiHexDigit(word[at]))
+                {
+                    at++;
+                }
+
+                return at - start;
+            }
+
+            while (at < word.Length && word[at] is >= '0' and <= '7')
+            {
+                at++;
+            }
+
+            return at - start;
         }
     }
 

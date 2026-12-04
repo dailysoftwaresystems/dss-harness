@@ -137,19 +137,23 @@ public static partial class CommandAnalysis
     /// are, given no input - each as its text stood when it was handed on, before any script it runs in turn: <c>sh -c</c>'s
     /// and the words after it, which the script may run; <c>cmd /c</c>'s, <c>pwsh -Command</c>'s, <c>eval</c>'s; the
     /// command line ssh hands the remote shell, a git setting git runs, a variable naming a program another runs; and each
-    /// script one of them runs in turn. What stands in one is read by a shell as commands, whatever it holds.
+    /// script one of them runs in turn. What stands in one is read by a shell as commands, whatever it holds. And, after
+    /// the scripts of each command read, the inline code each interpreter it runs is given on its command line, by the one
+    /// table of them (<see cref="InlineCodeReadings"/>): <c>python -c</c>'s, <c>node -e</c>'s, <c>perl -e</c>'s and their
+    /// kind, which the interpreter runs as code, whatever it holds.
     /// </summary>
     /// <param name="argv">The command: a program and its arguments, never a shell string.</param>
     /// <exception cref="NotSupportedException">The command holds what this does not read, named.</exception>
-    public static IReadOnlyList<string> Scripts(IReadOnlyList<string> argv)
+    public static IReadOnlyList<HandedScript> Scripts(IReadOnlyList<string> argv)
     {
         ArgumentNullException.ThrowIfNull(argv);
 
-        var scripts = new List<string>();
+        var scripts = new List<HandedScript>();
 
-        foreach (var command in Flattened(FromArgv(argv, splitByItsProgram: false, inputGiven: false), scripts.Add))
+        foreach (var command in Flattened(FromArgv(argv, splitByItsProgram: false, inputGiven: false), script => scripts.Add(new HandedScript(script))))
         {
             Uncut(command.Whole);
+            scripts.AddRange(InlineCode(command.Words, command.Quoted));
         }
 
         return scripts;

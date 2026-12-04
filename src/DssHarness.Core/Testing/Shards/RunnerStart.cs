@@ -749,9 +749,11 @@ internal sealed record RunnerStart
     /// <summary>Whether <paramref name="program"/> is Composer, by any of the names it is started by.</summary>
     private static bool IsComposer(string program) => Path.GetFileName(program.Replace('\\', '/')) is "composer" or "composer.phar" or "composer.bat";
 
-    /// <summary>Whether <paramref name="program"/> is PHP: php, or php with its version after it.</summary>
-    private static bool IsPhp(string program)
-        => NameOf(program) is { } php && php.StartsWith("php", StringComparison.Ordinal) && !php.AsSpan(3).ContainsAnyExcept("0123456789.");
+    /// <summary>
+    /// Whether <paramref name="program"/> is PHP: php, or php with its version after it, as the one reading of a program
+    /// named with its version reads it (<see cref="Agents.Policy.CommandAnalysis.IsVersionOf"/>).
+    /// </summary>
+    private static bool IsPhp(string program) => Agents.Policy.CommandAnalysis.IsVersionOf(NameOf(program), "php");
 
     /// <summary>Whether <paramref name="path"/> names PHPUnit's own program, at a version or as its archive.</summary>
     private static bool IsPhpUnit(string path) => PhpUnitProgram.IsMatch(Path.GetFileName(path.Replace('\\', '/')));

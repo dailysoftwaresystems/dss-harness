@@ -13,9 +13,10 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// </summary>
 public sealed class DefinitionReading
 {
-    private readonly List<string>? _dropped;
+    /// <summary>What the reading dropped and said, where the file is kept; null where it is edited, which drops nothing.</summary>
+    private readonly Dropping? _dropped;
 
-    private DefinitionReading(bool kept) => _dropped = kept ? [] : null;
+    private DefinitionReading(bool kept) => _dropped = kept ? new Dropping() : null;
 
     /// <summary>A file a person edits now: each retired setting refused where it stands.</summary>
     public static DefinitionReading Edited { get; } = new(kept: false);
@@ -24,7 +25,7 @@ public sealed class DefinitionReading
     public bool IsKept => _dropped is not null;
 
     /// <summary>Each retired setting dropped so far, in the one sentence, each once in the order first met; none where the file is edited.</summary>
-    public IReadOnlyList<string> Dropped => _dropped ?? [];
+    public IReadOnlyList<string> Dropped => _dropped?.Said ?? [];
 
     /// <summary>A file an earlier release kept: each retired setting dropped and said (<see cref="Dropped"/>).</summary>
     public static DefinitionReading Kept() => new(kept: true);
@@ -54,14 +55,14 @@ public sealed class DefinitionReading
     {
         ArgumentNullException.ThrowIfNull(rules);
 
-        if (_dropped is null)
+        if (_dropped is not { } dropped)
         {
             return rules;
         }
 
         foreach (var rule in rules.Where(AgentRule.IsRetired))
         {
-            Say(FrozenDefinition.Dropped(where, $"the restriction '{rule.Trim()}'", AgentRule.RetiredWhy));
+            dropped.Say(FrozenDefinition.Dropped(where, $"the restriction '{rule.Trim()}'", AgentRule.RetiredWhy));
         }
 
         return [.. rules.Where(rule => !AgentRule.IsRetired(rule))];
@@ -77,21 +78,32 @@ public sealed class DefinitionReading
     /// <param name="why">Why it no longer applies, the reason it is refused with where the file is edited.</param>
     public bool DropsKey(string where, string key, string why)
     {
-        if (_dropped is null)
+        if (_dropped is not { } dropped)
         {
             return false;
         }
 
-        Say(FrozenDefinition.Dropped(where, $"the key '{key}'", why));
+        dropped.Say(FrozenDefinition.Dropped(where, $"the key '{key}'", why));
         return true;
     }
 
-    /// <summary>Keeps <paramref name="sentence"/> where it is not kept already.</summary>
-    private void Say(string sentence)
+    /// <summary>The sentences a kept file's reading said of what it dropped: each once, in the order first said.</summary>
+    private sealed class Dropping
     {
-        if (!_dropped!.Contains(sentence, StringComparer.Ordinal))
+        private readonly List<string> _said = [];
+        private readonly HashSet<string> _known = new(StringComparer.Ordinal);
+
+        /// <summary>Each sentence said, once, in the order first said.</summary>
+        public IReadOnlyList<string> Said => _said;
+
+        /// <summary>Keeps <paramref name="sentence"/> where it is not kept already.</summary>
+        /// <param name="sentence">The sentence.</param>
+        public void Say(string sentence)
         {
-            _dropped.Add(sentence);
+            if (_known.Add(sentence))
+            {
+                _said.Add(sentence);
+            }
         }
     }
 }

@@ -1495,7 +1495,11 @@ tool itself where it is at hand - GNU coreutils 8.32's and findutils 4.11.0's as
 and 4.9.0's on Ubuntu 24.04, bash 5.3.15's builtins by its help, util-linux 2.39.3's, procps-ng 4.0.4's watch, GNU
 time's and strace 6.8's by their help on Ubuntu 24.04 and how each takes a value - and from its manual or its source
 where it is not, BusyBox's among them, as the table's remarks record; an option whose value one version takes glued and
-another from the next word, nsenter's `-W`, is refused given none in its own word), ssh's by its own (`CommandAnalysis.SshCommand`,
+another from the next word, nsenter's `-W`, is refused given none in its own word; the same grammar reads each
+interpreter's own words before its script - Perl's and Ruby's digits options, `-l` and `-0`, Python's `-c` and `-m`,
+whose value ends them, and Node's, Deno's and Bun's options by their exact spelling, a long one's value after an `=`
+too - in the one table of an interpreter's inline code, `CommandAnalysis.InlineCodeReadings`), ssh's by its own
+(`CommandAnalysis.SshCommand`,
 read again past its destination, as OpenSSH reads it), wsl's (`CommandAnalysis.WslCommandAt`) and cmd's start's
 (`CommandAnalysis.StartOptionsEnd`), so `nice -n10`, `nice --adjustment=5`, `exec -a NAME`, `time -f FORMAT` or
 `timeout 1e3` is never read as the program it runs; an option a grammar
@@ -3951,15 +3955,15 @@ configuration the legs run with (`RunnerLegsRequest.WritesTheTree`), never decid
 followed as every write is (`AfterWrites`, by `LegRunResult.WritesTheTree`); its inputs are held to what an agent's
 call may give (`InputsGivenBy.Agent`, read by `ActionInputs` here and, by `--inputs-of-an-agent`, on the machine each
 leg runs on): never a value the runner's `.env` or secrets supply, never one a step's line splices into the script
-it hands a shell, or names in a line that reading cannot read whole, where its input declares no pattern
-(`CommandAnalysis.Scripts`), never one beginning with `-` its input's pattern does not take; each answers a leg step's own output
-(`LegStepRunner.Output`) with the run's summary and its isolation, its records in `builds/<call id>/` or
-`runner-runs/<call id>/` of the step's directory (`AgentLegCalls.RecordsOf`, `call.json` holding the answer). A red
-leg's entry - in a leg step's output, a `measure` answer's `red` and the other leg tools' answers alike - is made by one
-owner (`LegRedEntry.Of`), its log named only where the agent may read it (the call's `Reads`, the runtime's own decision
-of a read) and its last lines beside its digest where it may not. A leg tool's call holding a secret of the run is
-refused before anything runs. A `measure` call - a leg, its variant, a filter, the cell measured - runs through
-`ITestLegs`, read by
+it hands a shell or the code it hands an interpreter, or names in a line that reading cannot read whole, where its
+input declares no pattern (`CommandAnalysis.Scripts`), never one beginning with `-` its input's pattern does not
+take; each answers a leg step's own output (`LegStepRunner.Output`) with the run's summary and its isolation, its
+records in `builds/<call id>/` or `runner-runs/<call id>/` of the step's directory (`AgentLegCalls.RecordsOf`,
+`call.json` holding the answer). A red leg's entry - in a leg step's output, a `measure` answer's `red` and the other
+leg tools' answers alike - is made by one owner (`LegRedEntry.Of`), its log named only where the agent may read it (the
+call's `Reads`, the runtime's own decision of a read) and its last lines beside its digest where it may not. A leg
+tool's call holding a secret of the run is refused before anything runs. A `measure` call - a leg, its variant, a
+filter, the cell measured - runs through `ITestLegs`, read by
 `FlowLegVerdicts.ClassOf` - a red leg failed, a leg that passed passed, every other verdict unmeasured with the leg's
 words as why and what it showed (`LegRedEntry.Unpassed`, the red entry's own builder, so its last lines and its log
 are handed as a red leg's are) - and answered with the verdict as the ledger spells it, the run's directory and the call's own records,
@@ -12484,10 +12488,20 @@ sibling directory whose name merely starts the same way is outside, not inside.
   (`InputsGivenBy`): an agent's `run_runner` call's are held to more - never one the runner's
   `.env` supplies or one its secrets name; never one a step's line splices into the script it
   hands a shell - every script the reader of heavy commands reads, `sh -c`'s and the words after
-  it, `cmd /c`'s, `pwsh -Command`'s, `ssh`'s remote command, read with each name in its place as a
-  mark of its own (`CommandAnalysis.Scripts`) - or names anywhere in a line that reader cannot
-  read whole, unless the input declares a pattern, the person's own word on what the value may
-  be; never one beginning with `-` unless the input's own pattern takes it - and a host running
+  it, `cmd /c`'s, `pwsh -Command`'s, `ssh`'s remote command - or into the code it hands an
+  interpreter on its command line - `python -c`'s, `node -e`'s and `--eval`'s, `perl -e`'s,
+  `ruby -e`'s, `php -r`'s, `Rscript -e`'s, `deno eval`'s, `bun -e`'s and each other the one table
+  of them holds (`CommandAnalysis.InlineCodeReadings`, listed by `help runners`): each
+  interpreter, by its name with its version or none (`CommandAnalysis.IsVersionOf`, which
+  `PythonStart` and the phase parsers read Python's name by too), wherever the command may run a
+  program (`CommandAnalysis.ProgramsAt`), its own words read by its grammar as a wrapper's are
+  (`WrapperReading`, whole: an option it does not name is refused, for whether code follows
+  cannot be told), each code option's value before its first operand its code, and the first
+  operand after `deno eval` - each read with each name in its place as a mark of its own
+  (`CommandAnalysis.Scripts`), the first script that holds a name saying why it is refused; or
+  names anywhere in a line that reader cannot read whole, unless the input declares a pattern,
+  the person's own word on what the value may be; never one beginning with `-` unless the
+  input's own pattern takes it - and a host running
   one of its legs is told so with the hidden
   `--inputs-of-an-agent`, so it holds them by its own values; a person's `--input` is held to
   none of these. One owner words every refusal that says how a value is given or what named an input
@@ -13114,7 +13128,9 @@ takes none, which jest's and vitest's parsers may read as its value. Nothing is 
 cmd.exe would read again as its own an argument of a batch file or, on Windows, one that `fvm` hands on
 (`RunnerStart.Reread`). Pest is known by `php` given its file, or its own program, a batch file of it refused so too;
 `node --test` by `node` given `--test` before any file; pytest by itself or `python -m pytest`, and unittest by
-`python -m unittest` alone, Python's own options before the module read by one rule (`PythonStart`).
+`python -m unittest` alone, Python's own options before the module read by one rule (`PythonStart`), by the one owner
+of Python's options and of its name with its version (`CommandAnalysis.PythonValued`, `PythonFlags`, `IsVersionOf`),
+which Python's inline code is read by too; past one with which Python prints and ends, or stays, no module's tests run.
 
 A run whose strategy knows its report by name says so (`ShardRun.Report`), and only that file is read: coverage, or
 another program's report, may stand beside it. A report the command writes has to be below `{resultsDir}`, each shard's

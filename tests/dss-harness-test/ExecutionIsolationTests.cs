@@ -238,7 +238,7 @@ public sealed class ExecutionIsolationTests
             var ground = AgentStepGround.Of(config, definition: null, new WorkflowStep { Name = "think", Type = "reason" }, new AgentWorkspace(worktree, work, kit.Main, [], worktree, kit.Layout.Directory), webSearchGiven: false, [], []);
             using var launched = await isolation.ForLaunchAsync(config, ground, kit.Main, Path.Combine(kit.Layout.Directory, "steps", agent), Token);
 
-            return Caches(launched.Commands!);
+            return Caches(launched.ClaudeCode!);
         }
 
         async Task<string> ExecutionCachesAsync(ExecutionGround ground)

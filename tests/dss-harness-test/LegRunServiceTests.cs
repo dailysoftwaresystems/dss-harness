@@ -2747,7 +2747,7 @@ public sealed partial class LegRunServiceTests
             },
         };
 
-        runners.RunAsync(default!, default!, default).ReturnsForAnyArgs(new RunnerLegResult(
+        runners.RunAsync(default!, default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(new RunnerLegResult(
             ReachedVerdict.Of(LegVerdict.Passed),
             RunOutcome.Ok("ran"),
             new LegEntry { Leg = "native", Verdict = LegVerdict.Passed },
@@ -5666,10 +5666,6 @@ public sealed partial class LegRunServiceTests
     /// <summary>The record of the heavy legs a test's admission keeps: never this machine's own.</summary>
     private static string AdmissionRecord(TempDirectory temp) => temp.Combine("state", "admission.json");
 
-    /// <summary>
-    /// Whether a fold of <paramref name="tree"/> - another holder of its write lock - takes the lock at once, as this moment
-    /// finds it: taken, and let go at once, or held off by a holder.
-    /// </summary>
     /// <summary>A hold of the tree that counts its letting go before it lets the hold it wraps go.</summary>
     private sealed class CountedLetGo(IDisposable? held, Action counted) : IDisposable
     {
@@ -5680,6 +5676,10 @@ public sealed partial class LegRunServiceTests
         }
     }
 
+    /// <summary>
+    /// Whether a fold of <paramref name="tree"/> - another holder of its write lock - takes the lock at once, as this moment
+    /// finds it: taken, and let go at once, or held off by a holder.
+    /// </summary>
     private static string FoldsTake(string tree)
     {
         using var hold = MachineWideMutex.TryHold(MainTreeWriteLock.NameFor(tree), "a test's fold");

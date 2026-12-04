@@ -225,8 +225,8 @@ public sealed class ActionInputsTests
                 $"input 'message', given by an agent's call, is spliced into the script step 'greet' hands a shell in 'sh -c \"echo {{message}} {{label}}\"', {Read}",
                 $"input 'path', given by an agent's call, is spliced into the script step 'list' hands a shell in 'sh -c \"ls $1\" sh {{path}}', {Read}",
                 "input 'tool', given by an agent's call, stands in 'sh -c \"$RUNNER {tool}\"' of step 'dir', which cannot be read whole - '$RUNNER' "
-                    + "names the program it runs by a variable, which this does not read - so a shell may read it as commands: an agent's call gives "
-                    + "none there unless the input declares a pattern",
+                    + "names the program it runs by a variable, which this does not read - so a shell may read it as commands or an interpreter run "
+                    + "it as code: an agent's call gives none there unless the input declares a pattern",
                 $"input 'depth' of step 'list', given by an agent's call, is spliced into the script step 'list' hands a shell in 'pwsh -NoProfile -Command Get-ChildItem -Depth {{depth}}', {Read}",
                 $"input 'folder' of step 'dir', given by an agent's call, is spliced into the script step 'dir' hands a shell in 'cmd /d /c dir {{folder}}', {Read}",
             ],
@@ -241,6 +241,128 @@ public sealed class ActionInputsTests
 
         Assert.Empty(person.Refused);
         Assert.Equal(Given(("message", "hi"), ("label", "abc"), ("target", "a; reboot"), ("path", "docs"), ("tool", "make")), person.Action);
+    }
+
+    /// <summary>
+    /// An agent's value never stands in the code a step's line hands an interpreter on its command line, by the one table
+    /// of them - Python's -c, in a cluster and with its version too, and the Windows launcher's past its own -3; Node's -e,
+    /// --eval after an '=' and -pe; Perl's -e at the end of a cluster; Ruby's -e; PHP's -r; Rscript's -e; deno eval's code;
+    /// Bun's --eval; and an interpreter a wrapper runs - unless the input declares a pattern; each refused naming the
+    /// interpreter as the line names it, the step and the line. A value an interpreter is handed past its script or its
+    /// module, or as one of its own options that holds no code, is taken; an option of an interpreter's own its grammar
+    /// does not name leaves the line unread, its values refused as in any line that cannot be read whole. A person's
+    /// --input is held to none of these.
+    /// </summary>
+    [Fact]
+    public void AnAgentsValueAnInterpreterWouldRunAsCode_IsRefusedNamingTheInterpreter_UnlessTheInputDeclaresAPattern()
+    {
+        var file = ActionKit.Parse("probe.yml", """
+            inputs:
+              alpha:
+                description: code
+              bravo:
+                description: code
+              charlie:
+                description: code
+              delta:
+                description: code
+              echo:
+                description: code
+              foxtrot:
+                description: code
+              golf:
+                description: code
+              hotel:
+                description: code
+              india:
+                description: code
+              juliet:
+                description: code
+              kilo:
+                description: code
+              lima:
+                description: code
+              mike:
+                description: code
+              label:
+                pattern: '[a-z]+'
+              november:
+                description: a value
+              oscar:
+                description: a value
+              papa:
+                description: a value
+              quebec:
+                description: a value
+              romeo:
+                description: a value
+              sierra:
+                description: a value
+            steps:
+              - name: code
+                run: |
+                  python3 -c "print('{alpha}')"
+                  python3.12 -Bc "{bravo}"
+                  py -3 -c "{charlie}"
+                  node -e "{delta}"
+                  node --eval={echo}
+                  nodejs -pe "{foxtrot}"
+                  perl -lne "{golf}"
+                  ruby -W0 -e "{hotel}"
+                  php8.4 -d display_errors=1 -r "{india}"
+                  Rscript --vanilla -e "{juliet}"
+                  deno eval "{kilo}"
+                  bun --eval "{lima}"
+                  env PYTHONDONTWRITEBYTECODE=1 timeout 60 python3 -c "{mike}"
+                  python3 -c "print('{label}')"
+              - name: values
+                run: |
+                  python3 tool.py -c {november}
+                  node server.js -p {oscar}
+                  node -r ./setup.js app.js {papa}
+                  python3 -W ignore -m pytest -k {quebec}
+                  perl -I lib -0777 script.pl {romeo}
+              - name: unread
+                run: |
+                  node --harmony app.js {sierra}
+            """);
+        string[] code = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike"];
+        string[] values = ["label", "november", "oscar", "papa", "quebec", "romeo"];
+        var given = Given([.. code.Concat(values).Append("sierra").Select(name => (name, "x"))]);
+
+        static string Code(string input, string interpreter, string line)
+            => $"input '{input}', given by an agent's call, is spliced into the code step 'code' hands '{interpreter}' in '{line}', where it is run "
+                + "as code, not read as a value: an agent's call gives none there unless the input declares a pattern";
+
+        var agent = ActionInputs.Resolve(file, given, Given(), InputsGivenBy.Agent);
+
+        Assert.Equal(
+            [
+                Code("alpha", "python3", "python3 -c \"print('{alpha}')\""),
+                Code("bravo", "python3.12", "python3.12 -Bc \"{bravo}\""),
+                Code("charlie", "py", "py -3 -c \"{charlie}\""),
+                Code("delta", "node", "node -e \"{delta}\""),
+                Code("echo", "node", "node --eval={echo}"),
+                Code("foxtrot", "nodejs", "nodejs -pe \"{foxtrot}\""),
+                Code("golf", "perl", "perl -lne \"{golf}\""),
+                Code("hotel", "ruby", "ruby -W0 -e \"{hotel}\""),
+                Code("india", "php8.4", "php8.4 -d display_errors=1 -r \"{india}\""),
+                Code("juliet", "Rscript", "Rscript --vanilla -e \"{juliet}\""),
+                Code("kilo", "deno", "deno eval \"{kilo}\""),
+                Code("lima", "bun", "bun --eval \"{lima}\""),
+                Code("mike", "python3", "env PYTHONDONTWRITEBYTECODE=1 timeout 60 python3 -c \"{mike}\""),
+                "input 'sierra', given by an agent's call, stands in 'node --harmony app.js {sierra}' of step 'unread', which cannot be read whole - "
+                    + "'--harmony' is no option node reads, which reads each of its own by its exact spelling, a whole word: node refuses it or runs "
+                    + "it, or another of its name may take it as one of its own, which this does not read - so a shell may read it as commands or an "
+                    + "interpreter run it as code: an agent's call gives none there unless the input declares a pattern",
+            ],
+            agent.Refused);
+        Assert.Equal(Given([.. values.Select(name => (name, "x"))]), agent.Action);
+
+        var person = ActionInputs.Resolve(file, given, Given(), InputsGivenBy.Person);
+
+        Assert.Empty(person.Refused);
+        Assert.Equal(given, person.Action);
     }
 
     /// <summary>

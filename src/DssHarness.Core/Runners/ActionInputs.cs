@@ -461,7 +461,8 @@ public static class ActionInputs
         /// where it came from; null where it may - every value a person gives, whatever its declaration says of it then.
         /// An agent's call never overrides what the runner's <c>.env</c> supplies here - the match a value is supplied by,
         /// exact - or names one of its secrets - matched as the environment a secret is handed in may match it, whatever
-        /// the case - never gives one that a step's line hands a shell as commands (<see cref="Spliced"/>) unless the input
+        /// the case - never gives one that a step's line hands a shell as commands or an interpreter as code
+        /// (<see cref="Spliced"/>) unless the input
         /// declares a pattern, the person's own word on what its value may be, and never one that begins with <c>-</c>,
         /// which its program would read as an option, unless the input's pattern takes it.
         /// </summary>
@@ -499,12 +500,14 @@ public static class ActionInputs
     }
 
     /// <summary>
-    /// Each name a run line of <paramref name="file"/> holds where a shell reads it as commands, with why - its step and its
-    /// line named: in a script the line hands a shell - <c>sh -c</c>'s and the words after it, which the script may run,
-    /// <c>bash -c</c>'s, <c>cmd /c</c>'s, <c>pwsh -Command</c>'s, the command line ssh hands the remote shell: each script
-    /// the one owner of what a shell's script is reads (<see cref="CommandAnalysis.Scripts"/>) - or anywhere in a line that
-    /// reading cannot read whole, where it may. A value there is spliced into the commands the shell runs, so what it holds
-    /// is a command line of its giver's.
+    /// Each name a run line of <paramref name="file"/> holds where a shell reads it as commands or an interpreter runs it as
+    /// code, with why - its step and its line named: in a script the line hands a shell - <c>sh -c</c>'s and the words after
+    /// it, which the script may run, <c>bash -c</c>'s, <c>cmd /c</c>'s, <c>pwsh -Command</c>'s, the command line ssh hands
+    /// the remote shell - or in the code it hands an interpreter on its command line - <c>python -c</c>'s,
+    /// <c>node -e</c>'s, <c>perl -e</c>'s and each other the one table of them holds: each script the one owner of what a
+    /// script is reads (<see cref="CommandAnalysis.Scripts"/>), the first that holds a name saying why - or anywhere in a
+    /// line that reading cannot read whole, where it may. A value there is spliced into the commands the shell runs or the
+    /// code the interpreter runs, so what it holds is a command line or a program of its giver's.
     /// </summary>
     /// <param name="file">The steps one run runs on one machine.</param>
     /// <remarks>
@@ -531,16 +534,16 @@ public static class ActionInputs
 
                 var stem = Marks.Stem(command.Arguments);
                 var filled = names.Select((name, at) => (name, at)).ToDictionary(named => named.name, named => Marks.Of(stem, named.at), StringComparer.Ordinal);
-                var spliced = new bool[names.Count];
+                var spliced = new HandedScript?[names.Count];
                 string? unread = null;
 
                 try
                 {
                     foreach (var script in CommandAnalysis.Scripts([.. command.Arguments.Select(word => LegPathNames.Fill(word, filled, $"'{step.Name}' run line"))]))
                     {
-                        foreach (var at in Marks.In(script, stem, names.Count))
+                        foreach (var at in Marks.In(script.Text, stem, names.Count))
                         {
-                            spliced[at] = true;
+                            spliced[at] ??= script;
                         }
                     }
                 }
@@ -553,9 +556,13 @@ public static class ActionInputs
                 {
                     if (unread is not null)
                     {
-                        yield return (names[at], $"stands in '{command.Line}' of step '{step.Name}', which cannot be read whole - {unread} - so a shell may read it as commands: {Unless}");
+                        yield return (names[at], $"stands in '{command.Line}' of step '{step.Name}', which cannot be read whole - {unread} - so a shell may read it as commands or an interpreter run it as code: {Unless}");
                     }
-                    else if (spliced[at])
+                    else if (spliced[at] is { Interpreter: { } interpreter })
+                    {
+                        yield return (names[at], $"is spliced into the code step '{step.Name}' hands '{interpreter}' in '{command.Line}', where it is run as code, not read as a value: {Unless}");
+                    }
+                    else if (spliced[at] is not null)
                     {
                         yield return (names[at], $"is spliced into the script step '{step.Name}' hands a shell in '{command.Line}', where it is read as commands, not as a value: {Unless}");
                     }
@@ -565,7 +572,8 @@ public static class ActionInputs
     }
 
     /// <summary>
-    /// The word each name of a run line stands as while the line is read for where a shell reads it (<see cref="Spliced"/>):
+    /// The word each name of a run line stands as while the line is read for where a shell reads it or an interpreter runs it
+    /// (<see cref="Spliced"/>):
     /// its number between two of a stem - <c>harness_value</c> and one <c>x</c> more than any the line holds after it -
     /// which the line holds nowhere, and which no part of the line can make with a mark beside it, the stem beginning with
     /// no character it ends with. Letters, digits and <c>_</c>: no shell, cmd or PowerShell expands, splits or quotes one,
@@ -606,7 +614,7 @@ public static class ActionInputs
         public static string Of(string stem, int at) => $"{stem}{at.ToString(CultureInfo.InvariantCulture)}{stem}";
 
         /// <summary>The number of each name whose mark <paramref name="text"/> holds, searched once.</summary>
-        /// <param name="text">A script the line hands a shell.</param>
+        /// <param name="text">A script the line hands a shell, or code it hands an interpreter.</param>
         /// <param name="stem">The line's stem.</param>
         /// <param name="count">How many names the line holds.</param>
         public static IEnumerable<int> In(string text, string stem, int count)
