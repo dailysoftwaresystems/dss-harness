@@ -34,7 +34,7 @@ internal sealed class CodebaseAffectedWalk
         _sources = sources;
 
         var walked = CodebaseContextPack
-            .Walk(sources.Select((_, order) => new GraphWalked(Begins(order), CodebaseContextPack.EditedWeight, order, 0)), Steps, impact: true, _ => true)
+            .Walk(sources.Select((_, order) => new GraphWalked(Begins(order), CodebaseContextPack.EditedWeight, order, 0)), Steps, impact: true, _ => true, CodebaseAffectedPlaces.IsThrough)
             .ToList();
 
         _walked = walked.ToDictionary(reach => reach.Id, StringComparer.Ordinal);

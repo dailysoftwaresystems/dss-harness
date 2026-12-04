@@ -423,10 +423,13 @@ public static class CodeGraphContract
         Assert.True(orphans.Count == 0, $"'{extractor.Language}' version {extractor.Version} has extracts stored for no fixture it gives, in {version}: {string.Join(", ", orphans)}; remove them");
     }
 
-    /// <summary>The fixtures linked together by the one linker give the edges they name, from the line they name, as sure as they name.</summary>
+    /// <summary>
+    /// The fixtures linked together by the one linker give the edges they name, from the line they name, as sure as they
+    /// name - as an answer of one hop reads the link, an edge to a set of candidates an edge to each of them.
+    /// </summary>
     public static void Linked(ICodeGraphExtractor extractor, IReadOnlyList<CodeGraphFixture> fixtures)
     {
-        var linked = CodeGraphLinker.Link([.. fixtures.Select(fixture => new CodeGraphFile(fixture.Path, extractor.Language, extractor.Extract(new CodeFileInput(fixture.Path, fixture.Text))))]);
+        var linked = CodeGraphLinkerTests.Stood(CodeGraphLinker.Link([.. fixtures.Select(fixture => new CodeGraphFile(fixture.Path, extractor.Language, extractor.Extract(new CodeFileInput(fixture.Path, fixture.Text))))]));
 
         foreach (var expected in fixtures.SelectMany(fixture => fixture.Edges))
         {
@@ -480,7 +483,7 @@ public sealed record CodeGraphFixture(string Path, string Text)
     /// <summary>Nodes its extract must hold, each once, of the kind - and, where given, the lines - named.</summary>
     public IReadOnlyList<CodeGraphExpectedNode> Nodes { get; init; } = [];
 
-    /// <summary>Edges linking the fixtures together must give.</summary>
+    /// <summary>Edges linking the fixtures together must give, as an answer of one hop reads them: a reference left candidates an edge to each.</summary>
     public IReadOnlyList<CodeEdge> Edges { get; init; } = [];
 }
 

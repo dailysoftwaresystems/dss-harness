@@ -2183,5 +2183,5 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
 
     /// <summary>The files linked together, each read by PHP's implementation.</summary>
     private static CodeGraphLinked Link(params (string Path, string Text)[] files)
-        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "php", Read(file.Path, file.Text)))]);
+        => CodeGraphLinkerTests.Stood(CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "php", Read(file.Path, file.Text)))]));
 }

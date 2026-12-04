@@ -77,7 +77,7 @@ public sealed class CodeGraphExtractorsTests
         Assert.Contains("are named 'toy'", refused.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>A name no id and no file name can carry is refused, and so are the core's own names for a file and a set of files.</summary>
+    /// <summary>A name no id and no file name can carry is refused, and so are the core's own names for a file, a set of files and a set of candidates.</summary>
     /// <param name="language">The name.</param>
     [Theory]
     [InlineData("")]
@@ -87,6 +87,7 @@ public sealed class CodeGraphExtractorsTests
     [InlineData("to-y")]
     [InlineData("file")]
     [InlineData("files")]
+    [InlineData("candidates")]
     public void ANameNoIdCanCarry_IsRefused(string language)
     {
         var refused = Refused(Fake(language, ".toy"), Fallback());

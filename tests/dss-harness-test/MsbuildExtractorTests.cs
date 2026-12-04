@@ -267,13 +267,13 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
 
         var other = Extractor.Extract(new CodeFileInput("Other.csproj", "<Project>\n  <ItemGroup>\n    <None Include=\"$(Version)\" />\n  </ItemGroup>\n</Project>\n"));
         var code = new CSharpExtractor().Extract(new CodeFileInput("src/Read.cs", "namespace App;\n\npublic static class Read\n{\n    public static string Name() => \"Version\";\n}\n"));
-        var linked = CodeGraphLinker.Link(
+        var linked = CodeGraphLinkerTests.Stood(CodeGraphLinker.Link(
         [
             new CodeGraphFile("App.csproj", "msbuild", extract),
             new CodeGraphFile("Other.csproj", "msbuild", other),
             new CodeGraphFile("Directory.Build.props", "xml", new XmlExtractor().Extract(new CodeFileInput("Directory.Build.props", Props))),
             new CodeGraphFile("src/Read.cs", "csharp", code),
-        ]);
+        ]));
 
         Assert.Equal(
             [

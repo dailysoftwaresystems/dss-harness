@@ -1584,15 +1584,24 @@ public sealed class CodeGraphLinkerTests
         Assert.DoesNotContain(linked.Edges, edge => edge is { Kind: CodeEdgeKinds.Dispatches, To: "t:q.IB.Go" });
     }
 
-    /// <summary>An edge found two ways - a call through an import's prefix and the same call through the import itself - is listed once, as sure as its surest finding.</summary>
+    /// <summary>
+    /// An edge found two ways - a call through an import's prefix and the same call through the import itself - is listed
+    /// once, as sure as its surest finding, whichever is found first.
+    /// </summary>
     [Fact]
     public void AnEdgeFoundTwoWays_IsListedOnce_AsSureAsItsSurestFinding()
     {
-        var linked = Link(
-            File("lib.t", [Member("f", 0)]),
-            File("main.t", [Member("Go", 0)], [Call("Go", "f", 0), Call("Go", "f", 0, new ExtractQualifier(CodeQualifierKinds.Prefix, "l"))], imports: [Import(CodeImportForms.Relative, "lib.t"), Import(CodeImportForms.Relative, "lib.t") with { Prefix = "l" }]));
+        ExtractReference[] plain = [Call("Go", "f", 0)];
+        ExtractReference[] prefixed = [Call("Go", "f", 0, new ExtractQualifier(CodeQualifierKinds.Prefix, "l"))];
 
-        Assert.Equal(CodeConfidences.Exact, Assert.Single(linked.Edges, edge => edge is { Kind: CodeEdgeKinds.Calls, From: "t:Go", To: "t:f" }).Confidence);
+        foreach (var calls in new[] { plain.Concat(prefixed), prefixed.Concat(plain) })
+        {
+            var linked = Link(
+                File("lib.t", [Member("f", 0)]),
+                File("main.t", [Member("Go", 0)], [.. calls], imports: [Import(CodeImportForms.Relative, "lib.t"), Import(CodeImportForms.Relative, "lib.t") with { Prefix = "l" }]));
+
+            Assert.Equal(CodeConfidences.Exact, Assert.Single(linked.Edges, edge => edge is { Kind: CodeEdgeKinds.Calls, From: "t:Go", To: "t:f" }).Confidence);
+        }
     }
 
     /// <summary>
@@ -1634,8 +1643,8 @@ public sealed class CodeGraphLinkerTests
                 var forth = Again(world, after);
                 var back = Again(after, world);
 
-                Assert.Equal(CodeGraphLinker.Link(world).Edges, CodeGraphLinker.Relink(forth, world).Edges);
-                Assert.True(back.References <= CodeGraphLinker.Link(world).References);
+                Assert.Equal(Linked(world).Edges, Relinked(forth, world).Edges);
+                Assert.True(back.References <= Linked(world).References);
             }
         }
     }
@@ -1658,13 +1667,13 @@ public sealed class CodeGraphLinkerTests
         for (var round = 0; round < 80; round++)
         {
             var tree = Enumerable.Range(0, 9).Select(_ => RandomFile(random)).DistinctBy(file => file.Path).ToArray();
-            var linked = CodeGraphLinker.Link(tree);
+            var linked = Linked(tree);
 
             for (var change = 0; change < 30; change++)
             {
                 var after = Changed(random, tree);
-                var again = CodeGraphLinker.Relink(linked, after);
-                var whole = CodeGraphLinker.Link(after);
+                var again = Relinked(linked, after);
+                var whole = Linked(after);
 
                 Assert.Equal(whole.Edges, again.Edges);
                 Assert.Equal(whole.Symbols, again.Symbols, SymbolComparer.Instance);
@@ -1691,7 +1700,7 @@ public sealed class CodeGraphLinkerTests
 
         var added = Again(before, [caller, other, kept, File("lib.t", [Member("Old", 0), Member("Fresh", 0) with { Start = 2, End = 2 }], [Call("Old", "Kept", 0)])]);
         var moved = Again(before, [caller, other, kept, File("lib.t", [Member("Old", 0) with { Start = 3, End = 4 }], [Call("Old", "Kept", 0) with { Line = 4 }])]);
-        var whole = CodeGraphLinker.Link(before);
+        var whole = Linked(before);
 
         Assert.Equal(4, whole.References);
         Assert.Equal(2, added.References);
@@ -1728,7 +1737,7 @@ public sealed class CodeGraphLinkerTests
     {
         var (reader, before, after) = Reading()[read];
 
-        Assert.NotEqual(Found(CodeGraphLinker.Link(before), reader), Found(CodeGraphLinker.Link(after), reader));
+        Assert.NotEqual(Found(Linked(before), reader), Found(Linked(after), reader));
         Again(before, after);
     }
 
@@ -2607,8 +2616,8 @@ public sealed class CodeGraphLinkerTests
     /// </summary>
     private static CodeGraphLinked Again(IReadOnlyList<CodeGraphFile> before, IReadOnlyList<CodeGraphFile> after)
     {
-        var again = CodeGraphLinker.Relink(CodeGraphLinker.Link(before), after);
-        var whole = CodeGraphLinker.Link(after);
+        var again = Relinked(Linked(before), after);
+        var whole = Linked(after);
 
         Assert.Equal(whole.Edges, again.Edges);
         Assert.Equal(whole.Symbols, again.Symbols, SymbolComparer.Instance);
@@ -3241,7 +3250,7 @@ public sealed class CodeGraphLinkerTests
         var byPath = new ExtractNode("c:Reader.ByPath", CodeNodeKinds.Member, "ByPath", "Reader.ByPath", 5, 8, "ByPath") { Parent = "c:Reader" };
         var property = new ExtractNode("c:Reader.CallingConvention", CodeNodeKinds.Member, "CallingConvention", "Reader.CallingConvention", 6, 7, "CallingConvention") { Parent = "c:Reader" };
 
-        var linked = CodeGraphLinker.Link(
+        var linked = Linked(
         [
             new CodeGraphFile("app.json", "json", new FileExtract([key])),
             new CodeGraphFile("reader.c", "c", new FileExtract([reader, bySegment, byPath, property])
@@ -3269,7 +3278,7 @@ public sealed class CodeGraphLinkerTests
 
         foreach (var (naming, camelJoined, snakeJoined) in new[] { ((string?)null, true, false), ("snake_case", false, true), ("kebab-case", false, false) })
         {
-            var linked = CodeGraphLinker.Link(
+            var linked = Linked(
             [
                 new CodeGraphFile("a.json", "json", new FileExtract([camel, snake])),
                 new CodeGraphFile("reader.c", "c", new FileExtract([property])),
@@ -3293,7 +3302,7 @@ public sealed class CodeGraphLinkerTests
         var other = new ExtractNode("c:Shop.Cart2", CodeNodeKinds.Type, "Cart2", "Shop.Cart2", 1, 2, "Shop.Cart2") { Part = true };
         var whole = new ExtractNode("c:Shop.Order", CodeNodeKinds.Type, "Order", "Shop.Order", 1, 3, "Shop.Order");
 
-        var linked = CodeGraphLinker.Link(
+        var linked = Linked(
         [
             new CodeGraphFile("Views/Cart.xaml", "xml", new FileExtract([view])),
             new CodeGraphFile("Cart.xaml.cs", "c", new FileExtract([code, other, whole])),
@@ -3324,7 +3333,7 @@ public sealed class CodeGraphLinkerTests
         var code = new CodeGraphFile("Build.cs", "c", new FileExtract([Type("App"), Value("App.OutputPath", "string") with { Parent = "t:App" }]));
         var json = new CodeGraphFile("app.json", "json", new FileExtract([new ExtractNode("json:app.json#OutputPath", CodeNodeKinds.Member, "OutputPath", "OutputPath", 1, 1, "OutputPath") { SubKind = CodeSubKinds.Key }]));
 
-        var linked = CodeGraphLinker.Link([project, props, code, json]);
+        var linked = Linked([project, props, code, json]);
 
         Assert.Equal(
             [new CodeEdge("msbuild:app.csproj", "xml:Directory.Build.props#OutputPath", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact)],
@@ -3344,7 +3353,7 @@ public sealed class CodeGraphLinkerTests
     {
         static ExtractNode Data(string id, string name, string subKind) => new(id, CodeNodeKinds.Member, name, name, 1, 1, name) { SubKind = subKind };
 
-        var linked = CodeGraphLinker.Link(
+        var linked = Linked(
         [
             File("main.t", [Member("Go", 0)],
             [
@@ -3382,7 +3391,7 @@ public sealed class CodeGraphLinkerTests
     {
         static ExtractNode Styled(string name, string subKind) => new($"css:site.scss#{name}", CodeNodeKinds.Member, name, name, 1, 1, name) { SubKind = subKind };
 
-        var linked = CodeGraphLinker.Link(
+        var linked = Linked(
         [
             File("app.t", [Member("Go", 0), Member("Button", 0), Value("$radius", null)],
             [
@@ -3427,7 +3436,7 @@ public sealed class CodeGraphLinkerTests
         static ExtractReference Styling(string kind, string name, int line, string? qualifier)
             => new("css:site.scss#.card", kind, name, line) { Qualifier = qualifier is null ? null : new ExtractQualifier(qualifier) };
 
-        var linked = CodeGraphLinker.Link(
+        var linked = Linked(
         [
             new CodeGraphFile("site.scss", "css", Extract(
             [
@@ -3475,14 +3484,14 @@ public sealed class CodeGraphLinkerTests
                 new CodeGraphFile("reader.c", "c", new FileExtract([Type("Reader") with { End = 3 }, Value("Reader.Name", "string") with { Parent = "t:Reader" }]) { Literals = LiteralRow.Table(new LiteralRow(path, 3)) }),
             ];
 
-        var named = CodeGraphLinker.Link(Tree(100, "name")).Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).ToList();
+        var named = Linked(Tree(100, "name")).Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).ToList();
 
         Assert.Equal(
             [.. Enumerable.Range(0, 100).SelectMany(at => new[] { $"file:reader.c json:k{at}.json#name", $"t:Reader.Name json:k{at}.json#name" }).Order(StringComparer.Ordinal)],
             named.Select(edge => $"{edge.From} {edge.To}").Order(StringComparer.Ordinal));
         Assert.All(named, edge => Assert.Equal(CodeConfidences.Candidates, edge.Confidence));
 
-        var copies = CodeGraphLinker.Link(Tree(6, "checkout.title")).Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).ToList();
+        var copies = Linked(Tree(6, "checkout.title")).Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).ToList();
 
         Assert.Equal(
             [.. Enumerable.Range(0, 6).Select(at => $"file:reader.c json:k{at}.json#checkout.title").Order(StringComparer.Ordinal)],
@@ -3499,7 +3508,7 @@ public sealed class CodeGraphLinkerTests
     {
         static ExtractNode Key(string path) => new($"json:appsettings.json#{path}", CodeNodeKinds.Member, path.Split('.')[^1], path, 1, 1, path) { SubKind = CodeSubKinds.Key };
 
-        var linked = CodeGraphLinker.Link(
+        var linked = Linked(
         [
             new CodeGraphFile("appsettings.json", "json", new FileExtract([Key("Payments.TimeoutSeconds"), Key("Limits[1].Value")])),
             new CodeGraphFile("reader.c", "c", new FileExtract([Type("Reader") with { End = 5 }])
@@ -3533,7 +3542,7 @@ public sealed class CodeGraphLinkerTests
     {
         var json = new DssHarness.Core.Codebase.Languages.JsonExtractor().Extract(
             new CodeFileInput("appsettings.json", """{"Logging":{"LogLevel":{"Microsoft.AspNetCore":"Warning","Microsoft":{"AspNetCore":"Error"}}}}"""));
-        var linked = CodeGraphLinker.Link(
+        var linked = Linked(
         [
             new CodeGraphFile("appsettings.json", "json", json),
             new CodeGraphFile("reader.c", "c", new FileExtract([Type("Reader") with { End = 4 }])
@@ -3570,7 +3579,7 @@ public sealed class CodeGraphLinkerTests
         var yaml = new DssHarness.Core.Codebase.Languages.YamlExtractor().Extract(new CodeFileInput("config.yml", Config));
 
         string[] Reached(params string[] literals)
-            => [.. CodeGraphLinker.Link(
+            => [.. Linked(
                 [
                     new CodeGraphFile("config.yml", "yaml", yaml),
                     new CodeGraphFile("reader.c", "c", new FileExtract([Type("Reader") with { End = literals.Length }]) { Literals = LiteralRow.Table([.. literals.Select((literal, at) => new LiteralRow(literal, at + 1))]) }),
@@ -3591,7 +3600,7 @@ public sealed class CodeGraphLinkerTests
     {
         var json = new DssHarness.Core.Codebase.Languages.JsonExtractor().Extract(
             new CodeFileInput("appsettings.json", """{"Logging":{"LogLevel":{"Default":"Information","Microsoft.AspNetCore":"Warning"}}}"""));
-        var linked = CodeGraphLinker.Link(
+        var linked = Linked(
         [
             new CodeGraphFile("appsettings.json", "json", json),
             new CodeGraphFile("reader.c", "c", new FileExtract([Type("Reader") with { End = 4 }])
@@ -3631,7 +3640,7 @@ public sealed class CodeGraphLinkerTests
         var yaml = new DssHarness.Core.Codebase.Languages.YamlExtractor().Extract(new CodeFileInput("config.yml", Config));
 
         string[] Reached(params string[] literals)
-            => [.. CodeGraphLinker.Link(
+            => [.. Linked(
                 [
                     new CodeGraphFile("config.yml", "yaml", yaml),
                     new CodeGraphFile("reader.c", "c", new FileExtract([Type("Reader") with { End = literals.Length }]) { Literals = LiteralRow.Table([.. literals.Select((literal, at) => new LiteralRow(literal, at + 1))]) }),
@@ -3655,7 +3664,7 @@ public sealed class CodeGraphLinkerTests
                 new ExtractReference("d:ring.d#y", CodeEdgeKinds.Uses, "x", 1) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Own, "d:ring.d#x") },
             ],
         });
-        var around = CodeGraphLinker.Link([ring, new CodeGraphFile("reader.c", "c", new FileExtract([Type("Reader") with { End = 2 }]) { Literals = LiteralRow.Table(new LiteralRow("x.w", 1), new LiteralRow("x.z", 2)) })]);
+        var around = Linked([ring, new CodeGraphFile("reader.c", "c", new FileExtract([Type("Reader") with { End = 2 }]) { Literals = LiteralRow.Table(new LiteralRow("x.w", 1), new LiteralRow("x.z", 2)) })]);
 
         Assert.Equal([("d:ring.d#y.z", 2)], around.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses && edge.From == "file:reader.c").Select(edge => (edge.To, edge.Line)));
     }
@@ -3674,7 +3683,7 @@ public sealed class CodeGraphLinkerTests
             .Append(File("use.t", [Member("Go", 0)], [Call("Go", "Far", 0)], imports: [Import(CodeImportForms.Relative, "e/0.t")]))
             .ToArray();
         CodeGraphLinked? linked = null;
-        var thread = new Thread(() => linked = CodeGraphLinker.Link(files), 256 * 1024);
+        var thread = new Thread(() => linked = Linked(files), 256 * 1024);
 
         thread.Start();
         thread.Join();
@@ -3704,7 +3713,7 @@ public sealed class CodeGraphLinkerTests
         ]));
 
         string[] Joined(params string[] naming)
-            => [.. CodeGraphLinker.Link([keys, code], naming.Length == 0 ? null : naming).Edges
+            => [.. Linked([keys, code], naming.Length == 0 ? null : naming).Edges
                 .Where(edge => edge.Kind == CodeEdgeKinds.Uses)
                 .Select(edge => $"{edge.From} {edge.To}")
                 .Order(StringComparer.Ordinal)];
@@ -3727,7 +3736,7 @@ public sealed class CodeGraphLinkerTests
         var member = new ExtractNode("c:Helper", CodeNodeKinds.Member, ".btn", "Helper..btn", 1, 1, ".btn");
         var page = new ExtractNode("html:index.html#body", CodeNodeKinds.Section, "body", "index.html#body", 1, 9, "body");
 
-        var linked = CodeGraphLinker.Link(
+        var linked = Linked(
         [
             new CodeGraphFile("site.css", "css", new FileExtract([rule])),
             new CodeGraphFile("index.html", "html", new FileExtract([page])
@@ -3907,7 +3916,7 @@ public sealed class CodeGraphLinkerTests
     [Fact]
     public void ADirectorysScopeImport_ReachesEveryFileOfItsLanguageUnderIt_AndNoOther()
     {
-        var linked = CodeGraphLinker.Link(
+        var linked = Linked(
         [
             File("Views/_ViewImports.cshtml", [Member("Imported", 0)], imports: [Import(CodeImportForms.Directory, "Shop.Web")]) with { Language = "razor" },
             File("Views/Cart.cshtml", [Member("Cart", 0)], [Ref("Cart", CodeEdgeKinds.References, "Helper")]) with { Language = "razor" },
@@ -4081,7 +4090,7 @@ public sealed class CodeGraphLinkerTests
         const int Depth = 2_000;
         const int Calls = 1_000;
 
-        var linked = CodeGraphLinker.Link(
+        var linked = Linked(
         [
             .. Enumerable.Range(0, Depth).Select(at => File($"f{at}.t", [], imports: [Import(CodeImportForms.Relative, $"f{at + 1}.t") with { Export = true }])),
             File($"f{Depth}.t", [Type("lib.Ext"), Member("lib.Ext.Shout", 0) with { Extends = "app.Thing" }], scopes: [Open("lib")]),
@@ -4196,7 +4205,7 @@ public sealed class CodeGraphLinkerTests
     /// <summary>The child of <see cref="ExportsTwentyThousandFilesDeep_AreFollowedOnTheWalksOwnStack"/>: what the call through the first file's prefix found, and how sure.</summary>
     internal static string TwentyThousandExports() => SmallStack.Run(() =>
     {
-        var linked = CodeGraphLinker.Link(
+        var linked = Linked(
         [
             .. Enumerable.Range(0, 20_000).Select(at => File($"f{at}.t", [], imports: [Import(CodeImportForms.Relative, $"f{at + 1}.t") with { Export = true }])),
             File("f20000.t", [Member("Run", 0)]),
@@ -4219,7 +4228,158 @@ public sealed class CodeGraphLinkerTests
         Call(from, call, 0, new ExtractQualifier(CodeQualifierKinds.Value) { Link = first + 2 }) with { Line = line },
     ];
 
-    private static CodeGraphLinked Link(params CodeGraphFile[] files) => CodeGraphLinker.Link(files);
+    /// <summary>
+    /// References that may each be any of the declarations a name has are one edge each to one node standing for those
+    /// declarations (<see cref="CodeCandidateSet"/>), and that node one edge to each of them, made once: n references of a
+    /// name m declarations share are n + m edges, never n x m - one string of each id, shared by every edge that names it -
+    /// and a test's calls of them are one <c>tests</c> edge to the set of <c>tests</c> of the same members.
+    /// </summary>
+    [Fact]
+    public void ReferencesLeftCandidates_AreOneEdgeEachToOneSetOfThem_NeverOneToEachCandidate()
+    {
+        const int Declared = 7;
+        const int Callers = 11;
+
+        var linked = CodeGraphLinker.Link(
+        [
+            File("a.t", [.. Enumerable.Range(0, Declared).SelectMany(at => new[] { Type($"app.T{at}"), Member($"app.T{at}.Save", 0) })], scopes: [Open("app")]),
+            File("b.t",
+                [Type("use.U"), .. Enumerable.Range(0, Callers).Select(at => Member($"use.U.Go{at}", 0)), Member("use.U.Checks", 0) with { Test = true }],
+                [.. Enumerable.Range(0, Callers).Select(at => Call($"use.U.Go{at}", "Save", 0, new ExtractQualifier(CodeQualifierKinds.Value))), Call("use.U.Checks", "Save", 0, new ExtractQualifier(CodeQualifierKinds.Value))],
+                [Open("use")]),
+        ]);
+
+        List<string> saves = [.. Enumerable.Range(0, Declared).Select(at => $"t:app.T{at}.Save").Order(StringComparer.Ordinal)];
+        var calls = CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, saves);
+        var tests = CodeCandidateSet.IdOf(CodeEdgeKinds.Tests, saves);
+
+        static List<CodeEdge> Ordered(IEnumerable<CodeEdge> edges) => [.. edges.OrderBy(edge => edge.From, StringComparer.Ordinal).ThenBy(edge => edge.To, StringComparer.Ordinal)];
+
+        Assert.Equal(
+            Ordered([
+                .. Enumerable.Range(0, Callers).Select(at => $"t:use.U.Go{at}").Append("t:use.U.Checks").Select(from => new CodeEdge(from, calls, CodeEdgeKinds.Calls, 1, CodeConfidences.Candidates)),
+                .. saves.Select(save => new CodeEdge(calls, save, CodeEdgeKinds.Calls, 0, CodeConfidences.Exact)),
+            ]),
+            Ordered(linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls)));
+        Assert.Equal(
+            Ordered([new CodeEdge("t:use.U.Checks", tests, CodeEdgeKinds.Tests, 1, CodeConfidences.Candidates), .. saves.Select(save => new CodeEdge(tests, save, CodeEdgeKinds.Tests, 0, CodeConfidences.Exact))]),
+            Ordered(linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Tests)));
+        Assert.Equal([calls, tests], linked.Symbols.Where(symbol => symbol.Kind == CodeNodeKinds.Candidates).Select(symbol => symbol.Id).Order(StringComparer.Ordinal));
+        Assert.All(linked.Symbols.Where(symbol => symbol.Kind == CodeNodeKinds.Candidates), symbol => Assert.Empty(symbol.Paths));
+
+        // Each id is one string, however many edges name it.
+        var ends = linked.Edges.SelectMany(edge => new[] { edge.From, edge.To }).ToList();
+        Assert.Equal(ends.Distinct(StringComparer.Ordinal).Count(), ends.Distinct(ReferenceEqualityComparer.Instance).Count());
+    }
+
+    /// <summary>
+    /// The keys' join makes its candidates one node alike: each place a literal names several keys, and each value whose
+    /// name several keys' last segment is, is one <c>uses</c> edge to the set of those keys - n places and k values of a
+    /// name m keys share are n + k + m edges, never (n + k) x m.
+    /// </summary>
+    [Fact]
+    public void TheKeysJoin_UsesOneSetOfTheKeysANameJoins_NeverAnEdgeToEach()
+    {
+        const int Keys = 5;
+        const int Places = 6;
+        const int Values = 3;
+
+        var linked = CodeGraphLinker.Link(
+        [
+            .. Enumerable.Range(0, Keys).Select(at => new CodeGraphFile($"d{at}.json", "json", new FileExtract([new ExtractNode($"json:d{at}.json#timeout", CodeNodeKinds.Member, "timeout", "timeout", 1, 1, "timeout") { SubKind = CodeSubKinds.Key }]))),
+            new CodeGraphFile("reader.c", "c", new FileExtract([.. Enumerable.Range(0, Values).Select(at => new ExtractNode($"c:R{at}.Timeout", CodeNodeKinds.Member, "Timeout", $"R{at}.Timeout", 1, 1, "Timeout"))])
+            {
+                Literals = LiteralRow.Table([.. Enumerable.Range(0, Places).Select(at => new LiteralRow("timeout", at + 1))]),
+            }),
+        ]);
+
+        List<string> keys = [.. Enumerable.Range(0, Keys).Select(at => $"json:d{at}.json#timeout").Order(StringComparer.Ordinal)];
+        var set = CodeCandidateSet.IdOf(CodeEdgeKinds.Uses, keys);
+        var uses = linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).ToList();
+
+        Assert.Equal(Places + Values + Keys, uses.Count);
+        Assert.Equal(Places + Values, uses.Count(edge => edge.To == set && edge.Confidence == CodeConfidences.Candidates));
+        Assert.Equal(keys, uses.Where(edge => edge.From == set).Select(edge => edge.To).Order(StringComparer.Ordinal));
+        Assert.Equal([set], linked.Symbols.Where(symbol => symbol.Kind == CodeNodeKinds.Candidates).Select(symbol => symbol.Id));
+    }
+
+    /// <summary>
+    /// Each id is one string in a link, whichever way an edge comes to name it - a declaration's own, the type a member is
+    /// declared in - and a link made from another names each id the other named by the other's very string - a
+    /// declaration's, a file's, a set of candidates' - whether an edge is kept from it or found again, so what it keeps of
+    /// the one before costs no id's text twice.
+    /// </summary>
+    [Fact]
+    public void ALinkMadeAgain_NamesEachIdTheLinkBeforeNamed_ByThatLinksOwnString()
+    {
+        var saves = File("a.t", [Type("app.T0"), Member("app.T0.Save", 0) with { Parent = QualifiedName.Of("t:app.T0") }, Type("app.T1"), Member("app.T1.Save", 0) with { Parent = QualifiedName.Of("t:app.T1") }], scopes: [Open("app")]);
+        var kept = File("c.t", [Type("use.U"), Member("use.U.Go", 0)], [Call("use.U.Go", "Save", 0, new ExtractQualifier(CodeQualifierKinds.Value))], [Open("use")]);
+        CodeGraphFile Again() => File("b.t", [Type("use.V"), Member("use.V.Run", 0)], [Call("use.V.Run", "Save", 0, new ExtractQualifier(CodeQualifierKinds.Value))], [Open("use")]);
+
+        var before = CodeGraphLinker.Link([saves, Again(), kept]);
+        var after = CodeGraphLinker.Relink(before, [saves, Again(), kept]);
+
+        static IEnumerable<string> Ids(CodeGraphLinked linked) => linked.Edges.SelectMany(edge => new[] { edge.From, edge.To }).Concat(linked.Symbols.Select(symbol => symbol.Id));
+
+        var written = Ids(before).Distinct(StringComparer.Ordinal).ToDictionary(id => id, StringComparer.Ordinal);
+        Assert.Equal(written.Count, Ids(before).Distinct(ReferenceEqualityComparer.Instance).Count());
+        Assert.Contains(new CodeEdge("t:app.T0", "t:app.T0.Save", CodeEdgeKinds.Contains, 1, CodeConfidences.Exact), before.Edges);
+        var set = CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["t:app.T0.Save", "t:app.T1.Save"]);
+        Assert.Equal(
+            [new CodeEdge("t:use.U.Go", set, CodeEdgeKinds.Calls, 1, CodeConfidences.Candidates), new CodeEdge("t:use.V.Run", set, CodeEdgeKinds.Calls, 1, CodeConfidences.Candidates)],
+            after.Edges.Where(edge => edge.To == set).OrderBy(edge => edge.From, StringComparer.Ordinal));
+        Assert.Empty(Ids(after).Where(id => !ReferenceEquals(written.GetValueOrDefault(id, id), id)).Distinct(StringComparer.Ordinal));
+        Assert.Equal(written.Count, Ids(after).Distinct(StringComparer.Ordinal).Count());
+    }
+
+    /// <summary>
+    /// A use of a macro whose name two macros share - one of them writing a framework's test - is a test by its macro
+    /// through the set of the two (<see cref="CodeCandidateSet"/>): the set is gone through as a macro would be, and is
+    /// never one of the macros its uses are made of.
+    /// </summary>
+    [Fact]
+    public void AUseOfAMacroTwoShareTheNameOf_IsATestByItsMacro_ThroughTheirSet()
+    {
+        CodeGraphFile[] files =
+        [
+            File("a.h", [Member("a.TEST_X", 0) with { SubKind = "macro", Test = true }], scopes: [Open("a")]),
+            File("b.h", [Member("b.TEST_X", 0) with { SubKind = "macro" }], scopes: [Open("b")]),
+            File("u.t", [Type("use.U"), Member("use.U.Uses", 0) with { TestByMacro = true }], [Call("use.U.Uses", "TEST_X", 0, new ExtractQualifier(CodeQualifierKinds.Value))], [Open("use")]),
+        ];
+
+        var linked = CodeGraphLinker.Link(files);
+        var set = CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["t:a.TEST_X", "t:b.TEST_X"]);
+        Assert.Contains(new CodeEdge("t:use.U.Uses", set, CodeEdgeKinds.Calls, 1, CodeConfidences.Candidates), linked.Edges);
+
+        var (tests, used) = CodeGraphLinker.TestsByMacro(files.SelectMany(file => file.Extract!.Nodes), linked.Edges);
+
+        Assert.Equal(["t:use.U.Uses"], tests);
+        Assert.Equal(["t:a.TEST_X"], used);
+    }
+
+    private static CodeGraphLinked Link(params CodeGraphFile[] files) => Linked(files);
+
+    /// <summary>The link of <paramref name="files"/> as an answer of one hop reads it (<see cref="Stood"/>).</summary>
+    private static CodeGraphLinked Linked(IReadOnlyList<CodeGraphFile> files, IReadOnlyList<string>? keyNaming = null) => Stood(CodeGraphLinker.Link(files, keyNaming));
+
+    /// <summary>The link made from <paramref name="previous"/> of <paramref name="files"/>, as an answer of one hop reads it (<see cref="Stood"/>).</summary>
+    private static CodeGraphLinked Relinked(CodeGraphLinked previous, IReadOnlyList<CodeGraphFile> files, IReadOnlyList<string>? keyNaming = null) => Stood(CodeGraphLinker.Relink(previous, files, keyNaming));
+
+    /// <summary>
+    /// <paramref name="linked"/> with each set of candidates read as an edge to each member - the edge into the set's kind,
+    /// line and confidence - and the sets' own nodes and edges left out: what these tests say of what a reference reaches,
+    /// whichever node the link stands its candidates for by.
+    /// </summary>
+    internal static CodeGraphLinked Stood(CodeGraphLinked linked)
+    {
+        var members = linked.Edges.Where(edge => CodeCandidateSet.IsId(edge.From)).ToLookup(edge => edge.From, edge => edge.To, StringComparer.Ordinal);
+
+        return linked with
+        {
+            Symbols = [.. linked.Symbols.Where(symbol => symbol.Kind != CodeNodeKinds.Candidates)],
+            Edges = [.. linked.Edges.Where(edge => !CodeCandidateSet.IsId(edge.From)).SelectMany(edge => CodeCandidateSet.IsId(edge.To) ? members[edge.To].Select(member => edge with { To = member }) : [edge])],
+        };
+    }
 
     private static CodeGraphFile File(string path, IReadOnlyList<ExtractNode> nodes, IReadOnlyList<ExtractReference>? references = null, IReadOnlyList<ExtractScope>? scopes = null, IReadOnlyList<ExtractImport>? imports = null)
         => new(path, "t", Extract(nodes) with { References = references ?? [], Scopes = scopes ?? [], Imports = imports ?? [] });

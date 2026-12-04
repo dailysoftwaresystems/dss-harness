@@ -102,7 +102,7 @@ public sealed partial class CodebaseGraphServingTests
         AssertPinned(
             [
                 ("csharp", "Sum the areas of every shape in an order and report the largest of them", 161.6),
-                ("csharp", "Describe each shape for the report table", 168.7),
+                ("csharp", "Describe each shape for the report table", 168.3),
                 ("c", "Compute the total and the largest of the shapes' areas", 155.0),
                 ("c", "Describe each circle for the report table", 145.4),
                 ("dart", "Find the largest of the shapes by its area", 208.2),
