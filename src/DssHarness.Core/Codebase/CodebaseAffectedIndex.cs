@@ -77,6 +77,7 @@ internal sealed class CodebaseAffectedIndex
     private readonly Lazy<ILookup<string, string>> _generated;
     private readonly Lazy<GeneratedReads> _generatedReads;
     private readonly Lazy<ILookup<string, WideMark>> _wide;
+    private readonly Lazy<ILookup<string, WideMark>> _wideIn;
     private readonly Lazy<ILookup<string, (string Runner, IReadOnlyList<string> Keys, IReadOnlyList<string> Untold)>> _programRunners;
 
     /// <summary>The types that run the tests of a type, and those of them that are test types.</summary>
@@ -109,6 +110,7 @@ internal sealed class CodebaseAffectedIndex
         _generated = new(NamesInGenerated);
         _generatedReads = new(() => new GeneratedReads(_queries));
         _wide = new(WideByFolder);
+        _wideIn = new(() => WideMarks().ToLookup(mark => mark.Path, StringComparer.Ordinal));
         _programRunners = new(ProgramRunners);
     }
 
@@ -164,60 +166,92 @@ internal sealed class CodebaseAffectedIndex
     /// <summary>Every mark of <see cref="WideAt"/>, each once, a counted step each, whatever folders it is filed under.</summary>
     public IEnumerable<WideMark> WideMarks() => Work.Each(_wide.Value.SelectMany(folder => folder).Distinct<WideMark>(ReferenceEqualityComparer.Instance));
 
+    /// <summary>The marks of <see cref="WideAt"/> the file at <paramref name="path"/> holds, found at a step, each read a step.</summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    public IEnumerable<WideMark> WideIn(string path)
+    {
+        Work.Step();
+        return Work.Each(_wideIn.Value[path]);
+    }
+
     /// <summary>
     /// The marks of <see cref="WideAt"/>, by each folder of their file's projects: one pass over the files the view lists with
     /// such a mark (<see cref="CodebaseGraphQueries.WideFiles"/>) and their marks, each a counted step. Each is a doubt of its
     /// file's projects' tests, but one that names a folder (<see cref="ExtractDynamic.Folder"/>), which is of those below that
-    /// folder (<see cref="TestedBelow"/>).
+    /// folder (<see cref="TestedBelow"/>) - told once a folder, however many marks name it.
     /// </summary>
     private ILookup<string, WideMark> WideByFolder()
-        => Work.Each(_queries.WideFiles)
+    {
+        var told = new Dictionary<string, ImmutableSortedSet<string>?>(StringComparer.Ordinal);
+
+        return Work.Each(_queries.WideFiles)
             .SelectMany(path => Work.Each(_queries.ExtractOf(path)?.Dynamic ?? []).Where(mark => mark.ProjectWide).Select(mark => (Path: path, Mark: mark)))
             .Select(marked => (marked.Path, marked.Mark, Projects: ProjectsOf(marked.Path)))
             .Select(marked => new WideMark(
                 marked.Path,
                 marked.Mark,
-                marked.Mark.Folder is { } folder ? TestedBelow(folder) : marked.Projects,
+                marked.Mark.Folder is { } folder ? TestedBelow(folder, told) : marked.Projects,
                 [.. marked.Projects.SelectMany(FoldersOf).DefaultIfEmpty(string.Empty).Distinct(StringComparer.Ordinal)]))
             .SelectMany(marked => marked.Folders.Select(folder => (Folder: folder, Marked: marked)))
             .ToLookup(one => one.Folder, one => one.Marked, StringComparer.Ordinal);
+    }
 
     /// <summary>
-    /// The projects of the tests the view sees below <paramref name="folder"/>, by id in order: each file with tests there, at
-    /// any depth, a step, and its projects (<see cref="ProjectsOf"/>). None - so every test is in doubt - where it sees no test
-    /// there, as of a folder outside the tree, or a file of tests there is built with none: which tests are there is not
-    /// told by any project.
+    /// The projects of the tests the view sees below <paramref name="folder"/>, by id in order: of each file with tests there,
+    /// at any depth, its projects (<see cref="ProjectsOf"/>). None - so every test is in doubt - where it sees no test there,
+    /// as of a folder outside the tree, or a file of tests there is built with none: which tests are there is not told by any
+    /// project. Each folder's are told once into <paramref name="told"/>, after the folders in it - the most of theirs and its
+    /// own files' kept whole and the others added to them - so marks that name one folder, or folders one inside another, go
+    /// through what is below it once: a step for each folder, each file and each project added, never one a mark.
     /// </summary>
     /// <param name="folder">A folder, by its path from the tree's root.</param>
-    private IReadOnlyList<string> TestedBelow(string folder)
+    /// <param name="told">What each folder told before holds below it: its projects, none where it holds no test, and null where a test there is built with none.</param>
+    private IReadOnlyList<string> TestedBelow(string folder, Dictionary<string, ImmutableSortedSet<string>?> told)
     {
-        var projects = new SortedSet<string>(StringComparer.Ordinal);
-        var below = new Stack<string>([folder]);
-        var any = false;
+        // A folder is opened, and told once each folder in it is.
+        var left = new Stack<(string Folder, bool Opened)>([(folder, false)]);
 
-        while (below.TryPop(out var at))
+        while (left.TryPop(out var at))
         {
-            var (files, folders) = TestsUnder(at);
-
-            foreach (var file in Work.Each(files))
+            if (told.ContainsKey(at.Folder))
             {
-                any = true;
+                continue;
+            }
 
-                if (ProjectsOf(file) is not { Count: > 0 } of)
+            var (files, folders) = TestsUnder(at.Folder);
+
+            if (!at.Opened)
+            {
+                left.Push((at.Folder, true));
+
+                foreach (var inner in Work.Each(folders))
                 {
-                    return [];
+                    left.Push((inner, false));
                 }
 
-                projects.UnionWith(of);
+                continue;
             }
 
-            foreach (var inner in Work.Each(folders))
-            {
-                below.Push(inner);
-            }
+            told[at.Folder] = Together(
+            [
+                .. folders.Select(inner => told[inner]),
+                .. Work.Each(files).Select(file => ProjectsOf(file) is { Count: > 0 } of ? ImmutableSortedSet.CreateRange<string>(StringComparer.Ordinal, of) : null),
+            ]);
         }
 
-        return any ? [.. projects] : [];
+        return told[folder] is { Count: > 0 } projects ? [.. projects] : [];
+
+        // A file of tests built with no project leaves every test in doubt; else the largest kept whole, each other's project added a step each.
+        static ImmutableSortedSet<string>? Together(List<ImmutableSortedSet<string>?> sets)
+        {
+            if (sets.Exists(set => set is null))
+            {
+                return null;
+            }
+
+            var largest = sets.MaxBy(set => set!.Count) ?? ImmutableSortedSet<string>.Empty.WithComparer(StringComparer.Ordinal);
+            return sets.Where(set => !ReferenceEquals(set, largest)).Aggregate(largest, (whole, set) => whole.Union(Work.Each(set!)));
+        }
     }
 
     /// <summary>The name of the implementation that made the node <paramref name="id"/>, which its id begins with.</summary>
@@ -1061,7 +1095,8 @@ internal sealed class CodebaseAffectedIndex
 
 /// <summary>
 /// A mark that says what its code loads or runs may be any file of its projects (<see cref="ExtractDynamic.ProjectWide"/>),
-/// as a change of a file below their folders meets it (<see cref="CodebaseAffectedIndex.WideAt"/>).
+/// as a change of a file below their folders meets it (<see cref="CodebaseAffectedIndex.WideAt"/>) - and one that names a
+/// folder (<see cref="ExtractDynamic.Folder"/>) as whatever reaches its file meets it too (<see cref="CodebaseAffectedIndex.WideIn"/>).
 /// </summary>
 /// <param name="Path">The file it is in, relative to the tree with forward separators.</param>
 /// <param name="Mark">The mark.</param>

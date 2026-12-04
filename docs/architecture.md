@@ -7576,9 +7576,10 @@ file's directory, the root pytest runs them from (`FileExtract.TestsBelow`, whic
 from the file's text to the tests below its folder) - whatever project holds them, or none - but a `testpaths` entry
 outside that directory, by `..` or written from a disk's root, whose tests the file's place does not tell: its line is
 marked dynamic with the folder the entry names (`ExtractDynamic.Folder`, by its path from the tree's root), a doubt met by
-every change below the file's projects - by every change where it is in none - of the projects of the tests the graph sees
-below that folder, and of every test where it sees none there or one there is built with none, as of a folder outside the
-tree. A configuration of pytest's - one of pytest's own files, or a project's file that heads pytest's table or section,
+every change below the file's projects - by every change where it is in none - and by whatever reaches the file, what it
+loads among them wherever that lives, of the projects of the tests the graph sees below that folder, told once a folder
+however many entries name it, and of every test where it sees none there or one there is built with none, as of a folder
+outside the tree. A configuration of pytest's - one of pytest's own files, or a project's file that heads pytest's table or section,
 even one that sets nothing in it, or sets anything there, a string or not, as pytest 9.2.0's `config/findpaths.py` takes one,
 but a `pyproject.toml`'s bare `[tool.pytest]` - gives the Python files below it what pytest collects tests by
 (`FileExtract.Gives`: kind `pytest`, its `python_files`, `python_classes` and `python_functions`, each word as pytest reads
@@ -8512,7 +8513,10 @@ a directory code lists - so what changes made together changed is told as it was
 of the view without them and the view with them, kept as a `GraphBefore`): for each place of what they changed and all
 it declares - a namespace left out, which other files declare too - and of each set of files one was in and what
 generated code read one by, the steps it had and has no more; and, there and at every type built on one of them, whose
-bases say how it may be found, the doubt it was and is no more, or is of other projects now. Each is kept once for all
+bases say how it may be found, the doubt it was and is no more, or is of other projects now; and, of the marks that may
+load or run any file of their projects, those each change met and meets no more - every one above a file no longer read,
+and, above one read still, each the batch took away whose tests the marks above the file then do not add, none of them
+naming no project and not all its projects named between them - each folder told once a batch. Each is kept once for all
 the changes and what still holds is not, so it is as small as what they took away, and one thing taken out leads through
 another, taken out with it or after it, to what is left. The record names the build of the graph that made it - the
 linker's revision and the extractors' versions (`GraphBefore.Revision`, `Extractors`): one of another build is kept as
@@ -8580,8 +8584,9 @@ mark with `ProjectWide`: a runner's set-up a variable names, a test bound to a v
 file's projects - the tree's root where it is built with none, so a change anywhere is in doubt for every test, which never
 leaves a test out where the projects cannot say which tests are the file's - or, where the mark names a folder whose
 tests run with what it loads (`ExtractDynamic.Folder`: a pytest `testpaths` entry outside its configuration's directory),
-the projects of the tests the graph sees below that folder, and every test where it sees none there, as outside the
-tree; each mark met once a batch of changes, by the first change below its projects' folders, with every such change -
+the projects of the tests the graph sees below that folder, told once a folder however many marks name it, and every test
+where it sees none there, as outside the tree - such a mark met too where the walk reaches its file, by what the file
+loads wherever that lives; each mark met once a batch of changes, by the first change below its projects' folders, with every such change -
 the changes' folders walked each once from the nearest up to one walked before, the changes below a folder found by a
 search among them sorted by their folders, one list for every mark a folder holds - among the files the view lists with
 such a mark as it is indexed (`CodebaseGraphQueries.WideFiles`), never once a change; a test made in a

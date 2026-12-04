@@ -1635,6 +1635,73 @@ public sealed class CodebaseAffectedTests
     }
 
     /// <summary>
+    /// The tests below a folder that testpaths entries outside their configurations' directories name are told once a
+    /// folder, however many configurations name it: as many projects that each name one shared folder of as many tests take
+    /// work linear in them (each step counted, by <see cref="LinearWork.Holds"/>), never the configurations times the tests;
+    /// and a change of one project's test meets its own configuration's doubt alone, of the shared folder's project.
+    /// </summary>
+    [Fact]
+    public void AFolderManyConfigurationsNameOutsideTheirDirectories_IsToldOnce()
+    {
+        static AffectedTree Made(int many)
+            => AffectedTree.Of(
+            [
+                ("e2e/pyproject.toml", "[project]\nname = \"e2e\"\n"),
+                .. Enumerable.Range(0, many).SelectMany(at => new[]
+                {
+                    ($"packages/p{at}/pyproject.toml", $"[project]\nname = \"p{at}\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\", \"../../e2e\"]\n"),
+                    ($"packages/p{at}/tests/test_p.py", "def test_p():\n    assert True\n"),
+                    ($"e2e/test_{at}.py", $"def test_{at}():\n    assert True\n"),
+                }),
+            ]);
+
+        var change = new GraphAffecting("packages/p0/tests/test_p.py");
+
+        const int Many = 20;
+        var affected = Made(Many).Affected(change);
+        var doubt = Assert.Single(affected.Doubts);
+
+        Assert.Equal(["packages/p0/tests/test_p.py"], affected.Tests.Select(one => one.Path));
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "packages/p0/pyproject.toml"), (doubt.Kind, doubt.Path));
+        Assert.Equal(["pyproject:e2e/pyproject.toml"], doubt.Projects);
+        Assert.Equal(Many, affected.DoubtTests.Count);
+        Assert.All(affected.DoubtTests, test => Assert.StartsWith("e2e/test_", test.Path, StringComparison.Ordinal));
+
+        LinearWork.Holds(
+            many =>
+            {
+                var made = Made(many);
+                return () => Assert.Equal(many, made.Affected(change).DoubtTests.Count);
+            },
+            Many,
+            "configurations that each name one folder outside their directories, of as many tests");
+    }
+
+    /// <summary>
+    /// A module a configuration of pytest's loads - a plugin its addopts names, found under its pythonpath - is in doubt for
+    /// the tests below a folder its testpaths names outside its directory wherever the module lives, outside every folder of
+    /// the configuration's projects among them: those tests run with it, as the configuration's own do, which it reaches.
+    /// </summary>
+    [Fact]
+    public void WhatAConfigurationLoadsFromOutsideItsProjects_IsInDoubtForTheTestsOfAFolderItNamesOutside()
+    {
+        var tree = AffectedTree.Of(
+            ("services/api/pyproject.toml", "[project]\nname = \"api\"\n\n[tool.pytest.ini_options]\npythonpath = [\"../../shared\"]\naddopts = \"-p shared_hooks\"\ntestpaths = [\"tests\", \"../../integration/api\"]\n"),
+            ("services/api/tests/test_api.py", "def test_api():\n    assert True\n"),
+            ("shared/shared_hooks.py", "READY = True\n"),
+            ("integration/pyproject.toml", "[project]\nname = \"integration\"\n"),
+            ("integration/api/test_flow.py", "def test_flow():\n    assert True\n"));
+        var affected = tree.Affected("shared/shared_hooks.py");
+        var flow = Assert.Single(affected.Doubts);
+
+        Assert.Equal(["services/api/tests/test_api.py"], affected.Tests.Select(one => one.Path));
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "services/api/pyproject.toml"), (flow.Kind, flow.Path));
+        Assert.Equal(["pyproject:integration/pyproject.toml"], flow.Projects);
+        Assert.Equal(["integration/api/test_flow.py"], affected.DoubtTests.Select(one => one.Path));
+        Assert.Empty(affected.Unbounded);
+    }
+
+    /// <summary>
     /// The Python files below a configuration of pytest's are read with what it says pytest collects tests by - python_files,
     /// python_classes, python_functions - so a change of what such a test calls reaches it, and a test only pytest's defaults
     /// name in a module only the configuration collects is none. pytest takes the first configuration it finds from where a run
@@ -2098,6 +2165,64 @@ public sealed class CodebaseAffectedTests
         Assert.All(affected.Doubts, doubt => Assert.Equal((GraphAffectedDoubts.Unlinked, 0), (doubt.Kind, doubt.Projects.Count)));
         Assert.All(affected.Doubts, doubt => Assert.Equal(changes, affected.ChangesOf(doubt)));
         Assert.Equal(affected.Doubts, affected.Unbounded);
+    }
+
+    /// <summary>
+    /// What a change met before a batch of the marks that what their code loads may be any file of their projects, and
+    /// meets no more, is kept with it (<see cref="CodebaseAffected.Before"/>): a mark the batch took away, above a file read
+    /// still, and every mark above a file no longer read - but not one the marks above the file then cover: one that names
+    /// no project, or ones that name each of its projects between them. Each folder is told once a batch: as many runner
+    /// configurations no project holds that stop reading, half of them mended by the batch, and as many documents changed in
+    /// folders of their own take work linear in them (each step counted, by <see cref="LinearWork.Holds"/>), never the marks
+    /// times the changes.
+    /// </summary>
+    [Fact]
+    public void WhatABatchTookAwayOfTheMarksOfAnyFile_IsKeptWithEachChangeThatMetIt_UnlessStillCovered()
+    {
+        const string Stops = "{ \"require\": [\n";
+        const string Mended = "{ \"require\": [] }\n";
+
+        // One configuration mended: each document met it before and meets it no more; one taken out met it, and all it met.
+        var before = AffectedTree.Of(("cfg/.mocharc.json", Stops), ("docs0/a.md", "# A\n"), ("docs1/a.md", "# B\n"));
+        GraphAffecting[] documents = [new("docs0/a.md"), new("docs1/a.md")];
+
+        Assert.All(
+            before.Before(before.With(("cfg/.mocharc.json", Mended)), documents).Changes,
+            was => Assert.Equal([(GraphAffectedDoubts.Unlinked, "cfg/.mocharc.json", 0)], was.Doubts.Select(doubt => (doubt.Kind, doubt.Path, doubt.Projects.Count))));
+        var taken = before.Before(before.Without("docs0/a.md"), documents).Changes;
+
+        Assert.Equal([(GraphAffectedDoubts.Unlinked, "cfg/.mocharc.json")], taken[0].Doubts.Select(doubt => (doubt.Kind, doubt.Path)));
+        Assert.Empty(taken[1].Doubts);
+
+        // Of a project's two, the one left names the project: a change below it is still in doubt for the same tests.
+        var project = AffectedTree.Of(
+            ("web/package.json", "{ \"name\": \"web\" }\n"),
+            ("web/.mocharc.json", Stops),
+            ("web/tools/.mocharc.json", Stops),
+            ("web/docs/a.md", "# A\n"));
+        GraphAffecting[] document = [new("web/docs/a.md")];
+
+        Assert.Empty(Assert.Single(project.Before(project.With(("web/.mocharc.json", Mended)), document).Changes).Doubts);
+        Assert.Equal(
+            ["web/.mocharc.json", "web/tools/.mocharc.json"],
+            Assert.Single(project.Before(project.With(("web/.mocharc.json", Mended), ("web/tools/.mocharc.json", Mended)), document).Changes).Doubts.Select(doubt => doubt.Path).Order(StringComparer.Ordinal));
+
+        static (AffectedTree Before, AffectedTree After, GraphAffecting[] Changes) Made(int many)
+        {
+            var before = AffectedTree.Of([.. Enumerable.Range(0, many).SelectMany(at => new[] { ($"cfg{at}/.mocharc.json", Stops), ($"docs{at}/a.md", $"# A {at}\n") })]);
+            var after = before.With([.. Enumerable.Range(0, many / 2).Select(at => ($"cfg{at}/.mocharc.json", Mended))]);
+
+            return (before, after, [.. Enumerable.Range(0, many).Select(at => new GraphAffecting($"docs{at}/a.md")), .. Enumerable.Range(0, many / 2).Select(at => new GraphAffecting($"cfg{at}/.mocharc.json"))]);
+        }
+
+        LinearWork.Holds(
+            many =>
+            {
+                var (was, now, changes) = Made(many);
+                return () => Assert.All(was.Before(now, changes).Changes.Take(many), one => Assert.Empty(one.Doubts));
+            },
+            20,
+            "runner configurations that stop, half of them mended, and documents changed in folders of their own");
     }
 
     /// <summary>

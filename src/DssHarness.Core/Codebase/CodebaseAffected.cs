@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using DssHarness.Core.Output;
 using DssHarness.Core.Walks;
@@ -604,6 +605,16 @@ public sealed class CodebaseAffected
             yield return unlinked;
         }
 
+        // The tests below a folder a configuration names outside its own run with what it loads: whatever reaches it - what
+        // it loads among them, wherever that lives - is in doubt for them, as a change below its projects' folders is.
+        if (@as == CodebaseAffectedPlaces.Content && CodeGraphIds.PathOf(of) is { } file)
+        {
+            foreach (var wide in _queries.Affecting.WideIn(file).Where(mark => mark.Mark.Folder is not null))
+            {
+                yield return Doubt(wide);
+            }
+        }
+
         foreach (var unfound in UnfoundAt(@as, of))
         {
             yield return unfound;
@@ -839,16 +850,32 @@ public sealed class CodebaseAffected
     /// What a change met before a batch of the marks that may load or run any file of their projects
     /// (<see cref="CodebaseAffectedIndex.WideAt"/>), and meets no more, as <see cref="Before"/> keeps it: every such mark above a
     /// file the view after does not read; above one it reads, only a mark the view after holds no mark alike to - of the same
-    /// file, at the same folders, of no fewer projects - and none of those above the file then covers. Each view's marks gone
-    /// through once the batch, and what is gone made once for each folder of the changes and whether the view after reads
-    /// the file - so a batch that changed no such mark costs a step a mark, however many changes it holds.
+    /// file, at the same folders, of no fewer projects - whose tests the marks above the file then do not add: none of them
+    /// names no project, and they do not name each of its projects between them. What is above a folder is told once a folder,
+    /// from what is above the folder it is in - each view's marks at a folder gone through once the batch - and what is gone
+    /// once for each folder of the changes and whether the view after reads the file. So the work is a step for each folder
+    /// walked and each mark there, and each changed mark for each folder of the changes below it where no mark of the view
+    /// after names no project, never the marks above a folder for each folder; a batch that changed no such mark costs a step
+    /// a mark, however many changes it holds.
     /// </summary>
     private sealed class WideGone
     {
+        /// <summary>What the view after names above the tree's root: nothing.</summary>
+        private static readonly (bool Every, ImmutableHashSet<string> Projects) Nothing = (false, ImmutableHashSet<string>.Empty.WithComparer(StringComparer.Ordinal));
+
         private readonly CodebaseGraphQueries _before;
         private readonly CodebaseGraphQueries _after;
         private readonly HashSet<WideMark> _changed;
         private readonly Dictionary<(string Folder, bool Read), IReadOnlyList<GraphAffectedDoubt>> _gone = [];
+
+        /// <summary>Of each folder walked, every mark of the view before above a file of it, its nearest folder's first: those at the folder on those above it.</summary>
+        private readonly Dictionary<string, ImmutableStack<WideMark>> _every = new(StringComparer.Ordinal);
+
+        /// <summary>Of each folder walked, the changed marks above a file of it, its nearest folder's first: those at the folder on those above it.</summary>
+        private readonly Dictionary<string, ImmutableStack<WideMark>> _changedAbove = new(StringComparer.Ordinal);
+
+        /// <summary>Of each folder walked, what the view after names above a file of it: whether a mark there names no project, and each project the others name.</summary>
+        private readonly Dictionary<string, (bool Every, ImmutableHashSet<string> Projects)> _still = new(StringComparer.Ordinal);
 
         public WideGone(CodebaseGraphQueries before, CodebaseGraphQueries after)
         {
@@ -883,29 +910,69 @@ public sealed class CodebaseAffected
                 return known;
             }
 
-            var was = Above(_before, key.Folder).Where(mark => !read || _changed.Contains(mark)).Select(Doubt).ToList();
-            var still = read && was.Count > 0 ? Above(_after, key.Folder).Select(Doubt).ToList() : [];
+            if (!read)
+            {
+                return _gone[key] = [.. Work.Each(Told(_every, key.Folder, ImmutableStack<WideMark>.Empty, Every)).Distinct<WideMark>(ReferenceEqualityComparer.Instance).Select(Doubt)];
+            }
 
-            return _gone[key] = [.. was.Where(doubt => !still.Exists(one => Covers(one, doubt)))];
+            // A mark of the view after that names no project there adds every test: no changed one is gone.
+            var still = Told(_still, key.Folder, Nothing, Still);
+
+            return _gone[key] = still.Every
+                ? []
+                : [.. Work.Each(Told(_changedAbove, key.Folder, ImmutableStack<WideMark>.Empty, ChangedAbove)).Distinct<WideMark>(ReferenceEqualityComparer.Instance).Where(mark => !Covered(still, mark)).Select(Doubt)];
         }
 
-        /// <summary>The marks a file of <paramref name="folder"/> meets in <paramref name="view"/>, its nearest folder's first, each once.</summary>
-        private static IEnumerable<WideMark> Above(CodebaseGraphQueries view, string folder)
-        {
-            var met = new HashSet<WideMark>(ReferenceEqualityComparer.Instance);
+        /// <summary>Every mark of the view before above a file of <paramref name="folder"/>: those there, on <paramref name="above"/>, those above the folder.</summary>
+        private ImmutableStack<WideMark> Every(ImmutableStack<WideMark> above, string folder)
+            => _before.Affecting.WideAt(folder).Reverse().Aggregate(above, (marks, mark) => marks.Push(mark));
 
-            for (var at = folder; ; at = CodeGraphIds.DirectoryOf(at))
+        /// <summary>The changed marks above a file of <paramref name="folder"/>: those there, on <paramref name="above"/>, those above the folder.</summary>
+        private ImmutableStack<WideMark> ChangedAbove(ImmutableStack<WideMark> above, string folder)
+            => _before.Affecting.WideAt(folder).Where(_changed.Contains).Reverse().Aggregate(above, (marks, mark) => marks.Push(mark));
+
+        /// <summary>What the view after names above a file of <paramref name="folder"/>: what its marks there name, with <paramref name="above"/>, what those above the folder name.</summary>
+        private (bool Every, ImmutableHashSet<string> Projects) Still((bool Every, ImmutableHashSet<string> Projects) above, string folder)
+        {
+            var marks = _after.Affecting.WideAt(folder).ToList();
+            return marks.Count == 0 ? above : (above.Every || marks.Exists(mark => mark.Projects.Count == 0), above.Projects.Union(marks.SelectMany(mark => mark.Projects)));
+        }
+
+        /// <summary>Whether the marks of the view after above a file, naming <paramref name="still"/>'s projects between them, add every test <paramref name="mark"/> adds: it names projects, and they name each.</summary>
+        private static bool Covered((bool Every, ImmutableHashSet<string> Projects) still, WideMark mark)
+            => mark.Projects.Count > 0 && mark.Projects.All(still.Projects.Contains);
+
+        /// <summary>
+        /// What <paramref name="told"/> holds of <paramref name="folder"/>: each folder's told once, by <paramref name="at"/>, from
+        /// what the folder it is in holds - <paramref name="none"/> above the tree's root - so each folder is walked once.
+        /// </summary>
+        private static T Told<T>(Dictionary<string, T> told, string folder, T none, Func<T, string, T> at)
+        {
+            var walked = new Stack<string>();
+            var above = none;
+
+            for (var each = folder; ; each = CodeGraphIds.DirectoryOf(each))
             {
-                foreach (var mark in view.Affecting.WideAt(at).Where(met.Add))
+                if (told.TryGetValue(each, out var known))
                 {
-                    yield return mark;
+                    above = known;
+                    break;
                 }
 
-                if (at.Length == 0)
+                walked.Push(each);
+
+                if (each.Length == 0)
                 {
-                    yield break;
+                    break;
                 }
             }
+
+            while (walked.TryPop(out var each))
+            {
+                above = told[each] = at(above, each);
+            }
+
+            return above;
         }
     }
 
