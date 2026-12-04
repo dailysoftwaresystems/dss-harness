@@ -4670,9 +4670,10 @@ table (`GitVerbClasses.NamingForms`, each verb's `GitNamedForm`): the options wh
 `notes`'s `-F`/`--file`, `config`'s `--file`, `fast-import`'s marks, `index-pack`'s `-o`, `push`'s `--repo`,
 `rev-parse`'s `--resolve-git-dir`, `maintenance`'s `--config-file`), whether its operands are names (`index-pack`,
 `pack-objects`, `merge-file`), which of its words are repositories by git's own grammar (`fetch`, `push`, `ls-remote`,
-`remote`: `GitRepositoryWords`), and the verbs whose every form opens the tree (`init`, `worktree`, `unpack-file`). The
-repository is the first operand of a `fetch`, a `push` and an `ls-remote`, counted past the values their options take as
-the next word; what follows it - a refspec, a pattern - names none. Every operand of a `fetch --multiple` and of a `remote
+`remote`: `GitRepositoryWords`), and the verbs whose every form opens the tree (`init`, `worktree`, `unpack-file`) -
+and, by the same grammar, the one writer of the work tree that reaches repositories by its own fetch, `pull`, its tree met
+as a writer's ever is. The repository is the first operand of a `fetch`, a `pull`, a `push` and an `ls-remote`, counted
+past the values their options take as the next word; what follows it - a refspec, a pattern - names none. Every operand of a `fetch --multiple` and of a `remote
 update` is a configured remote or group alone, any other word refused by git and so reaching none, and a `fetch --all`
 reaches every remote. A `remote`'s first operand is its subcommand, which names none: `add` names the address it adds,
 `show`, `prune` and `set-head` the remotes they ask, `update` the remotes and groups it fetches, and every other
@@ -4707,7 +4708,9 @@ mirror where it is given whole, and where git meets the tree as it stands howeve
 tree's, however many times the tool asks them, a fetch and a listing each asking git twice first and a reading of an
 address not at all; and an agent's repository, whose configuration opens with an include of the main checkout's, reaches
 the main checkout's origin as git reads it through that include. Where a word only starts the name of an option that takes a value, which git takes for that option only where no
-other option it knows starts so, the count of the operands from there is not known, and each one from there is weighed.
+other option it knows starts so, the count of the operands from there is not known, and each one from there is weighed;
+so is it after an option one git takes its value for from the next word and another only glued (`pull`'s `-j`,
+`GitRepositoryWords.Unsure`).
 `GitMirrors.Naming` weighs each name against the tree, the input (`-`) none:
 one that leads into the tree from where git is asked meets the mirror's work tree, synced first and listed as a
 writer's, so a tag reads its message as the file stands and the packs a `pack-objects` writes come back, on every

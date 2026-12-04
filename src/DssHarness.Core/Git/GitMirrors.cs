@@ -490,10 +490,10 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         // reaches by its remotes are git's own answer (RemotesAsked, GitRemotes), asked of git here, as this git would be
         // met, only where its command line asks any and the tree is not refused: so a fetch of origin meets the git
         // directories alone where origin's address is not the tree's.
-        var reached = apart || pinned.Pin is not { } reachedIn || RemotesAsked(arguments) is not { } asked
+        var remotesReached = apart || pinned.Pin is not { } reachIn || RemotesAsked(arguments) is not { } remotesAsked
             ? null
-            : await reach(asked, LegacyOf(reachedIn)).ConfigureAwait(false);
-        var naming = apart || pinned.Pin is not { } namedIn ? default : Naming(arguments, directory, namedIn.Tree, pins.WorkWrites, reached);
+            : await reach(remotesAsked, LegacyOf(reachIn)).ConfigureAwait(false);
+        var naming = apart || pinned.Pin is not { } namedIn ? default : Naming(arguments, directory, namedIn.Tree, pins.WorkWrites, remotesReached);
 
         // A verb that opens no name of the work tree - a treeless one whose command line names nothing of the tree, and a hash
         // of files of the caller's own outside the tree, read unfiltered - meets the mirror of the git directories alone: the
@@ -1346,6 +1346,11 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 {
                     configured = true;
                 }
+                else if (word.Length == name.Length && grammar?.Unsure?.Any(one => one.Length > 2 && one.StartsWith(name, StringComparison.Ordinal)) is true)
+                {
+                    // Its value the next word for one git and glued alone for another: the count from here is not known.
+                    unsure = true;
+                }
                 else if (word.Length == name.Length && grammar?.Valued.Contains(name, StringComparer.Ordinal) is true)
                 {
                     // Its value the next word, which names nothing - an operand, where the count is not known.
@@ -1379,6 +1384,15 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
                     all ??= grammar?.All?.FirstOrDefault(one => one.Length == 2 && one[1] == word[letter]);
                     configured |= grammar?.Configured?.Any(one => one.Length == 2 && one[1] == word[letter]) is true;
+
+                    if (grammar?.Unsure?.Any(one => one.Length == 2 && one[1] == word[letter]) is true)
+                    {
+                        // Its value the rest of the word where glued; alone, the next word its value for one git and an
+                        // operand for another, so the count from here is not known.
+                        unsure |= letter + 1 == word.Length;
+
+                        break;
+                    }
 
                     if (grammar?.Valued.Any(one => one.Length == 2 && one[1] == word[letter]) is true)
                     {

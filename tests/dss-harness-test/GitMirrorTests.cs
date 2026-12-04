@@ -1927,7 +1927,9 @@ public sealed class GitMirrorTests
     /// settings of any git leave, skipDefaultUpdate alone among them; no word, the branch's
     /// remote or origin, fetch.all's remotes too, and for a push its push remote, remote.pushDefault, its remote or origin,
     /// a group's remotes as a word's; a remote update with no word the group default where one is set, and with a last word
-    /// default where none is, every remote; and a remote added, its address, a remote's name among them. A legacy file that
+    /// default where none is, every remote; a remote added, its address, a remote's name among them; a pull as a fetch, an
+    /// option whose value one git takes from the next word and another only glued (its -j) weighing every word after it;
+    /// and a fetch's newer options' values never taken for its repository. A legacy file that
     /// could not be read leaves what it reaches unknown; git's own options before the verb are every question's; the branch
     /// is asked only where it chooses, and read from below refs/heads/ alone; and no remote the tool gives git is named as
     /// one of git's own.
@@ -2015,6 +2017,13 @@ public sealed class GitMirrorTests
             (a, ["remote", "update", "default"], "main", [("../a", Of("it names 'default', which no group is, and git reaches 'a'", "../a"))]),
             (a, ["remote", "add", "x", "../x"], "main", [("../x", "it names '../x'")]),
             (a, ["remote", "add", "x", "a"], "main", [("a", "it names 'a'")]),
+            (defaults, ["pull", "--rebase"], "main", [("../u", Of("it names no repository, and git reaches 'up'", "../u"))]),
+            (a, ["pull", "--ff-only", "a", "main"], "main", [("../a", Of("it names 'a'", "../a"))]),
+            (a, ["pull", "-j", "4", "a"], "main", [("4", "it names '4'"), ("../a", Of("it names 'a'", "../a"))]),
+            (a, ["pull", "--jobs", "4", "a"], "main", [("4", "it names '4'"), ("../a", Of("it names 'a'", "../a"))]),
+            (a, ["pull", "-j4", "a", "main"], "main", [("../a", Of("it names 'a'", "../a"))]),
+            (skips, ["pull", "--all"], "main", [("../a", Of("its option '--all' reaches 'a'", "../a")), ("../h", Of("its option '--all' reaches 'h'", "../h")), ("../t", Of("its option '--all' reaches 't'", "../t"))]),
+            (a, ["fetch", "--negotiation-restrict", "main", "a"], "main", [("../a", Of("it names 'a'", "../a"))]),
             (a, ["remote", "show", "a", "b"], "main", [("../a", Of("it names 'a'", "../a")), ("b", "it names 'b'")]),
         })
         {
@@ -2222,7 +2231,7 @@ public sealed class GitMirrorTests
     /// a remote's name with a slash, one an include of its configuration names, one the user's configuration alone names, one
     /// a legacy file keeps, an address git rewrites - by the repository's configuration or by the command line's own setting -
     /// the remote a push goes to by default, every remote for --all, and a group's for --multiple and for a fetch of one
-    /// word. A remote whose address leads into the tree, and one elsewhere that no work writes, are let through; one that
+    /// word - and a pull's, whose own fetch reaches it, though it writes the tree. A remote whose address leads into the tree, and one elsewhere that no work writes, are let through; one that
     /// leads out of the tree from where it is asked is refused where git runs over the tree's mirror, and let through where
     /// git meets the tree as it stands. Each git that would reach a repository is answered unrun (<see cref="Reaching"/>).
     /// </summary>
@@ -2271,6 +2280,7 @@ public sealed class GitMirrorTests
             (["fetch", "--all"], Remote("its option '--all' reaches 'glob'")),
             (["fetch", "--multiple", "both"], Remote("it names 'both', a group that holds 'team/up'")),
             (["fetch", "both"], Remote("it names 'both', a group that holds 'team/up'")),
+            (["pull", "team/up"], Remote("it names 'team/up'")),
         })
         {
             var answered = await pinned.RunAsync(tree, arguments, cancellationToken: token);
@@ -4482,7 +4492,7 @@ public sealed class GitMirrorTests
 
     /// <summary>
     /// The real runner, each git given <paramref name="global"/> for its user's configuration where one is given; and each git
-    /// that would reach a repository - a fetch, a push, a listing of a remote's refs, a remote shown - answered at once,
+    /// that would reach a repository - a fetch, a push, a pull, a listing of a remote's refs, a remote shown - answered at once,
     /// unrun, and kept: no test reaches a repository or the network, and what was kept says which gits were let through.
     /// </summary>
     private sealed class Reaching(IProcessRunner real, string? global) : IProcessRunner
@@ -4496,7 +4506,7 @@ public sealed class GitMirrorTests
         {
             string[] asked = [.. request.Arguments.Skip(GitGlobalOptions.SubcommandAt(request.Arguments))];
 
-            if (asked is ["fetch" or "push" or "ls-remote", ..] or ["remote", "show", ..])
+            if (asked is ["fetch" or "push" or "ls-remote" or "pull", ..] or ["remote", "show", ..])
             {
                 _reached.Enqueue(asked);
 

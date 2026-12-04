@@ -2304,7 +2304,7 @@ public sealed partial class GitClient(
 
         if (over is null && hooks is null)
         {
-            var asked = directory;
+            var askedIn = directory;
             var met = await _mirrors.MeetAsync(
                 pins,
                 directory,
@@ -2315,7 +2315,7 @@ public sealed partial class GitClient(
                 cancellationToken,
                 given => RefreshAsync(given, cancellationToken),
                 (given, leftOut, marked) => MarkAsync(given, leftOut, marked, cancellationToken),
-                (remotes, legacy) => ReachAsync(asked, remotes, legacy, cancellationToken),
+                (remotes, legacy) => ReachAsync(askedIn, remotes, legacy, cancellationToken),
                 say).ConfigureAwait(false);
 
             if (met.Refused is { } refused)
