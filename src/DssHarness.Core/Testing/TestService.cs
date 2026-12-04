@@ -896,7 +896,7 @@ public sealed class TestService(
         var came = new Dictionary<string, string>(StringComparer.Ordinal);
         var sources = new SourceFiles(_fileSystem, start);
         var named = false;
-        var told = new HashSet<string>(StringComparer.Ordinal);
+        var reported = new HashSet<string>(StringComparer.Ordinal);
         string? unknown = null;
         string? unnamedFirst = null;
 
@@ -917,7 +917,7 @@ public sealed class TestService(
                         // red is two.
                         if (!test.Loaded)
                         {
-                            told.Add(test.Full);
+                            reported.Add(test.Full);
                         }
 
                         AgainOutcomes.Tell(came, asked, test);
@@ -966,7 +966,7 @@ public sealed class TestService(
         {
             var run = ended();
 
-            return run with { Reported = strategy?.Collected(run.Output) is { } collected ? collected == told.Count : null };
+            return run with { Reported = strategy?.Collected(run.Output) is { } collected ? collected == reported.Count : null };
         }
     }
 

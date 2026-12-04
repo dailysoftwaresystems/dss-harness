@@ -538,9 +538,12 @@ public sealed partial class HelpTests
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
-            "each held to what the last build of its project said, as it was read before the leg's first process of tests "
-                + "started - the tests are the work's own code, and can write a record after it was written - a record that says "
-                + "another of what it registers or of its variables, or whose build said nothing of it, leaving the part untold "
+            "each held to what the last build of its project said, as the harness saved it as that build ended, with that "
+                + "build (`MSBuildWitness.EndBuild`, gone as the next begins), and read once, before the leg's first process of "
+                + "tests started - the tests are the work's own code, and can write a record after it was written, as an earlier "
+                + "run's could: a run that does not build reads the copy saved, never MSBuild's record again, and every reading "
+                + "of what a build said as its tests run reads that copy - a record that says another of what it registers or of "
+                + "its variables, or whose build said nothing of it, or where nothing was saved, leaving the part untold "
                 + "(`BuiltApplication.Differs`), and the options the build said read beside the record's;",
             architecture,
             StringComparison.Ordinal);

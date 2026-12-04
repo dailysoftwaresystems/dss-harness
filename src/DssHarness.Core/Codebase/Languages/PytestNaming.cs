@@ -97,7 +97,7 @@ internal sealed class PytestNaming
     }
 
     /// <summary>
-    /// The naming of the file at <paramref name="path"/>: of the runs that collect it (<see cref="CollectsFile"/>), whose classes
+    /// The naming of the file at <paramref name="path"/>: of the runs that collect it (<see cref="CollectsFile(string)"/>), whose classes
     /// and functions name its tests and which run its classes' members on them - of none where none does, for no run runs a
     /// member of a class of it on that class; what a class built on one runs it inherits by is every run's (<see cref="Members"/>).
     /// </summary>
@@ -222,7 +222,7 @@ internal sealed class PytestNaming
     private sealed record Run(IReadOnlyList<string> Files, IReadOnlyList<string> Classes, IReadOnlyList<string> Functions)
     {
         /// <summary>
-        /// Whether the run collects the module at <paramref name="path"/>, by <see cref="Files"/> (<see cref="PytestNaming.CollectsFile"/>) -
+        /// Whether the run collects the module at <paramref name="path"/>, by <see cref="Files"/> (<see cref="PytestNaming.CollectsFile(string, IReadOnlyList{string})"/>) -
         /// a package's <c>__init__.py</c> as any other module: pytest 7 matched one only to make its package's collector, whose
         /// module it collected where <c>python_files</c> names it, and 8 and 9 collect it so alone.
         /// </summary>

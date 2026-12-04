@@ -725,7 +725,8 @@ public sealed class RedProofTests
             [(ItemSteps.Two, FlowProofCandidateVerdicts.Needed), (Three, FlowProofVerdicts.Untold)],
             test.Candidates.Select(candidate => (candidate.Item, candidate.Verdict)));
         var alone = Assert.IsType<FlowProofAlone>(test.Alone);
-        Assert.Equal(([ItemSteps.Two], (string?)null, (string?)null), (alone.Items, alone.Without, alone.WithoutAgain));
+        Assert.Equal([ItemSteps.Two], alone.Items);
+        Assert.Equal(((string?)null, (string?)null), (alone.Without, alone.WithoutAgain));
         Assert.StartsWith("the tree without every other work item's changes could not be made: what 'f2' took of agent 'a3' is not known: its record is gone", alone.Untold, StringComparison.Ordinal);
         Assert.Equal(
             (FlowProofVerdicts.Red, (string?)null, $"it was red when run again in the same tree; it passed without {Two}'s changes, twice, but whether {Two}'s changes alone make it red could not be told: {alone.Untold}"),

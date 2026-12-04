@@ -377,7 +377,8 @@ public sealed partial class TestServiceTests
     {
         temp.WriteFile(Fixture, "fixture");
 
-        _ = Says(temp, factory, made: ["T.dll", "U.dll"]);
+        // Its build said what each application registers as each process's record says it, and neither variables nor options.
+        _ = BuildSays(temp, factory, hooks is null ? null : $"{hooks}||", made: ["T.dll", "U.dll"]);
 
         // One listing ask says every assembly; two say one each, so a record is seen to keep what its first process said.
         IReadOnlyList<IReadOnlyList<(string Output, string Gives)>> listing;

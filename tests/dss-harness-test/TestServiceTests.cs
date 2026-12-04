@@ -2995,7 +2995,14 @@ public sealed partial class TestServiceTests
     /// Has the leg's build say it made each of <paramref name="made"/>, every one a test project's; and where its tests are
     /// to say what they run.
     /// </summary>
-    private static string Says(TempDirectory temp, HarnessFactory factory, params string[] made)
+    private static string Says(TempDirectory temp, HarnessFactory factory, params string[] made) => BuildSays(temp, factory, null, made);
+
+    /// <summary>
+    /// Has the leg's build say it made each of <paramref name="made"/>, every one a test project's, each saying
+    /// <paramref name="built"/> as its build ended - what it registers, its variables and its options, a <c>|</c> between
+    /// two (<see cref="MSBuildWords.Say"/>), nothing where <see langword="null"/>; and where its tests are to say what they run.
+    /// </summary>
+    private static string BuildSays(TempDirectory temp, HarnessFactory factory, string? built, params string[] made)
     {
         var directory = Output(temp);
         var witness = new MSBuildWitness(factory.FileSystem, temp.Path, directory, Built.Project);
@@ -3004,7 +3011,15 @@ public sealed partial class TestServiceTests
 
         foreach (var output in made)
         {
-            MSBuildWords.Say(MSBuildWords.In(directory, witness.MadeArgument), Path.GetFullPath("/tree/App.csproj"), Output(temp, output));
+            // The lines a record says before what its build said as it ended, as every one this harness writes says them.
+            MSBuildWords.Say(
+                MSBuildWords.In(directory, witness.MadeArgument),
+                Path.GetFullPath("/tree/App.csproj"),
+                Output(temp, output),
+                calibration: built is null ? null : string.Empty,
+                shown: built is null ? null : string.Empty,
+                hooks: built is null ? null : string.Empty,
+                built: built);
         }
 
         witness.EndBuild();

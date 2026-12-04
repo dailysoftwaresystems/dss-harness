@@ -319,6 +319,9 @@ public sealed class MSBuildWitnessTests
                 "calibration $(MSBuildVersion) $(_DssHarnessCalibration)",
                 "shown $([MSBuild]::Escape($(_DssHarnessShownSaid)))",
                 "hooks $([MSBuild]::Escape($(_DssHarnessHooks)))",
+                "built-hooks $([MSBuild]::Escape($(_DssHarnessBuiltHooks)))",
+                "built-variables $([MSBuild]::Escape($(_DssHarnessBuiltVariables)))",
+                "built-options $([MSBuild]::Escape($(_DssHarnessBuiltOptions)))",
             ],
             says.Descendants("_DssHarnessSaid").Select(line => (string?)line.Attribute("Include")));
         Assert.Equal(
@@ -1557,15 +1560,19 @@ public sealed class MSBuildWitnessTests
     public void WhatATestApplicationIsStartedWith_IsSaidOptionByOption(string held, string said, params string[] named)
     {
         var chooses = TargetNamed("_DssHarnessChooses").Element("PropertyGroup")!;
+        var built = TargetNamed("_DssHarnessBuilt").Element("PropertyGroup")!;
+        var patterns = TargetNamed("_DssHarnessWords").Element("PropertyGroup")!;
 
-        string Of(string property) => chooses.Element(property)!.Value;
+        string Of(string property) => patterns.Element(property)!.Value;
 
-        foreach (var (property, source) in new[]
+        // What the tests start with and what the build said they would, each said by the same steps.
+        foreach (var (steps, property, source) in new[]
         {
-            ("_DssHarnessOptions", ("'$(_DssHarnessOnPlatform)' == 'true'", "$(TestingPlatformCommandLineArguments)")),
-            ("_DssHarnessCliOptions", ("'$(_DssHarnessOnPlatform)' == 'true' and '$(_DssHarnessStarted)' != 'true'", "@(_DssHarnessCliItem, ' ')")),
-            ("_DssHarnessStarts", ("'$(_DssHarnessStarted)' == 'true'", "$(StartArguments)")),
-            ("_DssHarnessRunsWith", ("'$(_DssHarnessStarted)' == 'true'", "$(_DssHarnessArguments)")),
+            (chooses, "_DssHarnessOptions", ("'$(_DssHarnessOnPlatform)' == 'true'", "$(TestingPlatformCommandLineArguments)")),
+            (chooses, "_DssHarnessCliOptions", ("'$(_DssHarnessOnPlatform)' == 'true' and '$(_DssHarnessStarted)' != 'true'", "@(_DssHarnessCliItem, ' ')")),
+            (chooses, "_DssHarnessStarts", ("'$(_DssHarnessStarted)' == 'true'", "$(StartArguments)")),
+            (chooses, "_DssHarnessRunsWith", ("'$(_DssHarnessStarted)' == 'true'", "$(_DssHarnessArguments)")),
+            (built, "_DssHarnessBuiltOptions", ("'$(_DssHarnessBuiltOn)' == 'true'", "$(TestingPlatformCommandLineArguments) $(StartArguments)")),
         })
         {
             Assert.Equal(
@@ -1577,7 +1584,7 @@ public sealed class MSBuildWitnessTests
                     ($"'$({property})' != '!'", $"$([System.Text.RegularExpressions.Regex]::Replace('$({property})', '$(_DssHarnessJoinedValues)', '$1$2=_'))"),
                     ($"'$({property})' != '!'", $"$([System.Text.RegularExpressions.Regex]::Replace('$({property})', '$(_DssHarnessValues)', '$1_'))"),
                 ],
-                chooses.Elements(property).Select(step => ((string?)step.Attribute("Condition"), step.Value)));
+                steps.Elements(property).Select(step => ((string?)step.Attribute("Condition"), step.Value)));
         }
 
         // As MSBuild takes each step, by .NET's own expressions.
@@ -2762,6 +2769,8 @@ public sealed class MSBuildWitnessTests
         File.Move(leg.Whole("aside.txt"), said);
         leg.Witness.EndBuild();
 
+        // A run after that build, whose tests say what they ran over what the later run's readying left.
+        leg.Tested("T.dll");
         Assert.Null(leg.Unproved());
     }
 

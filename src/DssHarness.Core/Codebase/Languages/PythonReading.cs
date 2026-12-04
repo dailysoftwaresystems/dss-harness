@@ -272,7 +272,7 @@ internal sealed class PythonReading
 
     /// <summary>
     /// Whether pytest collects the file by its name - its <c>python_files</c>, <c>test_*.py</c> and <c>*_test.py</c> where its
-    /// configuration sets none (<see cref="PytestNaming.CollectsFile"/>): the one file whose functions and classes pytest's naming
+    /// configuration sets none (<see cref="PytestNaming.CollectsFile(string)"/>): the one file whose functions and classes pytest's naming
     /// names are tests.
     /// </summary>
     private readonly bool _pytestFile;
@@ -561,7 +561,7 @@ internal sealed class PythonReading
     /// <summary>
     /// Whether unittest and Django collect the file named <paramref name="name"/> by its name - <c>test*.py</c>, so <c>tests.py</c>, the
     /// module Django's <c>startapp</c> writes - which those runners search for <c>TestCase</c> subclasses alone; a directory's name
-    /// makes no file one. pytest's files are its naming's (<see cref="PytestNaming.CollectsFile"/>): by default neither a
+    /// makes no file one. pytest's files are its naming's (<see cref="PytestNaming.CollectsFile(string)"/>): by default neither a
     /// <c>testing.py</c> nor a <c>testclient.py</c>, whose names unittest's pattern takes.
     /// </summary>
     private static bool UnittestFile(string name)

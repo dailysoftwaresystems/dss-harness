@@ -152,7 +152,7 @@ public sealed partial class HelpTests
             $"{nameof(RedProof)}.SameError",
             $"{nameof(RedProof)}.TryAsync",
             $"{nameof(Core.Testing.LegRed)}.{nameof(Core.Testing.LegRed.Wholly)}",
-            $"{nameof(FlowAffectedResult)}.{nameof(FlowAffectedResult.At)}",
+            $"{nameof(FlowAffectedResult)}.{nameof(FlowAffectedResult.Order)}",
         })
         {
             Assert.Contains($"`{owner}`", Prose.Document("docs", "architecture.md"), StringComparison.Ordinal);

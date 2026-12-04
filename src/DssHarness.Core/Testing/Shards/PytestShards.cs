@@ -1537,7 +1537,7 @@ public sealed class PytestShards : ITestShardStrategy
 
             at = 3;
         }
-        else if (shebang is not ([var python] or ["/usr/bin/env", var python]) || !PythonStart.Reads(python))
+        else if (shebang switch { [var alone] => alone, ["/usr/bin/env", var named] => named, _ => null } is not { } python || !PythonStart.Reads(python))
         {
             return false;
         }
