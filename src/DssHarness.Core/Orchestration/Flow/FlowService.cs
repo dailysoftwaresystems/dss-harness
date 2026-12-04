@@ -1102,9 +1102,10 @@ public sealed class FlowService(
     /// <summary>
     /// A run's records as they stand, for its report - the one place the read verb, the analysis and the session's end
     /// read them: its state, questions, updates, events (a torn last line said in its notes), its item agents' closure
-    /// ledgers, the issues it owed a later round, its frozen definition and its record of affected tests - the last two
-    /// each read as itself or why it cannot be read, so the report says which it was rather than the read refusing the
-    /// whole report - with what its engine is doing and the thresholds every report of the run is computed by.
+    /// ledgers, the issues it owed a later round, its frozen definition, its record of affected tests and each test step's
+    /// proof of who broke its red tests - the last three each read as itself or why it cannot be read, so the report says
+    /// which it was rather than the read refusing the whole report - with what its engine is doing and the thresholds every
+    /// report of the run is computed by.
     /// </summary>
     /// <param name="layout">The run's layout.</param>
     /// <param name="flow">The run's state.</param>
@@ -1117,6 +1118,23 @@ public sealed class FlowService(
         var (events, torn) = FlowEventLog.Read(_fileSystem, layout.EventsFile);
         var (definition, why) = _store.ReadDefinitionOrWhy(layout);
         var (affected, affectedWhy) = _store.ReadAffectedTestsOrWhy(layout);
+        var proofs = new List<FlowProof>();
+        var proofsUnread = new List<(string File, string Why)>();
+
+        foreach (var step in flow.Steps.Where(step => step.Type == "test"))
+        {
+            var file = Path.Combine(layout.InstanceDirectory(step.Instance, step.Agent), OrchestratorLayout.ProofFileName);
+            var (proof, proofWhy) = _store.ReadProofOrWhy(file);
+
+            if (proof is not null)
+            {
+                proofs.Add(proof);
+            }
+            else if (proofWhy is not null)
+            {
+                proofsUnread.Add((file, proofWhy));
+            }
+        }
 
         return new FlowRunReportSource(
             layout,
@@ -1134,7 +1152,9 @@ public sealed class FlowService(
             DefinitionWhy: why,
             Engine: engine,
             Affected: affected,
-            AffectedWhy: affectedWhy);
+            AffectedWhy: affectedWhy,
+            Proofs: proofs,
+            ProofsUnread: proofsUnread);
     }
 
     /// <inheritdoc/>

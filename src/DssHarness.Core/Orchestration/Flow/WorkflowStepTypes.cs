@@ -111,7 +111,7 @@ public static class WorkflowStepTypes
         /// them (<see cref="LegStepRunner"/>) and no model does: what a red entry names, its log among it, is
         /// the engine's own.
         /// </summary>
-        public bool AnswersLegs => Output is { } output && (output == LegsOutput(arms: false) || output == LegsOutput(arms: true));
+        public bool AnswersLegs => Output is { } output && (output == LegsOutput(arms: false) || output == LegsOutput(arms: true) || output == LegsOutput(arms: false, proved: true));
     }
 
     /// <summary>The keys every step takes, group or typed step alike.</summary>
@@ -216,7 +216,7 @@ public static class WorkflowStepTypes
             ["read main", "write the tree of the agent it works in"],
             "maxReasoningAgents"),
         new("build", [.. LegKeys, KeepGoingKey], [], "red", "BuildStepRunner: IBuildLegs over LegRunService, IAgentIsolation.ForExecutionAsync", ["run(tree)"], "maxParallelProcesses", LegsOutput(arms: false)),
-        new("test", [.. LegKeys, .. TestKeys, KeepGoingKey], ["exclude", "labels", "filterFrom", "affected", "noTests"], "red", "TestStepRunner: ITestLegs over LegRunService, IAgentIsolation.ForExecutionAsync", ["run(tree)"], "maxParallelProcesses", LegsOutput(arms: false)),
+        new("test", [.. LegKeys, .. TestKeys, KeepGoingKey], ["exclude", "labels", "filterFrom", "affected", "noTests"], "red", "TestStepRunner: ITestLegs over LegRunService, IAgentIsolation.ForExecutionAsync, RedProof over ItemChanges, RerunTree and IBuildLegs", ["run(tree)"], "maxParallelProcesses", LegsOutput(arms: false, proved: true)),
         new("run", [.. LegKeys, new("runner", "the predefined runner the step runs") { Required = true }, RunInputs, KeepGoingKey], ["inputs"], "red", "RunStepRunner: IRunnerLegs over LegRunService, HarnessConfig.WritingRunners, IAgentIsolation.ForExecutionAsync", ["run(tree)", "write(tree) where its runner says writesTree"], "maxParallelProcesses", LegsOutput(arms: false)),
         new(
             "check-mutations",
@@ -261,14 +261,14 @@ public static class WorkflowStepTypes
             [.. FoldKeys, new("discardUncommitted", "discard what is not committed rather than folding it; it then folds nothing, and takes no allow and no within")],
             [],
             null,
-            "DeleteAgentStepRunner: IAgentService.DeleteAsync held to its dry run, FoldLedger, FoldWithin, ItemChanges",
+            "DeleteAgentStepRunner: IAgentService.DeleteAsync held to its dry run, FoldLedger, FoldWithin, ItemChanges, RerunTree.TakeAwayAsync",
             ["write main", "write the agent's tree"],
             "releases the open-agent slot",
             FoldOutput),
         new(
             "refresh",
             [
-                new("of", "the create-agent step whose agent the step works on, which it waits for through dependsOn"),
+                new("of", "the create-agent step whose agent the step works on, which it waits for through dependsOn; or, in the recovery, source: the step is then raised for each step the run is sent back to, never scheduled, and works on that step's agent"),
                 new("others", "a create-agent step: the step works on every other live agent of the run that has a worktree, each on its own"),
                 new("paths", "the paths it weighs; absent, what its of and its keys say") { Reading = KeyReading.ListOrExpression },
                 new("all", "weigh every path the main tree moved, in place of paths"),
@@ -284,7 +284,7 @@ public static class WorkflowStepTypes
         new(
             "rebase",
             [
-                new("of", "the create-agent step whose agent the step works on, which it waits for through dependsOn"),
+                new("of", "the create-agent step whose agent the step works on, which it waits for through dependsOn; or, in the recovery, source: the step is then raised for each step the run is sent back to, never scheduled, and works on that step's agent"),
                 new("others", "a create-agent step: the step works on every other live agent of the run that has a worktree, each on its own"),
                 new("settled", "paths reconciled by hand: written out only, a person's answer"),
                 new("merge", "paths both trees changed whose clean three-way merge it takes") { Reading = KeyReading.ListOrExpression },
@@ -580,7 +580,7 @@ public static class WorkflowStepTypes
         new("filter", "the test units it runs, each a value its legs' runner's filter option takes - a test class, a test name, a ctest name pattern - written out, or an expression that yields them, read where the step starts: the tests any of them names run, the units joined by the test invocation's filterJoin - by '|' for ctest, dotnet test, dart test and each other runner 'help config' names, and ':' for GoogleTest, where it declares none - each after a filterArg of its own where nothing joins them; a filter that reads no unit runs no test, and the step ends skipped, saying so; absent, every test of its legs runs") { Reading = KeyReading.ListOrExpression },
         new("filterWhen", "an expression that says whether the filter is given - or, beside a filterFrom other than named, whether the units it says are chosen: where it reads false, every test of the step's legs runs; absent, the filter is given") { Reading = KeyReading.Expression },
         new("filterFrom", "where the step's units come from, a template filled where it starts to one word. named: its filter, as written or as its expression yields, and none where it says none - the default. changes: what the work item its in names changed itself, found by the engine from the run's codebase graph and matched to what each leg's runner lists, a doubt adding tests and never removing one, kept under the item in the run's record of affected tests, merged and never shrunk. both: the two together. items: what every work item of the run kept there, together, leg by leg - a leg any item ran whole runs whole, and so does one an item that chose leg by leg holds no choice for, its line saying which item and why. Absent, named, so a flow that says nothing runs as it did before"),
-        new("affected", "the key of the run's record of affected tests (affected-tests.json) the step keeps its filter's units under, a template: written whole before its legs run, the key's entry replaced - none where its filterWhen read false - and removed where the step is skipped by its when or runs for a work item a plan update takes back; beside filterFrom changes or both, the step keeps what it chose under its work item instead, merged and never shrunk, even for an item a plan update takes back, whose undo is still its change, and the key names the entry for a reader; run.affectedTests reads every unit kept, each once; given only beside filter or filterFrom changes or both"),
+        new("affected", "the key of the run's record of affected tests (affected-tests.json) the step keeps its filter's units under, a template: written whole before its legs run, the key's entry replaced - none where its filterWhen read false - and removed where the step is skipped by its when or runs for a work item a plan update takes back, and how each came out on each leg kept there as a step of a work item ends, which the gate reads as the item's own result; beside filterFrom changes or both, the step keeps what it chose under its work item instead, merged and never shrunk, even for an item a plan update takes back, whose undo is still its change, and the key names the entry for a reader; run.affectedTests reads every unit kept, each once; given only beside filter or filterFrom changes or both"),
         new("noTests", "why the step runs no test where its filter reads no unit - or its item's changes reach no test and nothing is in doubt, after the engine's own sentence of what they reached, or the run's items kept nothing - a template: its record says it as the step ends skipped; given only beside filter or a filterFrom other than named"),
         new("exclude", "tests it leaves out, by name"),
         new("labels", "labels it selects its tests by"),
@@ -679,15 +679,25 @@ public static class WorkflowStepTypes
     /// typed errors, only the lines no parser held as the tail, and the log the phase wrote where this machine holds it,
     /// whose lines the digest's ranges number, and where the run's records are; and, only of a red leg whose tests ran in
     /// shards, each shard that did not pass, and its whole command where they did and were not shown to run what it does.
+    /// A test step's, which <paramref name="proved"/> its red legs, says of each red entry each red test with its verdict, its
+    /// owner, why, whether it is red only in the combined code, each work item that selected it with how it came out in its
+    /// own run, and how the run's red results say it, and how many red tests each verdict holds, with where the proof is
+    /// kept (<see cref="RedProof.Tell"/>).
     /// </summary>
-    private static string LegsOutput(bool arms) => ObjectOf(
+    private static string LegsOutput(bool arms, bool proved = false) => ObjectOf(
         [
             ("passed", Flag),
             ("exitCode", WholeNumber),
             ("verdicts", ListOf(ObjectOf(("leg", Text), ("verdict", Text)))),
-            ("red", ListOf(ObjectOf([("leg", Text), ("verdict", Text), ("phase", TextOrNull), ("detail", Text), ("tail", ListOf(Text)), ("digest", DigestOutput), ("log", TextOrNull), .. arms ? new[] { ("arm", TextOrNull) } : [("failedUnits", FailedUnitsOutput), ("shards", ShardsOutput), (LegWhole.Name, WholeOutput)]]))),
+            ("red", ListOf(ObjectOf(
+            [
+                ("leg", Text), ("verdict", Text), ("phase", TextOrNull), ("detail", Text), ("tail", ListOf(Text)), ("digest", DigestOutput), ("log", TextOrNull),
+                .. arms ? new[] { ("arm", TextOrNull) } : [("failedUnits", FailedUnitsOutput), ("shards", ShardsOutput), (LegWhole.Name, WholeOutput)],
+                .. proved ? new[] { ("tests", ProvedTestsOutput) } : [],
+            ]))),
             ("runDirectory", TextOrNull),
             ("isolation", IsolationOutput),
+            .. proved ? new[] { ("proof", ObjectOrNullOf([.. FlowProofVerdicts.All.Select(verdict => (verdict, WholeNumber)), ("record", Text)])) } : [],
 
             // A sweep's alone: what it says where its arms named none and nothing was swept, and the copy of a commit
             // it ran on, with what of it could not be taken away.
@@ -850,6 +860,21 @@ public static class WorkflowStepTypes
         ("stepsPlanned", WholeNumber),
         ("unattributed", WholeNumber),
         ("said", Text));
+
+    /// <summary>
+    /// What a test step's red entry says of each red test its proof judged (<see cref="RedProof.Tell"/>): the test, its
+    /// unit, verdict, owner and why, whether it is red only in the combined code, each work item that selected it with what
+    /// selected it and how it came out in its own run, and what the run's red results say of it.
+    /// </summary>
+    private static string ProvedTestsOutput => ListOf(ObjectOf(
+        ("test", Text),
+        ("unit", TextOrNull),
+        ("verdict", Text),
+        ("owner", TextOrNull),
+        ("why", Text),
+        ("combinedOnly", Flag),
+        ("selectedBy", ListOf(ObjectOf(("item", Text), ("name", Text), ("source", Text), ("path", ListOf(Text)), ("came", TextOrNull), ("verdict", TextOrNull)))),
+        ("said", Text)));
 
     /// <summary>A schema of an object holding exactly <paramref name="properties"/>, each named and none other, as the subset closes every object.</summary>
     private static string ObjectOf(params (string Name, string Schema)[] properties) => Closed("\"object\"", properties);

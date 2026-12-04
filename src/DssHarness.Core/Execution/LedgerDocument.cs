@@ -104,7 +104,9 @@ public sealed record LedgerDocumentLeg(
     string? HostRunId = null,
     string? LogBroughtBack = null,
     Testing.Shards.LegShards? Shards = null,
-    Testing.Affected.AffectedLeg? Affected = null)
+    Testing.Affected.AffectedLeg? Affected = null,
+    Testing.LegRed? Red = null,
+    IReadOnlyList<Testing.Affected.LegAgainTest>? Again = null)
 {
     /// <summary>
     /// The line as the entry it was written from: every member the ledger writes of a leg's work, read back - its phases
@@ -177,6 +179,12 @@ public sealed record LedgerDocumentLeg(
                 }
                 : null,
             Affected = impossible is null ? Affected?.Through(said) : null,
+
+            // A line an earlier release wrote names no red tests, and reads as one that named none, as it did.
+            Red = Red is { } red ? red with { Tests = [.. red.Tests ?? []], Unknown = red.Unknown is { } unknown ? said(unknown) : null } : null,
+
+            // A line an earlier release wrote ran nothing again, and reads as one that did not.
+            Again = Again is { } again ? [.. again] : null,
             FailedUnits = FailedUnits is { } failed
                 ? failed with { Units = [.. failed.Units ?? []], Unread = failed.Unread is { } unread ? said(unread) : null }
                 : null,

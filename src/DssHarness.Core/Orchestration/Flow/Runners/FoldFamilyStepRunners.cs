@@ -691,7 +691,9 @@ public sealed class FoldStepRunner(IHarnessContextLoader contextLoader, IHostPla
 /// <summary>
 /// The <c>delete-agent</c> step: <see cref="IAgentService.DeleteAsync(DeleteAgentRequest, CancellationToken)"/>, the fold
 /// it makes held to its dry run through the run's ledger of its folds and to its <c>within</c> - or, discarding, or of an
-/// agent whose deletion began, folding nothing and taking no allowance.
+/// agent whose deletion began, folding nothing and taking no allowance. Once the agent is deleted, the copy its red tests
+/// were run again in goes as its worktree went (<see cref="RerunTree.TakeAwayAsync"/>): one that cannot is said, never a
+/// deletion left unfinished, and the run's deletion takes it away.
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
 /// <param name="platform">This machine.</param>
@@ -700,7 +702,8 @@ public sealed class FoldStepRunner(IHarnessContextLoader contextLoader, IHostPla
 /// <param name="ledger">The run's ledger of its folds.</param>
 /// <param name="graph">The engine's own syncs of the run's codebase graph.</param>
 /// <param name="changes">Tells what the agent changed itself, before anything takes it.</param>
-public sealed class DeleteAgentStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IAgentService agents, FoldLedger ledger, FlowGraphSyncs graph, ItemChanges changes)
+/// <param name="rerun">Takes away the copy the agent's red tests were run again in.</param>
+public sealed class DeleteAgentStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IAgentService agents, FoldLedger ledger, FlowGraphSyncs graph, ItemChanges changes, RerunTree rerun)
     : FoldFamilyStepRunner(contextLoader, platform, store, ledger, graph, changes)
 {
     /// <inheritdoc/>
@@ -733,14 +736,23 @@ public sealed class DeleteAgentStepRunner(IHarnessContextLoader contextLoader, I
     protected override JsonObject? OutputOf(AgentVerbFacts applied) => FoldOutputOf(applied?.Folded);
 
     /// <inheritdoc/>
-    /// <remarks>A deletion leaves the agent no longer live, whatever it answered: the view of each such agent leaves the graph.</remarks>
-    protected override Task GraphAfterAsync(FlowGraphSyncs graph, FoldCall call, HarnessContext context, UseCaseResult<AgentVerbFacts> applied, CancellationToken cancellationToken)
+    /// <remarks>
+    /// A deletion leaves the agent no longer live, whatever it answered: the view of each such agent leaves the graph. One
+    /// that deleted it takes away the copy its red tests were run again in.
+    /// </remarks>
+    protected override async Task GraphAfterAsync(FlowGraphSyncs graph, FoldCall call, HarnessContext context, UseCaseResult<AgentVerbFacts> applied, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(graph);
         ArgumentNullException.ThrowIfNull(call);
+        ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(applied);
 
-        return graph.AfterDeleteAsync(call.Run, call.Place, context, cancellationToken);
+        await graph.AfterDeleteAsync(call.Run, call.Place, context, cancellationToken).ConfigureAwait(false);
+
+        if (applied.Outcome.Succeeded)
+        {
+            _ = await rerun.TakeAwayAsync(OrchestratorLayout.Of(context.Layout, call.Place.Run), context.Layout.MainCheckoutRoot, call.Agent).ConfigureAwait(false);
+        }
     }
 
     /// <inheritdoc/>
@@ -748,12 +760,13 @@ public sealed class DeleteAgentStepRunner(IHarnessContextLoader contextLoader, I
     /// An agent its record says was deleted was deleted by this step's apply - its ending cut off before it was recorded,
     /// by a stop that drained the step, a time limit that made it a retried 21, or a crash - or by hand: the step is done,
     /// and its output what its directory kept of the apply, none where the apply's end was never recorded. Its view leaves
-    /// the graph, where it had not.
+    /// the graph, where it had not, and the copy its red tests were run again in goes, where it had not.
     /// </remarks>
     protected override async Task<FlowStepResult?> DoneAlreadyAsync(FlowGraphSyncs graph, FoldCall call, HarnessContext context, AgentRecord? agent, FlowFoldRecord record, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(graph);
         ArgumentNullException.ThrowIfNull(call);
+        ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(record);
 
         if (agent is not { State: AgentStates.Deleted })
@@ -762,6 +775,7 @@ public sealed class DeleteAgentStepRunner(IHarnessContextLoader contextLoader, I
         }
 
         await graph.AfterDeleteAsync(call.Run, call.Place, context, cancellationToken).ConfigureAwait(false);
+        _ = await rerun.TakeAwayAsync(OrchestratorLayout.Of(context.Layout, call.Place.Run), context.Layout.MainCheckoutRoot, call.Agent).ConfigureAwait(false);
         return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: record.Applied is { } applied ? MainTreeWriteLock.WaitedFor(applied.Waited, FoldOutputOf(applied.Folded)) : null);
     }
 

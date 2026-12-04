@@ -2718,7 +2718,22 @@ other items. The recovery's steps read the step that failed as `source` and see 
 flow; nothing of the flow reads them, and none of them gives a failure to the recovery. Once they
 are done the run goes where `onSuccess` says - `failed-step`, the step that gave the recovery its
 failure, which runs again from where it stopped - and a failure of the recovery's own work does what
-`onFailure` says once its steps' retries are spent: `pause` or `stop` - never the recovery again, which would be it calling itself. A step that fails again
+`onFailure` says once its steps' retries are spent: `pause` or `stop` - never the recovery again, which would be it calling itself.
+A `refresh` or a `rebase` among the recovery's own steps may say `of: source` (`WorkflowStep.OfSource`, a reserved word no
+step is named, refused anywhere else as the definition is read): a take-in, raised and never scheduled
+(`WorkflowStep.RaisedBySendBack`, read with the handlers and the triage by `WorkflowStep.IsRaised` wherever the schedule,
+what keeps a run from done or what is still coming asks), and never waited on by its visit's ending. Each send-back -
+a redirect a visit of the recovery decides with the step it sends back (`FlowCoordinator.DecideRedirectOf`), which the
+visit's end makes for the failed step and the reporters of what it fixed, and a triage's end makes later for a reporter
+whose last stopping issue it settles, a duplicate's among them, both through the one owner of which reporters a settled
+issue stops (`FlowCoordinator.StoppedBy`) - raises one visit of it in that visit's block, naming the step sent back as
+what raised it (`FlowCoordinator.TakeInFor`), where that step works in an open agent (`TakenInto`) - before the write
+that holds the redirect, so the run's records hold both or neither. Its one target is that agent (`TargetsOf`, a step of targets as one
+of `others` is, `WorkflowStep.WorksOnTargets`), and the redirect is made only once every take-in raised for its step has
+ended (`TakenIn`, in `RedirectToMake`). So what was put right in the main tree - the remedies' folds, or a person's own
+mending before a `retry` - is in the tree such a step runs again in, as it stands at the moment the step is sent back,
+whenever that is; one that works in the main tree, or in an agent that only reads and is brought to the main checkout's
+HEAD as it starts, raises none. A step that fails again
 comes back by its own `onFailure`, until it passes or a person is asked; past `maxVisits` (from 1 to
 99; absent, 99 - `FlowRecover.MostVisits`) the run asks `recoveryBound`, with the advisor's recommended
 fix. That bounds the recovery's loop for one thing it takes - one step's failures in one scope, or one issue
@@ -2752,7 +2767,10 @@ sets out - the diagnosis's, or the one it gives on the person's answer (`redirec
 (`remedy-check`), whose problems the diagnostician is told within its own step as it answers
 (`FlowCoordinator.AnswerChecksOf`), so no step after the check sends them back again, and builds, tests, folds and
 reviews the items that check read as a round's work items are (`remedies`, expanding from them), as they stand where
-the check still refuses them, as a round's are. A later round's items are audited before any is built (`item-audit`, which the round's `items` wait
+the check still refuses them, as a round's are, and takes what the main tree holds into the tree of each step it sends
+the run back to as it sends it (`take-in`, a refresh of `source` passed over where it fails, a conflict with the agent's
+own work left for that item's fold to meet); the shard-tests workflow's recovery, which only asks a person, declares the
+same step. A later round's items are audited before any is built (`item-audit`, which the round's `items` wait
 for), and the round is judged by the self-audit that read that audit: its until reads the self-audit and the machine's
 checks, never the audit's own go, given before the build that may settle it. The flow builds first - a `build` step,
 which fails red and is taken by the recovery and built again - and makes its codebase graph after that build,
@@ -2805,7 +2823,7 @@ answered, ends `Failed` with 21 whatever it answered, its error saying `passed i
 a machine or leg step runs again by the retry table's row for 21, a reasoning step goes to its handlers
 and its `onFailure`. A runner that does not end within
 `PointOfNoReturn.SafePauseDrain` of that stop fails the step all the same, saying so; it goes to
-its handlers and its `onFailure` and is not retried - of a step of `others`, the target whose turn
+its handlers and its `onFailure` and is not retried - of a step of targets (`others`, or the recovery's `source`), the target whose turn
 it was fails so, and the step goes on with the next. What that attempt claimed stays held until its
 runner answers (`FlowInstance.Lingering`), a stop's drained step's too, so nothing that conflicts with
 what the runner may still write starts meanwhile, a later attempt of the step itself among it - each
@@ -3054,7 +3072,58 @@ self-audit, and `{run.itemAffected}` the work item's the template is filled in, 
 ran or skipped. The shipped flow's verify steps take their `filterFrom` from the input `affectedFrom` - `changes` its
 default, the approved plan's items as it says, a later round's items, a remedy's and a way to split tests' `both`, for
 no baseline ran their tests - and its gate says `filterFrom: items`; each prompt that names an item's tests or judges
-them reads how they are chosen as one text, `affected.md` (`{text.affected}`). A step of a filter gives its units to
+them reads how they are chosen as one text, `affected.md` (`{text.affected}`).
+
+**Who broke a red test** is proved by the engine, with no model and no key to turn it off, at every test step of a work
+item with a red leg (`RedProof`, called by `TestStepRunner` once its legs ended and before it answers). Each test the
+leg's run reported red, by name (`LegEntry.Red`) - or the leg itself, where its run named none or not all of them, and
+its build, where it failed at its build - runs again in the step's own tree on the build its run made (`R2`,
+`TestLegsRequest.Again` with `SkipBuild`; a leg red at its build is not built again there, for a build reads the same
+inputs), then twice in the copy of that tree without the item's own changes (`RerunTree.ViewAsync` over
+`ItemChanges.OfAsync` with sides: every part a fold or a move took, and the unfolded part of the agent whose tree it is),
+built there and then on that build (`W1`, `W2`; a build red at its build is built once). Each red test has one verdict
+by one table (`RedProof.VerdictOf`): passed again in its tree, `changing`; anything but red there, `untold`; a view that
+is not the tree without the item (`RerunView.Whole`) or a copy that could not be made, `untold`; passed twice without the
+changes, `own`; red twice, `before`; passed once and red once, `changing`; anything else there - not built, not
+there, skipped, stopped - `untold`, never "not mine". An owner is named only where it is proved: the item, for `own`,
+where every side taken out is known to be its own (`ItemFileSides.OwnerKnown`); for `before`, each other work item
+whose own entry in `affected-tests.json` selects the test's unit on that leg is evidence (`FlowProofReach`), and each
+of them whose folded changes the tree holds is tried once for all its tests - the tree without its folded changes,
+built and run twice - and named only where it is the one that is needed, its sides known its own
+(`RedProof.OwnerOf`): two needed and neither is named, for the test is red only with their changes together. Every run
+goes through the step's own legs (`LegStepRunner.RunAgainAsync`: the step's isolation, process scope and the machine's
+queue, the engine told what holds them back), each run takes every test it is for at once and each other item is tried
+once, so the work grows with what is still to be told, with no cap and no clock. A step that proves its red holds its
+tree until its attempt ends - it never says every leg is placed (`LegStepRunner.ProvesItsRed`) - so the proof reads the
+tree its legs ran on. The proof is kept in the step's directory (`proof.json`, `FlowProof`, written through
+`OrchestrationStore.WriteProof` as each run ends and whole once it ended; each run's ledger under `proof/<n>/`), taken away as the next attempt proves; each red entry of the
+step's output says each red test's verdict, owner and why (`tests`, `RedProof.Tell`), the output counts them
+(`proof`), and `{run.red}` says each after its leg as the proof words it (`FlowProofTest.Said`, `FlowChecks.RedLines`).
+The one owner of a step's ending from its legs (`FlowCoordinator.Ends`) reads the proof (`FlowStepResult.Proof`): a leg
+whose every red test is `before` (`FlowProof.HeldOnly`, never of a proof that did not end) fails nothing, as `failOn:
+never` holds a red leg - the step ends done, its output's `passed` false, its red in `{run.red}` and the item's
+checkpoint's known red - so `mend` is given only what is `own`, `changing` or `untold`, and the round's gate runs the
+rest again on everyone's code together, where the self-audit judges it and one from before the run goes to the triage.
+A stop while it is proved cuts the attempt as a stop while its legs run does (`LegStepRunner.StoppedWhileProving`).
+
+**A red test at the gate** - a test step of no work item - is proved by the same owner, through the same pass. It has no
+item's own changes to take out: run again in its tree and red there, its verdict is `red` (`FlowProofVerdicts.Red`, by
+`RedProof.VerdictOf` with no item), never `before`, so `FlowProof.HeldOnly` never holds its leg. Every work item whose
+entry in `affected-tests.json` selects it is evidence - by its changes, a doubt, a name, the leg whole, or, where the leg
+itself is the one red test (its build), any unit of the leg (`RedProof.UnitsSource`) - each with how the test came out in
+that item's own run (`FlowAffectedTests.RanOf`): each item's test step keeps under its entry how each unit each leg ran
+came out (`FlowAffectedTests.Ran`, `FlowAffectedRan.Of` from the leg's line and the step's proof, its keeper and time the
+engine's in `KeepChosen`), merged by leg and unit with the newest kept, so the gate reads the newest of the item's own
+results, a red test with its verdict. A step of the item given its filter's units (`filterFrom: named`) keeps how each
+came out in the entry it kept them in, under the key it filled (`TestStepRunner.KeptUnder`), and nowhere where it kept
+none; a unit given by name, its runner's filter's language, passed only where every red test its run named is held in
+one of the units given, else it is unreported. The item is named as its steps filled their `affected`
+(`FlowAffectedTests.ItemName`). A test each of whose selectors passed it in its own run is red only in the combined
+code (`FlowProofTest.CombinedOnly`); one no item selected says so. Each selector whose folded changes the tree holds is
+then tried as a candidate is at an item's step, in the main tree's copy, and named only where it alone is needed
+(`RedProof.OwnerOf`); two needed and neither is named. A record of release 0.7.2 keeps no own results and reads as it is.
+
+A step of a filter gives its units to
 `TestService` as a list (`TestRequest.Filters`) - the gate gives none, its legs given what was kept on each as a shard is
 (`TestRequest.Together`) - and `TestInvocationResolver.CommandFor` joins them into one value
 after `filterArg` by the join `FilterUnits.JoinOf` says and gives each its own `filterArg` where nothing joins them.
@@ -4234,8 +4303,8 @@ are one. A dry weighing it cannot make fails it with the
 weighing's own code: nothing it could not read is read as none (`ClassClosureProof` leaves null only what a manual lane
 reads as given). The record's problems (1) are repaired by `close-class` and a missing audit (2) by `home-audit`, reason
 steps that go on with the implementation and so change its code: each goes back through the item's tests - `then:
-item-blocked`, whose verify runs again, and `reverify` in the review loop's revise - before the check runs again and
-anything is folded. The record's problems reach the builder sooner: the engine holds the answer of every reason step
+item-blocked`, whose verify runs again, `reverify` in the review loop's revise and `rearm-verify` in an arm's repair -
+before the check runs again and anything is folded. The record's problems reach the builder sooner: the engine holds the answer of every reason step
 whose record a `class-closure` check of its scope reads - `implement` and each step that goes on with its work through
 `implement.latest`, `mend`, `close-class`, `rework` and `reclose-class` among them, a remedy's builder alike - to the
 same judgement at the answer (`ClassClosureStepRunner.AnswerProblemsAsync`, the one `JudgedAsync` its run makes, over
@@ -4327,8 +4396,17 @@ workflow that uses its file among them, as the ledger attributes an item's commi
 (`FlowItems.ItemOf`) - is
 refused where the file is read (`WorkflowValidator`). An arm that is not as it should be - violated (1), survived (2) or unattributed (8), the codes only an
 arm reaches - raises `rearm`, a group that goes on with the implementation on `prompts/rearm.md` and carries its change
-the way a rework's does - `rearm-verify`, `rearm-closure`, `rearm-fold`, `rearm-checkpoint` - before the sweep runs
-again; any other failure of the sweep is the machine's and goes to the pipeline's `failTo`. Only the item's own release
+the way a rework's does - `rearm-verify`, `rearm-closure`, `rearm-fold`, `rearm-checkpoint` - each check with the repair
+its sibling in the review loop has, every one sending the run back to `rearm-verify`: a red test to `rearm-mend`, the
+record's problems (1) to `rearm-close-class` and a missing home audit (2) to `rearm-home-audit`, and a fold refused for a
+conflict or a path outside the item's own to `rearm-reconcile`, the agent caught up with the main tree and the builder
+settling what conflicts - before the sweep runs again; any other failure of the sweep is the machine's and goes to the
+pipeline's `failTo`. Every fold of an item - `fold`, `refold`, `rearm-fold` and `release`, the deletion that folds what
+no fold took - answers `foldConflicts` and `foldOutside` with `fail` and is settled by the item's own builder (`reconcile`,
+`rereconcile`, `rearm-reconcile`, `release-reconcile`: a `refresh` of its agent passed over on failure, then a reason
+step resuming `implement` on `prompts/reconcile.md`), whose work is tested again before the fold runs again; a test over
+the shipped pipeline holds every step that folds by `WorkflowStepTypes.Folds` to that, and every test step of an item to
+a `mend` of its own. Only the item's own release
 waits for its arms: its agent is not released until both its review and its arms stand (`release` depends on `fix` and
 `item-arms`). What the run's closure checks and routings say of its items' classes has one owner,
 `FlowClosureRecords`, read alike by the run's words (`RunTexts`) and its report (`FlowRunReport`): of each item, the
@@ -5307,7 +5385,11 @@ no leg's runner listed - named, and run nowhere - and what the graph missed, `Fl
 check named of which a leg's runner lists a unit no change and no doubt chose - the name held to the units its runner
 lists for it (`AffectedLeg.NamedUnits`), never to a unit's name, another language for most runners, each leg read once -
 said only where every leg of the entry chose now and none ran whole; and the run's
-totals of each - a record that does not read is a note, `OrchestrationStore.ReadAffectedTestsOrWhy`) and the signals a
+totals of each - a record that does not read is a note, `OrchestrationStore.ReadAffectedTestsOrWhy`), who broke it
+(`FlowRunReport.WhoBrokeItOf`, from each test step's `proof.json`, read through `OrchestrationStore.ReadProofOrWhy` - one
+that does not read is a note: each red test with what the proof's one owner of the words says of it,
+`FlowProofTest.Said`, its owner or not known and how it came out in each run of its proof; each proof with its count of
+each verdict, its runs, its views of a copy and whether it ended; and the totals) and the signals a
 reader starts from - the slowest and most
 expensive steps, the most retried, every fallback, the longest wait for a person, queue waits past a share of a step's
 own time, a cache share under its bound on an attempt whose input reaches past it, a step that read past the depth of
@@ -5945,7 +6027,7 @@ orient, an anchor check's `rows` or `paths` expression, a fold family step's lis
 a `ci-wait`'s commit where it names none - the one the run last pushed - a commit's `folds`, the instances of the
 steps that fold upstream of it) - and a reason step's `prompt` and `resumePrompt` filled around their skills, as
 pieces (`FlowStepRun.Prompts`) - the agent it works in (`FlowStepRun.WorksIn`)
-or, of `others`, the target whose turn it is (`FlowStepRun.Target`), and its keys' templates filled (`FlowStepTemplates`, the one
+or, of a step of targets, the target whose turn it is (`FlowStepRun.Target`), and its keys' templates filled (`FlowStepTemplates`, the one
 reader of which text each template key holds, the definition's check its other caller). The leg steps - `build`, `test`,
 `run`, `check-mutations` and `shard-form` (`WorkflowStepTypes.LegSteps`, every type that answers what its legs came to) -
 share `LegStepRunner`: the use case of each command (`IBuildLegs`, `ITestLegs`,
@@ -5984,7 +6066,9 @@ gh answers fewer than asked, so one among any number is found (`GitPublisher`). 
 `FoldStandings.Read` says whether a dry run ends the step, asks or applies; `FlowQuestions.FoldQuestionOf` is the one rule
 of the question it raises - `foldConflicts` for conflicting merges alone, `foldOutside` for paths `FoldWithin` finds
 outside a fold's `within`, read from the main tree's root, then each consent it lacks, a person's first - with what
-it is about (`FlowDryRun.Of`, over `AgentPlanned`), which the runner keeps in the step's `fold.json` (`FlowFoldRecord`) with where its answer will stand; a
+it is about (`FlowDryRun.Of`, over `AgentPlanned`), which the runner keeps in the step's `fold.json` (`FlowFoldRecord`) with where its answer will stand
+(in the shipped item pipeline every fold of an item, `release` among them, answers the first two `fail`, and its handler
+has the item's own builder settle them, tested again before the fold runs again); a
 consent is given by name only where the dry run made again names exactly that, and one that no longer does is never
 passed. A fold's apply, and a deletion's, is held to what its dry run named (`FoldAgentRequest.Expected`,
 `DeleteAgentRequest.Expected`, measured again under its hold and compared by `AgentPlanned.DifferenceFrom`), and to
@@ -6034,7 +6118,8 @@ checking the same (`FlowCheck.Work`): within the recovery, a visit for the same 
 green never hides it from the visit that is to put it right. A deletion run
 again whose agent its record says deleted - its ending cut off by a stop's drain, a time limit or a crash - is done
 (`FoldFamilyStepRunner.DoneAlreadyAsync`), its output what `fold.json` kept of the apply. A
-refresh or a rebase of `others` is one turn for each target (`FlowInstance.Targets`, `FlowTargetRecord`), in
+refresh or a rebase of `others`, or of the recovery's `source` - a step of targets (`WorkflowStep.WorksOnTargets`, the one
+reading of it the engine asks) - is one turn for each target (`FlowInstance.Targets`, `FlowTargetRecord`), in
 `OrchestrationRules.AgentNameOrder`, each claimed on its own tree (`FlowClaims.Of`), retried by its own count and ended
 on its own. `PushStepRunner` and `PullRequestStepRunner` read the main checkout as a run's start does (`FlowCheckout`),
 each refused where it is not on the run's branch (`FlowRunPlace.OffItsBranch`):
@@ -6163,11 +6248,34 @@ everyone else's: from the newest to the oldest, a file that holds what the chang
 one that already is needs nothing; and one others changed too is merged three ways (`IGitClient.MergeAsync`) from what
 the change made, the copy's file on one side and what was there before the change on the other. Of one change, the files
 it added go before those it took out come back, for one may stand where the other's directory was. A merge that
-conflicts, a link that is neither side, and a file in doubt are a change that cannot be taken out alone. Where whose a
+conflicts, a side that is a link, and a file in doubt are a change that cannot be taken out alone. Where whose a
 change is cannot be told, its sides say so as the change does (`ItemFileSides.OwnerKnown`), and it blames nobody. The
 contents are source, and are read only where the run's records are: `.orchestrators/` is ignored
 by git, carried by no sync, handed, folded, refreshed or rebased with no agent, and listed by no graph
 (`HarnessLayout.NamedRootSlots`), and the output logs hold them to their mask, or leave them out.
+
+**The copy red tests are run again in** (`RerunTree`; a view of it a `RerunView`) is one kept copy per tree: a detached
+worktree of the commit the tree stands on, in the run's temp (`OrchestratorLayout.RerunCopy`: `rerun` for the main tree,
+`rerun-<agent>` for an agent's, so no agent's name makes one the other's), made by the one owner of such copies
+(`IWorktreeService.CreateCopyAsync`) under `MainTreeWriteLock`, and made again where git's record of it
+(`IWorktreeService.FindCopyAsync`) no longer stands detached on that commit - a rebase moved the base, or it was taken
+away. It is kept between views, so the builds of the legs run in it stay incremental; a `delete-agent` that deleted its
+agent takes it away (`RerunTree.TakeAwayAsync`, one that cannot be said and the deletion done all the same), and
+`delete-orchestrator` every one left (`RemoveCopiesUnderAsync`). A view (`RerunTree.ViewAsync`) is what each path of the
+copy is to hold: each path the tree holds otherwise than the commit, tracked or not (`GitDiffering.NamesAsync`, the one
+owner of that pair of reads), with the tree's bytes and bit read once with no link on the way
+(`FileIdentity.OfUnfollowedAsync`, the one such read, a fold's among it; kept into the view's scratch where a side is
+taken out of it), and each of the item's sides taken out of it newest first by the rule above, built (`OwnTakeOut`: a
+merge only where the path's `merge` attribute asks for git's own merge of text, `TwoChanges.OtherMergeAsync` being the
+one reading of it, and its bit a merge's, `TwoChanges.MergedBit`). It is written where the copy holds other content or
+another bit and nowhere else, so a path the last view left alike keeps its time (`VerifiedFileCopy.CopyUnfollowedAsync`
+from the tree, `RewriteUnfollowedAsync` from the run's own files, each read back before it is put in place); each path
+the copy holds apart from its commit that the view does not name goes back to the commit (`IGitClient.CheckOutAtAsync`,
+or removed where the commit holds no file there); and what is to hold no file goes first, with the directories that
+leaves empty. A path that cannot be taken out without what others made of the file is left as the tree holds it, never
+half taken out, and is untaken with why (`RerunView.Untaken`) - as is a doubt of the item at a path, a link the tree
+holds, a name that is not UTF-8, and a path that could not be read or written; a doubt of no path is untold
+(`RerunView.Untold`). A view with either is not the tree without the item (`RerunView.Whole`).
 
 Where the main tree moved on a path too, what of the agent's change is its own is proved, never taken as read, by one
 rule (`SequenceApart`), with no git process and no diff: what the two trees held, what the agent made of it and what the
@@ -6336,7 +6444,7 @@ pass; and `delete-orchestrator` decides and removes inside that section too, tak
 orchestrator's own, so no claim comes between its look at the owner and its removal of the run.
 
 The run's records are written in one order at every change - a step's own files (its `handoff.md`
-where it handed off, its `output.json`, then the `step.json` that names them - a refresh's or a rebase's of `others`
+where it handed off, its `output.json`, then the `step.json` that names them - a step of targets'
 with each target and where it stands; a reason step's `policy.json`, written as the step starts: the
 agents' configuration is read when each step starts, as its prompts are, so an edit of `config.json` -
 a side-task's among them - reaches the steps that start after it and never one under way, and each
@@ -8578,7 +8686,8 @@ in the view the step is served by `FlowStepGraph.ChangedBy`: each declaration on
 its lines only where the view's own worktree alone holds the change; one it no longer holds said taken out, by its file,
 where the item's newest change took it out; each doubt of no one file listed with the files that could not be compared). For
 a step of no item, whose work is every item's, it starts from `ICodebaseGraphService.ChangesAsync`: the paths that differ from the base
-(`ICodebaseGraphService.DifferingAsync`: git's diff against it and the untracked list, kept to what the graph's
+(`ICodebaseGraphService.DifferingAsync`: git's diff against it and the untracked list, the pair `GitDiffering.NamesAsync`
+reads for the copy red tests are run again in too, kept to what the graph's
 `include` and `exclude` list), each file's blob at the base sized first (`IGitClient.ReadBlobSizesAsync`) and read in
 groups of about `CodebaseGraphService.BaseBlobsTogether`
 bytes, a larger blob alone - and read in memory as a sync reads a file (`CodebaseGraphService.Read`, the one reading of a
@@ -13318,6 +13427,11 @@ A shard of a runner whose report takes the place of what it prints (`PrintsItsSu
 jasmine - has that report read into the digest beside what the invocation declares, by the one reader of results files
 (`TestProcess.Report`, `TestResults.Read`'s `own`), each file once: doctest's XML, Boost.Test's report and mocha's JSON
 are read for their failures as a JUnit report is (`ResultFiles.DoctestFailures`, `BoostFailures`, `MochaFailures`).
+Every test a shard's reports say red is kept as they are read (`TestsRan.Red`), however many, with the unit of the listing
+that holds it - the first name its strategy lists it by (`ListedAs`) that a unit lists, looked up in one map of the
+listing's names - and the shard that ran it, the whole command's with no shard; a shard that did not report a unit it was
+dealt whole says which of them are red is not known whole (`TestsRan.RedUnread`), and the leg's line holds them all
+(`LegRed.Of`, *A leg whose tests failed names every test its run reported red* below).
 The ledger's line, `--json` and a step's measure keep each shard (`LegShards`), and the first two the whole command
 they were held to; every red one's log comes back
 from the host that ran its leg (`LedgerLine.FailingLogs`), and so does why a pass there proved nothing: said by that host's
@@ -14821,8 +14935,9 @@ answer the graph gives checks the files it names, and each place is asked by its
 (`CodebaseGraphQueries.AtLine`), once however many findings name it, through the one owner of a digest's symbols
 (`ResultDigest.Declared`). Only a place in the tree is asked - a diagnostic's own, named as the tree names its files,
 and each frame the placing marked the tree's, a diagnostic's chain and every failure's stack down its causes - never a
-frame outside it - and only where its file holds what its leg built, proven by content: the step lets its tree go once
-its legs' copies are made and its legs in the tree itself have ended, so a fold, or anything else, may write a file
+frame outside it - and only where its file holds what its leg built, proven by content: a build or a run step lets its
+tree go once its legs' copies are made and its legs in the tree itself have ended (a test step holds it until its
+attempt ends, for its proof of who broke a red test reads it), so a fold, or anything else, may write a file
 while the legs work, and the graph reads the tree as it is when it is asked. Each leg's line holds what it built of
 each file its digest names, taken as the line is made (`WorkedTree.Built`, by `LegRunService`): for a leg in a copy,
 the file as the run's reading of the tree held it - what the copy was made from and checked against file by file, on
@@ -15055,6 +15170,53 @@ back, nor one in which no line of the build's own named a failed unit (`FailedUn
 first failures, so a build of theirs not told to go on says that every unit it never reached was not
 built and says nothing of the code, and, where ninja's last status of its own said it, how many of
 the steps it had to run it ran.
+
+**A leg whose tests failed names every test its run reported red**, however many (`LegEntry.Red`, a
+`LegRed`): the digest keeps the first failures for a reader and cuts the rest (`ResultDigest.Bound`),
+and what tells who broke a red test runs each red one again by name, so this list cuts none. Each
+report of each test is read by the one reader of every test it names (`ResultFiles.ReadTests`), and a
+test is red there by the very rule that form's failures are read by, said once and read by both:
+`TrxFailedAs` of a TRX's outcome, `JUnitCase.RanRed` of a JUnit case, `DoctestRed`, `BoostRed`,
+`DartStream.Failed` with an error Dart names after a test ended in success, and Mocha's `failures`
+list counted by file and full title as its `pending` one is; Catch2's own XML, jest's and vitest's
+JSON and Playwright's, which no failure reader reads, by their own words - `success="false"`, a
+`failed` status, and a last try that failed, timed out or was interrupted (a pass on a retry is
+flaky, not red); a jest or vitest file whose own status is `failed` though none of its tests is,
+failed of itself - it could not load, or threw as it set up - and is red by its name, as a Dart
+file's loading test is. Tests in shards are read as each shard's reports are, each red one named with the
+unit of the leg's listing that holds it (`ITestShardStrategy.ListedAs`, the first name a unit lists)
+and the shard that ran it, the whole command's with none; a leg run in one process reads the reports
+its results name, a file that names no test - a compiler's log beside them - none of them. Where
+which tests are red is not known whole, `LegRed.Unknown` says why - no report of each test the
+harness reads (`LegRed.NoReport`), a report that could not be read whole, a unit a shard did not
+report whole, a failure a report names by no test its runner can be given - never that none was. That
+last is a source file's red word its leg's runner lists by no name, as Mocha's for a hook that threw
+(`MochaShards.ListedAs` lists none): it is no red test, for nothing can run it again by its name and the
+tests the hook stood before did not run, so a proof takes its leg whole (`LegRed.Unnamed`, the one owner,
+read by the shards', the whole command's and one process's readers alike, each with the one strategy
+that serves the leg). A jest or Dart file's own failure is listed by its file, and stays a red test.
+The leg's red tests are listed beneath the table, and `--json`
+carries them as `red`: `tests`, each one's `name`, `class`, `source` and `project` as its report named
+it - its source named as its runner names it from where the leg's tests start, so a copy of the tree
+elsewhere names it alike - its `unit` and its `shard`, and `unknown`; a host's line carries them back as
+it carries the rest, and a line an earlier release wrote, which names none, reads as one that named none.
+
+**A leg's red tests run again** (`TestRequest.Again`, an `AgainAsk`; `TestLegsRequest.Again` by the
+leg's name, carried to a host as the hidden `--again` and the bytes it is kept as) are the second
+way a leg's tests are chosen among (`TestService.AgainAsync`, beside `ChooseAsync`): the leg lists
+its tests on its own build, as its command runs them, and each red test is found in the listing by
+the one rule a test a report named is (`ShardedTests.UnitOf`: the first name its strategy lists it by,
+`LegRedTest.Reported` giving the test back as its report named it, that a unit lists). Each unit that
+holds one runs once, whole, with the units it runs in one process with (`AffectedTests.Again`, its
+units of source `again`), through the sharded run as a work item's choice is; a red test no unit holds
+is `Absent`, never given to the runner as a filter. Where none is named - the leg itself is the one red
+test (`AgainAsk.ItsLeg`) - or no one strategy serves its runner, it cannot be given a choice or it could
+not list, the leg runs whole, saying why (`AffectedTests.AgainWhole`). What its reports say of each red
+test asked of is kept as they are read, red over passed over skipped (`AgainOutcomes.Tell`), and the
+leg's line says how each came out (`LegEntry.Again`, each a `LegAgainTest`): passed, red, skipped,
+absent, or unreported where it ran and no report read whole named it - beneath the table, and in
+`--json` as `again`, read back from a host's line, a line of an earlier release reading as none. It is
+refused beside a filter, a work item's ask and `--prove-shards`, as the ask is.
 
 `--keep-going` (`KeepGoing.Option`), on `build`, `test` and `run`, and `keepGoing` on a workflow's
 `build`, `test` and `run` steps, has each leg's build go on past its failing units. It rides the

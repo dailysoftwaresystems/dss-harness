@@ -234,6 +234,9 @@ public sealed partial class HelpTests
                 + "read as test.results are.",
             "The whole command its shards are held to is in that verdict, that time and that digest, and not in that count,",
             "from before the listing until the last process has ended, and its set-ups come up once.",
+            "Every test a red leg's shards report red is named too, however many, each with the unit of the listing that holds it and the shard "
+                + "that ran it - the whole command's with none - beneath the table and in --json under red; a unit a shard did not report whole "
+                + "says which of them are red is not known whole ('help legs').",
             $"and so for the whole command its shards were held to, as {LegWhole.Name}, with the number of its tests.",
             "--json also has every unit a shard did not report (unreported), every test it was not dealt (undealt), and every test whole has that "
                 + "the shards did not run as it did (missed) and the reverse (added).",

@@ -1992,7 +1992,7 @@ public static class WorkflowValidator
         /// </summary>
         /// <param name="create">A create-agent step.</param>
         private bool WritesTheTreeOf(Entry create)
-            => _entries.Any(other => (other.Step.In ?? other.Step.Of) is { } named
+            => _entries.Any(other => other.Step.AgentStep is { } named
                 && ReferenceEquals(Scope(other, named), create)
                 && FlowClaims.Of(other.Step, _runners).Any(claim => claim.Kind == FlowClaimKind.Write && string.Equals(claim.Tree, named, StringComparison.Ordinal)));
 
@@ -2015,7 +2015,40 @@ public static class WorkflowValidator
                 _problems.Add($"{where} names neither 'of' nor 'others'; it works on one agent, or on every live one but the agent 'others' names");
             }
 
-            foreach (var (key, named) in new[] { ("of", step.Of), ("others", step.Others) })
+            if (step.Of == WorkflowStep.OfSource)
+            {
+                // The recovery's source names no step: a refresh or a rebase of the recovery's own works on the agent of
+                // each step its visit sends the run back to, and no other step has a visit to read it from.
+                if (step.Type is not ("refresh" or "rebase"))
+                {
+                    _problems.Add($"{where} names '{WorkflowStep.OfSource}' as its of, which only a refresh or a rebase of the recovery may: it works on the agent of each step the visit sends the run back to, and a {step.Type} works on one agent a create-agent step made");
+                }
+                else if (!InOwnRecovery(entry))
+                {
+                    _problems.Add(InRecovery(entry)
+                        ? $"{where} names '{WorkflowStep.OfSource}' as its of, and the recovery whose source that is is beyond the workflow it is declared in: a step of a used workflow works on what its own recovery sends back"
+                        : $"{where} names '{WorkflowStep.OfSource}' as its of, and is no step of the recovery: '{WorkflowStep.OfSource}' is the agent of each step a visit of the recovery sends the run back to");
+                }
+
+                // Raised by each step a visit sends back, at that moment, as a triage is by an issue: nothing schedules it,
+                // so nothing it waits for, nothing that waits for it, and no when - every step sent back takes in.
+                if (step.DependsOn is [var first, ..])
+                {
+                    _problems.Add($"{where} names '{WorkflowStep.OfSource}' as its of and also depends on '{first}'; it is raised by each step a visit of the recovery sends back, once that visit has ended, and waits for nothing else");
+                }
+
+                if (_entries.FirstOrDefault(other => other.Step.DependsOn.Any(name => ReferenceEquals(Sibling(other, name), entry))) is { } waiting)
+                {
+                    _problems.Add($"{where} names '{WorkflowStep.OfSource}' as its of, and '{waiting.Path}' depends on it; it is raised by each step a visit of the recovery sends back, never scheduled, so nothing waits for it");
+                }
+
+                if (step.When is not null)
+                {
+                    _problems.Add($"{where} names '{WorkflowStep.OfSource}' as its of and says when; every step a visit of the recovery sends back to an agent's tree takes in what the main tree holds");
+                }
+            }
+
+            foreach (var (key, named) in new[] { ("of", step.Of == WorkflowStep.OfSource ? null : step.Of), ("others", step.Others) })
             {
                 if (named is null)
                 {

@@ -156,7 +156,12 @@ public static partial class HelpTopics
         builder.AppendLine("failures, or of one issue's, each counted on its own); past it the run asks (recoveryBound),");
         builder.AppendLine("with the advisor's recommendation of a fix:");
         builder.AppendLine("more, one more recovery; direct, with the fix in words, for the next one; skip, where the");
-        builder.AppendLine("step is skippable; or abort.");
+        builder.AppendLine("step is skippable; or abort. A refresh or a rebase among the recovery's steps may say");
+        builder.AppendLine("of: source, and nowhere else: never scheduled, it is raised for each step the run is sent");
+        builder.AppendLine("back to, at the moment it is sent back - the failed step as the visit ends, or a reporter");
+        builder.AppendLine("once its last stopping issue is settled, however late - and works on that step's agent,");
+        builder.AppendLine("where it is open; the step runs again once it has ended, on what was put right in the main");
+        builder.AppendLine("tree. It names no dependsOn and no when, and nothing depends on it.");
         builder.AppendLine();
         builder.AppendLine("A step may be a whole workflow of its own: it says use - a path to the workflow's yml in a");
         builder.AppendLine("folder of its own, relative to the calling workflow's directory, written with forward");
@@ -255,7 +260,7 @@ public static partial class HelpTopics
             + "waits on a question. Past it the step is stopped as a stop stops one and ends incomplete "
             + $"({HarnessExit.Incomplete}), saying it passed its timeoutMinutes: a reasoning step goes to what handles its failure, any "
             + $"other runs again as an incomplete step does; one whose runner does not end within {PointOfNoReturn.SafePauseDrain.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)} s "
-            + "of that stop fails all the same, goes to what handles its failure and is not retried - a step of others fails the target "
+            + "of that stop fails all the same, goes to what handles its failure and is not retried - a step of others or of source fails the target "
             + "whose turn it was and goes on with the next - and what it claimed stays held until that runner ends. A reasoning step's "
             + "handoff turn at a pause is bounded by handoffSeconds, not by this. A ci-wait's is always more than its waitMinutes (absent, "
             + $"{WorkflowStep.DefaultWaitMinutes}); a group and a pause step take none, running nothing of their own; a type whose step "
@@ -398,6 +403,35 @@ public static partial class HelpTopics
             + $"run.{WorkflowExpressions.LaterFilterFrom} is {WorkflowStep.FilterFromBoth} past the first iteration of the "
             + "nearest loop it is read in, and absent elsewhere, so a later round's work, given by a check of the round "
             + $"before, is given both by 'run.{WorkflowExpressions.LaterFilterFrom} ?? input.affectedFrom'.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A test step of a work item proves each red leg before it answers, with no model and no key to turn it off: each "
+            + "test its run reported red - or the leg itself, where its run named none, its build where it failed at its build - "
+            + "runs again in the same tree on the build its run made, then twice in a copy of that tree with the item's own "
+            + "changes taken out ('help space'), built there, then on that build. Each red test gets one verdict - own, passed "
+            + "without them twice; before, red without them too, twice; changing, a result that changes from run to run; untold, "
+            + "saying why it could not be told - and an owner only where it is proved: the item, where all that was taken out is "
+            + "known to be its own; or, for a test red before its changes, the one other work item whose own record selected it "
+            + "and whose folded changes alone, taken out, made it pass twice - where two do, neither is named, for it is red only "
+            + "with their changes together. Each red entry's tests says each verdict, the step keeps the proof in its directory "
+            + $"({OrchestratorLayout.ProofFileName}, each run's ledger under {OrchestratorLayout.ProofDirectoryName}/), and "
+            + "run.red says each after its leg. A leg whose every red test is before fails nothing, as failOn never holds one: "
+            + "the step ends done, its output's passed false, its red said. It costs one more run of what is red in the tree, a "
+            + "build of the copy - incremental after the first - and two runs there, and for each other item tried a view, a "
+            + "build and two runs; the step holds its tree until it is done.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A test step of no work item - the gate - proves its red legs too: each red test runs again in the same tree, and one "
+            + "red again there is red, never before, so its leg fails as it would. It names every work item whose own record "
+            + "selected it, with how the test came out in that item's own run - each item's test step keeps, under its item in "
+            + "the run's affected tests, how each unit it ran came out, each red test with its verdict, the newest kept - and "
+            + "says it is red only in the combined code where each of them passed it in its own run, or that no work item "
+            + "selected it. Each of them whose folded changes the tree holds is tried as at an item's step, without them in the "
+            + "copy of that tree ('help space'), and named only where it alone is needed; where two are, neither is named, for "
+            + "the test is red only with their changes together. Each red entry's tests says each, with selectedBy and "
+            + "combinedOnly. It costs one more run of what is red, and for each item tried a view, a build and two runs.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -745,7 +779,8 @@ public static partial class HelpTopics
             + $"required fails the step ({HarnessExit.ToolMissing}) with nothing run, and preferred runs its legs outside, each "
             + "leg's line saying so. A leg that works in a "
             + "copy - its own under .legs, or a host's - lets the step's hold on its tree go once its copy is made, or once it ends "
-            + "without one, and a leg in the tree itself once it ends: the step's record then says copied. A run whose runner, or "
+            + "without one, and a leg in the tree itself once it ends: the step's record then says copied - but a test step's, "
+            + "which holds its tree until its attempt ends, for it proves who broke each red test on that tree. A run whose runner, or "
             + "a runner its run checks name, writes the tree holds write on it, and its legs work in the tree itself. A leg run "
             + "refused part way, cut off, or ended with a leg it placed left with no line ends the step with the run's own code; "
             + "one its legs ended - none could run, another run owns its records - is read by their verdicts. The step keeps the "
@@ -890,7 +925,9 @@ public static partial class HelpTopics
             + "against its own tree, retried on its own and recorded in the step's directory "
             + $"({OrchestratorLayout.StepTargetsDirectoryName}/<agent>/), one closed before its turn passed over; a target that "
             + "fails ends its own turn, and the step ends done, or failed with the code of the first that failed, once each has "
-            + $"had its turn. Each step keeps what its dry run named and how its apply ended in its directory ({OrchestratorLayout.StepFoldFileName}).");
+            + "had its turn. One of source - a step of the recovery's alone, raised for each step the run is sent back to - "
+            + "takes its turn so on that step's agent. Each step keeps "
+            + $"what its dry run named and how its apply ended in its directory ({OrchestratorLayout.StepFoldFileName}).");
         builder.AppendLine();
         AppendWrapped(
             builder,

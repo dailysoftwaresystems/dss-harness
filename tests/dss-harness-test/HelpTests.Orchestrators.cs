@@ -645,8 +645,8 @@ public sealed partial class HelpTests
 
     /// <summary>
     /// The orchestrators topic says what a run's report says its reviews converged to: the counts by which a repository
-    /// sees whether its rounds converge, of each item and of the run; and what it says of the tests each work item
-    /// affected.
+    /// sees whether its rounds converge, of each item and of the run; what it says of the tests each work item affected;
+    /// and who broke each red test the run's test steps proved.
     /// </summary>
     [Fact]
     public void OrchestratorsTopic_SaysWhatTheReportSaysTheReviewsConvergedTo()
@@ -658,8 +658,10 @@ public sealed partial class HelpTests
                 + "left, and what its loops left; the tests each work item affected, each entry of the run's record of affected "
                 + "tests as it reads, each leg's choice counted by what chose each unit, the units named and run nowhere, what the "
                 + "graph missed - each unit a check named of which a leg's runner lists a unit no change and no doubt chose, said "
-                + "where every leg chose now and none ran whole - "
-                + "and their totals; and the signals a reader starts from",
+                + "where every leg chose now and none ran whole - and their totals; who broke each red test the run's test steps "
+                + "proved - its verdict, what the run's red results say of it, its owner or not known, and how it came out in each "
+                + "run of its proof - with each proof's count of each verdict, its runs, the views of a copy it made and whether it "
+                + "ended, and their totals; and the signals a reader starts from",
             Prose.Words(HelpText.Of("orchestrators").StandardOutput),
             StringComparison.Ordinal);
     }

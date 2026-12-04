@@ -24,8 +24,14 @@ public static class AffectedSources
     /// </summary>
     public const string Kept = "kept";
 
+    /// <summary>
+    /// It holds a test a run of the leg reported red, run again to tell who broke it (<see cref="AgainAsk"/>): never the
+    /// graph's, and never a work item's own choice.
+    /// </summary>
+    public const string Again = "again";
+
     /// <summary>Every source, in the order a record counts them.</summary>
-    public static IReadOnlyList<string> All { get; } = [Changes, Doubt, Named, Kept];
+    public static IReadOnlyList<string> All { get; } = [Changes, Doubt, Named, Kept, Again];
 }
 
 /// <summary>

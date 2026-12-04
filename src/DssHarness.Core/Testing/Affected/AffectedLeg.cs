@@ -53,6 +53,18 @@ public sealed record AffectedLeg(
     public IReadOnlyList<AffectedUntold> Untold { get; init; } = [];
 
     /// <summary>
+    /// Whether it is the choice of a run again of the leg's red tests (<see cref="AgainAsk"/>), not of a work item's changes:
+    /// its units each hold red tests it runs again (<see cref="AffectedSources.Again"/>), by their names.
+    /// </summary>
+    public bool Again { get; init; }
+
+    /// <summary>
+    /// Of a run again, the red tests no unit of its listing holds, in the order they were asked: none ran, and none is ever
+    /// given to its runner as a filter - an item may have added it, or the tree it runs in may have changed.
+    /// </summary>
+    public IReadOnlyList<string> Absent { get; init; } = [];
+
+    /// <summary>
     /// The units the run's work items kept on it that its runner lists no more, in the order they were kept: each ran nowhere
     /// here, which its line says. None where it chose for a work item's changes.
     /// </summary>
@@ -113,6 +125,14 @@ public sealed record AffectedLeg(
             return $"{AffectedAsk.SelectsNone}: nothing of it was listed, and none of its tests runs";
         }
 
+        if (Again)
+        {
+            return (Whole
+                    ? $"ran whole to run its red tests again: {WholeBecause}"
+                    : $"ran its red tests again in {(Names.Count == 0 ? "none" : Number(Names.Count))} of its {ReportText.Counted(Listed, "unit")}")
+                + (Absent.Count == 0 ? string.Empty : $"; no unit it lists holds {Quoted(Absent)}, so it did not run");
+        }
+
         var said = Whole
             ? $"ran whole for {(ByItems ? "the run's work items" : "its changes")}: {WholeBecause}"
             : $"{(ByItems ? "the run's work items kept" : "its changes chose")} {(Names.Count == 0 ? "none" : Number(Names.Count))} of its {ReportText.Counted(Listed, "unit")}";
@@ -166,7 +186,7 @@ public sealed record AffectedLeg(
     /// </summary>
     public string? Problem()
         => string.IsNullOrWhiteSpace(Leg) ? "a leg's selection names no leg"
-            : Units is null || Doubts is null || Programs is null || Elsewhere is null || Unlisted is null || Untold is null || Gone is null || NamedUnits is null
+            : Units is null || Doubts is null || Programs is null || Elsewhere is null || Unlisted is null || Untold is null || Absent is null || Gone is null || NamedUnits is null
                 ? $"leg '{Leg}' says its selection and not every list it is made of"
             : NamedUnits.Any(named => named is null || string.IsNullOrWhiteSpace(named.Unit) || named.Chose is null || named.Chose.Any(string.IsNullOrWhiteSpace))
                 ? $"leg '{Leg}' says what a name named for its item chose, and not which name, or a unit it chose that is empty"
@@ -179,6 +199,8 @@ public sealed record AffectedLeg(
             : Untold.Any(untold => untold is null || string.IsNullOrWhiteSpace(untold.Why)) ? $"leg '{Leg}' says of a name named for its item that it is not known whether its runner lists it, and not why"
             : Unlisted.Concat(Untold.Select(untold => untold.Unit)).Any(string.IsNullOrWhiteSpace) ? $"leg '{Leg}' says of a name named for its item that is empty"
             : Unlisted.Intersect(Untold.Select(untold => untold.Unit), StringComparer.Ordinal).FirstOrDefault() is { } both ? $"leg '{Leg}' says both that its runner lists nothing for '{both}' and that it is not known"
+            : Absent.Count > 0 && !Again ? $"leg '{Leg}' says red tests absent from its listing, and is no run of them again"
+            : Units.Any(unit => unit.Source == AffectedSources.Again) != (Again && Units.Count > 0) ? $"leg '{Leg}' says a unit holds red tests it runs again, and is no run of them again, or the reverse"
             : null;
 
     private static string Quoted(IEnumerable<string> names) => string.Join(", ", names.Select(name => $"'{name}'"));

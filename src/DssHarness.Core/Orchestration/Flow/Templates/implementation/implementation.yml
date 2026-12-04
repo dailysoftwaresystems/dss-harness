@@ -583,7 +583,12 @@ recover:
   # the diagnosis says only a person can lift what stands in the way. The recovery never
   # calls itself: its steps have their own retries, and where its own work still fails, a
   # person is asked (onFailure: pause). Past five recoveries of one step the run asks
-  # (recoveryBound), with the advisor's recommendation of a fix and the choices.
+  # (recoveryBound), with the advisor's recommendation of a fix and the choices. Each step it
+  # sends the run back to - when it ends, or later, when a triage settles a builder's last issue
+  # that stops it - first has the tree it works in catch up (take-in, of: source): the remedies
+  # fold into the main tree, and a person's retry may have mended it by hand, so a step that runs
+  # again in an item's agent - a verify, a fold, a builder an issue stopped - runs on what was
+  # put right, never on the tree that failed.
   onSuccess: failed-step
   onFailure: pause
   maxVisits: 5
@@ -665,3 +670,16 @@ recover:
       type: push
       dependsOn: [remedies]
       when: "orient.onForge && !empty(pr.url) && diagnose.latest.course == 'fix'"
+    # Raised, never scheduled: once for each step the recovery sends the run back to, at the
+    # moment it is sent back, the agent that step works in takes in what the main tree holds then -
+    # none where it works in the main tree - and the step runs again once it has. What conflicts
+    # with the agent's own work is left as it is, and passed over: the step runs again all the
+    # same, and its item's fold settles the rest as any two changes meet.
+    - name: take-in
+      type: refresh
+      of: source
+      all: true
+      answers:
+        foldTwoChanges: merge
+        foldConflicts: fail
+      onFailure: continue

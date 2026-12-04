@@ -66,6 +66,14 @@ public sealed record TestLegsRequest : LegWorkWithSetUpsRequest
     /// <see cref="Filters"/> is empty then. <see langword="null"/> where every leg is given <see cref="Filters"/>.
     /// </summary>
     public Func<string, AffectedTogether>? Together { get; init; }
+
+    /// <summary>
+    /// The red tests of each leg to run again, to tell who broke them, by the leg's name (<see cref="TestRequest.Again"/>):
+    /// each leg it gives an ask lists its tests on its own build and runs the units that hold them, or runs whole where it
+    /// names none; a leg it gives none runs as <see cref="Filters"/> choose. Given to a host for the leg it runs as the bytes
+    /// the ask is kept as. <see langword="null"/> where nothing is run again.
+    /// </summary>
+    public Func<string, AgainAsk?>? Again { get; init; }
 }
 
 /// <summary>
@@ -90,7 +98,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
         // run together, no leg is given a filter: each is given what they kept on it, a host carried it (HostArgumentsFor).
         IReadOnlyList<string> filters = request.Together is null ? request.Filters : [];
         var together = request.Together;
-        var hostArguments = request.Affected is not null || together is not null;
+        var hostArguments = request.Affected is not null || request.Again is not null || together is not null;
 
         return await _runs.ExecuteAsync(
             TestService.CommandName,
@@ -108,7 +116,8 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                 Split = request.Split,
                 ShardsAtOnce = request.ShardsAtOnce,
 
-                // A host's leg chooses its units by the same ask, after its own build, or finds what was kept on it there.
+                // A host's leg chooses its units by the same ask, after its own build, finds its red tests to run again, or
+                // finds what was kept on it there - each carried as the bytes it is kept as.
                 RemoteArgumentsOf = hostArguments ? leg => HostArgumentsFor(request, leg.Name) : null,
                 Together = together is null ? null : leg => together(leg.Name),
 
@@ -126,11 +135,11 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
     }
 
     /// <summary>
-    /// What a host that runs <paramref name="leg"/> is given beside the arguments every leg's host is: a work item's ask, or,
-    /// where the run's work items run together, what they kept on the leg (<see cref="TestLegsRequest.Together"/>) - each
-    /// carried as the bytes it is kept as, which the host's leg chooses or finds its units by after its own build; none
-    /// otherwise. Never a filter: a unit's name is its listing's key, which a runner reads in another language after its
-    /// filter option.
+    /// What a host that runs <paramref name="leg"/> is given beside the arguments every leg's host is: a work item's ask; the
+    /// leg's red tests to run again (<see cref="TestLegsRequest.Again"/>); or, where the run's work items run together, what
+    /// they kept on the leg (<see cref="TestLegsRequest.Together"/>) - each carried as the bytes it is kept as, which the
+    /// host's leg chooses or finds its units by after its own build; none otherwise. Never a filter: a unit's name is its
+    /// listing's key, which a runner reads in another language after its filter option.
     /// </summary>
     /// <param name="request">The test's request.</param>
     /// <param name="leg">The leg, as the configuration names it.</param>
@@ -139,6 +148,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
         ArgumentNullException.ThrowIfNull(request);
 
         return request.Affected?.Carried() is { } carried ? [AffectedAsk.Option, HostArgument.Carrying(carried)]
+            : request.Again?.Invoke(leg)?.Carried() is { } again ? [AgainAsk.Option, HostArgument.Carrying(again)]
             : request.Together is { } together ? [AffectedTogether.Option, HostArgument.Carrying(together(leg).Carried())]
             : [];
     }

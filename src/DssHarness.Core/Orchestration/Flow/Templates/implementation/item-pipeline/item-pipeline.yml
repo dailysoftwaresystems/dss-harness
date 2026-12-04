@@ -336,8 +336,11 @@ steps:
     onFailure: '{input.failTo}'
   # An arm that is not as it should be - violated (1), survived (2) or unattributed (8) - goes back to the builder with
   # the sweep's own words for it, and its change goes the way a rework's does - tested, checked against the classes,
-  # folded and committed - before the sweep runs again on the bytes the fix landed as. Every other failure of the sweep
-  # is the machine's, not the arm's, and goes where the pipeline's machine failures go.
+  # folded and committed, each check with the repair a rework's has: red tests to rearm-mend, the record's problems and a
+  # missing home audit to rearm-close-class and rearm-home-audit, a fold that conflicts with what the main tree moved, or
+  # writes outside the item's paths, to rearm-reconcile, each going back through rearm-verify - before the sweep runs again
+  # on the bytes the fix landed as. Every other failure of the sweep is the machine's, not the arm's, and goes where the
+  # pipeline's machine failures go.
   - name: rearm
     on:
       step: item-arms
@@ -367,6 +370,22 @@ steps:
         dependsOn: [rearm-work]
         when: 'input.orient.hasLegs'
         onFailure: '{input.failTo}'
+      - name: rearm-mend
+        type: reason
+        resume: implement
+        on:
+          step: rearm-verify
+          outcome: failure
+          codes: [20]
+        then: rearm-verify
+        maxVisits: 3
+        retries: 3
+        backoffSeconds: 30
+        onFailure: pause
+        onPreExisting: triage-pre-existing-issue
+        graphFrom: changes
+        prompt: prompts/mend.md
+        outputs: schemas/implement.schema.json
       - name: rearm-closure
         type: class-closure
         in: item-agent
@@ -374,8 +393,40 @@ steps:
         record: 'implement.latest.closure'
         arms: 'implement.latest.arms'
         base: '{input.orient.startCommit}'
-        dependsOn: [rearm-work, rearm-verify]
+        dependsOn: [rearm-work, rearm-verify, rearm-mend]
         onFailure: '{input.failTo}'
+      - name: rearm-close-class
+        type: reason
+        resume: implement
+        on:
+          step: rearm-closure
+          outcome: failure
+          codes: [1]
+        then: rearm-verify
+        maxVisits: 2
+        retries: 3
+        backoffSeconds: 30
+        onFailure: pause
+        onPreExisting: triage-pre-existing-issue
+        graphFrom: changes
+        prompt: prompts/closure-record.md
+        outputs: schemas/implement.schema.json
+      - name: rearm-home-audit
+        type: reason
+        resume: implement
+        on:
+          step: rearm-closure
+          outcome: failure
+          codes: [2]
+        then: rearm-verify
+        maxVisits: 2
+        retries: 3
+        backoffSeconds: 30
+        onFailure: pause
+        onPreExisting: triage-pre-existing-issue
+        graphFrom: changes
+        prompt: prompts/home-audit.md
+        outputs: schemas/implement.schema.json
       - name: rearm-fold
         type: fold
         of: item-agent
@@ -387,8 +438,37 @@ steps:
           foldTwoChanges: merge
           foldConflicts: fail
           foldOutside: fail
-        dependsOn: [rearm-verify, rearm-closure]
+        dependsOn: [rearm-verify, rearm-mend, rearm-closure]
         onFailure: '{input.failTo}'
+      - name: rearm-reconcile
+        on:
+          step: rearm-fold
+          outcome: failure
+          codes: [13]
+        when: "rearm-fold.question == 'foldOutside' || rearm-fold.question == 'foldConflicts'"
+        then: rearm-verify
+        maxVisits: 2
+        onFailure: '{input.failTo}'
+        steps:
+          - name: rearm-catch-up
+            type: refresh
+            of: item-agent
+            all: true
+            answers:
+              foldTwoChanges: merge
+              foldConflicts: fail
+            onFailure: continue
+          - name: rearm-settle
+            type: reason
+            resume: implement
+            dependsOn: [rearm-catch-up]
+            retries: 3
+            backoffSeconds: 30
+            onFailure: pause
+            onPreExisting: triage-pre-existing-issue
+            graphFrom: changes
+            prompt: prompts/reconcile.md
+            outputs: schemas/implement.schema.json
       - name: rearm-checkpoint
         type: commit
         dependsOn: [rearm-fold]
@@ -735,6 +815,10 @@ steps:
             dependsOn: [recheckpoint]
             when: 'input.orient.hasRemote'
             onFailure: '{input.failTo}'
+  # The release folds whatever the item's agent holds that no fold took - nothing, where every write went through fold,
+  # refold or rearm-fold as each should - so it is a fold of the item like them: a conflict with what the main tree moved,
+  # or a path outside the item's own, goes to its builder by release-reconcile, and the settled work goes back through
+  # the whole item - its verify, its checks, its fold, its review and its arms - before the release runs again.
   - name: release
     type: delete-agent
     of: item-agent
@@ -744,11 +828,42 @@ steps:
     answers:
       foldNewRows: allow
       foldTwoChanges: merge
+      foldConflicts: fail
+      foldOutside: fail
     # The item is not released until its own arms are as they should be: the sweep runs beside the review, and a rearm
     # it raised is not done until the fix is folded and the sweep has passed on the bytes it landed as.
     dependsOn: [fix, item-arms]
     when: "(item-blocked.answer ?? 'continue') != 'skip'"
     onFailure: '{input.failTo}'
+  - name: release-reconcile
+    on:
+      step: release
+      outcome: failure
+      codes: [13]
+    when: "release.question == 'foldOutside' || release.question == 'foldConflicts'"
+    then: item-blocked
+    maxVisits: 2
+    onFailure: '{input.failTo}'
+    steps:
+      - name: release-catch-up
+        type: refresh
+        of: item-agent
+        all: true
+        answers:
+          foldTwoChanges: merge
+          foldConflicts: fail
+        onFailure: continue
+      - name: release-settle
+        type: reason
+        resume: implement
+        dependsOn: [release-catch-up]
+        retries: 3
+        backoffSeconds: 30
+        onFailure: pause
+        onPreExisting: triage-pre-existing-issue
+        graphFrom: changes
+        prompt: prompts/reconcile.md
+        outputs: schemas/implement.schema.json
   - name: drop
     type: delete-agent
     of: item-agent

@@ -1,6 +1,8 @@
 using System.Text.Json;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Affected;
 using ChangeAsked = DssHarness.Core.Testing.Affected.AffectedChange;
 
@@ -338,4 +340,114 @@ public sealed class FlowAffectedRecordTests
             "work item 'items[0]': named for it: CheckTests (by check); no leg owes it a choice: its changes reach no test and leave none in doubt",
             asked.Told());
     }
+
+    /// <summary>
+    /// How each unit a work item's test steps ran came out is kept by leg and unit, the newest step's kept: a later visit's
+    /// result of a unit replaces an earlier one's, and one it did not run stays. A test reads red, with its verdict, where
+    /// its run named it red; passed where its run read its reports whole and named others; and the leg itself as every
+    /// result the newest step that ran it kept says - passed only where each passed.
+    /// </summary>
+    [Fact]
+    public void EachUnitsOwnResult_IsTheNewestStepsThatRanIt_ReadTestByTest()
+    {
+        var earlier = Item("items[0]", "a", [Chose("native", "A.1", "B.1")]) with
+        {
+            Ran = [Ran("native", "A.1", AgainOutcomes.Red, "items[0].verify", ("A.1.Holds", FlowProofVerdicts.Own)), Ran("native", "B.1", AgainOutcomes.Passed, "items[0].verify")],
+        };
+        var later = Item("items[0]", "a", [Chose("native", "A.1"), Whole("wsl", "why")]) with
+        {
+            Ran = [Ran("native", "A.1", AgainOutcomes.Passed, "items[0].reverify"), Ran("wsl", null, AgainOutcomes.Red, "items[0].reverify", ("W.Holds", FlowProofVerdicts.Before))],
+        };
+
+        var joined = earlier.With(later);
+
+        Assert.Equal(
+            [("native", (string?)"B.1", "items[0].verify"), ("native", "A.1", "items[0].reverify"), ("wsl", null, "items[0].reverify")],
+            joined.Ran.Select(ran => (ran.Leg, ran.Unit, ran.By)));
+        Assert.Equal("passed::items[0].reverify", Said(joined.RanOf("native", "A.1", "A.1.Holds", itself: false)));
+        Assert.Equal("passed::items[0].verify", Said(joined.RanOf("native", "B.1", "B.1.Holds", itself: false)));
+        Assert.Equal("red:before:items[0].reverify", Said(joined.RanOf("wsl", "W", "W.Holds", itself: false)));
+        Assert.Equal("passed::items[0].reverify", Said(joined.RanOf("wsl", "W", "W.Other", itself: false)));
+        Assert.Equal("none", Said(joined.RanOf("native", "C.1", "C.1.Holds", itself: false)));
+        Assert.Equal("passed::items[0].reverify", Said(joined.RanOf("native", null, "native", itself: true)));
+        Assert.Equal("red::items[0].reverify", Said(joined.RanOf("wsl", null, "wsl", itself: true)));
+        Assert.Equal("red::items[0].verify", Said(earlier.RanOf("native", null, "native", itself: true)));
+        Assert.Equal("none", Said(joined.RanOf("other", null, "other", itself: true)));
+    }
+
+    /// <summary>
+    /// A leg's line says how each unit it ran came out: a unit holding a test its run named red is red, each red test with
+    /// what the step's proof made of it - none where the proof did not end - and a unit beside it passed; a leg red at its
+    /// build leaves each unit not built, and one whose reports were not read whole leaves each unreported, the leg itself
+    /// its one red test; a leg run whole is one result; a leg that ended otherwise, stopped; and a leg that chose nothing,
+    /// none. Units a step was given by name are said alike, but one no red test is held in passes only where every red test
+    /// is held in one of them.
+    /// </summary>
+    [Fact]
+    public void ALegsLine_SaysHowEachUnitItRanCameOut_EachRedTestWithWhatTheProofMadeOfIt()
+    {
+        static LedgerLine Line(LegVerdict verdict, AffectedLeg? chose, LegRed? red)
+            => Assert.Single(LedgerReport.From([new LegEntry { Leg = "native", Verdict = verdict, Affected = chose, Red = red }], 0).Lines);
+
+        static FlowProofTest Proved(string test, string verdict) => new(test, null, verdict, null, "why", new FlowProofRuns(AgainOutcomes.Red, null, null, null));
+
+        var proof = new FlowProof(FlowProof.CurrentSchema, "items[0].verify", 1, "items[0]", [new FlowProofLeg("native", [Proved("A.1.Holds", FlowProofVerdicts.Own), Proved("native", FlowProofVerdicts.Before)], null)]) { Ended = true };
+        var named = new LegRed([new LegRedTest("A.1.Holds", "A.1")]);
+
+        Assert.Equal("native A.1 red [A.1.Holds:own] | native B.1 passed []", Said(FlowAffectedRan.Of(Line(LegVerdict.Failed, Chose("native", "A.1", "B.1"), named), proof, "items[0].verify")));
+        Assert.Equal("native A.1 red [A.1.Holds:]", Said(FlowAffectedRan.Of(Line(LegVerdict.Failed, Chose("native", "A.1"), named), proof with { Ended = false }, "items[0].verify")));
+        Assert.Equal("native A.1 unbuilt [native:before]", Said(FlowAffectedRan.Of(Line(LegVerdict.Failed, Chose("native", "A.1"), red: null), proof, "items[0].verify")));
+        Assert.Equal((FlowProofOutcomes.Unbuilt, (string?)null), Assert.Single(FlowAffectedRan.Of(Line(LegVerdict.Failed, Chose("native", "A.1"), red: null), proof, "items[0].verify")).Of("A.1.Holds"));
+        Assert.Equal("native A.1 unreported [native:before]", Said(FlowAffectedRan.Of(Line(LegVerdict.Failed, Chose("native", "A.1"), named with { Unknown = "a report could not be read" }), proof, "items[0].verify")));
+        Assert.Equal("native - passed []", Said(FlowAffectedRan.Of(Line(LegVerdict.Passed, Whole("native", "why"), red: null), proof, "items[0].verify")));
+        Assert.Equal("native A.1 stopped []", Said(FlowAffectedRan.Of(Line(LegVerdict.Unwitnessed, Chose("native", "A.1"), red: null), proof, "items[0].verify")));
+        Assert.Empty(FlowAffectedRan.Of(Line(LegVerdict.Passed, chose: null, red: null), proof, "items[0].verify"));
+
+        // Units a step was given by its filter, its line choosing none: one no red test is held in passed only where every
+        // red test is held in one of them; else which of them its red tests are of is not known.
+        Assert.Equal("native A.1 red [A.1.Holds:own] | native B.1 passed []", Said(FlowAffectedRan.Of(Line(LegVerdict.Failed, chose: null, named), ["A.1", "B.1"], proof, "items[0].verify")));
+        Assert.Equal("native B.1 unreported []", Said(FlowAffectedRan.Of(Line(LegVerdict.Failed, chose: null, named), ["B.1"], proof, "items[0].verify")));
+        Assert.Equal("native B.1 passed []", Said(FlowAffectedRan.Of(Line(LegVerdict.Passed, chose: null, red: null), ["B.1"], proof, "items[0].verify")));
+        Assert.Equal("native - unreported [native:before]", Said(FlowAffectedRan.Of(Line(LegVerdict.Failed, chose: null, named with { Unknown = "a report could not be read" }), units: null, proof, "items[0].verify")));
+    }
+
+    /// <summary>
+    /// An entry's own results are refused where one says it came out in a way none is, where two are of the same unit, and
+    /// in a record of schema 1, which release 0.7.2 wrote and which keeps none; a record of schema 2 reads them back as kept.
+    /// </summary>
+    [Fact]
+    public void AnEntrysOwnResults_AreRefusedWhereTheyCannotBe_AndReadBackAsKept()
+    {
+        var entry = Item("items[0]", "a", [Chose("native", "A.1")]);
+
+        Assert.Equal(
+            "the entry 'items[0]': the result of unit 'A.1' on leg 'native' says it came out 'green', which is none of passed, red, unbuilt, unreported, stopped",
+            (entry with { Ran = [Ran("native", "A.1", "green", "items[0].verify")] }).Problem());
+        Assert.Equal(
+            "the entry 'items[0]' holds the result of unit 'A.1' on leg 'native' twice",
+            (entry with { Ran = [Ran("native", "A.1", AgainOutcomes.Passed, "items[0].verify"), Ran("native", "A.1", AgainOutcomes.Red, "items[0].verify")] }).Problem());
+
+        // A leg run whole names no unit, and a red test whose proof did not end has no verdict: both read back as kept.
+        var kept = entry with { Ran = [Ran("native", "A.1", AgainOutcomes.Red, "items[0].verify", ("A.1.Holds", FlowProofVerdicts.Own), ("A.1.Cut", null)), Ran("wsl", null, AgainOutcomes.Passed, "items[0].verify")] };
+
+        Assert.Equal(
+            "its schema is 1, and its entry 'items[0]' says what only a record of schema 2 says",
+            new FlowAffectedTestsFile(1, "r1", At, [kept with { Item = null, Legs = null }]).Problem());
+
+        var read = JsonSerializer.Deserialize<FlowAffectedTestsFile>(JsonSerializer.Serialize(new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "r1", At, [kept]), JsonStateFile.Options), JsonStateFile.Options)!;
+
+        Assert.Null(read.Problem());
+        Assert.Equal(Said(kept.Ran), Said(read.Entries[0].Ran));
+    }
+
+    /// <summary>A result of <paramref name="unit"/> on <paramref name="leg"/> as <paramref name="by"/> kept it, each of <paramref name="red"/> red.</summary>
+    private static FlowAffectedRan Ran(string leg, string? unit, string came, string by, params (string Test, string? Verdict)[] red)
+        => new(leg, unit, came, [.. red.Select(test => new FlowAffectedRanTest(test.Test, test.Verdict))], by, At);
+
+    /// <summary>A test's own result as text: how it came out, its verdict and the step; none where none is kept.</summary>
+    private static string Said((string Came, string? Verdict, string By)? ran) => ran is { } kept ? $"{kept.Came}:{kept.Verdict}:{kept.By}" : "none";
+
+    /// <summary>Results as text, each its leg, its unit, how it came out and each red test with its verdict.</summary>
+    private static string Said(IEnumerable<FlowAffectedRan> ran)
+        => string.Join(" | ", ran.Select(each => $"{each.Leg} {each.Unit ?? "-"} {each.Came} [{string.Join(",", each.Red.Select(red => $"{red.Test}:{red.Verdict}"))}]"));
 }

@@ -305,8 +305,9 @@ public sealed class FlowInstance(string id, WorkflowStep step, string path)
         => Volatile.Write(ref _answers, [.. _answers, .. answers]);
 
     /// <summary>
-    /// The targets of a refresh or a rebase of <c>others</c>, in the order of their names, each with where it stands:
-    /// resolved where the step first starts, and kept in its record; null for every other step, and before it starts.
+    /// The targets of a step of targets (<see cref="WorkflowStep.WorksOnTargets"/>), in the order of their names, each with
+    /// where it stands: resolved where the step first starts, and kept in its record; null for every other step, and before
+    /// it starts.
     /// </summary>
     public IReadOnlyList<FlowTargetRecord>? Targets { get; internal set; }
 
@@ -397,7 +398,7 @@ public sealed class FlowInstance(string id, WorkflowStep step, string path)
     /// <summary>
     /// What each attempt that ended while its runner still ran - its drain's bound passed - claimed, by that attempt: each
     /// held until its own runner answers, so nothing that conflicts with what that runner may still write is admitted
-    /// meanwhile, a later attempt of the step itself among it. A step of <c>others</c> may have more than one - one for
+    /// meanwhile, a later attempt of the step itself among it. A step of targets may have more than one - one for
     /// each target whose runner outlived its turn - and the answer of one gives back its own alone. Empty where no runner
     /// outlived its attempt.
     /// </summary>
@@ -2320,7 +2321,8 @@ public sealed class FlowCoordinator
     /// (<see cref="RaisesOwedBy"/>) - what an ending owes the session that goes on, as its own record holds it and the
     /// resume makes it (<see cref="GoOnWhereTheRunStood"/>), never beside the visit it raised; then a step never drawn
     /// though its scope still draws - the top's from the moment the engine is made for a run that begins. A handler is
-    /// drawn by its source's ending and a triage step by an issue, never by the schedule, so neither is owed a drawing. The
+    /// drawn by its source's ending, a triage step by an issue and a take-in by a step sent back, never by the schedule
+    /// (<see cref="WorkflowStep.IsRaised"/>), so none is owed a drawing. The
     /// one owner of what keeps a run from done: a session never ends done over any of it (<see cref="Finish"/>), and the
     /// run's status is never done while any is left (<see cref="Status"/>) - in a session, and between two, where an engine
     /// built from a resume reads it before its session runs what a pause or a stop left, and one made for a run that begins
@@ -2332,7 +2334,7 @@ public sealed class FlowCoordinator
             .SelectMany(instance => (FlowInstance.IsUnended(instance.State, instance.EndedFor, instance.Failure) ? [instance.Id] : Enumerable.Empty<string>())
                 .Concat(RaisesOwedBy(instance)))
             .Concat(_scopes.SelectMany(scope => DeclarationsOf(scope)
-                .Where(declaration => declaration.On is null && declaration.Raised is null && !IsPlannerOf(scope, declaration) && !scope.Instantiated.Contains(declaration.Name) && ScopeDraws(scope, declaration))
+                .Where(declaration => !declaration.IsRaised && !IsPlannerOf(scope, declaration) && !scope.Instantiated.Contains(declaration.Name) && ScopeDraws(scope, declaration))
                 .Select(declaration => MemberId(scope, declaration))));
 
     /// <summary>
@@ -5019,8 +5021,8 @@ public sealed class FlowCoordinator
                 instance.SkippedBecause = "skipped by the answer to its question";
                 End(instance, FlowInstanceState.Skipped, instance.Exit, instance.Error);
                 break;
-            case "fail" when instance.Step.Others is not null:
-                // A step of others: the answer ends the target it asked of, and the step goes on with the next.
+            case "fail" when instance.Step.WorksOnTargets:
+                // A step of targets: the answer ends the target it asked of, and the step goes on with the next.
                 EndTarget(instance, passed: false, FlowQuestions.FailCodeOf(asked.Kind), asked.Problem, endedByQuestion: asked.Kind);
                 break;
             case "fail":
@@ -5038,21 +5040,82 @@ public sealed class FlowCoordinator
         }
     }
     /// <summary>
-    /// The targets of a refresh or a rebase of <c>others</c>: every agent of the run that is open with a worktree - each
-    /// create-agent's whose agent no deletion closed - but the one <c>others</c> names, in the order of their names.
+    /// The targets of a step of targets (<see cref="WorkflowStep.WorksOnTargets"/>): agents of the run that are open with a
+    /// worktree - each create-agent's whose agent no deletion closed - each once, in the order of their names. Of
+    /// <c>others</c>, every one but the one <c>others</c> names; of the recovery's source, the agent of the step whose
+    /// sending back raised it (<see cref="TakeInFor"/>), so what was put right in the main tree is in the tree that step
+    /// runs in again - none where that agent was closed since.
     /// </summary>
     private List<FlowTargetRecord> TargetsOf(FlowInstance instance)
     {
-        var leftOut = CreateStepOf(instance, instance.Step.Others!)?.Made;
+        IEnumerable<string> agents;
 
-        return [.. _agentsOpen.Values
-            .Select(made => made.Made)
-            .OfType<string>()
-            .Where(agent => !string.Equals(agent, leftOut, StringComparison.Ordinal))
+        if (instance.Step.Others is { } others)
+        {
+            var leftOut = CreateStepOf(instance, others)?.Made;
+
+            agents = _agentsOpen.Values
+                .Select(made => made.Made)
+                .OfType<string>()
+                .Where(agent => !string.Equals(agent, leftOut, StringComparison.Ordinal));
+        }
+        else
+        {
+            agents = instance.RaisedBy is { } sentBack && TakenInto(sentBack) is { } agent ? [agent] : [];
+        }
+
+        return [.. agents
             .Distinct(StringComparer.Ordinal)
             .Order(OrchestrationRules.AgentNameOrder)
             .Select(agent => new FlowTargetRecord(agent, FlowTargetRecord.NotStarted, 0))];
     }
+
+    /// <summary>
+    /// The agent whose tree a take-in of the recovery's source takes the main tree into for <paramref name="sentBack"/>, a
+    /// step a visit of the recovery sends the run back to: the agent it works in, where that is still open - a create-agent
+    /// step's whose agent no deletion closed. None where it works in the main tree, which it runs on already, nor in an
+    /// agent that only reads, which is brought to the main checkout's HEAD as its step starts. The one reading of whether a
+    /// step sent back is owed a take-in (<see cref="TakeInFor"/>) and of what the take-in works on (<see cref="TargetsOf"/>).
+    /// </summary>
+    private string? TakenInto(FlowInstance sentBack)
+        => WorksInOf(sentBack) is { } agent && IsOpen(agent) ? agent : null;
+
+    /// <summary>
+    /// Raises, in the block of <paramref name="visit"/> - a visit of the recovery that sends <paramref name="sentBack"/>
+    /// back to run again - one visit of each take-in it declares (<see cref="WorkflowStep.RaisedBySendBack"/>), naming
+    /// <paramref name="sentBack"/> as what raised it, where that step works in an open agent (<see cref="TakenInto"/>) and
+    /// none is raised for it yet: so the step's agent takes in what the main tree holds at the moment it is sent back,
+    /// whatever sent it - the visit's end, or a triage that settled a reporter's last stopping issue later, a duplicate's
+    /// among them (<see cref="StoppedBy"/>) - and the redirect that sends it back is made once each has ended
+    /// (<see cref="TakenIn"/>). Called where the send-back is decided (<see cref="DecideRedirectOf"/>), before the write that
+    /// holds the redirect, so the run's records hold the two together or neither.
+    /// </summary>
+    /// <param name="visit">The redirect's handler: a visit of the recovery, or any other, which raises nothing.</param>
+    /// <param name="sentBack">The step the redirect sends back.</param>
+    private void TakeInFor(FlowInstance visit, FlowInstance sentBack)
+    {
+        if (!IsRecovery(visit) || TakenInto(sentBack) is null || visit.OwnScope is not { } block)
+        {
+            return;
+        }
+
+        foreach (var takeIn in DeclarationsOf(block).Where(declaration => declaration.RaisedBySendBack))
+        {
+            if (RaisedFor(sentBack, takeIn.Name, block) is null)
+            {
+                _ = RaiseVisit(sentBack, sentBack.Attempt, takeIn, block, made: null);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether every take-in raised for the step <paramref name="redirect"/> sends back (<see cref="TakeInFor"/>) has ended,
+    /// so the redirect may be made: the step runs again on its agent's tree as the take-in left it. True for a redirect
+    /// that sends nothing back, and for a step none was raised for.
+    /// </summary>
+    private bool TakenIn(PendingRedirect redirect)
+        => redirect.SentBack is not { } sentBack
+            || _created.Where(visit => visit.Step.RaisedBySendBack && ReferenceEquals(visit.RaisedBy, sentBack)).All(Ended);
 
     /// <summary>Whether <paramref name="agent"/> is still open: made by a create-agent step whose agent no deletion closed.</summary>
     private bool IsOpen(string agent) => _agentsOpen.Values.Any(made => string.Equals(made.Made, agent, StringComparison.Ordinal));
@@ -5061,14 +5124,14 @@ public sealed class FlowCoordinator
     private static FlowTargetRecord? CurrentTarget(FlowInstance instance) => instance.Targets?.FirstOrDefault(target => !target.Ended);
 
     /// <summary>
-    /// The agent a step of <c>others</c> would work on were it admitted now - and so claims: the first target whose turn
+    /// The agent a step of targets would work on were it admitted now - and so claims: the first target whose turn
     /// has not ended and that is still open, the targets resolved as its first start would resolve them; null where none is.
     /// </summary>
     private string? TargetOf(FlowInstance instance)
         => (instance.Targets ?? TargetsOf(instance)).FirstOrDefault(target => !target.Ended && IsOpen(target.Agent))?.Agent;
 
     /// <summary>
-    /// Readies the turn of the target a step of <c>others</c> works on now: its targets resolved at its first start, each
+    /// Readies the turn of the target a step of targets works on now: its targets resolved at its first start, each
     /// that was deleted before its turn passed over with why, and the attempt counted on the one whose turn it is. Where
     /// every target has ended, ends the step with them, and answers false. The targets a step run again takes its turn
     /// over are reopened by its new attempt (<see cref="NewAttempt"/>), before it is admitted on the first of them.
@@ -5097,7 +5160,7 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>
-    /// Ends the turn of the target a step of <c>others</c> works on now, done or failed with its code and why; the step's
+    /// Ends the turn of the target a step of targets works on now, done or failed with its code and why; the step's
     /// next attempt is the next target's turn, admitted on its own, and where none is left the step ends with them.
     /// </summary>
     private void EndTarget(FlowInstance instance, bool passed, int exit, string? error, OutcomeCause cause = OutcomeCause.None, string? endedByQuestion = null)
@@ -5128,7 +5191,7 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>
-    /// Ends a step of <c>others</c> whose every target has ended: done, or failed with the code of the first, by the order
+    /// Ends a step of targets whose every target has ended: done, or failed with the code of the first, by the order
     /// of their names, that failed - every other target having had its turn all the same - and with what its code alone
     /// cannot say: the cause of a held lock, the question whose fail answer ended it.
     /// </summary>
@@ -5356,14 +5419,14 @@ public sealed class FlowCoordinator
     /// </summary>
     /// <param name="instance">The step instance.</param>
     /// <param name="reopenAnswered">
-    /// Whether a step of <c>others</c> run again gives a target a <c>fail</c> answer ended its turn again: a person's
+    /// Whether a step of targets run again gives a target a <c>fail</c> answer ended its turn again: a person's
     /// retry does; a resume leaves it standing, as it leaves a step one ended.
     /// </param>
     private void NewAttempt(FlowInstance instance, bool reopenAnswered = true)
     {
         instance.Attempt++;
 
-        // A step of others counts the attempts of the target whose turn it is as it counts its own: a retry is one more
+        // A step of targets counts the attempts of the target whose turn it is as it counts its own: a retry is one more
         // for that target, and a target whose turn has not begun counts its first where it starts. One that ended and
         // runs again - a retry, a resume - gives each target that failed its turn again, whole, those done or passed over
         // keeping what they did: reopened here, so it is admitted on the first of them as any start is.
@@ -7297,6 +7360,13 @@ public sealed class FlowCoordinator
             {
                 // A step raised by each pre-existing issue a step reports is never scheduled either: what brings it
                 // into being is the issue, one instance of it for each.
+                continue;
+            }
+
+            if (declaration.RaisedBySendBack)
+            {
+                // Nor is a take-in of the recovery's source: what brings it into being is each step a visit sends the run
+                // back to, one instance of it for each, at the moment it is sent back (TakeInFor).
                 continue;
             }
 
@@ -9422,8 +9492,9 @@ public sealed class FlowCoordinator
 
     /// <summary>
     /// The redirect the run makes next, if one can be made now: the first it owes, in the order they were decided, once
-    /// nothing it resets is running. One still asking about an open agent holds the ones after it, as one waiting for
-    /// quiet does; while a plan update holds the run, one outside the scope it is planned in is passed over.
+    /// nothing it resets is running and the step it sends back has taken in the main tree (<see cref="TakenIn"/>). One
+    /// still asking about an open agent holds the ones after it, as one waiting for quiet or for a take-in does; while a
+    /// plan update holds the run, one outside the scope it is planned in is passed over.
     /// </summary>
     private PendingRedirect? RedirectToMake()
     {
@@ -9439,7 +9510,7 @@ public sealed class FlowCoordinator
                 continue;
             }
 
-            return RedirectQuiet(next) ? next : null;
+            return RedirectQuiet(next) && TakenIn(next) ? next : null;
         }
 
         return null;
@@ -9529,7 +9600,7 @@ public sealed class FlowCoordinator
 
             // A step that names an agent claims that agent's own tree, as its instance's create-agent made it - one that
             // goes on with another's work, that step's, and a reason step the engine's own read-only agent it was given,
-            // whose tree its start resets - and a step of others claims its target's alone, each target admitted on its own.
+            // whose tree its start resets - and a step of targets claims its target's alone, each target admitted on its own.
             var claims = ClaimsOf(instance);
 
             if (claims.Any(claim => held.Concat(reserved).Any(claim.Conflicts)))
@@ -9747,7 +9818,7 @@ public sealed class FlowCoordinator
     /// </summary>
     private bool Start(FlowInstance instance, IReadOnlyList<FlowClaim> claims)
     {
-        if (instance.Step.Others is not null && !StartTarget(instance))
+        if (instance.Step.WorksOnTargets && !StartTarget(instance))
         {
             // Every target has ended: the step ends with them, and the graph changed where the loop was admitting.
             _answeredAtOnce = true;
@@ -10147,7 +10218,8 @@ public sealed class FlowCoordinator
 
         // What a work item's test step chose of its tests is the item's, however the step then ends - red, skipped for
         // choosing nothing, or brought to rest by a plan update that takes the item back, whose undo is still its change:
-        // kept under the item, merged and never smaller.
+        // kept under the item, merged and never smaller; and how the units a step of it was given came out, under the key
+        // it kept them in.
         if (result.Affected is { } chosen)
         {
             KeepChosen(instance, chosen);
@@ -10241,7 +10313,7 @@ public sealed class FlowCoordinator
             {
                 _ = Ask(instance, question.Kind, FlowQuestions.FoldProblemOf(instance.Id, dry, question), FlowQuestions.OptionsOf(question.Kind, instance.Step));
             }
-            else if (instance.Step.Others is not null)
+            else if (instance.Step.WorksOnTargets)
             {
                 EndTarget(instance, passed: false, HarnessExit.Refused, dry.Summary);
             }
@@ -10336,8 +10408,8 @@ public sealed class FlowCoordinator
         // An incomplete step is run again by the table's row for its code, capped by its retries: a reasoning step is
         // never retried at step level, for its client owns its transient errors. A pause under way starts no retry:
         // one that ends incomplete with retries left is stopped where it stands and runs again at the resume.
-        // A step of others counts the attempts of the target whose turn it is: each target is retried on its own.
-        var attempts = instance.Step.Others is not null && CurrentTarget(instance) is { } running ? running.Attempts : instance.Attempt;
+        // A step of targets counts the attempts of the target whose turn it is: each target is retried on its own.
+        var attempts = instance.Step.WorksOnTargets && CurrentTarget(instance) is { } running ? running.Attempts : instance.Attempt;
 
         if (!passed
             && instance.Step.Type != "reason"
@@ -10366,7 +10438,7 @@ public sealed class FlowCoordinator
             error = $"{error ?? $"it ended {exit.ToString(System.Globalization.CultureInfo.InvariantCulture)}"}, and still so after {attempts.ToString(System.Globalization.CultureInfo.InvariantCulture)} attempts";
         }
 
-        if (instance.Step.Others is not null)
+        if (instance.Step.WorksOnTargets)
         {
             // An ending no retry runs again ends the target whose turn it was; the step goes on with the next.
             instance.Output = null;
@@ -11060,7 +11132,7 @@ public sealed class FlowCoordinator
 
     /// <summary>
     /// Runs again, each once (<see cref="RunTheReporterAgain"/>), every reporter whose work an issue <paramref name="settled"/>
-    /// settles stops: the reporter of each triage among them whose issue stops it, and of each duplicate of one of them -
+    /// settles stops (<see cref="StoppedBy"/>): the reporter of each triage among them whose issue stops it, and of each duplicate of one of them -
     /// what that one's triage decides and its fix settle the duplicate too (<see cref="WithTheirDuplicates"/>), so a step
     /// the same issue stopped beside its first reporter runs again once that issue is settled, as a join's reporter does:
     /// once its fix ends, or once its triage ends deciding no fix where another issue that stops the step was fixed. In
@@ -11069,14 +11141,27 @@ public sealed class FlowCoordinator
     /// <param name="settled">Triages whose issue was just settled further: a triage that ended, or those a visit that ended done fixed (<see cref="TriagesFixedBy"/>).</param>
     private void RunTheReportersAgain(IReadOnlyList<FlowInstance> settled)
     {
-        foreach (var triage in WithTheirDuplicates(settled))
+        foreach (var stopped in StoppedBy(settled))
         {
-            if (triage is { Issue.Blocks: true, RaisedBy: { } stopped })
-            {
-                RunTheReporterAgain(stopped);
-            }
+            RunTheReporterAgain(stopped);
         }
     }
+
+    /// <summary>
+    /// The reporters <paramref name="settled"/>' issues may have stopped: the reporter of each triage among them, and of
+    /// each duplicate of one of them (<see cref="WithTheirDuplicates"/>) - in that order, each once. The one owner of which
+    /// reporters a settled issue may send the run back to (<see cref="RunTheReportersAgain"/>), whatever settled it - a
+    /// visit's end, a triage's, a duplicate's triage ending after the fix it repeats - and so of which reporters' agents
+    /// take in the main tree as each is sent back (<see cref="TakeInFor"/>). Whether an issue stops its reporter at all,
+    /// and whether every one that does is settled, is the reporter's own rule (<see cref="RunTheReporterAgain"/>), read
+    /// there once.
+    /// </summary>
+    /// <param name="settled">Triages whose issue was settled further.</param>
+    private IEnumerable<FlowInstance> StoppedBy(IReadOnlyList<FlowInstance> settled)
+        => WithTheirDuplicates(settled)
+            .Select(triage => triage.RaisedBy)
+            .OfType<FlowInstance>()
+            .Distinct<FlowInstance>(ReferenceEqualityComparer.Instance);
 
     /// <summary>
     /// Every issue the recovery takes whose fix may still come, with the files it holds (<see cref="FlowIssueHold"/>), each
@@ -12072,7 +12157,9 @@ public sealed class FlowCoordinator
     /// What a step's own work ended with: a step that runs legs is read from each leg's own verdict, and every other
     /// step from what its runner said. Under <c>failOn: red</c> any red leg fails the step with its worst red leg's
     /// code, and a check with no legs that found red fails with its own; under <c>never</c> red is no failure, and the
-    /// legs that still decide - a failure that is not red, an incomplete one - decide as they would without it.
+    /// legs that still decide - a failure that is not red, an incomplete one - decide as they would without it. A red leg
+    /// whose every red test the step's proof found red without its work item's own changes too
+    /// (<see cref="FlowProof.HeldOnly"/>) is held as <c>never</c> holds one: it fails nothing, and its red stays said.
     /// </summary>
     /// <returns>Whether it passed, its code, its error, and the typed cause its code is read with: the runner's for a step with no legs, the worst incomplete leg's own for one whose legs ended so.</returns>
     private static (bool Passed, int Exit, string? Error, OutcomeCause Cause) Ends(WorkflowStep step, FlowStepResult result)
@@ -12089,11 +12176,12 @@ public sealed class FlowCoordinator
         var red = FlowLegVerdicts.OfClass(result.Legs, FlowLegClass.Red);
         var notRed = FlowLegVerdicts.OfClass(result.Legs, FlowLegClass.FailureThatIsNotRed);
         var incomplete = FlowLegVerdicts.OfClass(result.Legs, FlowLegClass.Incomplete);
+        IReadOnlyList<FlowLeg> failing = result.Proof is { } proof ? [.. red.Where(leg => !proof.HeldOnly(leg.Leg))] : red;
 
-        if (red.Count > 0 && failsOnRed)
+        if (failing.Count > 0 && failsOnRed)
         {
-            var code = FlowLegVerdicts.CodeOf(FlowLegVerdicts.Worst(red)!.Value);
-            return (false, code, WorstLine(red, code), OutcomeCause.None);
+            var code = FlowLegVerdicts.CodeOf(FlowLegVerdicts.Worst(failing)!.Value);
+            return (false, code, WorstLine(failing, code), OutcomeCause.None);
         }
 
         if (notRed.Count > 0)
@@ -13069,6 +13157,9 @@ public sealed class FlowCoordinator
 
         if (sentBack is not null)
         {
+            // The step's agent takes in what the main tree holds now, before the redirect is made (TakenIn).
+            TakeInFor(handler, sentBack);
+
             // The rerun is decided: the visit's own record says it in the write that holds the redirect - or the question
             // it asks - so no session decides it again, whether it goes, is given up, dropped, or resets nothing. A visit
             // an older build's record holds kept none, and keeps this one from here.
@@ -14796,11 +14887,11 @@ public sealed class FlowCoordinator
     /// <summary>
     /// The claims <paramref name="instance"/> holds as the run stands now (<see cref="FlowClaims.Of"/>): of the step as its
     /// claims are read (<see cref="ClaimingStepOf"/>), for the agent they name (<see cref="ClaimedAgentOf"/>) - or, for a
-    /// step of <c>others</c>, the target whose turn it is. What admission weighs, and what a start that names the step's
+    /// step of targets, the target whose turn it is. What admission weighs, and what a start that names the step's
     /// own agent holds from then on.
     /// </summary>
     private IReadOnlyList<FlowClaim> ClaimsOf(FlowInstance instance)
-        => FlowClaims.Of(ClaimingStepOf(instance), _runnerFacts, instance.Step.Others is null ? ClaimedAgentOf(instance) : TargetOf(instance));
+        => FlowClaims.Of(ClaimingStepOf(instance), _runnerFacts, instance.Step.WorksOnTargets ? TargetOf(instance) : ClaimedAgentOf(instance));
 
     /// <summary>
     /// The tree an advice of <paramref name="instance"/>'s question works in, as claims name it: the agent the asking step
@@ -15151,9 +15242,9 @@ public sealed class FlowCoordinator
                         return;
                     }
 
-                    if (earliest.Instance.Step.Others is not null)
+                    if (earliest.Instance.Step.WorksOnTargets)
                     {
-                        // A step of others: the target whose turn it was fails, never run again beside a runner still
+                        // A step of targets: the target whose turn it was fails, never run again beside a runner still
                         // going, and the step goes on with the next - each target is ended on its own.
                         EndTarget(earliest.Instance, passed: false, HarnessExit.Incomplete, error);
                         return;
@@ -15664,7 +15755,9 @@ public sealed class FlowCoordinator
     /// the group's ending (<see cref="RunsAfterItsGroup"/>) and has not started - not drawn yet, or drawn and waiting -
     /// is not waited on: it runs once the rest of the run is quiescent, and the group's ending is part of that rest -
     /// its failure decided and what depends on it run before any always step starts. The visit's scope still draws it
-    /// then (<see cref="ScopeDraws"/>). An always group's members are waited on as any group's are. A scope of an instance a
+    /// then (<see cref="ScopeDraws"/>). Nor is a take-in of the recovery's source (<see cref="WorkflowStep.RaisedBySendBack"/>):
+    /// a visit of the recovery raises it for each step it sends back, which it does once it has ended done
+    /// (<see cref="TakeInFor"/>). An always group's members are waited on as any group's are. A scope of an instance a
     /// plan update is bringing to rest, its own or one of a group nested in it, has not ended: the update ends each group
     /// of it once the instance has come to rest (<see cref="SettlePiecesEndingAsync"/>), never done over work it took back.
     /// </summary>
@@ -15672,7 +15765,7 @@ public sealed class FlowCoordinator
         => BeingEndedAround(scope) is null
             && !_redirects.Any(redirect => redirect.Set.Any(entry => ReferenceEquals(entry.Scope, scope)))
             && !(_heldPlanner is { } planner && ReferenceEquals(planner.DeclaredScope, scope))
-            && DeclarationsOf(scope).All(declaration => scope.Instantiated.Contains(declaration.Name) || RunsAfterItsGroup(declaration, scope) || IsPlannerOf(scope, declaration) || ResumedInstead(scope, declaration))
+            && DeclarationsOf(scope).All(declaration => scope.Instantiated.Contains(declaration.Name) || RunsAfterItsGroup(declaration, scope) || IsPlannerOf(scope, declaration) || ResumedInstead(scope, declaration) || declaration.RaisedBySendBack)
             && scope.Members.Values.All(member => member.State is FlowInstanceState.NotStarted && RunsAfterItsGroup(member.Step, scope)
                 || member.WaitingQuestion is null
                     && !member.Left
@@ -17177,12 +17270,24 @@ public sealed class FlowCoordinator
 
     /// <summary>
     /// Keeps what <paramref name="by"/>, a work item's test step, chose under its item in the run's record of affected tests
-    /// (<see cref="Keep"/>). Its keeper and time are the engine's.
+    /// (<see cref="Keep"/>) - or how the units it was given by its filter came out, joined to the entry it kept them in under
+    /// the key it filled as it started (<see cref="KeepUnits"/>), and kept nowhere where it kept none there: one whose
+    /// filterWhen read false ran every test, and kept no units. Its keeper and time are the engine's, and so are those of
+    /// each result it kept of a unit (<see cref="FlowAffectedTests.Ran"/>).
     /// </summary>
     /// <param name="by">The step that chose.</param>
-    /// <param name="chosen">What it chose, under its item.</param>
+    /// <param name="chosen">What it chose, under its item; or how what it was given came out, under the key it filled.</param>
     private void KeepChosen(FlowInstance by, FlowAffectedTests chosen)
-        => Keep(chosen with { By = by.Id, At = _clock.GetUtcNow() });
+    {
+        if (chosen.Item is null && EntryAt(chosen.Key) < 0)
+        {
+            return;
+        }
+
+        var now = _clock.GetUtcNow();
+
+        Keep(chosen with { By = by.Id, At = now, Ran = [.. chosen.Ran.Select(ran => ran with { By = by.Id, At = now })] });
+    }
 
     /// <summary>
     /// Keeps <paramref name="entry"/> in the run's record of affected tests, joined to what its key kept before - never
@@ -17618,7 +17723,7 @@ public sealed class FlowCoordinator
     /// it names none, or that visit has not made it.
     /// </summary>
     private static string? AgentNamedIn(Scope scope, WorkflowStep step)
-        => (step.In ?? step.Of) is { } named && DeclaredIn(scope, named, "create-agent") is { State: FlowInstanceState.Done, Made: { } made } ? made : null;
+        => step.AgentStep is { } named && DeclaredIn(scope, named, "create-agent") is { State: FlowInstanceState.Done, Made: { } made } ? made : null;
 
     /// <summary>
     /// What <paramref name="expression"/>, read in the scope at <paramref name="scopePath"/>, reads of the answer of the
@@ -18404,7 +18509,7 @@ public sealed class FlowCoordinator
     /// drawn.
     /// </summary>
     private static FlowInstance? CreateStepNamedBy(FlowInstance working)
-        => working.Step.Type == "create-agent" || (working.Step.In ?? working.Step.Of) is not { } named ? null : CreateStepOf(working, named);
+        => working.Step.Type == "create-agent" || working.Step.AgentStep is not { } named ? null : CreateStepOf(working, named);
 
     /// <summary>
     /// Why <paramref name="instance"/> - a step that works in or acts on an agent - can never run: the create-agent step its
@@ -18598,7 +18703,7 @@ public sealed class FlowCoordinator
     /// <summary>
     /// What <paramref name="instance"/>'s runner is asked with for <paramref name="attempt"/>: the step as it is to run, what
     /// the engine read for it where it started and the handoff it is given, beside every fact of the instance - its scope,
-    /// its answers, where the run works, the agent it makes, the agent it works in and, of <c>others</c>, the target whose
+    /// its answers, where the run works, the agent it makes, the agent it works in and, of a step of targets, the target whose
     /// turn it is. The one builder of it, for an attempt and for the handoff turn a pause gives one alike.
     /// </summary>
     private FlowStepRun RunOf(FlowInstance instance, WorkflowStep step, int attempt, IReadOnlyDictionary<string, FlowValue> read, string? handoff)
@@ -18618,7 +18723,7 @@ public sealed class FlowCoordinator
             read,
             instance.Made is { } made ? new FlowMadeAgent(made, instance.MadeModel) : null,
             WorksInOf(instance),
-            instance.Step.Others is null ? null : CurrentTarget(instance)?.Agent,
+            instance.Step.WorksOnTargets ? CurrentTarget(instance)?.Agent : null,
             WorkedFromOf(instance),
             instance.Telling is { } telling && telling.For(attempt) ? telling : null,
             PlanToldOf(instance),

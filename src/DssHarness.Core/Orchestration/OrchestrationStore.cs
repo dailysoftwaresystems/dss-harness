@@ -47,6 +47,9 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// <summary>What a run's record of affected tests is, as its refusals and <see cref="RecordWritten"/> name it.</summary>
     public const string AffectedTestsKind = "the run's record of affected tests";
 
+    /// <summary>What a test step's proof of who broke its red tests is, as its refusals name it.</summary>
+    public const string ProofKind = "a test step's proof of who broke its red tests";
+
     /// <summary>What a run's issues owed its next round are, as its refusals and <see cref="RecordWritten"/> name it.</summary>
     public const string NextRoundKind = "the run's issues owed its next round";
 
@@ -464,6 +467,30 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
         var (affected, why, _) = ReadOrWhy<FlowAffectedTestsFile>(orchestrator.AffectedTestsFile, AffectedTestsKind, affected => affected.Problem(), () => JsonStateFile.Read<FlowAffectedTestsFile>(_fileSystem, orchestrator.AffectedTestsFile));
         return (affected, why);
+    }
+
+    /// <summary>
+    /// A test step's proof of who broke its red tests (<see cref="FlowProof"/>), or why it cannot be read: the proof null and
+    /// the why set where the file is there and does not read, both null where it is not there - for the report, which says
+    /// so and answers anyway.
+    /// </summary>
+    /// <param name="file">The step's <c>proof.json</c>.</param>
+    public (FlowProof? Proof, string? Why) ReadProofOrWhy(string file)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(file);
+
+        var (proof, why, _) = ReadOrWhy<FlowProof>(file, ProofKind, proof => proof.Problem(), () => JsonStateFile.Read<FlowProof>(_fileSystem, file));
+        return (proof, why);
+    }
+
+    /// <summary>Writes a test step's proof of who broke its red tests whole, as each run of it ends; it is not told, for the step's output names it.</summary>
+    /// <param name="file">The step's <c>proof.json</c>.</param>
+    /// <param name="proof">The proof, which must be one.</param>
+    public void WriteProof(string file, FlowProof proof)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(file);
+        ArgumentNullException.ThrowIfNull(proof);
+        Write(file, ProofKind, proof, proof.Problem(), told: false);
     }
 
     /// <summary>Writes the run's record of affected tests.</summary>
@@ -981,7 +1008,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     }
 
     /// <summary>A fold family step's record, kept in its directory, or null where the directory holds none.</summary>
-    /// <param name="directory">The step's directory, or its target's for a step of others.</param>
+    /// <param name="directory">The step's directory, or its target's for a step of targets.</param>
     /// <exception cref="HarnessException">The record cannot be read as one (<see cref="HarnessExit.Refused"/>).</exception>
     public Flow.FlowFoldRecord? ReadFoldRecord(string directory)
     {
@@ -990,7 +1017,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     }
 
     /// <summary>Writes a fold family step's record whole, in its directory.</summary>
-    /// <param name="directory">The step's directory, or its target's for a step of others.</param>
+    /// <param name="directory">The step's directory, or its target's for a step of targets.</param>
     /// <param name="record">The record, which must be one.</param>
     public void WriteFoldRecord(string directory, Flow.FlowFoldRecord record)
     {

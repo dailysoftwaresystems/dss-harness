@@ -429,7 +429,7 @@ public sealed record FlowFoldPath(
 /// </summary>
 /// <param name="Instance">The step instance.</param>
 /// <param name="Attempt">The attempt that last wrote it.</param>
-/// <param name="Agent">The agent the step works on: its <c>of</c>'s, or the target of a step of <c>others</c>.</param>
+/// <param name="Agent">The agent the step works on: its <c>of</c>'s, or the target of a step of targets (<see cref="WorkflowStep.WorksOnTargets"/>).</param>
 /// <param name="Type">The step's type: <c>fold</c>, <c>delete-agent</c>, <c>refresh</c> or <c>rebase</c>.</param>
 /// <param name="Granted">Each consent given by name, in the order given; kept while what it named is what the dry run names.</param>
 /// <param name="LeftConflicting">The paths a refresh left out of what it handed for their merge conflicts, where it handed the rest.</param>
@@ -535,7 +535,7 @@ public sealed record FlowFoldGrant(string Kind, IReadOnlyList<string> Named, str
 }
 
 /// <summary>
-/// One target of a refresh or a rebase of <c>others</c>, as the step's record keeps it: each agent it works on in turn,
+/// One target of a step of targets (<see cref="WorkflowStep.WorksOnTargets"/>), as the step's record keeps it: each agent it works on in turn,
 /// admitted on its own, and how each ended.
 /// </summary>
 /// <param name="Agent">The agent.</param>

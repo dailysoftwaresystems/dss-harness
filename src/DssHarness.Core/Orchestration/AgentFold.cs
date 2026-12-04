@@ -3125,20 +3125,9 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
             _ => throw new IOException($"'{path}' is a link, and a link is never read as the file it leads to."),
         };
 
-    /// <summary>
-    /// What the file at <paramref name="path"/> is, its content and whether it could be run, both of the one file opened:
-    /// from its directory held from <paramref name="root"/>, its tree's, with no link on the way
-    /// (<see cref="UnfollowedFiles"/>), so a link put there since the path was looked at leads nothing of another's here.
-    /// </summary>
-    private async Task<FileIdentity> IdentityAsync(string root, string path, CancellationToken cancellationToken)
-    {
-        var read = UnfollowedFiles.OpenRead(_fileSystem, root, path);
-
-        await using (read.ConfigureAwait(false))
-        {
-            return new FileIdentity(await FileContentHash.OfStreamAsync(read, cancellationToken).ConfigureAwait(false), UnfollowedFiles.IsExecutable(read));
-        }
-    }
+    /// <summary>What the file at <paramref name="path"/> is, read with no link on the way (<see cref="FileIdentity.OfUnfollowedAsync"/>).</summary>
+    private Task<FileIdentity> IdentityAsync(string root, string path, CancellationToken cancellationToken)
+        => FileIdentity.OfUnfollowedAsync(_fileSystem, root, path, cancellationToken);
 
     /// <summary>The digest of the file at <paramref name="path"/>, or null where it holds none (<see cref="FileContentHash.OfFileAsync"/>).</summary>
     private Task<string?> DigestAsync(string path, CancellationToken cancellationToken)

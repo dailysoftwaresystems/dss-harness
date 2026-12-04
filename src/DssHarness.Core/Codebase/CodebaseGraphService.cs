@@ -2550,13 +2550,12 @@ public sealed class CodebaseGraphService(
 
         var tree = request.Worktree?.Path ?? request.Repository.MainCheckoutRoot;
         var never = NeverListed(request.WorktreesRoot);
-        var differing = await _gitClient.ListChangedSinceAsync(tree, baseCommit, cancellationToken).ConfigureAwait(false);
-        var untracked = (await _gitClient.ListWorkingFilesAsync(tree, cancellationToken).ConfigureAwait(false))
-            .Where(file => file.Untracked && file.Name.IsUtf8)
-            .Select(file => file.Name.Text);
+        var differing = await GitDiffering.NamesAsync(_gitClient, tree, baseCommit, cancellationToken).ConfigureAwait(false);
 
-        return [.. differing.Concat(untracked)
-            .Distinct(StringComparer.Ordinal)
+        // A name that is not UTF-8 is no path a graph lists.
+        return [.. differing
+            .Where(name => name.IsUtf8)
+            .Select(name => name.Text)
             .Where(path => Lists(path, never, request.Shape, _platform.PathComparison) && !Sync.Unnameable(path))
             .Order(StringComparer.Ordinal)];
     }

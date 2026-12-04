@@ -38,7 +38,10 @@ The same report as before, brought up to date, every list in full: what you did 
 what it showed. Your arms list holds the same arms as before, unless the repair changed which the record arms.
 
 When you report, the engine tests your work, checks the record, folds it, commits it, and the sweep runs again on the
-bytes your fix landed as.
+bytes your fix landed as. Where the tests are red, their result comes back to you; where the check finds the record
+does not close a class, or a home needs its audit, that comes back to you; where the fold conflicts with what the main
+tree moved, or writes outside the paths this item owns, you settle it - each in this conversation, and your work is
+tested again after each before it is folded.
 
 ## Issues that were there before
 

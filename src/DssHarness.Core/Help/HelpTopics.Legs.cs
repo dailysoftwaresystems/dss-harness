@@ -192,6 +192,8 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendFailedUnits(builder);
         builder.AppendLine();
+        AppendRedTests(builder);
+        builder.AppendLine();
         builder.AppendLine("A leg no host can run is a warning that names it and says why; the other legs");
         builder.AppendLine("still go ahead. The check fails when a leg named with --legs cannot run, or when");
         builder.AppendLine("no selected leg can - and, with exit 70, when whether a leg can run was never");
@@ -407,6 +409,40 @@ public static partial class HelpTopics
         builder.AppendLine("       host-exec otherwise returns the exit code of the command it ran");
 
         return builder.ToString();
+    }
+
+    /// <summary>
+    /// What a leg whose tests failed says of each test its run reported red (<see cref="Testing.LegRed"/>): every one, by its
+    /// name, however many, and why which are red is not known where it is not.
+    /// </summary>
+    private static void AppendRedTests(StringBuilder builder)
+    {
+        builder.AppendLine("Tests a run reported red");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A leg whose tests failed names each test its run reported red, by its name - its class and its name where its "
+            + "report says both - however many there are, read from every report of each test it wrote - a TRX's, JUnit's, "
+            + "Catch2's, doctest's, Boost.Test's, jest's and vitest's, Playwright's, Mocha's and Dart's: one its report says "
+            + "failed, errored, timed out or crashed, by the rule the digest reads that form's failures by where it reads them; "
+            + "of Playwright's, as its last try ended, so a pass on a retry is none; of Dart's, one an error names after it "
+            + "ended in success too; of jest's and vitest's, a file that failed of itself, none of its tests red, by the file's "
+            + "name. Tests in shards, or chosen by a work item's changes, name with each the unit of the leg's listing "
+            + "that holds it and the shard that ran it. They are listed beneath the table, and --json carries them on the leg "
+            + "as red: tests, each one's name, class, source and project as its report named it, its unit and its shard, and "
+            + "unknown, which says why which tests are red is not known, "
+            + $"or not all of it - '{Testing.LegRed.NoReport}', a report that could not be read whole, or a unit a shard did not report "
+            + "whole - never that none was. The digest beside them keeps the first failures for a reader; this list cuts none.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A leg's red tests can be run again, to tell who broke them: the leg lists its tests on its own build and runs only "
+            + "the units that hold them, each found in its listing by the names its runner lists a test its report named by; one "
+            + "no unit holds is absent, and never given to the runner. Where nothing names a red test of it - its build failed, or "
+            + "its tests write no report of each test - the leg itself is the one red test, and it runs whole, as it does where no "
+            + "strategy serves its runner. Its line says it ran its red tests again, they are listed beneath the table with how "
+            + "each came out - passed, red, skipped, absent, or unreported where it ran and no report named it - and --json carries "
+            + "them on the leg as again: each one's name, unit and came.");
     }
 
     /// <summary>

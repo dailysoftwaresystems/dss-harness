@@ -88,6 +88,15 @@ internal static class TestCommand
     };
 
     /// <summary>
+    /// The hidden option that carries the red tests of the leg a host runs to run again, as the bytes they are kept as read
+    /// as their base64 text: given by the machine that asked, and typed by nobody (<see cref="AgainAsk.Option"/>).
+    /// </summary>
+    private static readonly Option<string?> AgainOption = new(AgainAsk.Option)
+    {
+        Hidden = true,
+    };
+
+    /// <summary>
     /// The hidden option that carries what the run's work items kept on a leg, as the bytes it is kept as read as their base64
     /// text: given to a host running one leg of a step that runs them together by the machine that asked, and typed by nobody
     /// (<see cref="AffectedTogether.Option"/>).
@@ -97,8 +106,8 @@ internal static class TestCommand
         Hidden = true,
     };
 
-    /// <summary>What a host's one leg runs: <paramref name="together"/>, whatever leg it is asked of.</summary>
-    private static Func<string, AffectedTogether> EveryLeg(AffectedTogether together) => _ => together;
+    /// <summary>What a host's one leg is given: <paramref name="given"/>, whatever leg it is asked of.</summary>
+    private static Func<string, T> EveryLeg<T>(T given) => _ => given;
 
     internal static Command Create()
     {
@@ -122,6 +131,7 @@ internal static class TestCommand
         command.Options.Add(LocalCopyOption);
         command.Options.Add(InPlaceOption);
         command.Options.Add(AffectedOption);
+        command.Options.Add(AgainOption);
         command.Options.Add(TogetherOption);
         command.Options.Add(DispatchOptions.KeepGoing);
         command.Options.Add(DispatchOptions.Here);
@@ -163,6 +173,9 @@ internal static class TestCommand
                             arguments.GetValue(ProveShardsOption)),
                         Affected = arguments.GetValue(AffectedOption) is { } carried ? AffectedAsk.OfCarried(carried) : null,
                         Together = arguments.GetValue(TogetherOption) is { } kept ? EveryLeg(AffectedTogether.OfCarried(kept)) : null,
+
+                        // A host runs the one leg it was given, so the red tests carried are that leg's.
+                        Again = arguments.GetValue(AgainOption) is { } again ? EveryLeg<AgainAsk?>(AgainAsk.OfCarried(again)) : null,
                     },
                     run!,
                     cancellationToken)

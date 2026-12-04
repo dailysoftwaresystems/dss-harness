@@ -273,6 +273,105 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// The legs topic says that a leg whose tests failed names every test its run reported red, however many, by the rule
+    /// each form's failures are read by, with its unit and its shard, and why which are red is not known where it is not -
+    /// and the README and the architecture say the same, the architecture naming each owner by the type that is it.
+    /// </summary>
+    [Fact]
+    public void LegsTopic_SaysARedLegNamesEveryTestItsRunReportedRed()
+    {
+        var prose = Prose.Words(HelpText.Of("legs").StandardOutput);
+
+        Assert.Contains(
+            "A leg whose tests failed names each test its run reported red, by its name - its class and its name where its report "
+                + "says both - however many there are, read from every report of each test it wrote - a TRX's, JUnit's, Catch2's, "
+                + "doctest's, Boost.Test's, jest's and vitest's, Playwright's, Mocha's and Dart's: one its report says failed, errored, "
+                + "timed out or crashed, by the rule the digest reads that form's failures by where it reads them; of Playwright's, as "
+                + "its last try ended, so a pass on a retry is none; of Dart's, one an error names after it ended in success too; of "
+                + "jest's and vitest's, a file that failed of itself, none of its tests red, by the file's name. Tests "
+                + "in shards, or chosen by a work item's changes, name with each the unit of the leg's listing that holds it and the "
+                + "shard that ran it. They are listed beneath the table, and --json carries them on the leg as red: tests, each one's "
+                + "name, class, source and project as its report named it, its unit and its shard, and unknown, which says why "
+                + "which tests are red is not known, or not all of it - "
+                + $"'{DssHarness.Core.Testing.LegRed.NoReport}', a report that could not be read whole, or a unit a shard did not report whole - never that "
+                + "none was. The digest beside them keeps the first failures for a reader; this list cuts none.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A leg's red tests can be run again, to tell who broke them: the leg lists its tests on its own build and runs only the units that hold them, each found in its listing by the names its runner lists a test its report named by; one no unit holds is absent, and never given to the runner. Where nothing names a red test of it - its build failed, or its tests write no report of each test - the leg itself is the one red test, and it runs whole, as it does where no strategy serves its runner. Its line says it ran its red tests again, they are listed beneath the table with how each came out - passed, red, skipped, absent, or unreported where it ran and no report named it - and --json carries them on the leg as again: each one's name, unit and came.",
+            prose,
+            StringComparison.Ordinal);
+
+        Assert.Contains(
+            "A leg whose tests failed names every test its run reported red, however many - by its name, with the unit of the leg's "
+                + "listing that holds it and the shard that ran it where its tests ran in shards or were chosen - lists them under the "
+                + "ledger, and carries them in `--json` as `red`, with `unknown` saying why which tests are red is not known, or not all "
+                + "of it, where it is not: its tests write no report of each test the harness reads, a report could not be read "
+                + "whole, or a shard did not report a unit it was dealt whole. A test is red where its report says it failed, errored, "
+                + "timed out or crashed, by the rule the digest reads that form's failures by where it reads them, so the digest's "
+                + "first failures are among them; the digest keeps the first for a reader, and this list cuts none.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+
+        var architecture = Prose.Document("docs", "architecture.md");
+
+        Assert.Contains(
+            "The leg's red tests are listed beneath the table, and `--json` carries them as `red`: `tests`, each one's `name`, "
+                + "`class`, `source` and `project` as its report named it - its source named as its runner names it from where the "
+                + "leg's tests start, so a copy of the tree elsewhere names it alike - its `unit` and its `shard`, and `unknown`; a "
+                + "host's line carries them back as it carries the rest, and a line an earlier release wrote, which names none, reads "
+                + "as one that named none.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "a red test no unit holds is `Absent`, never given to the runner as a filter.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A leg's red tests can be run again, to tell who broke them: the leg lists its tests on its own build and runs only the "
+                + "units that hold them, each found by the names its runner lists a test its report named by - one no unit holds is "
+                + "absent, never given to the runner - or runs whole where nothing names a red test of it, or no strategy serves its "
+                + "runner. Its line says how each came out - passed, red, skipped, absent or unreported - beneath the ledger and in "
+                + "`--json` as `again`.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+
+        foreach (var owner in new[]
+        {
+            $"{nameof(LegEntry)}.{nameof(LegEntry.Red)}",
+            $"{nameof(ResultDigest)}.{nameof(ResultDigest.Bound)}",
+            $"{nameof(DssHarness.Core.Results.ResultFiles)}.{nameof(DssHarness.Core.Results.ResultFiles.ReadTests)}",
+            $"{nameof(DssHarness.Core.Mutations.JUnitCase)}.{nameof(DssHarness.Core.Mutations.JUnitCase.RanRed)}",
+            "TrxFailedAs",
+            "DoctestRed",
+            "BoostRed",
+            "DartStream.Failed",
+            $"{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy)}.{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy.ListedAs)}",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.Unknown)}",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.NoReport)}",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.Of)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.TestsRan)}.{nameof(DssHarness.Core.Testing.Shards.TestsRan.Red)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.TestsRan)}.{nameof(DssHarness.Core.Testing.Shards.TestsRan.RedUnread)}",
+            $"{nameof(DssHarness.Core.Testing.TestRequest)}.{nameof(DssHarness.Core.Testing.TestRequest.Again)}",
+            $"{nameof(DssHarness.Core.Application.Legs.TestLegsRequest)}.{nameof(DssHarness.Core.Application.Legs.TestLegsRequest.Again)}",
+            "TestService.AgainAsync",
+            "ChooseAsync",
+            $"{nameof(DssHarness.Core.Testing.Shards.ShardedTests)}.{nameof(DssHarness.Core.Testing.Shards.ShardedTests.UnitOf)}",
+            $"{nameof(DssHarness.Core.Testing.LegRedTest)}.{nameof(DssHarness.Core.Testing.LegRedTest.Reported)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AffectedTests)}.{nameof(DssHarness.Core.Testing.Affected.AffectedTests.Again)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AffectedTests)}.{nameof(DssHarness.Core.Testing.Affected.AffectedTests.AgainWhole)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AgainAsk)}.{nameof(DssHarness.Core.Testing.Affected.AgainAsk.ItsLeg)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AgainOutcomes)}.{nameof(DssHarness.Core.Testing.Affected.AgainOutcomes.Tell)}",
+            $"{nameof(LegEntry)}.{nameof(LegEntry.Again)}",
+            nameof(DssHarness.Core.Testing.Affected.LegAgainTest),
+            nameof(DssHarness.Core.Testing.Affected.AgainAsk),
+        })
+        {
+            Assert.Contains($"`{owner}`", architecture, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
     /// The legs topic says that a host's DssHarness failing as a defect is a poisoned leg, that one failing so before
     /// anything ran is started once more for each cause not met before - never a count of starts - how the line, or what
     /// ends the leg with none, says it, and that a WSL distribution's check of a heavy leg before its slot is asked once

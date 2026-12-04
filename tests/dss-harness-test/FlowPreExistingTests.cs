@@ -1056,6 +1056,208 @@ public sealed class FlowPreExistingTests
         Assert.Equal(FlowInstanceState.Done, coordinator.Instances["think+2"].State);
     }
 
+    /// <summary>
+    /// A refresh of the recovery's source, in a visit that fixes an issue, takes the fix into the tree of the reporter the
+    /// issue stops - that reporter's own agent, one turn, never another open agent's - before the reporter runs again.
+    /// </summary>
+    [Fact]
+    public async Task ARefreshOfTheSource_TakesTheFixIntoTheTreeOfTheReporterItsIssueStopped_BeforeItRunsAgain()
+    {
+        var definition = Parse("""
+            name: flow
+            maxOpenAgents: 3
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: mend
+                  type: orient
+                - name: take-in
+                  type: refresh
+                  of: source
+                  all: true
+            steps:
+              - name: one
+                type: create-agent
+                agent: worker.md
+              - name: two
+                type: create-agent
+                agent: worker.md
+                dependsOn: [one]
+              - name: think
+                type: reason
+                in: two
+                dependsOn: [two]
+                prompt: work.md
+                outputs: work.json
+                onPreExisting: triage
+              - name: triage
+                type: reason
+                prompt: triage.md
+                outputs: pre-existing.json
+                raised: preExisting
+                onAddress: recover
+            """);
+        var runner = new FakeRunner()
+            .On("think", asked => asked == 1
+                ? FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the parser", blocks: true)])
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("triage", run => Course("fix", run.Issue!.Title));
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+        Assert.Equal(
+            [("think", null), ("triage", "a hole in the parser"), ("recover.mend", null), ("recover.take-in", null), ("think+2", null)],
+            runner.Started.Where(started => started.Instance is not ("one" or "two")));
+        Assert.Equal([new FlowTargetRecord("a2", FlowTargetRecord.Done, 1, HarnessExit.Success)], coordinator.Instances["recover.take-in"].Targets);
+    }
+
+    /// <summary>
+    /// A reporter that works in the engine's own agent, which only reads and is brought to the main checkout's HEAD as its
+    /// step starts, raises no refresh of the recovery's source as it is sent back: no agent a create-agent step made is
+    /// its, and the reporter runs again.
+    /// </summary>
+    [Fact]
+    public async Task AReporterInTheEnginesOwnAgent_GivesARefreshOfTheSourceNoTarget()
+    {
+        var definition = Parse("""
+            name: flow
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: mend
+                  type: orient
+                - name: take-in
+                  type: refresh
+                  of: source
+                  all: true
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                onPreExisting: triage
+              - name: triage
+                type: reason
+                prompt: triage.md
+                outputs: pre-existing.json
+                raised: preExisting
+                onAddress: recover
+            """);
+        var runner = new FakeRunner()
+            .On("think", asked => asked == 1
+                ? FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the parser", blocks: true)])
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("triage", run => Course("fix", run.Issue!.Title));
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+        Assert.NotNull(coordinator.Instances["think"].WorksIn);
+        Assert.Equal([("think", null), ("triage", "a hole in the parser"), ("recover.mend", null), ("think+2", null)], runner.Started);
+        Assert.DoesNotContain("recover.take-in", coordinator.Instances.Keys);
+    }
+
+    /// <summary>
+    /// A reporter whose duplicate of an issue is triaged only after the visit that fixed that issue has ended is sent
+    /// back by that visit then - and a refresh of the recovery's source is raised for it at that moment, taking the fix
+    /// into its own agent before it runs again, as the first reporter's agent took it in as the visit ended: never a list
+    /// of the reporters the visit knew of when it ended.
+    /// </summary>
+    [Fact]
+    public async Task AReporterWhoseDuplicateIsTriagedAfterTheFixEnded_TakesTheFixIn_AsItIsSentBack()
+    {
+        var definition = Parse("""
+            name: flow
+            maxOpenAgents: 3
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: mend
+                  type: orient
+                - name: take-in
+                  type: refresh
+                  of: source
+                  all: true
+            steps:
+              - name: one
+                type: create-agent
+                agent: worker.md
+              - name: two
+                type: create-agent
+                agent: worker.md
+                dependsOn: [one]
+              - name: first
+                type: reason
+                in: one
+                dependsOn: [two]
+                prompt: work.md
+                outputs: work.json
+                onPreExisting: triage
+              - name: second
+                type: reason
+                in: two
+                dependsOn: [two]
+                prompt: work.md
+                outputs: work.json
+                onPreExisting: triage
+              - name: triage
+                type: reason
+                prompt: triage.md
+                outputs: pre-existing.json
+                raised: preExisting
+                onAddress: recover
+            """);
+        var visitEnded = new Watched(null, snapshot => snapshot.Steps.Any(step => step.Instance == "recover" && step.State == FlowInstanceState.Done));
+        var takenIn = new List<(string Instance, string? Target)>();
+        FlowStepResult Blocked(int asked)
+            => asked == 1
+                ? FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("the build is broken", blocks: true)])
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        var runner = new FakeRunner()
+            .On("first", Blocked)
+            .On("second", Blocked)
+            .OnAsync("triage", async run =>
+            {
+                if (run.Instance == "triage")
+                {
+                    return Course("fix", run.Issue!.Title);
+                }
+
+                // The duplicate is answered only once the fix's visit has ended and sent its first reporter back.
+                await visitEnded.Seen;
+                return Naming("duplicate", run.Issue!.Title, "duplicates", "triage");
+            })
+            .On("take-in", (FlowStepRun run) =>
+            {
+                lock (takenIn)
+                {
+                    takenIn.Add((run.Instance, run.Target));
+                }
+
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+            });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: visitEnded);
+
+        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+        Assert.Equal([("recover.take-in", "a1"), ("recover.take-in+2", "a2")], takenIn);
+        Assert.Same(coordinator.Instances["first"], coordinator.Instances["recover.take-in"].RaisedBy);
+        Assert.Same(coordinator.Instances["second"], coordinator.Instances["recover.take-in+2"].RaisedBy);
+        Assert.Equal("recover", coordinator.Instances["second"].LeftBy);
+
+        // Each reporter ran again after the take-in raised for it, the second's after the duplicate was answered.
+        var started = runner.Started.Select(started => started.Instance).ToList();
+        Assert.True(started.IndexOf("recover.take-in") < started.IndexOf("first+2"), string.Join(", ", started));
+        Assert.True(started.IndexOf("recover.take-in+2") < started.IndexOf("second+2"), string.Join(", ", started));
+    }
+
     /// <summary>The recovery's steps read the issue they fix in a template as in an expression: a question reading {issue.title} is filled with it.</summary>
     [Fact]
     public async Task TheRecoverysSteps_ReadTheIssueTheyFix_InATemplate()

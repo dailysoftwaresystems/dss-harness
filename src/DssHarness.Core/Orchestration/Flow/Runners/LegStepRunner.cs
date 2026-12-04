@@ -119,7 +119,7 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
 
         if (copy is null)
         {
-            return await RunLegsInAsync(run, place, context, layout, tree, cancellationToken).ConfigureAwait(false);
+            return await RunLegsInAsync(run, place, graphed: true, context, layout, tree, cancellationToken).ConfigureAwait(false);
         }
 
         FlowStepResult result;
@@ -127,7 +127,7 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
 
         try
         {
-            result = await RunLegsInAsync(run, graphed: null, context, layout, copy.Path, cancellationToken).ConfigureAwait(false);
+            result = await RunLegsInAsync(run, place, graphed: false, context, layout, copy.Path, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -142,28 +142,33 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
         return result;
     }
 
-    /// <summary>Runs the step's legs in <paramref name="tree"/>, as every step of the engine runs legs, and reads what they reached.</summary>
+    /// <summary>
+    /// Runs the step's legs in <paramref name="tree"/>, as every step of the engine runs legs, and reads what they reached
+    /// - proving its red legs first, where its type does (<see cref="ProveAsync"/>).
+    /// </summary>
     /// <param name="run">The step, its keys filled.</param>
+    /// <param name="place">The run's place.</param>
     /// <param name="graphed">
-    /// The run's place where the legs run in the tree the step works in, whose graph the run may keep - each red leg's
-    /// digest joined to its declarations; null for legs on a copy of a commit, which no graph of the run is of.
+    /// Whether the legs run in the tree the step works in, whose graph the run may keep - each red leg's digest joined to
+    /// its declarations; false for legs on a copy of a commit, which no graph of the run is of.
     /// </param>
     /// <param name="context">The repository and its configuration, as the main checkout reads them.</param>
     /// <param name="layout">The run's layout.</param>
     /// <param name="tree">The tree the legs work in.</param>
     /// <param name="cancellationToken">Stops the legs.</param>
-    private async Task<FlowStepResult> RunLegsInAsync(FlowStepRun run, FlowRunPlace? graphed, HarnessContext context, OrchestratorLayout layout, string tree, CancellationToken cancellationToken)
+    private async Task<FlowStepResult> RunLegsInAsync(FlowStepRun run, FlowRunPlace place, bool graphed, HarnessContext context, OrchestratorLayout layout, string tree, CancellationToken cancellationToken)
     {
         // The legs run as every step of the engine runs them: the isolation their work is held inside decided before
         // anything of the step starts - where it is required and this machine has none, no leg runs - under the step's
         // process scope, and the ledger kept in the step's directory, with each red leg's failing log in an agent's worktree
-        // and each red leg's digest joined to the declarations of the run's graph of the tree, where it keeps one.
-        var watch = new StepWatch(run.Events);
+        // and each red leg's digest joined to the declarations of the run's graph of the tree, where it keeps one. A type
+        // that proves its red legs holds its tree until its attempt ends: what the proof reads of it is what its legs ran on.
+        var watch = new StepWatch(run.Events, letsTheTreeGo: !ProvesItsRed);
         var directory = layout.InstanceDirectory(run.Instance, run.WorksIn);
         var request = new FlowStepLegsRequest(context.Config, context.Layout.MainCheckoutRoot, tree, directory, directory, RedLogs: run.WorksIn is not null, $"'{run.Instance}'", Type)
         {
             WritesBeside = WritesBeside,
-            Declarations = graphed is null ? null : (files, token) => graph.DeclarationsAsync(run, graphed, context, files, token),
+            Declarations = !graphed ? null : (files, token) => graph.DeclarationsAsync(run, place, context, files, token),
         };
         var ran = await _legs.RunAsync(
             request,
@@ -196,6 +201,24 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
         IReadOnlyList<FlowLeg> legs = [.. lines.Select(line => new FlowLeg(line.Leg, line.Verdict))];
         var deciding = legs.Where(leg => FlowLegVerdicts.ClassOf(leg.Verdict) != FlowLegClass.None).ToList();
 
+        // Who broke each red test, proved before the step answers, with the tree still held: a stop while it is proved cuts
+        // the attempt as a stop while its legs run does, and the next attempt proves again from the start.
+        FlowProof? proof = null;
+
+        if (ProvesItsRed)
+        {
+            try
+            {
+                proof = await ProveAsync(run, place, context, layout, tree, lines, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return Ran(run, FlowStepResult.Ended(passed: false, HarnessExit.Cancelled, StoppedWhileProving, output) with { Cause = result.Cause, Attempt = account }, lines);
+            }
+
+            RedProof.Tell(output, proof, proof is null ? null : Path.Combine(directory, OrchestratorLayout.ProofFileName));
+        }
+
         return Ran(
             run,
             new FlowStepResult
@@ -207,8 +230,62 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
                 Legs = legs,
                 Cause = result.Cause,
                 Attempt = account,
+                Proof = proof,
             },
             lines);
+    }
+
+    /// <summary>What a step stopped while its red tests were run again says.</summary>
+    public const string StoppedWhileProving = "the step was stopped while its red tests were run again to tell who broke them";
+
+    /// <summary>
+    /// Whether the step's type proves its red legs (<see cref="ProveAsync"/>): a test step's. Such a step holds its tree until
+    /// its attempt ends, every copy its legs work in made or not, for its proof reads the tree its legs ran on.
+    /// </summary>
+    protected virtual bool ProvesItsRed => false;
+
+    /// <summary>
+    /// Who broke each red test of the step's red legs (<see cref="RedProof"/>); null where none is red or nothing proves
+    /// them - every type but a test step's.
+    /// </summary>
+    /// <param name="run">The step, its keys filled.</param>
+    /// <param name="place">The run's place.</param>
+    /// <param name="context">The repository and its configuration, as the main checkout reads them.</param>
+    /// <param name="layout">The run's layout.</param>
+    /// <param name="tree">The tree the legs worked in.</param>
+    /// <param name="lines">Each line the legs' run kept.</param>
+    /// <param name="cancellationToken">Stops the proof.</param>
+    protected virtual Task<FlowProof?> ProveAsync(FlowStepRun run, FlowRunPlace place, HarnessContext context, OrchestratorLayout layout, string tree, IReadOnlyList<LedgerLine> lines, CancellationToken cancellationToken)
+        => Task.FromResult<FlowProof?>(null);
+
+    /// <summary>
+    /// Runs legs once more for the step's proof, in <paramref name="tree"/>, as its own legs ran: the isolation decided first,
+    /// under the step's process scope, admitted by the machine's queue - the engine told what holds them back, never where
+    /// they work, for the step holds its tree already - and the ledger kept in <paramref name="records"/>. Answers what they
+    /// reached, or null where the isolation refused them and nothing ran.
+    /// </summary>
+    /// <param name="run">The step, its keys filled.</param>
+    /// <param name="context">The repository and its configuration, as the main checkout reads them.</param>
+    /// <param name="layout">The run's layout.</param>
+    /// <param name="tree">The tree the legs work in.</param>
+    /// <param name="records">Where the run's ledger is kept.</param>
+    /// <param name="legs">Runs the legs through the step's use case, handed the watch and the isolation.</param>
+    /// <param name="cancellationToken">Stops the decision of the isolation.</param>
+    protected async Task<LegRunResult?> RunAgainAsync(FlowStepRun run, HarnessContext context, OrchestratorLayout layout, string tree, string records, Func<ILegRunWatch, ILegIsolation, Task<LegRunResult>> legs, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(layout);
+        ArgumentNullException.ThrowIfNull(legs);
+
+        var directory = layout.InstanceDirectory(run.Instance, run.WorksIn);
+        var request = new FlowStepLegsRequest(context.Config, context.Layout.MainCheckoutRoot, tree, directory, records, RedLogs: false, $"'{run.Instance}'", Type)
+        {
+            WritesBeside = WritesBeside,
+        };
+        var ran = await _legs.RunAsync(request, new StepWatch(run.Events, letsTheTreeGo: false, tellsPlaces: false), (isolation, kept) => legs(kept, isolation), cancellationToken).ConfigureAwait(false);
+
+        return ran.Result;
     }
 
     /// <summary>No handoff turn of a machine step: its legs keep no conversation, and the engine writes the handoff itself.</summary>
@@ -428,7 +505,16 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
     /// and, from each stage of their admission, whether the machine holds every leg still to run back
     /// (<see cref="StepHold"/>), as the engine counts the step's machine wait by.
     /// </summary>
-    internal sealed class StepWatch(IFlowRunEvents events) : ILegRunWatch
+    /// <param name="events">The step's events.</param>
+    /// <param name="letsTheTreeGo">
+    /// Whether the engine is told every leg is placed, so it lets the step's tree go once each copy is made and each leg in
+    /// the tree has ended; false where the step holds its tree until its attempt ends - a step that proves its red legs.
+    /// </param>
+    /// <param name="tellsPlaces">
+    /// Whether the engine is told where each leg works, each copy made and each leg ended; false for the runs a proof makes,
+    /// whose step holds its tree already - only what holds their legs back is told.
+    /// </param>
+    internal sealed class StepWatch(IFlowRunEvents events, bool letsTheTreeGo = true, bool tellsPlaces = true) : ILegRunWatch
     {
         private readonly Lock _gate = new();
         private readonly StepHold _hold = new();
@@ -449,12 +535,20 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
                 _hold.Placed(legs.Select(leg => leg.Leg));
             }
 
+            if (!tellsPlaces)
+            {
+                return;
+            }
+
             foreach (var leg in legs)
             {
                 events.LegPlaced(leg.Leg, leg.InACopy);
             }
 
-            events.EveryLegPlaced();
+            if (letsTheTreeGo)
+            {
+                events.EveryLegPlaced();
+            }
         }
 
         /// <inheritdoc/>
@@ -464,7 +558,13 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
         }
 
         /// <inheritdoc/>
-        public void CopyMade(string leg) => events.LegCopyMade(leg);
+        public void CopyMade(string leg)
+        {
+            if (tellsPlaces)
+            {
+                events.LegCopyMade(leg);
+            }
+        }
 
         /// <inheritdoc/>
         public void Ended(LegEntry line)
@@ -472,7 +572,11 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
             ArgumentNullException.ThrowIfNull(line);
 
             Tell(() => _hold.Ended(line.Leg));
-            events.LegEnded(line.Leg);
+
+            if (tellsPlaces)
+            {
+                events.LegEnded(line.Leg);
+            }
         }
 
         /// <inheritdoc/>
@@ -630,7 +734,12 @@ public sealed class BuildStepRunner(IHarnessContextLoader contextLoader, IHostPl
 /// ends skipped, no leg asked; otherwise each leg chooses its units by it after its own build, and what each chose is
 /// answered for the run's record (<see cref="FlowStepResult.Affected"/>), however the legs ended. A step of no work item
 /// has no changes to ask of, and every test of its legs runs, its output saying why. A step that runs the run's work items
-/// together (<c>filterFrom: items</c>) gives each leg what they kept on it (<see cref="FlowStepRun.Together"/>).
+/// together (<c>filterFrom: items</c>) gives each leg what they kept on it (<see cref="FlowStepRun.Together"/>). Each red
+/// leg is proved before the step answers - who broke each red test, run again with and without the item's own changes, or
+/// at a step of no work item, the gate, again in its tree and without each item that selected it (<see cref="RedProof"/>) -
+/// holding the step's tree until its attempt ends; each red entry of its output says each red test's verdict, and a leg
+/// whose every red test was red without the item's changes too fails nothing. A work item's step keeps, under its item, how
+/// each unit each leg ran came out (<see cref="FlowAffectedTests.Ran"/>): what the gate reads as the item's own result.
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
 /// <param name="platform">This machine.</param>
@@ -642,9 +751,58 @@ public sealed class BuildStepRunner(IHarnessContextLoader contextLoader, IHostPl
 /// <param name="isolation">Decides the isolation the work of the step's legs is held inside.</param>
 /// <param name="graph">The engine's own reads of the run's codebase graph: the declarations at the places a red leg's digest names.</param>
 /// <param name="affected">Asks what a work item's own changes affect, over the view of the tree the step's tests run in.</param>
-public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IFileSystem fileSystem, IHarnessOutput output, ChildSessions children, ITestLegs tests, IAgentIsolation isolation, FlowGraphSyncs graph, IItemAffected affected)
+/// <param name="builds">Builds a leg whose one red test is its build, without the item's changes.</param>
+/// <param name="proof">Proves who broke each red test.</param>
+public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IFileSystem fileSystem, IHarnessOutput output, ChildSessions children, ITestLegs tests, IAgentIsolation isolation, FlowGraphSyncs graph, IItemAffected affected, IBuildLegs builds, RedProof proof)
     : LegStepRunner(contextLoader, platform, store, fileSystem, output, children, isolation, graph)
 {
+    /// <inheritdoc/>
+    protected override bool ProvesItsRed => true;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Each run of the proof runs the step's legs as it ran them - its exclusions and labels, its keep-going - with their red
+    /// tests to run again (<see cref="TestLegsRequest.Again"/>), on the build there or building first; a leg whose one red
+    /// test is its build is built alone (<see cref="IBuildLegs"/>).
+    /// </remarks>
+    protected override Task<FlowProof?> ProveAsync(FlowStepRun run, FlowRunPlace place, HarnessContext context, OrchestratorLayout layout, string tree, IReadOnlyList<LedgerLine> lines, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(layout);
+
+        return proof.ProveAsync(
+            new RedProofAsk(place, context, run.Instance, run.Attempt, run.WorksIn, run.Step.Affected is { Length: > 0 } name ? name : null, tree, layout.InstanceDirectory(run.Instance, run.WorksIn), lines),
+            (again, token) => RunAgainAsync(
+                run,
+                context,
+                layout,
+                again.Tree,
+                again.Records,
+                (watch, isolation) => again.Build
+                    ? builds.RunAsync(
+                        new BuildLegsRequest { Directory = again.Tree, LegNames = [.. again.Asks.Keys], KeepGoing = run.Step.KeepGoing == true, Watch = watch, Isolation = isolation, Priority = PriorityOf(run) },
+                        RunId.New(),
+                        token)
+                    : tests.RunAsync(
+                        new TestLegsRequest
+                        {
+                            Directory = again.Tree,
+                            LegNames = [.. again.Asks.Keys],
+                            Again = leg => again.Asks.GetValueOrDefault(leg),
+                            Excludes = run.Step.Exclude,
+                            Labels = run.Step.Labels,
+                            SkipBuild = again.SkipBuild,
+                            KeepGoing = run.Step.KeepGoing == true,
+                            Watch = watch,
+                            Isolation = isolation,
+                            Priority = PriorityOf(run),
+                        },
+                        RunId.New(),
+                        token),
+                token),
+            cancellationToken);
+    }
+
     /// <summary>What the output of a step whose units are its work item's changes', and that is of no work item, says under <see cref="NotAskedKey"/>.</summary>
     public const string NotAsked = "it is a step of no work item, so no changes of one were asked of: every test of its legs ran";
 
@@ -692,7 +850,7 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
         ArgumentNullException.ThrowIfNull(run);
 
         return run.Asked is { SelectsNothing: true } ask
-            ? FlowStepResult.SkippedFor(FlowStepResult.NoTestsReason(AffectedAsk.SelectsNone, run.Step.NoTests), Chosen(run, ask, lines: null))
+            ? FlowStepResult.SkippedFor(FlowStepResult.NoTestsReason(AffectedAsk.SelectsNone, run.Step.NoTests), Chosen(run, ask, lines: null, proof: null))
             : null;
     }
 
@@ -709,7 +867,12 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
 
         if (run.Asked is { } ask)
         {
-            return result with { Affected = Chosen(run, ask, lines) };
+            return result with { Affected = Chosen(run, ask, lines, result.Proof) };
+        }
+
+        if (KeptUnder(run) is { } key)
+        {
+            return result with { Affected = Given(run, key, lines, result.Proof) };
         }
 
         if (run.Step.FiltersByChanges && result.Output is JsonObject said)
@@ -724,9 +887,11 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
     /// What a work item's test step chose, for the run's record: under the item, its name as the step's <c>affected</c>
     /// filled it, the units named for it, what its changes reach no test of, and each leg's choice as its line kept it -
     /// none owed where the ask selects nothing (<paramref name="lines"/> null) - with each named unit every leg's runner
-    /// lists nothing for, where every leg chose. Its keeper and time are the engine's to say.
+    /// lists nothing for, where every leg chose; and how each unit each leg ran came out, each red test with what
+    /// <paramref name="proof"/> made of it (<see cref="FlowAffectedRan.Of(LedgerLine, FlowProof, string)"/>). Its keeper and
+    /// time are the engine's to say.
     /// </summary>
-    private static FlowAffectedTests Chosen(FlowStepRun run, AffectedAsk ask, IReadOnlyList<LedgerLine>? lines)
+    private static FlowAffectedTests Chosen(FlowStepRun run, AffectedAsk ask, IReadOnlyList<LedgerLine>? lines, FlowProof? proof)
     {
         IReadOnlyList<AffectedLeg>? legs = lines is null ? null : [.. lines.Select(line => line.Affected).OfType<AffectedLeg>()];
         IReadOnlyList<string> nowhere = [];
@@ -746,8 +911,36 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
             Legs = legs,
             Untested = ask.Answer.Untested,
             Nowhere = nowhere,
+            Ran = [.. (lines ?? []).SelectMany(line => FlowAffectedRan.Of(line, proof, run.Instance))],
         };
     }
+
+    /// <summary>
+    /// The key a work item's test step given its filter's units (<c>filterFrom: named</c>) keeps them under in the run's
+    /// record - its <c>affected</c>, as the engine filled it - where it keeps them; null for every other step: one that asks
+    /// what its item's changes reach keeps its choice under the item, one of no work item keeps no result of its own, and one
+    /// that runs what the run's work items kept keeps nothing.
+    /// </summary>
+    private static string? KeptUnder(FlowStepRun run)
+        => run.Together is null
+            && (run.Step.FilterFrom ?? WorkflowStep.FilterFromNamed) == WorkflowStep.FilterFromNamed
+            && FlowInstanceId.ItemOrNone(run.Instance) is not null
+            && run.Step.Affected is { Length: > 0 } key
+                ? key
+                : null;
+
+    /// <summary>
+    /// How each unit a work item's test step was given by its filter came out on each leg - each leg, where it was given
+    /// none and ran whole - for the run's record, under <paramref name="key"/>, the key its units are kept under, so the
+    /// gate reads the item's own result of a test the item selected so, as it does of one it chose
+    /// (<see cref="FlowAffectedRan.Of(LedgerLine, IReadOnlyList{string}, FlowProof, string)"/>). Its item, keeper and time
+    /// are the engine's to say.
+    /// </summary>
+    private static FlowAffectedTests Given(FlowStepRun run, string key, IReadOnlyList<LedgerLine> lines, FlowProof? proof)
+        => new(key, [], run.Instance, default)
+        {
+            Ran = [.. lines.SelectMany(line => FlowAffectedRan.Of(line, run.Step.Filter?.Written, proof, run.Instance))],
+        };
 
     /// <inheritdoc/>
     protected override Task<LegRunResult> RunLegsAsync(FlowStepRun run, HarnessContext context, string tree, ILegRunWatch watch, ILegIsolation isolation, CancellationToken cancellationToken)

@@ -86,9 +86,88 @@ public sealed partial class HelpTests
             Prose.Words(
                 $"{OrchestratorLayout.AffectedTestsFileName} the run's record of affected tests: the units each test step that keeps them (affected) ran, "
                 + "under the key it filled, written before the step runs - which run.affectedTests reads - and what each leg of a work "
-                + "item's test step chose (filterFrom changes or both), under the item, never smaller, which filterFrom items reads leg by leg"),
+                + "item's test step chose (filterFrom changes or both), under the item, never smaller, which filterFrom items reads leg by leg "
+                + "- and how each unit each of those steps ran came out, each red test with its verdict, the newest kept, which the gate reads "
+                + "as the item's own result"),
             Prose.Words(HelpText.Of("orchestrators").StandardOutput),
             StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The workflows topic, the README and the architecture say who broke a red test: what is run again and where, each
+    /// verdict, an owner only where it is proved, where the proof is kept and what says it, a leg of before alone failing
+    /// nothing, and what it costs - and the test step's output schema declares what each red entry says of it.
+    /// </summary>
+    [Fact]
+    public void TheWorkflowsTopic_TheReadmeAndTheArchitecture_SayWhoBrokeARedTest()
+    {
+        var prose = Prose.Words(HelpText.Of("workflows").StandardOutput);
+
+        Assert.Contains(
+            "A test step of a work item proves each red leg before it answers, with no model and no key to turn it off: each "
+                + "test its run reported red - or the leg itself, where its run named none, its build where it failed at its build - "
+                + "runs again in the same tree on the build its run made, then twice in a copy of that tree with the item's own "
+                + "changes taken out ('help space'), built there, then on that build. Each red test gets one verdict - own, passed "
+                + "without them twice; before, red without them too, twice; changing, a result that changes from run to run; untold, "
+                + "saying why it could not be told - and an owner only where it is proved: the item, where all that was taken out is "
+                + "known to be its own; or, for a test red before its changes, the one other work item whose own record selected it "
+                + "and whose folded changes alone, taken out, made it pass twice - where two do, neither is named, for it is red only "
+                + "with their changes together. Each red entry's tests says each verdict, the step keeps the proof in its directory "
+                + $"({OrchestratorLayout.ProofFileName}, each run's ledger under {OrchestratorLayout.ProofDirectoryName}/), and "
+                + "run.red says each after its leg. A leg whose every red test is before fails nothing, as failOn never holds one: "
+                + "the step ends done, its output's passed false, its red said. It costs one more run of what is red in the tree, a "
+                + "build of the copy - incremental after the first - and two runs there, and for each other item tried a view, a "
+                + "build and two runs; the step holds its tree until it is done.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Who broke a red test is proved, not guessed, by the engine and with no model, at every test step of a work item with a red leg - no key turns it off.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "**Who broke a red test** is proved by the engine, with no model and no key to turn it off, at every test step of a work item with a red leg (`RedProof`, called by `TestStepRunner` once its legs ended and before it answers).",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains("\"tests\":{\"type\":\"array\"", WorkflowStepTypes.Find("test")!.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"tests\":", WorkflowStepTypes.Find("build")!.Output, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The workflows topic, the README and the architecture say what the gate - a test step of no work item - proves of a
+    /// red test: the work items that selected it with each one's own result, red only in the combined code, the one item
+    /// tried without its changes that alone broke it; and the test step's output declares what its red entries say of it.
+    /// </summary>
+    [Fact]
+    public void TheWorkflowsTopic_TheReadmeAndTheArchitecture_SayWhatTheGateProvesOfARedTest()
+    {
+        var prose = Prose.Words(HelpText.Of("workflows").StandardOutput);
+
+        Assert.Contains(
+            "A test step of no work item - the gate - proves its red legs too: each red test runs again in the same tree, and one "
+                + "red again there is red, never before, so its leg fails as it would. It names every work item whose own record "
+                + "selected it, with how the test came out in that item's own run - each item's test step keeps, under its item in "
+                + "the run's affected tests, how each unit it ran came out, each red test with its verdict, the newest kept - and "
+                + "says it is red only in the combined code where each of them passed it in its own run, or that no work item "
+                + "selected it. Each of them whose folded changes the tree holds is tried as at an item's step, without them in the "
+                + "copy of that tree ('help space'), and named only where it alone is needed; where two are, neither is named, for "
+                + "the test is red only with their changes together. Each red entry's tests says each, with selectedBy and "
+                + "combinedOnly. It costs one more run of what is red, and for each item tried a view, a build and two runs.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "At the gate - a test step of no work item - a red test is proved too. It runs again in the same tree; red again there, its verdict is `red`, never `before`, so its leg fails as it would.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "**A red test at the gate** - a test step of no work item - is proved by the same owner, through the same pass.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+
+        var output = WorkflowStepTypes.Find("test")!.Output!;
+
+        Assert.Contains("\"combinedOnly\":{\"type\":\"boolean\"}", output, StringComparison.Ordinal);
+        Assert.Contains("\"selectedBy\":{\"type\":\"array\"", output, StringComparison.Ordinal);
+        Assert.Contains($"\"{FlowProofVerdicts.Red}\":{{\"type\":\"integer\"}}", output, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -224,7 +303,8 @@ public sealed partial class HelpTests
         Assert.Contains(
             $"recorded in the step's directory ({OrchestratorLayout.StepTargetsDirectoryName}/<agent>/), one closed before its turn "
                 + "passed over; a target that fails ends its own turn, and the step ends done, or failed with the code of the first "
-                + "that failed, once each has had its turn. Each step keeps what its dry run named and how its apply ended in its "
+                + "that failed, once each has had its turn. One of source - a step of the recovery's alone, raised for each step the "
+                + "run is sent back to - takes its turn so on that step's agent. Each step keeps what its dry run named and how its apply ended in its "
                 + $"directory ({OrchestratorLayout.StepFoldFileName}).",
             workflows,
             StringComparison.Ordinal);
@@ -381,7 +461,7 @@ public sealed partial class HelpTests
             workflows,
             StringComparison.Ordinal);
         Assert.Contains($"<step>/{OrchestratorLayout.StepFoldFileName} a fold, delete-agent, refresh or rebase step:", orchestrators, StringComparison.Ordinal);
-        Assert.Contains($"<step>/{OrchestratorLayout.StepTargetsDirectoryName}/<agent>/ a refresh or a rebase of others:", orchestrators, StringComparison.Ordinal);
+        Assert.Contains($"<step>/{OrchestratorLayout.StepTargetsDirectoryName}/<agent>/ a refresh or a rebase of others or of source:", orchestrators, StringComparison.Ordinal);
         Assert.Contains($"<step>/{OrchestratorLayout.StepGraphFileName} a reason step that has a codebase graph: the line of its prompt - what its pack cost, or why none was given", orchestrators, StringComparison.Ordinal);
         Assert.Contains("one line for each call of the graph tool, and one for each escape of its narrowing of reads and each whole read that narrowing answered with the file's outline", orchestrators, StringComparison.Ordinal);
         Assert.Contains($"<step>/{OrchestratorLayout.StepWorkingSetFileName} a reason step that has a codebase graph: the nodes it edited, served, read and found", orchestrators, StringComparison.Ordinal);
@@ -855,7 +935,11 @@ public sealed partial class HelpTests
                 + "into a work item a plan update is bringing to rest - and a failure of its own work, past its steps' retries, does what its onFailure says: pause or stop; the recovery "
                 + "never calls itself. A step that fails again goes to the recovery again by its own onFailure, until it passes, a person is asked, or maxVisits is met (absent, "
                 + $"{FlowRecover.MostVisits} visits of one step's failures, or of one issue's, each counted on its own); past it the run asks (recoveryBound), with the advisor's recommendation of a fix: "
-                + "more, one more recovery; direct, with the fix in words, for the next one; skip, where the step is skippable; or abort.",
+                + "more, one more recovery; direct, with the fix in words, for the next one; skip, where the step is skippable; or abort. "
+                + $"A refresh or a rebase among the recovery's steps may say of: {WorkflowStep.OfSource}, and nowhere else: never scheduled, it is "
+                + "raised for each step the run is sent back to, at the moment it is sent back - the failed step as the visit ends, or a reporter "
+                + "once its last stopping issue is settled, however late - and works on that step's agent, where it is open; the step runs again "
+                + "once it has ended, on what was put right in the main tree. It names no dependsOn and no when, and nothing depends on it.",
             prose,
             StringComparison.Ordinal);
 
@@ -1080,7 +1164,8 @@ public sealed partial class HelpTests
                 + $"({HarnessExit.ToolMissing}) with nothing run, and preferred runs its legs outside, each leg's line saying so. "
                 + "A leg that works in a copy - its own under .legs, or a "
                 + "host's - lets the step's hold on its tree go once its copy is made, or once it ends without one, and a leg in the tree "
-                + "itself once it ends: the step's record then says copied. A run whose runner, or a runner its run checks name, writes "
+                + "itself once it ends: the step's record then says copied - but a test step's, which holds its tree until its attempt "
+                + "ends, for it proves who broke each red test on that tree. A run whose runner, or a runner its run checks name, writes "
                 + "the tree holds write on it, and its legs work in the tree itself. A leg run refused part way, cut off, or ended with a "
                 + "leg it placed left with no line ends the step with the run's own code; one its legs ended - none could run, another "
                 + "run owns its records - is read by their verdicts. The step keeps the ledger in its directory "
@@ -1128,7 +1213,7 @@ public sealed partial class HelpTests
                 + "never while it waits on a question. Past it the step is stopped as a stop stops one and ends incomplete "
                 + $"({HarnessExit.Incomplete}), saying it passed its timeoutMinutes: a reasoning step goes to what handles its failure, any other "
                 + $"runs again as an incomplete step does; one whose runner does not end within {PointOfNoReturn.SafePauseDrain.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s "
-                + "of that stop fails all the same, goes to what handles its failure and is not retried - a step of others fails the target "
+                + "of that stop fails all the same, goes to what handles its failure and is not retried - a step of others or of source fails the target "
                 + "whose turn it was and goes on with the next - and what it claimed stays held until that runner ends. A reasoning step's "
                 + "handoff turn at a pause is bounded by handoffSeconds, not by this. A ci-wait's is always more than its waitMinutes (absent, "
                 + $"{WorkflowStep.DefaultWaitMinutes}); a group and a pause step take none, running nothing of their own; a type whose step "

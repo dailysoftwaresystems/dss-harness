@@ -39,7 +39,7 @@ namespace DssHarness.Core.Orchestration;
 /// &lt;step&gt;/graph.jsonl          a reason step that has a codebase graph: one line for each call of the graph tool; nothing writes it yet
 /// &lt;step&gt;/graph-pages/         a reason step given the graph tool or read_result: the whole result of each graph ask of more than one page, and where each page of a call's whole result begins, which their later pages read
 /// &lt;step&gt;/working-set.json     a reason step that has a codebase graph: the nodes it edited, served, read and found, which seed the packs of the steps after it; nothing writes it yet
-/// &lt;step&gt;/targets/&lt;agent&gt;/     a refresh or a rebase of others: one target's fold.json
+/// &lt;step&gt;/targets/&lt;agent&gt;/     a refresh or a rebase of others or of source: one target's fold.json
 /// &lt;step&gt;/web.jsonl            a step whose agent asks the web: each address and each search source asked, decided before it was asked and what it answered; written by every client whose step has the web
 /// &lt;step&gt;/denials.jsonl        a step whose agent's calls the engine decides, on every client: each call the policy refused, with its rule
 /// &lt;step&gt;/tool-results/call-&lt;digest&gt;.txt   a step whose agent's calls the engine decides, on every client: an answer longer than a page, whole, named by the digest of the call's id, which read_result gives a page at a time
@@ -227,6 +227,18 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     public const string AffectedAskFileName = "affected-ask.json";
 
     /// <summary>
+    /// The name of the file a test step keeps, in its directory, what its red legs were proved of - who broke each red
+    /// test (<see cref="Flow.FlowProof"/>) - written as each run of the proof ends, and whole once it ended.
+    /// </summary>
+    public const string ProofFileName = "proof.json";
+
+    /// <summary>
+    /// The name of the directory a test step keeps, in its directory, the ledger of each run its proof made, each under its
+    /// number from 1 (<see cref="Flow.FlowProofRun.Number"/>).
+    /// </summary>
+    public const string ProofDirectoryName = "proof";
+
+    /// <summary>
     /// The name of the directory a leg step in an agent's worktree keeps, whole, the log of each red leg's phase that did
     /// not pass, as <c>&lt;leg&gt;.&lt;phase&gt;.log</c>, in its directory.
     /// </summary>
@@ -254,7 +266,7 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     public const string StepPullRequestBodyFileName = "pull-request-body.md";
 
     /// <summary>
-    /// The name of the file a fold family step keeps in its directory - or in its target's, for a step of <c>others</c>:
+    /// The name of the file a fold family step keeps in its directory - or in its target's, for a step of targets:
     /// what its dry run named and stood, the question it asked, each consent it was given and how its apply ended.
     /// </summary>
     public const string StepFoldFileName = "fold.json";
@@ -277,7 +289,7 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// </summary>
     public const string StepWorkingSetFileName = "working-set.json";
 
-    /// <summary>The name of the directory a refresh or a rebase of <c>others</c> keeps one directory for each target in, in its own.</summary>
+    /// <summary>The name of the directory a step of targets keeps one directory for each target in, in its own.</summary>
     public const string StepTargetsDirectoryName = "targets";
 
     /// <summary>The directory a run's codebase graph is kept in: made from the tree, and made again whenever asked.</summary>
@@ -546,6 +558,20 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// </summary>
     public string TempDirectory => Path.Combine(Directory, Repository.HarnessLayout.OrchestratorTempDirectoryName);
 
+    /// <summary>
+    /// The name of the copy the main tree's red tests are run again in without one work item's changes, in the run's temp
+    /// (<see cref="RerunCopy"/>); an agent's is this name, a dash and the agent's, so no agent's name makes one the other's.
+    /// </summary>
+    public const string RerunCopyName = "rerun";
+
+    /// <summary>
+    /// Where the copy of the tree of <paramref name="agent"/> - or of the main tree, for none - is kept that its red tests are
+    /// run again in without one work item's changes (<see cref="Flow.RerunTree"/>): in the run's temp, beside the copies a
+    /// sweep makes, kept warm while the agent lives and taken away by its deletion, and with the run's.
+    /// </summary>
+    /// <param name="agent">The agent whose tree it is a copy of; null for the main tree.</param>
+    public string RerunCopy(string? agent) => Path.Combine(TempDirectory, agent is null ? RerunCopyName : $"{RerunCopyName}-{agent}");
+
     /// <summary>Where a launch of the run at <paramref name="runDirectory"/> keeps its temporary directory: the name the
     /// launch is known by, in the run's temp.</summary>
     /// <param name="runDirectory">The run's own directory.</param>
@@ -773,7 +799,7 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// <param name="stepDirectory">The step's own directory.</param>
     public static string HandedDirectory(string stepDirectory) => Path.Combine(stepDirectory, HandedDirectoryName);
 
-    /// <summary>Where a refresh or a rebase of <c>others</c> kept at <paramref name="stepDirectory"/> keeps what it did to <paramref name="agent"/>.</summary>
+    /// <summary>Where a step of targets kept at <paramref name="stepDirectory"/> keeps what it did to <paramref name="agent"/>.</summary>
     /// <param name="stepDirectory">The step's own directory.</param>
     /// <param name="agent">The target's name.</param>
     public static string TargetDirectory(string stepDirectory, string agent) => Path.Combine(stepDirectory, StepTargetsDirectoryName, agent);

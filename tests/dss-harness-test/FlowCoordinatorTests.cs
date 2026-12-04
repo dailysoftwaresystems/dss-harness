@@ -2340,6 +2340,38 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal(FlowRunStatus.Done, end.Status);
     }
 
+    /// <summary>
+    /// A red leg whose every red test the step's proof found red without the work item's own changes too fails nothing
+    /// under failOn red, as failOn never holds one: the step is done with what it found. One test of another verdict beside
+    /// them fails it as any red leg does, and so does a proof that did not end.
+    /// </summary>
+    [Theory]
+    [InlineData(FlowProofVerdicts.Before, true, FlowInstanceState.Done)]
+    [InlineData(FlowProofVerdicts.Own, true, FlowInstanceState.Failed)]
+    [InlineData(FlowProofVerdicts.Untold, true, FlowInstanceState.Failed)]
+    [InlineData(FlowProofVerdicts.Before, false, FlowInstanceState.Failed)]
+    public async Task ARedLegWhoseEveryTestWasRedBeforeTheItemsChanges_FailsNothing(string beside, bool ended, FlowInstanceState state)
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: suite
+                type: test
+            """);
+        static FlowProofTest Test(string name, string verdict) => new(name, null, verdict, null, "why", new FlowProofRuns("red", "red", null, null));
+        var proof = new FlowProof(FlowProof.CurrentSchema, "suite", 1, "i", [new FlowProofLeg("here", [Test("A", FlowProofVerdicts.Before), Test("B", beside)], null)]) { Ended = ended };
+        var runner = new FakeRunner().On("suite", Legs(("here", LegVerdict.Failed)) with { Proof = proof });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        var suite = coordinator.Instances["suite"];
+
+        Assert.Equal(state, suite.State);
+        Assert.Equal(HarnessExit.CommandFailed, suite.Exit);
+        Assert.Equal(state == FlowInstanceState.Done ? FlowRunStatus.Done : FlowRunStatus.Failed, end.Status);
+    }
+
     /// <summary>A step with no red leg and an incomplete one is run again by the table's row for its code, and a passing attempt ends it Done.</summary>
     [Fact]
     public async Task AStepWithAnIncompleteLeg_IsRunAgainByTheTablesRow()
@@ -3051,7 +3083,7 @@ public sealed partial class FlowCoordinatorTests
                 + "counted, up to the moment the limit passed however late the loop comes to it (`CountMinutes`) - and, once its runner has answered, ends `Failed` with 21 whatever it answered, its error saying "
                 + "`passed its timeoutMinutes (<n>)`: a machine or leg step runs again by the retry table's row for 21, a reasoning step goes to "
                 + "its handlers and its `onFailure`. A runner that does not end within `PointOfNoReturn.SafePauseDrain` of that stop fails the "
-                + "step all the same, saying so; it goes to its handlers and its `onFailure` and is not retried - of a step of `others`, the "
+                + "step all the same, saying so; it goes to its handlers and its `onFailure` and is not retried - of a step of targets (`others`, or the recovery's `source`), the "
                 + "target whose turn it was fails so, and the step goes on with the next. What that attempt claimed stays held until its runner "
                 + $"answers (`{nameof(FlowInstance)}.{nameof(FlowInstance.Lingering)}`), a stop's drained step's too, so nothing that conflicts with what "
                 + "the runner may still write starts meanwhile, a later attempt of the step itself among it - each attempt's claims kept apart, "
