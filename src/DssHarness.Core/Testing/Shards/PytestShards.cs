@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
@@ -171,15 +172,24 @@ public sealed class PytestShards : ITestShardStrategy
 
     /// <inheritdoc/>
     /// <remarks>
+    /// <para>
     /// pytest's own exit codes (its <c>ExitCode</c>): 1 alone says tests it ran failed; 5 was measured (<see cref="NoTests"/>).
-    /// A plugin may end a run beside its tests, so a run is its red tests' alone only where its own header names none it ran
-    /// with: its line of them, after the line of its platform and versions, absent or empty (<see cref="Header"/>). One whose
-    /// header is not in its output - <c>-q</c> and <c>--no-header</c> leave it out - is not read.
+    /// A plugin may end a run beside its tests, so a run is its red tests' alone only where it loads none beyond pytest's
+    /// own, by any way pytest loads one, each read where pytest reads it (<see cref="Beyond"/>): the plugins installed that
+    /// it loaded, which its own header names - its line of them, after the line of its platform and versions, absent or
+    /// empty (<see cref="Header"/>), one whose header is not in its output - <c>-q</c> and <c>--no-header</c> leave it
+    /// out - not read; a plugin <c>-p</c> loads, in each place pytest reads its options (<see cref="Places"/>) - but one
+    /// <c>-p no:</c> unloads; those <c>PYTEST_PLUGINS</c> names; and each <c>conftest.py</c> it loads for its tests, a plugin
+    /// of its own, that loads others by its <c>pytest_plugins</c> or is one by a hook (<see cref="Conftests"/>).
+    /// </para>
     /// </remarks>
-    public string? Tells => "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where the header its run prints names no plugin it ran with";
+    public string? Tells => "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where its run loads no plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its command line, in PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, PYTEST_PLUGINS is not set, and no conftest.py pytest loads for the tests it is given by node id - its root directory's and one in each directory down to a test's file - binds pytest_plugins or any other name that begins pytest_, a hook's, at its top";
 
     /// <inheritdoc/>
-    /// <remarks>Its failure is its red tests' alone where pytest ended 1 and its header names no plugin (<see cref="Tells"/>); anything else says why not.</remarks>
+    /// <remarks>
+    /// Its failure is its red tests' alone where pytest ended 1 and it loads no plugin beyond pytest's own (<see cref="Tells"/>);
+    /// anything else says why not, each way it may load one that is not read or loads one named.
+    /// </remarks>
     public string? Beyond(RedRunEnded ended)
     {
         ArgumentNullException.ThrowIfNull(ended);
@@ -198,22 +208,253 @@ public sealed class PytestShards : ITestShardStrategy
             };
         }
 
-        IReadOnlyList<string>? header;
+        var why = new List<string>();
+        List<string>? header = null;
 
         try
         {
             header = Header(ended.Output);
+
+            if (header is null)
+            {
+                why.Add("its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read");
+            }
         }
         catch (Execution.PhaseOutputUnreadException ex)
         {
-            return $"its output could not be read, so which plugins it ran with is not read: {ex.Message.TrimEnd('.')}";
+            why.Add($"its output could not be read, so which plugins it ran with is not read: {ex.Message.TrimEnd('.')}");
         }
 
-        return header is null
-            ? "its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read"
-            : header.FirstOrDefault(line => line.StartsWith(PluginsLine, StringComparison.Ordinal)) is { } plugins && plugins[PluginsLine.Length..].Trim() is { Length: > 0 } names
-                ? $"its header names the plugins it ran with, {names}, any of which may end its run beside its tests"
-                : null;
+        // The plugins installed that it loaded, by their distributions: what its header's line of them names.
+        if (Said(header, PluginsLine) is { Length: > 0 } installed)
+        {
+            why.Add($"its header names the plugins it ran with, {installed}");
+        }
+
+        // Each plugin -p loads, in each place pytest reads its options; but one it unloads.
+        var places = Places(ended, header, why);
+
+        foreach (var (place, words) in places)
+        {
+            if (words.Values(Loads).Where(plugin => !plugin.StartsWith(Unloads, StringComparison.Ordinal)).ToList() is { Count: > 0 } loaded)
+            {
+                why.Add($"{place} loads {(loaded.Count == 1 ? "the plugin" : "the plugins")} {string.Join(", ", loaded)} with {Loads}");
+            }
+        }
+
+        // The plugins its environment names, which pytest loads as it starts.
+        why.AddRange(Set(ended, PluginsVariable).Select(variable => $"{variable.Name} is set in its environment, and pytest loads each plugin it names"));
+
+        Conftests(ended, places, why);
+
+        return why.Count == 0 ? null : $"pytest ends 1 where a test failed, whatever else a plugin it loads did, and {string.Join("; ", why)}";
+    }
+
+    /// <summary>The option that loads a plugin by its module's name, or unloads one (<see cref="Unloads"/>).</summary>
+    private const string Loads = "-p";
+
+    /// <summary>What a value of <see cref="Loads"/> begins with that unloads the plugin it names, and loads none.</summary>
+    private const string Unloads = "no:";
+
+    /// <summary>The variable whose words pytest reads before its command line's, as it reads those.</summary>
+    private const string OptionsVariable = "PYTEST_ADDOPTS";
+
+    /// <summary>The variable whose plugins, by their modules' names with commas between, pytest loads as it starts.</summary>
+    private const string PluginsVariable = "PYTEST_PLUGINS";
+
+    /// <summary>The option of pytest's configuration whose words it reads before its command line's.</summary>
+    private const string ConfiguredOptions = "addopts";
+
+    /// <summary>The option that moves where pytest stops loading <see cref="Conftest"/> files above its tests' directories.</summary>
+    private const string ConftestCut = "--confcutdir";
+
+    /// <summary>The file pytest loads as a plugin of its own from each directory of its tests, down from where it stops.</summary>
+    private const string Conftest = "conftest.py";
+
+    /// <summary>
+    /// What each name a module binds begins with that pytest reads of a plugin of its own: <c>pytest_plugins</c>, the plugins
+    /// it loads with it, and each hook it calls.
+    /// </summary>
+    private const string PluginNames = "pytest_";
+
+    /// <summary>The reading of Python every <see cref="Conftest"/> is read by: the graph's.</summary>
+    private static readonly Codebase.Languages.PythonExtractor Python = new();
+
+    /// <summary>
+    /// Each variable its program starts with that is <paramref name="name"/> and holds a value, by its name, in every spelling
+    /// of it - one pytest reads whatever its case on Windows - in order.
+    /// </summary>
+    /// <param name="ended">How the run ended.</param>
+    /// <param name="name">The variable.</param>
+    private static IEnumerable<(string Name, string Value)> Set(RedRunEnded ended, string name)
+        => ended.Variables
+            .Where(variable => string.Equals(variable.Key, name, StringComparison.OrdinalIgnoreCase) && variable.Value is not null)
+            .Select(variable => (Name: variable.Key, Value: variable.Value!))
+            .OrderBy(variable => variable.Name, StringComparer.Ordinal);
+
+    /// <summary>
+    /// The run's options in each place pytest reads them, by what says that place, each read as its command line is
+    /// (<see cref="Options"/>): its command line; <see cref="OptionsVariable"/> in its environment, split as pytest splits
+    /// it (<see cref="Codebase.Languages.PyprojectExtractor.ShellWords"/>); the <see cref="ConfiguredOptions"/> each of
+    /// those gives with <c>-o</c> or <c>--override-ini</c>, which pytest reads in place of its configuration file's; and its
+    /// configuration file's, the file its header names, read by the one owner of pytest's configuration
+    /// (<see cref="Codebase.Languages.PyprojectExtractor.PytestAddopts"/>) - a configuration file in another directory than
+    /// its root directory, which then stops what it loads there, not read. Why one cannot be read is added to
+    /// <paramref name="why"/>.
+    /// </summary>
+    /// <param name="ended">How the run ended.</param>
+    /// <param name="header">The lines of the header it printed; none where it printed none, or it cannot be read.</param>
+    /// <param name="why">Why its failure may be beyond its red tests.</param>
+    private static List<(string Place, RunnerWords Words)> Places(RedRunEnded ended, List<string>? header, List<string> why)
+    {
+        var tests = ended.Tests;
+        var places = new List<(string Place, RunnerWords Words)> { ("its command line", Options.Read(StartOf(ended.Command)!.Own)) };
+
+        foreach (var (name, value) in Set(ended, OptionsVariable))
+        {
+            Add($"{name} in its environment", Codebase.Languages.PyprojectExtractor.ShellWords(value));
+        }
+
+        // An addopts its options set with -o, which pytest reads over its configuration file's: read beside it.
+        foreach (var (place, words) in places.ToList())
+        {
+            foreach (var value in words.Values("-o", "--override-ini"))
+            {
+                if (value.Split('=', 2) is [var key, var given] && key.Trim() == ConfiguredOptions)
+                {
+                    Add($"the {ConfiguredOptions} that {place} sets with -o", Codebase.Languages.PyprojectExtractor.ShellWords(given));
+                }
+            }
+        }
+
+        if (Said(header, ConfigLine) is not { Length: > 0 } file)
+        {
+            return places;
+        }
+
+        if (file.IndexOfAny(['/', '\\']) >= 0)
+        {
+            why.Add($"its configuration file, '{file}', is not in its root directory, so neither its {ConfiguredOptions} nor which {Conftest} files pytest loads up to its directory is read");
+            return places;
+        }
+
+        string text;
+
+        try
+        {
+            text = tests.Files.ReadAllText(Path.Combine(tests.Start, file));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            why.Add($"its configuration file, '{file}', could not be read, so which plugins its {ConfiguredOptions} load is not read: {ex.Message.TrimEnd('.')}");
+            return places;
+        }
+
+        using var code = Codebase.CodeText.Of(text);
+
+        Add($"the {ConfiguredOptions} of '{file}', its configuration file,", Codebase.Languages.PyprojectExtractor.PytestAddopts(file, code.Lines));
+        return places;
+
+        void Add(string place, List<string>? words)
+        {
+            if (words is null)
+            {
+                why.Add($"{place} cannot be read as pytest reads it - something in it never closes - so which plugins it loads is not read");
+            }
+            else
+            {
+                places.Add((place, Options.Read(words)));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Adds to <paramref name="why"/> why a <see cref="Conftest"/> pytest loads for the run's tests may load a plugin, or be one
+    /// beside pytest's own: each it loads - its root directory's, where its tests start, and one in each directory down to the
+    /// file of each test it is given by node id (read in every place it reads its options, <paramref name="places"/>), up to
+    /// which pytest loads them where nothing moves it (<see cref="ConftestCut"/>) - that binds a name at its top that begins
+    /// <see cref="PluginNames"/>, as its reading reads them (<see cref="Codebase.Languages.PythonExtractor.TopNames"/>): its
+    /// <c>pytest_plugins</c>, whose plugins pytest loads with it, and any other, a hook pytest calls of it - one declared,
+    /// assigned or imported alike. A run given a test by anything but a node id, whose tests pytest collects below it, and
+    /// one that cannot be read, are not read.
+    /// </summary>
+    /// <param name="ended">How the run ended.</param>
+    /// <param name="places">Its options, in each place pytest reads them (<see cref="Places"/>).</param>
+    /// <param name="why">Why its failure may be beyond its red tests.</param>
+    private static void Conftests(RedRunEnded ended, List<(string Place, RunnerWords Words)> places, List<string> why)
+    {
+        var tests = ended.Tests;
+
+        why.AddRange(places.Where(place => place.Words.Gives(ConftestCut))
+            .Select(place => $"{place.Place} gives {ConftestCut}, which moves where pytest stops loading {Conftest} files above its tests, so which it loads is not read"));
+
+        var ids = places.SelectMany(place => place.Words.Targets).ToList();
+
+        if (ids.Count == 0)
+        {
+            why.Add($"it is given no test by node id, so which {Conftest} files pytest loads for those it collects is not read");
+            return;
+        }
+
+        if (ids.FirstOrDefault(id => !id.Contains(Separator, StringComparison.Ordinal)) is { } path)
+        {
+            why.Add($"it is given '{path}', no node id, whose tests pytest collects below it, so which {Conftest} files it loads for them is not read");
+            return;
+        }
+
+        // Each directory from its root directory down to each test's file, the root's first: each directory is added once, and
+        // a file's walk up ends at the first it reaches that is.
+        var directories = new SortedSet<string>(StringComparer.Ordinal) { string.Empty };
+
+        foreach (var id in ids)
+        {
+            var file = id[..id.IndexOf(Separator, StringComparison.Ordinal)];
+
+            if (file.StartsWith('/') || Codebase.CodeGraphIds.Normalize(file) != file)
+            {
+                why.Add($"it is given '{id}', whose file pytest does not name below its root directory, so which {Conftest} files it loads for it is not read");
+                return;
+            }
+
+            for (var slash = file.LastIndexOf('/'); slash > 0 && directories.Add(file[..slash]); slash = file.LastIndexOf('/', slash - 1))
+            {
+            }
+        }
+
+        foreach (var directory in directories)
+        {
+            var conftest = Codebase.CodeGraphIds.In(directory, Conftest);
+            var at = Path.Combine(tests.Start, conftest);
+
+            if (!tests.Files.FileExists(at))
+            {
+                continue;
+            }
+
+            string text;
+
+            try
+            {
+                text = tests.Files.ReadAllText(at);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                why.Add($"'{conftest}', which pytest loads for its tests, could not be read, so whether it loads a plugin or is one is not read: {ex.Message.TrimEnd('.')}");
+                continue;
+            }
+
+            using var code = Codebase.CodeText.Of(text);
+            var (names, unread) = Python.TopNames(new Codebase.CodeFileInput(conftest, code));
+
+            if (unread is not null)
+            {
+                why.Add($"'{conftest}', which pytest loads for its tests, is not read whole - {unread} - so whether it loads a plugin or is one is not read");
+            }
+            else if (names.Where(name => name.StartsWith(PluginNames, StringComparison.Ordinal)).ToList() is { Count: > 0 } plugin)
+            {
+                why.Add($"'{conftest}', which pytest loads for its tests, binds {string.Join(", ", plugin)} at its top - pytest_plugins loads the plugins it names, and any other name that begins {PluginNames} is a hook pytest calls of it");
+            }
+        }
     }
 
     /// <summary>The line pytest begins the header of its session with.</summary>
@@ -224,6 +465,21 @@ public sealed class PytestShards : ITestShardStrategy
 
     /// <summary>What the line of its header that names the plugins it ran with begins with.</summary>
     private const string PluginsLine = "plugins:";
+
+    /// <summary>
+    /// What the line of its header that names the configuration file it read begins with, the file named from its root
+    /// directory; no such line where it read none.
+    /// </summary>
+    private const string ConfigLine = "configfile:";
+
+    /// <summary>
+    /// What the line of <paramref name="header"/> that begins with <paramref name="begins"/> says after that; <see langword="null"/>
+    /// where it has none.
+    /// </summary>
+    /// <param name="header">The lines of a header.</param>
+    /// <param name="begins">What the line begins with.</param>
+    private static string? Said(List<string>? header, string begins)
+        => header?.FirstOrDefault(line => line.StartsWith(begins, StringComparison.Ordinal)) is { } line ? line[begins.Length..].Trim() : null;
 
     /// <summary>
     /// The lines of the header pytest printed of its session in <paramref name="output"/>, the first its platform's: those

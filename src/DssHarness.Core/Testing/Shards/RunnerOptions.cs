@@ -114,6 +114,14 @@ internal sealed record RunnerOptions
             var joined = argument.AsSpan(1).IndexOfAny(Joins) + 1;
             var name = Named(joined > 0 ? argument[..joined] : argument);
 
+            // A letter that takes a value after one dash takes all of its argument after it, what joins a value among it, where
+            // what stands before that is no option of its own: -oaddopts=-q is -o given addopts=-q.
+            if (joined > 0 && !Valued.Contains(name) && !Flags.Contains(name) && !Lists.Contains(name) && Short(argument) is [{ Values.Count: > 0 }] letter)
+            {
+                options.AddRange(letter);
+                continue;
+            }
+
             if (joined > 0)
             {
                 options.Add(new RunnerWord([argument], name, [argument[(joined + 1)..]]));

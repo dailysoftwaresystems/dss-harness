@@ -119,10 +119,11 @@ public sealed class LegRedLedgerTests
     {
         var pytest = new Core.Testing.Shards.PytestShards();
         const string Interrupted = "pytest ended 2, which it ends with where its run was interrupted";
+        var given = new Core.Testing.TestCommand("pytest", ["tests/test_cart.py::test_adds"], new Dictionary<string, string>());
 
         Assert.Null(LegRed.BeyondOf("s1of2", failed: false, namesRed: true, pytest, () => Shards.Ended(2, Shards.PytestRan)));
         Assert.Null(LegRed.BeyondOf("s1of2", failed: true, namesRed: false, pytest, () => Shards.Ended(2, Shards.PytestRan)));
-        Assert.Null(LegRed.BeyondOf("s1of2", failed: true, namesRed: true, pytest, () => Shards.Ended(1, Shards.PytestRan)));
+        Assert.Null(LegRed.BeyondOf("s1of2", failed: true, namesRed: true, pytest, () => Shards.Ended(1, Shards.PytestRan) with { Command = given }));
         Assert.Equal(new LegRedBeyond("s1of2", Interrupted), LegRed.BeyondOf("s1of2", failed: true, namesRed: true, pytest, () => Shards.Ended(2, Shards.PytestRan)));
         Assert.Equal(new LegRedBeyond(null, LegRed.NoStrategy), LegRed.BeyondOf(null, failed: true, namesRed: true, strategy: null, () => Shards.Ended(1, Shards.PytestRan)));
         Assert.Equal(

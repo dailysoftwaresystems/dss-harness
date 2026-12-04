@@ -237,11 +237,16 @@ Where a process, a shard or the whole command failed and its reports name red te
 `beyond` - the part, and why - where its run may have failed beyond them. Only the runner's own
 strategy says that failure is theirs alone, by what the runner itself defines, read of that run
 where the runner reads it, and anything unread leaves it untold, naming what: pytest, by its exit
-code 1 where the header it prints names no plugin it ran with; Microsoft.Testing.Platform, by
-`dotnet test` ending 2 where each test it was dealt reported an outcome, nothing its applications
-read - their command line, their configuration file, their variables, their project's own - asks
-for a least count of tests, coverage or a deadline, and their builds register no extension but
-those shown unable to end a session - a test failed ends it 2 before it asks of any of those.
+code 1 where its run loads no plugin beyond pytest's own - its header names none, no `-p` loads one
+on its command line, in `PYTEST_ADDOPTS` or in its configuration file's `addopts`, `PYTEST_PLUGINS`
+is not set, and no `conftest.py` it loads for its tests binds `pytest_plugins` or a hook at its top;
+Microsoft.Testing.Platform, by `dotnet test` ending 2, which it ends with only where each
+application that failed ended 2, where each test it was dealt reported an outcome - a leg run as one
+process lists none - nothing its applications read - their command line, their configuration file,
+their variables, their project's own - asks for a least count of tests, coverage or a deadline, and
+their builds register no extension but those shown unable to end a session, read of the entry point
+a build generates and never of a project's own - a test failed ends it 2 before it asks of any of
+those.
 Every other runner leaves it untold, naming why - VSTest ends 1 wherever its run failed, and jest's
 and vitest's reports say one success, false wherever a test failed - and `dssharness help legs`
 lists which runners say it and how. A leg whose run may have failed beyond its named tests is never

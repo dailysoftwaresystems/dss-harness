@@ -74,4 +74,26 @@ public sealed class PythonExtractor : ICodeGraphExtractor
         ArgumentNullException.ThrowIfNull(input);
         return new PythonReading(Language, input.Path, input.Text, PytestNaming.Of(input.Settings)).Read();
     }
+
+    /// <summary>
+    /// The names the top of the module <paramref name="input"/> binds, as its reading reads it (<see cref="PythonReading.TopNames"/>) -
+    /// what it declares and what it imports alike, the names its module holds of its own as it is loaded - or why they are not
+    /// read: a part of it the reading cannot read (<see cref="ExtractDynamic.Unread"/>) - a head, a bracket or a string that
+    /// never closes - which may bind any, or a <c>*</c> import at its top, which may bind a name the file does not say.
+    /// </summary>
+    /// <param name="input">The module.</param>
+    internal (IReadOnlyList<string> Names, string? Unread) TopNames(CodeFileInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+
+        var reading = new PythonReading(Language, input.Path, input.Text, PytestNaming.Of(input.Settings));
+        var unread = reading.Read().Dynamic.FirstOrDefault(mark => mark.Unread);
+
+        if (unread is not null)
+        {
+            return ([], $"its line {unread.Line} holds {unread.Why}");
+        }
+
+        return reading.TopNames is { } names ? (names, null) : ([], "a * import at its top binds names it does not say");
+    }
 }

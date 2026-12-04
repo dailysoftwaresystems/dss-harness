@@ -103,7 +103,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
 
         // A project's file, or one of pytest's own configuration, which is no project: pytest's options are read in either.
         var project = claimed is "pyproject.toml" or "setup.cfg";
-        var ini = claimed.EndsWith(".ini", StringComparison.Ordinal) || claimed.EndsWith(".cfg", StringComparison.Ordinal);
+        var ini = IniForm(claimed);
         var tables = PytestTables(claimed);
         var dynamic = new List<ExtractDynamic>();
         var keysWritten = new List<IReadOnlyList<string>>();
@@ -142,7 +142,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
                     dynamic.Add(new ExtractDynamic(entry.Line, $"a {option} the reader cannot read or apply, so what pytest collects tests by is not told", UnreadNaming) { ProjectWide = true });
                 }
 
-                options.AddRange(PytestWords(option, entry).Select(word => (word, entry.Line)));
+                options.AddRange((PytestWords(option, entry) ?? []).Select(word => (word, entry.Line)));
                 continue;
             }
 
@@ -235,6 +235,9 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
             yield return package[..slash];
         }
     }
+
+    /// <summary>Whether the file claimed by <paramref name="claimed"/> (in lower case) is written in the INI form - a .ini's and a .cfg's - and not in TOML.</summary>
+    private static bool IniForm(string claimed) => claimed.EndsWith(".ini", StringComparison.Ordinal) || claimed.EndsWith(".cfg", StringComparison.Ordinal);
 
     /// <summary>
     /// The tables a file pytest reads its options from holds them in, by the name <paramref name="claimed"/> the file is claimed by
@@ -335,16 +338,54 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     /// The words of pytest's option <paramref name="option"/>, as pytest reads them by <paramref name="entry"/>: of its
     /// <c>addopts</c>, an element of an array as written, and one string each word it writes (<see cref="ShellWords"/>); of
     /// pytest-django's <c>DJANGO_SETTINGS_MODULE</c>, the <c>--ds</c> option that names the same module; none of any other
-    /// option, nor of one whose quote never closes.
+    /// option. <see langword="null"/> of an <c>addopts</c> whose quote never closes, which pytest refuses.
     /// </summary>
-    private static IEnumerable<string> PytestWords(string option, Entry entry)
+    private static IEnumerable<string>? PytestWords(string option, Entry entry)
     {
         if (option == "addopts")
         {
-            return (entry.Element ? [entry.Value] : ShellWords(entry.Value)) ?? [];
+            return entry.Element ? [entry.Value] : ShellWords(entry.Value);
         }
 
         return string.Equals(option, "DJANGO_SETTINGS_MODULE", StringComparison.OrdinalIgnoreCase) ? [$"--ds={entry.Value.Trim()}"] : [];
+    }
+
+    /// <summary>
+    /// The words of the <c>addopts</c> pytest's configuration in the file <paramref name="path"/> sets, whose lines are
+    /// <paramref name="lines"/>, in the order it sets them: read as <see cref="Extract"/> reads its options, in the tables pytest
+    /// reads by the file's name (<see cref="PytestTables"/>) - those of a file of any name a run is handed by <c>-c</c> among
+    /// them - each element of an array as written, and each word a string writes (<see cref="PytestWords"/>); none where it sets
+    /// none. <see langword="null"/> where a value of the file never closes, or a quote of its <c>addopts</c>, which pytest
+    /// refuses: what it sets is then not read.
+    /// </summary>
+    /// <param name="path">The file's path, whose name says how pytest reads it.</param>
+    /// <param name="lines">Its lines.</param>
+    internal static List<string>? PytestAddopts(string path, IReadOnlyList<string> lines)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(lines);
+
+        var claimed = CodeGraphIds.FileName(path).ToLowerInvariant();
+        var tables = PytestTables(claimed);
+        var unclosed = new List<ExtractDynamic>();
+        var words = new List<string>();
+
+        foreach (var entry in IniForm(claimed) ? Ini(lines, []) : Toml(lines, unclosed, []))
+        {
+            if (PytestOption(entry.Path, tables) is not { } option || option != "addopts")
+            {
+                continue;
+            }
+
+            if (PytestWords(option, entry) is not { } written)
+            {
+                return null;
+            }
+
+            words.AddRange(written);
+        }
+
+        return unclosed.Count > 0 ? null : words;
     }
 
     /// <summary>
@@ -384,12 +425,13 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     }
 
     /// <summary>
-    /// The words <paramref name="value"/> writes, as pytest reads a string of paths - Python's <c>shlex.split</c>: parted by blanks and
+    /// The words <paramref name="value"/> writes, as pytest reads a string of paths and of options - Python's <c>shlex.split</c>, which
+    /// it splits <c>addopts</c> and <c>PYTEST_ADDOPTS</c> by too: parted by blanks and
     /// line breaks; a run quoted in single or double quotes part of one word, without its quotes, a blank in it its own; a backslash
     /// outside quotes taking the character after it as written, and in double quotes a quote or a backslash after it; no <c>#</c> a
     /// comment. <see langword="null"/> where a quote never closes or a backslash ends the value, which <c>shlex</c> refuses.
     /// </summary>
-    private static List<string>? ShellWords(string value)
+    internal static List<string>? ShellWords(string value)
     {
         var words = new List<string>();
         var word = new StringBuilder();

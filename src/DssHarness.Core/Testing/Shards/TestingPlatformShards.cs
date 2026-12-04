@@ -66,9 +66,11 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     /// </remarks>
     public string? Tells
         => $"its exit code {TestFailed}, which dotnet test ends with only where each test application that failed ended {TestFailed}, as one "
-            + "does where a test failed, where each test it was dealt reported an outcome and nothing its applications read - their "
-            + "command line, their configuration file, their variables, their project's own - asks for a least count of tests, "
-            + $"coverage or a deadline, and their builds register no extension but {string.Join(", ", Harmless.Select(HookName))}";
+            + "does where a test failed, where each test it was dealt reported an outcome - a leg run as one process lists none it was "
+            + "dealt - and nothing its applications read - their command line, their configuration file, their variables, their "
+            + "project's own - asks for a least count of tests, coverage or a deadline, and their builds register no extension but "
+            + $"{string.Join(", ", Harmless.Select(HookName))} - what one registers read only of the entry point its build generates, "
+            + "where the platform's MSBuild package is there to generate it, never of its project's own";
 
     /// <inheritdoc/>
     public string? Beyond(RedRunEnded ended)

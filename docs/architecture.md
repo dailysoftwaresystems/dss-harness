@@ -15252,9 +15252,21 @@ process - the variables its applications start with, and each application it sta
 said of it as it was about to start it), read of that run where the
 runner reads it, anything unread leaving it untold, naming what. pytest says it by its exit code 1,
 which it ends with only where tests it ran failed - 2 where its run was interrupted, 3 at an internal
-error, 4 at a usage error, 5 where it collected no test - where the header that run printed names no
-plugin it ran with, its `plugins:` line absent or empty; a header its output does not show, as `-q`
-and `--no-header` leave it, is not read. Microsoft.Testing.Platform ends 2 where a test failed before it
+error, 4 at a usage error, 5 where it collected no test - where that run loads no plugin beyond
+pytest's own, by any way pytest loads one, each read through its one owner: the header that run
+printed names none it ran with, its `plugins:` line absent or empty - a header its output does not
+show, as `-q` and `--no-header` leave it, is not read; no `-p` loads one - `-p no:` unloads one - on
+its command line, in `PYTEST_ADDOPTS` of its environment, in an `addopts` either of those sets with
+`-o`, or in the `addopts` of the configuration file its header names, read by the owner that reads
+its `python_files` and the rest (`PyprojectExtractor.PytestAddopts`) - one in another directory than
+its root directory is not read; `PYTEST_PLUGINS` is not set; and no `conftest.py` pytest loads for
+its tests - its root directory's and one in each directory down to the file of each test it is given
+by node id, where no `--confcutdir` moves where it stops - binds a name at its top that begins
+`pytest_`, its `pytest_plugins` or a hook, declared, assigned or imported alike, as the graph's
+reading of Python reads it (`PythonExtractor.TopNames`): one that holds fixtures alone leaves it
+told, and one that cannot be read whole, or whose `*` import may bind any name, is not read; nor is
+a run given its tests otherwise than by node id, as a leg run as one process is given them (`PytestShards.Conftests`).
+Microsoft.Testing.Platform ends 2 where a test failed before it
 asks whether its session was aborted, stopped at a deadline, ran fewer tests than its minimum or missed
 a coverage threshold (read of 1.9.1's and 2.5.1's own code), and `dotnet test` ends 2 only where each
 application that did not end 0 ended 2 (read of the SDKs' own code), so it says it where `dotnet test`
@@ -15268,8 +15280,10 @@ registered but those whose code shows they cannot end a session so (`Microsoft.T
 `Microsoft.Testing.Extensions.Telemetry`, `Microsoft.Testing.Extensions.TrxReport`), as that record
 says what the entry point the build generates registers - each `TestingPlatformBuilderHook` item's type,
 where the platform's MSBuild package that generates it is there, as its own hook in the build says -
-and none is read of a project whose own entry point registers what its code says; and each test it was
-dealt reported. Every other strategy leaves it untold, naming why (`ITestShardStrategy.Untold`, or
+and none is read of a project whose own entry point registers what its code says, nor of one without
+that package, which generates none: what such an application registers leaves the part untold; and
+each test it was dealt reported - a leg run as one process lists none it was dealt, and is untold
+there. Every other strategy leaves it untold, naming why (`ITestShardStrategy.Untold`, or
 that its runner defines nothing that tells it): VSTest ends 1 wherever its run failed, and its TRX's
 run information repeats its adapter's messages, each failed test's among them; jest's and vitest's reports say one
 success, false wherever a test failed, vitest ending 1 by a coverage threshold and an error outside its

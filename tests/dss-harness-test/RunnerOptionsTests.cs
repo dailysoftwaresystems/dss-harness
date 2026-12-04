@@ -76,16 +76,16 @@ public sealed class RunnerOptionsTests
     }
 
     /// <summary>
-    /// One dash and several letters are an option and its value, or options that take none, all in one argument; any other
-    /// is one option no one knows.
+    /// One dash and several letters are an option and its value, or options that take none, all in one argument - a value
+    /// that holds what joins one, where what stands before it is no option of its own; any other is one option no one knows.
     /// </summary>
     [Fact]
     public void Letters_after_one_dash_are_a_value_or_options_of_their_own()
     {
-        var words = Options.Read(["-cfile", "-qb", "-qc", "x"]);
+        var words = Options.Read(["-cfile", "-cname=v", "-qb", "-qc", "x"]);
 
         Assert.Equal(
-            [("-c", "-cfile", "file"), ("-q", "-qb", ""), ("-b", "", ""), ("-qc", "-qc", "")],
+            [("-c", "-cfile", "file"), ("-c", "-cname=v", "name=v"), ("-q", "-qb", ""), ("-b", "", ""), ("-qc", "-qc", "")],
             words.Options.Select(option => (option.Name, string.Join(' ', option.Arguments), string.Join(' ', option.Values))));
         Assert.Equal("'-qc x'", words.Unclear);
     }

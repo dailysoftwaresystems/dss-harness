@@ -438,20 +438,23 @@ public sealed partial class TestServiceTests
 
     /// <summary>
     /// A red leg whose tests ran in one process, its report naming red tests, may have failed beyond them unless the one
-    /// strategy that serves its runner says by how it ended - the code it ended with, the output it printed - that its
-    /// failure is theirs alone: pytest's 1 says so where the process's own header names no plugin, and leaves it unread where
-    /// its output shows no header; its 2 does not, and a runner no strategy serves says nothing.
+    /// strategy that serves its runner says by how it ended - the code it ended with, the output it printed, what it was
+    /// given - that its failure is theirs alone: pytest's 1 says so where the process's own header names no plugin and it is
+    /// given its tests by node id, and leaves it unread where its output shows no header, or it is given a directory, whose
+    /// conftest.py files are not read; its 2 does not, and a runner no strategy serves says nothing.
     /// </summary>
     /// <param name="program">The leg's runner.</param>
+    /// <param name="given">What it is given to test.</param>
     /// <param name="exitCode">What it ends with.</param>
     /// <param name="output">What it prints.</param>
     /// <param name="beyond">What the leg's red says of it; empty where its failure is its red tests' alone.</param>
     [Theory]
-    [InlineData("pytest", 1, Shards.PytestRan, "")]
-    [InlineData("pytest", 1, "boom", "its run may have failed beyond the tests its reports name red: its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read")]
-    [InlineData("pytest", 2, Shards.PytestRan, "its run may have failed beyond the tests its reports name red: pytest ended 2, which it ends with where its run was interrupted")]
-    [InlineData("tools/run-tests", 1, Shards.PytestRan, "its run may have failed beyond the tests its reports name red: " + LegRed.NoStrategy)]
-    public async Task ARedLegOfOneProcess_MayHaveFailedBeyondItsRedTests_UnlessItsRunnerSaysOtherwise(string program, int exitCode, string output, string beyond)
+    [InlineData("pytest", "tests/test_demo.py::test_broken", 1, Shards.PytestRan, "")]
+    [InlineData("pytest", "tests", 1, Shards.PytestRan, "its run may have failed beyond the tests its reports name red: pytest ends 1 where a test failed, whatever else a plugin it loads did, and it is given 'tests', no node id, whose tests pytest collects below it, so which conftest.py files it loads for them is not read")]
+    [InlineData("pytest", "tests/test_demo.py::test_broken", 1, "boom", "its run may have failed beyond the tests its reports name red: pytest ends 1 where a test failed, whatever else a plugin it loads did, and its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read")]
+    [InlineData("pytest", "tests", 2, Shards.PytestRan, "its run may have failed beyond the tests its reports name red: pytest ended 2, which it ends with where its run was interrupted")]
+    [InlineData("tools/run-tests", "tests", 1, Shards.PytestRan, "its run may have failed beyond the tests its reports name red: " + LegRed.NoStrategy)]
+    public async Task ARedLegOfOneProcess_MayHaveFailedBeyondItsRedTests_UnlessItsRunnerSaysOtherwise(string program, string given, int exitCode, string output, string beyond)
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
@@ -463,7 +466,7 @@ public sealed partial class TestServiceTests
             output.Split('\n'));
         var result = await Service(factory, runner).RunAsync(
             Config(),
-            Request(temp, new TestInvocation { Runner = program, Args = ["tests"], SuccessPattern = "tests passed" }, results: ["{resultsDir}/junit.xml"]),
+            Request(temp, new TestInvocation { Runner = program, Args = [given], SuccessPattern = "tests passed" }, results: ["{resultsDir}/junit.xml"]),
             TestContext.Current.CancellationToken);
 
         Assert.Equal(LegVerdict.Failed, result.Verdict.Verdict);

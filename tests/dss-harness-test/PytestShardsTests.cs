@@ -26,13 +26,19 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     /// <inheritdoc/>
     public void Dispose() => _temp.Dispose();
 
+    /// <summary>What pytest's failure beyond its red tests is said after, where it ended 1.</summary>
+    private const string Ends1 = "pytest ends 1 where a test failed, whatever else a plugin it loads did, and ";
+
+    /// <summary>What a run given its tests by node id is given, and a configuration file that loads nothing.</summary>
+    private const string Given = "pytest|tests/test_cart.py::test_adds";
+
     /// <summary>
     /// pytest says a failed run's failure is its red tests' alone by its exit code 1, which it ends with only where tests it
-    /// ran failed, where the header that run printed names no plugin it ran with - its line of them absent or empty, a line
-    /// a test printed after the header none; one that names any leaves it untold, naming them, and one whose output shows no
-    /// header - <c>-q</c> and <c>--no-header</c> leave it out, the latter its platform's line with it - or cannot be read
-    /// leaves it unread. Every other ending says why its run may have failed beyond them, by what pytest ends with it for,
-    /// whatever it printed.
+    /// ran failed, where the run loads no plugin beyond pytest's own - here, the first way it may: the header that run printed
+    /// names none it ran with - its line of them absent or empty, a line a test printed after the header none; one that names
+    /// any leaves it untold, naming them, and one whose output shows no header - <c>-q</c> and <c>--no-header</c> leave it
+    /// out, the latter its platform's line with it - or cannot be read leaves it unread. Every other ending says why its run
+    /// may have failed beyond them, by what pytest ends with it for, whatever it printed.
     /// </summary>
     /// <param name="exitCode">What pytest ended with; none where it ended otherwise.</param>
     /// <param name="output">
@@ -44,11 +50,11 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     [InlineData(1, "none", "")]
     [InlineData(1, "empty", "")]
     [InlineData(1, "later", "")]
-    [InlineData(1, "plugins", "its header names the plugins it ran with, cov-6.0.0, timeout-2.3.1, any of which may end its run beside its tests")]
-    [InlineData(1, "quiet", "its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read")]
-    [InlineData(1, "no-header", "its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read")]
-    [InlineData(1, "no-platform", "its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read")]
-    [InlineData(1, "unread", "its output could not be read, so which plugins it ran with is not read: " + PhaseOutputTests.Unread.Said)]
+    [InlineData(1, "plugins", Ends1 + "its header names the plugins it ran with, cov-6.0.0, timeout-2.3.1")]
+    [InlineData(1, "quiet", Ends1 + "its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read")]
+    [InlineData(1, "no-header", Ends1 + "its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read")]
+    [InlineData(1, "no-platform", Ends1 + "its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read")]
+    [InlineData(1, "unread", Ends1 + "its output could not be read, so which plugins it ran with is not read: " + PhaseOutputTests.Unread.Said)]
     [InlineData(0, "none", "pytest ended 0, which it ends with where no test it ran failed, so what failed its run is none of its tests")]
     [InlineData(2, "none", "pytest ended 2, which it ends with where its run was interrupted")]
     [InlineData(3, "none", "pytest ended 3, which it ends with at an internal error")]
@@ -71,13 +77,155 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
             "no-platform" => Starts + "rootdir: /w/tests\nplugins: \n" + Ran,
             _ => Starts + Platform + Ran,
         };
-        var ended = Shards.Ended(exitCode, printed);
+        _temp.WriteFile("pytest.ini", "[pytest]\n");
+        var ended = Shards.Ended(exitCode, printed, Tests(Given));
 
         Assert.Equal(beyond.Length == 0 ? null : beyond, _strategy.Beyond(output == "unread" ? ended with { Output = new PhaseOutputTests.Unread() } : ended));
         Assert.Equal(
-            "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where the header its run prints names no plugin it ran with",
+            "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where its run loads no plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its command line, in PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, PYTEST_PLUGINS is not set, and no conftest.py pytest loads for the tests it is given by node id - its root directory's and one in each directory down to a test's file - binds pytest_plugins or any other name that begins pytest_, a hook's, at its top",
             _strategy.Tells);
         Assert.Null(((ITestShardStrategy)_strategy).Untold);
+    }
+
+    /// <summary>
+    /// A plugin <c>-p</c> loads leaves a failed run's failure untold, naming where and which, in each place pytest reads its
+    /// options: its command line, as <c>-p name</c> or <c>-pname</c>; <c>PYTEST_ADDOPTS</c> in its environment, split as
+    /// pytest splits it; an <c>addopts</c> either sets with <c>-o</c> or <c>--override-ini</c>, however it is joined; and the
+    /// <c>addopts</c> of the configuration file its header names, read by the owner of pytest's configuration - a pytest.ini's
+    /// or a pyproject.toml's. One <c>-p no:</c> unloads loads none. A place that cannot be read as pytest reads it, a
+    /// configuration file that cannot be read, and one in another directory than its root directory leave it unread; every
+    /// reason is said, in that order.
+    /// </summary>
+    /// <param name="line">The run's command, its words parted by <c>|</c>.</param>
+    /// <param name="options">What <c>PYTEST_ADDOPTS</c> holds; none where it is not set.</param>
+    /// <param name="config">The configuration file its header names; none where it names none.</param>
+    /// <param name="file">What that file holds; none where there is no such file.</param>
+    /// <param name="beyond">Why its run may have failed beyond its red tests, after what pytest ends 1 for; empty where it may not.</param>
+    [Theory]
+    [InlineData(Given + "|-p|no:cacheprovider", null, "pytest.ini", "[pytest]\n", "")]
+    [InlineData("pytest|-p|tests.plug|tests/test_cart.py::test_adds", null, "pytest.ini", "[pytest]\n", "its command line loads the plugin tests.plug with -p")]
+    [InlineData("pytest|-ptests.plug|-p|cov|tests/test_cart.py::test_adds", null, "pytest.ini", "[pytest]\n", "its command line loads the plugins tests.plug, cov with -p")]
+    [InlineData(Given, "-p xdist -p no:randomly", "pytest.ini", "[pytest]\n", "PYTEST_ADDOPTS in its environment loads the plugin xdist with -p")]
+    [InlineData(Given, "-p 'xdist", "pytest.ini", "[pytest]\n", "PYTEST_ADDOPTS in its environment cannot be read as pytest reads it - something in it never closes - so which plugins it loads is not read")]
+    [InlineData(Given, null, "pytest.ini", "[pytest]\naddopts = -p tests.plug -q\n", "the addopts of 'pytest.ini', its configuration file, loads the plugin tests.plug with -p")]
+    [InlineData(Given, null, "pytest.ini", "[pytest]\naddopts = -p no:cacheprovider\n", "")]
+    [InlineData(Given, null, "pytest.ini", "[pytest]\naddopts = -p 'tests.plug\n", "the addopts of 'pytest.ini', its configuration file, cannot be read as pytest reads it - something in it never closes - so which plugins it loads is not read")]
+    [InlineData(Given, null, "pyproject.toml", "[tool.pytest.ini_options]\naddopts = [\"-p\", \"tests.plug\"]\n", "the addopts of 'pyproject.toml', its configuration file, loads the plugin tests.plug with -p")]
+    [InlineData(Given, null, "pyproject.toml", "[tool.pytest.ini_options]\naddopts = \"-p tests.plug\n", "the addopts of 'pyproject.toml', its configuration file, cannot be read as pytest reads it - something in it never closes - so which plugins it loads is not read")]
+    [InlineData("pytest|-o|addopts=-p tests.plug|tests/test_cart.py::test_adds", null, "pytest.ini", "[pytest]\n", "the addopts that its command line sets with -o loads the plugin tests.plug with -p")]
+    [InlineData("pytest|-oaddopts=-p tests.plug|tests/test_cart.py::test_adds", null, "pytest.ini", "[pytest]\n", "the addopts that its command line sets with -o loads the plugin tests.plug with -p")]
+    [InlineData(Given, "--override-ini='addopts=-p tests.plug'", "pytest.ini", "[pytest]\n", "the addopts that PYTEST_ADDOPTS in its environment sets with -o loads the plugin tests.plug with -p")]
+    [InlineData(Given, null, "pytest.ini", null, "its configuration file, 'pytest.ini', could not be read, so which plugins its addopts load is not read: ")]
+    [InlineData(Given, null, "../pytest.ini", null, "its configuration file, '../pytest.ini', is not in its root directory, so neither its addopts nor which conftest.py files pytest loads up to its directory is read")]
+    [InlineData("pytest|-p|cov|tests/test_cart.py::test_adds", "-p xdist", "pytest.ini", "[pytest]\naddopts = -p tests.plug\n", "its command line loads the plugin cov with -p; PYTEST_ADDOPTS in its environment loads the plugin xdist with -p; the addopts of 'pytest.ini', its configuration file, loads the plugin tests.plug with -p")]
+    public void AFailedRun_IsUntold_WhereMinusPLoadsAPlugin_InEachPlacePytestReadsItsOptions(string line, string? options, string config, string? file, string beyond)
+    {
+        if (file is not null)
+        {
+            _temp.WriteFile(config, file);
+        }
+
+        // A configuration file that is not there could not be read, as its file system says.
+        var tests = Tests(line);
+        var missing = beyond.EndsWith(": ", StringComparison.Ordinal)
+            ? Assert.ThrowsAny<IOException>(() => Core.FileSystem.WholeFiles.ReadAllText(tests.Files, Path.Combine(tests.Start, config))).Message.TrimEnd('.')
+            : string.Empty;
+        var ended = Shards.Ended(1, Printed(config), tests) with
+        {
+            Variables = options is null ? new Dictionary<string, string?>() : new Dictionary<string, string?> { ["PYTEST_ADDOPTS"] = options },
+        };
+
+        Assert.Equal(beyond.Length == 0 ? null : Ends1 + beyond + missing, _strategy.Beyond(ended));
+    }
+
+    /// <summary>
+    /// <c>PYTEST_PLUGINS</c> set in a failed run's environment leaves its failure untold, by its name in every spelling of it,
+    /// whatever it holds; one it is started without loads none.
+    /// </summary>
+    /// <param name="name">The variable's name as it is spelled; none where none is given.</param>
+    /// <param name="value">What it holds; none where it is started without it.</param>
+    /// <param name="beyond">Why its run may have failed beyond its red tests, after what pytest ends 1 for; empty where it may not.</param>
+    [Theory]
+    [InlineData(null, null, "")]
+    [InlineData("PYTEST_PLUGINS", null, "")]
+    [InlineData("PYTEST_PLUGINS", "tests.plug", "PYTEST_PLUGINS is set in its environment, and pytest loads each plugin it names")]
+    [InlineData("PYTEST_PLUGINS", "", "PYTEST_PLUGINS is set in its environment, and pytest loads each plugin it names")]
+    [InlineData("pytest_plugins", "tests.plug", "pytest_plugins is set in its environment, and pytest loads each plugin it names")]
+    public void AFailedRun_IsUntold_WherePytestPluginsIsSetInItsEnvironment(string? name, string? value, string beyond)
+    {
+        _temp.WriteFile("pytest.ini", "[pytest]\n");
+
+        var ended = Shards.Ended(1, Printed("pytest.ini"), Tests(Given)) with
+        {
+            Variables = name is null ? new Dictionary<string, string?>() : new Dictionary<string, string?> { [name] = value },
+        };
+
+        Assert.Equal(beyond.Length == 0 ? null : Ends1 + beyond, _strategy.Beyond(ended));
+    }
+
+    /// <summary>
+    /// A conftest.py pytest loads for the tests a failed run is given - its root directory's and one in each directory down to
+    /// each test's file, by its node id - leaves its failure untold where it binds a name at its top that begins
+    /// <c>pytest_</c>, as the graph's reading of Python reads it: its <c>pytest_plugins</c>, and a hook it declares or imports
+    /// alike; one that holds fixtures alone, and one in a directory no test it is given is under, leave it told. One that
+    /// cannot be read, or is not read whole - a bracket that never closes, a <c>*</c> import - leaves it unread, as does a run
+    /// given a test by anything but its node id, or none, one whose file is not named below its root directory, and one given
+    /// <c>--confcutdir</c>, which moves where pytest stops loading them.
+    /// </summary>
+    /// <param name="line">The run's command, its words parted by <c>|</c>.</param>
+    /// <param name="conftest">Where a conftest.py is, from where its tests start; none where there is none.</param>
+    /// <param name="code">What it holds; <c>held</c> where it cannot be read.</param>
+    /// <param name="beyond">Why its run may have failed beyond its red tests, after what pytest ends 1 for; empty where it may not.</param>
+    [Theory]
+    [InlineData(Given, null, null, "")]
+    [InlineData(Given, "conftest.py", "import pytest\n\n\n@pytest.fixture\ndef cart():\n    return []\n", "")]
+    [InlineData(Given, "conftest.py", "pytest_plugins = [\"tests.plug\"]\n", "'conftest.py', which pytest loads for its tests, binds pytest_plugins at its top - pytest_plugins loads the plugins it names, and any other name that begins pytest_ is a hook pytest calls of it")]
+    [InlineData(Given, "tests/conftest.py", "def pytest_runtest_setup(item):\n    pass\n", "'tests/conftest.py', which pytest loads for its tests, binds pytest_runtest_setup at its top - pytest_plugins loads the plugins it names, and any other name that begins pytest_ is a hook pytest calls of it")]
+    [InlineData(Given, "tests/conftest.py", "from tests.hooks import pytest_configure\n", "'tests/conftest.py', which pytest loads for its tests, binds pytest_configure at its top - pytest_plugins loads the plugins it names, and any other name that begins pytest_ is a hook pytest calls of it")]
+    [InlineData("pytest|tests/unit/test_x.py::test_x", "tests/conftest.py", "def pytest_configure(config):\n    pass\n", "'tests/conftest.py', which pytest loads for its tests, binds pytest_configure at its top - pytest_plugins loads the plugins it names, and any other name that begins pytest_ is a hook pytest calls of it")]
+    [InlineData(Given, "other/conftest.py", "def pytest_configure(config):\n    pass\n", "")]
+    [InlineData("pytest|tests/unit/test_x.py::test_x", "tests/unit/conftest.py", "pytest_plugins = \"tests.plug\"\n\n\ndef pytest_configure(config):\n    pass\n", "'tests/unit/conftest.py', which pytest loads for its tests, binds pytest_plugins, pytest_configure at its top - pytest_plugins loads the plugins it names, and any other name that begins pytest_ is a hook pytest calls of it")]
+    [InlineData(Given, "conftest.py", "from tests.hooks import *\n", "'conftest.py', which pytest loads for its tests, is not read whole - a * import at its top binds names it does not say - so whether it loads a plugin or is one is not read")]
+    [InlineData(Given, "conftest.py", "hooks = [\n", "'conftest.py', which pytest loads for its tests, is not read whole - its line 1 holds a bracket that never closes: what follows it is read as held in it - so whether it loads a plugin or is one is not read")]
+    [InlineData(Given, "tests/conftest.py", "held", "'tests/conftest.py', which pytest loads for its tests, could not be read, so whether it loads a plugin or is one is not read: it is held")]
+    [InlineData("pytest|tests", null, null, "it is given 'tests', no node id, whose tests pytest collects below it, so which conftest.py files it loads for them is not read")]
+    [InlineData("pytest", null, null, "it is given no test by node id, so which conftest.py files pytest loads for those it collects is not read")]
+    [InlineData("pytest|--confcutdir=..|tests/test_cart.py::test_adds", null, null, "its command line gives --confcutdir, which moves where pytest stops loading conftest.py files above its tests, so which it loads is not read")]
+    [InlineData("pytest|../tests/test_cart.py::test_adds", null, null, "it is given '../tests/test_cart.py::test_adds', whose file pytest does not name below its root directory, so which conftest.py files it loads for it is not read")]
+    public void AFailedRun_IsUntold_WhereAConftestPytestLoadsForItsTests_LoadsAPluginOrIsOne(string line, string? conftest, string? code, string beyond)
+    {
+        _temp.WriteFile("pytest.ini", "[pytest]\n");
+
+        if (conftest is not null)
+        {
+            _temp.WriteFile(conftest, code!);
+        }
+
+        var tests = Tests(line);
+        var ended = Shards.Ended(1, Printed("pytest.ini"), code == "held" ? tests with { Files = new Held(tests.Files, _temp.Combine(conftest!)) } : tests);
+
+        Assert.Equal(beyond.Length == 0 ? null : Ends1 + beyond, _strategy.Beyond(ended));
+    }
+
+    /// <summary>
+    /// What a run that failed by a test printed, its header naming no plugin it ran with, and <paramref name="config"/> as its
+    /// configuration file where it names one.
+    /// </summary>
+    /// <param name="config">The configuration file; empty where it read none.</param>
+    private static string Printed(string config)
+        => "============================= test session starts ==============================\n"
+            + "platform linux -- Python 3.14.3, pytest-9.2.0, pluggy-1.6.0\nrootdir: /w/tests\n"
+            + (config.Length == 0 ? string.Empty : $"configfile: {config}\n")
+            + "collected 2 items\n\ntests/test_cart.py .F                                                    [100%]\n";
+
+    /// <summary>A file system whose file <paramref name="held"/> cannot be opened, as one another process holds.</summary>
+    /// <param name="inner">The file system.</param>
+    /// <param name="held">The file.</param>
+    private sealed class Held(Core.FileSystem.IFileSystem inner, string held) : PassThroughFileSystem(inner)
+    {
+        /// <inheritdoc/>
+        public override Stream OpenRead(string path)
+            => string.Equals(Path.GetFullPath(path), Path.GetFullPath(held), StringComparison.Ordinal) ? throw new IOException("it is held.") : base.OpenRead(path);
     }
 
     /// <summary>

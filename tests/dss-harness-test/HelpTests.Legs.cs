@@ -407,13 +407,19 @@ public sealed partial class HelpTests
                 + "its report's own fields - read of that run where the runner reads it, and nothing else; anything it leaves unread "
                 + "leaves it untold, naming what: dotnet test on Microsoft.Testing.Platform by its exit code 2, which dotnet test "
                 + "ends with only where each test application that failed ended 2, as one does where a test failed, where each test "
-                + "it was dealt reported an outcome and nothing its applications read - their command line, their configuration "
-                + "file, their variables, their project's own - asks for a least count of tests, coverage or a deadline, and their "
-                + "builds register no extension but Microsoft.Testing.Platform.MSBuild, Microsoft.Testing.Extensions.Telemetry, "
-                + "Microsoft.Testing.Extensions.TrxReport; pytest by its exit code 1, which pytest ends with where tests it "
-                + "collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal "
-                + "error, 4 at a usage error, 5 where it collected no test - where the header its run prints names no plugin it ran "
-                + "with. Every other leaves it untold, naming why: "
+                + "it was dealt reported an outcome - a leg run as one process lists none it was dealt - and nothing its applications "
+                + "read - their command line, their configuration file, their variables, their project's own - asks for a least "
+                + "count of tests, coverage or a deadline, and their builds register no extension but "
+                + "Microsoft.Testing.Platform.MSBuild, Microsoft.Testing.Extensions.Telemetry, Microsoft.Testing.Extensions.TrxReport "
+                + "- what one registers read only of the entry point its build generates, where the platform's MSBuild package is "
+                + "there to generate it, never of its project's own; pytest by its exit code 1, which pytest ends with where tests "
+                + "it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal "
+                + "error, 4 at a usage error, 5 where it collected no test - where its run loads no plugin beyond pytest's own: its "
+                + "header names none, -p names none but one it unloads (no:) on its command line, in PYTEST_ADDOPTS, in an addopts "
+                + "-o gives or in its configuration file's addopts, PYTEST_PLUGINS is not set, and no conftest.py pytest loads for "
+                + "the tests it is given by node id - its root directory's and one in each directory down to a test's file - binds "
+                + "pytest_plugins or any other name that begins pytest_, a hook's, at its top. Every other leaves it untold, naming "
+                + "why: "
                 + string.Join(", ", untold)
                 + "; and where no one strategy serves a runner, nothing it defines is read. A leg whose run may have failed beyond the "
                 + "tests it named is never held as red before a work item's changes ('help workflows').",
@@ -423,11 +429,15 @@ public sealed partial class HelpTests
             "Where a process, a shard or the whole command failed and its reports name red tests, `red` carries `beyond` - the "
                 + "part, and why - where its run may have failed beyond them. Only the runner's own strategy says that failure is "
                 + "theirs alone, by what the runner itself defines, read of that run where the runner reads it, and anything unread "
-                + "leaves it untold, naming what: pytest, by its exit code 1 where the header it prints names no plugin it ran with; "
-                + "Microsoft.Testing.Platform, by `dotnet test` ending 2 where each test it was dealt reported an outcome, nothing "
-                + "its applications read - their command line, their configuration file, their variables, their project's own - "
-                + "asks for a least count of tests, coverage or a deadline, and their builds register no extension but those shown "
-                + "unable to end a session - a test failed ends it 2 before it asks of any of those. Every other runner leaves it "
+                + "leaves it untold, naming what: pytest, by its exit code 1 where its run loads no plugin beyond pytest's own - its "
+                + "header names none, no `-p` loads one on its command line, in `PYTEST_ADDOPTS` or in its configuration file's "
+                + "`addopts`, `PYTEST_PLUGINS` is not set, and no `conftest.py` it loads for its tests binds `pytest_plugins` or a "
+                + "hook at its top; Microsoft.Testing.Platform, by `dotnet test` ending 2, which it ends with only where each "
+                + "application that failed ended 2, where each test it was dealt reported an outcome - a leg run as one process "
+                + "lists none - nothing its applications read - their command line, their configuration file, their variables, "
+                + "their project's own - asks for a least count of tests, coverage or a deadline, and their builds register no "
+                + "extension but those shown unable to end a session, read of the entry point a build generates and never of a "
+                + "project's own - a test failed ends it 2 before it asks of any of those. Every other runner leaves it "
                 + "untold, naming why - VSTest ends 1 wherever its run failed, and jest's and vitest's reports say one success, "
                 + "false wherever a test failed - and `dssharness help legs` lists which runners say it and how. A leg whose run may "
                 + "have failed beyond its named tests is never held as red before a work item's changes.",
@@ -443,12 +453,25 @@ public sealed partial class HelpTests
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
-            "where the header that run printed names no plugin it ran with, its `plugins:` line absent or empty; a header its "
-                + "output does not show, as `-q` and `--no-header` leave it, is not read.",
+            "where that run loads no plugin beyond pytest's own, by any way pytest loads one, each read through its one owner: "
+                + "the header that run printed names none it ran with, its `plugins:` line absent or empty - a header its output "
+                + "does not show, as `-q` and `--no-header` leave it, is not read; no `-p` loads one - `-p no:` unloads one - on "
+                + "its command line, in `PYTEST_ADDOPTS` of its environment, in an `addopts` either of those sets with `-o`, or in "
+                + "the `addopts` of the configuration file its header names, read by the owner that reads its `python_files` and "
+                + "the rest (`PyprojectExtractor.PytestAddopts`) - one in another directory than its root directory is not read; "
+                + "`PYTEST_PLUGINS` is not set; and no `conftest.py` pytest loads for its tests - its root directory's and one in "
+                + "each directory down to the file of each test it is given by node id, where no `--confcutdir` moves where it "
+                + "stops - binds a name at its top that begins `pytest_`, its `pytest_plugins` or a hook, declared, assigned or "
+                + "imported alike, as the graph's reading of Python reads it (`PythonExtractor.TopNames`): one that holds "
+                + "fixtures alone leaves it told, and one that cannot be read whole, or whose `*` import may bind any name, is not "
+                + "read; nor is a run given its tests otherwise than by node id, as a leg run as one process is given them "
+                + "(`PytestShards.Conftests`).",
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
-            "and none is read of a project whose own entry point registers what its code says; and each test it was dealt reported.",
+            "and none is read of a project whose own entry point registers what its code says, nor of one without that package, "
+                + "which generates none: what such an application registers leaves the part untold; and each test it was dealt "
+                + "reported - a leg run as one process lists none it was dealt, and is untold there.",
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -469,6 +492,8 @@ public sealed partial class HelpTests
             $"{nameof(DssHarness.Core.Testing.DotnetTest)}.{nameof(DssHarness.Core.Testing.DotnetTest.Reading)}",
             $"{nameof(DssHarness.Core.Build.MSBuildWitness)}.{nameof(DssHarness.Core.Build.MSBuildWitness.Applications)}",
             $"{nameof(DssHarness.Core.Testing.Shards.RedRunEnded)}.{nameof(DssHarness.Core.Testing.Shards.RedRunEnded.Started)}",
+            $"{nameof(DssHarness.Core.Codebase.Languages.PyprojectExtractor)}.{nameof(DssHarness.Core.Codebase.Languages.PyprojectExtractor.PytestAddopts)}",
+            $"{nameof(DssHarness.Core.Codebase.Languages.PythonExtractor)}.{nameof(DssHarness.Core.Codebase.Languages.PythonExtractor.TopNames)}",
             $"{nameof(DssHarness.Core.Testing.Shards.TestsRan)}.{nameof(DssHarness.Core.Testing.Shards.TestsRan.RedBeyond)}",
             $"{nameof(DssHarness.Core.Orchestration.Flow.FlowProof)}.{nameof(DssHarness.Core.Orchestration.Flow.FlowProof.HeldOnly)}",
             $"{nameof(DssHarness.Core.Orchestration.Flow.FlowProofLeg)}.{nameof(DssHarness.Core.Orchestration.Flow.FlowProofLeg.Beyond)}",

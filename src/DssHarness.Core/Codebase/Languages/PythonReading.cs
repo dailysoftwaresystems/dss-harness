@@ -617,6 +617,13 @@ internal sealed class PythonReading
     /// <summary>One read the walk leaves to the run of the code it stands in (<see cref="_deferred"/>): what it reads, and the index past the tokens it reads, where the run goes on.</summary>
     private sealed record Deferred(int To, Action<Stack<CodeRun>, CodeRun> Read);
 
+    /// <summary>
+    /// The names the module's top binds, once <see cref="Read"/> has read it - what it declares and what it imports alike, in the
+    /// order the file first binds them: the names its module holds of its own as it is loaded; <see langword="null"/> where a
+    /// <c>*</c> import at its top may bind a name the file does not say.
+    /// </summary>
+    public IReadOnlyList<string>? TopNames => _starred ? null : _top;
+
     /// <summary>The file's extract.</summary>
     public FileExtract Read()
     {
