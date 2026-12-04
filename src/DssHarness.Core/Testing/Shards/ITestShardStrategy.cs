@@ -132,13 +132,13 @@ public interface ITestShardStrategy
     string? Untold => null;
 
     /// <summary>
-    /// Why a run of its runner that failed, ending with <paramref name="exitCode"/>, and whose reports name red tests, may have
-    /// failed beyond them, as a clause; <see langword="null"/> where what its runner defines says its failure is theirs alone
-    /// (<see cref="Tells"/>). Its <see cref="Untold"/> reason, or that it defines nothing that tells it, unless a strategy says
-    /// otherwise. Read by the one owner of it (<see cref="LegRed.BeyondOf"/>).
+    /// Why a run of its runner that failed, as <paramref name="ended"/> says it ended, and whose reports name red tests, may
+    /// have failed beyond them, as a clause; <see langword="null"/> where what its runner defines says its failure is theirs
+    /// alone (<see cref="Tells"/>). Its <see cref="Untold"/> reason, or that it defines nothing that tells it, unless a
+    /// strategy says otherwise. Read by the one owner of it (<see cref="LegRed.BeyondOf"/>).
     /// </summary>
-    /// <param name="exitCode">The code the run's program ended with; <see langword="null"/> where it ended otherwise.</param>
-    string? Beyond(int? exitCode) => Untold ?? $"{Runner} defines nothing that tells a run that failed by its red tests alone from one that failed beside them too";
+    /// <param name="ended">How the run ended, and what it was started as.</param>
+    string? Beyond(RedRunEnded ended) => Untold ?? $"{Runner} defines nothing that tells a run that failed by its red tests alone from one that failed beside them too";
 
     /// <summary>
     /// Why no two of its runs over one leg may run at once, to follow that they run one at a time: what they share, and
@@ -348,6 +348,13 @@ public sealed record SplitTests
     public required Func<IEnumerable<KeyValuePair<string, string?>>> Variables { get; init; }
 
     /// <summary>
+    /// What the leg's build said of each of its test applications that bears on how a session of one can end, by its path,
+    /// whole (<see cref="Build.MSBuildWitness.Applications"/>): one the build said nothing of so is not here;
+    /// <see langword="null"/> where nothing of the build is read.
+    /// </summary>
+    public IReadOnlyDictionary<string, BuiltApplication>? Built { get; init; }
+
+    /// <summary>
     /// Starts a command that runs no test, as the leg's tests start - in their environment and their directory - and
     /// answers once it has ended. Not asked before the leg is built.
     /// </summary>
@@ -361,6 +368,49 @@ public sealed record SplitTests
     /// starts nothing to know them.
     /// </summary>
     public bool ForSelection { get; init; }
+}
+
+/// <summary>
+/// What a test application's build said of it that bears on how a session of it can end, beside its tests
+/// (<see cref="Build.MSBuildWitness.Applications"/>).
+/// </summary>
+/// <param name="Extensions">
+/// What its build registers with Microsoft.Testing.Platform as its session starts - the type of each of its project's
+/// <c>TestingPlatformBuilderHook</c> items - where the entry point its build generates registers them and nothing else;
+/// <see langword="null"/> where its project's own entry point registers what its code says, which is not read.
+/// </param>
+/// <param name="Variables">The names of the variables its project gives it; never what one holds.</param>
+/// <param name="Options">
+/// The options its project gives it on its command line, each as the record says it - its name, and <c>_</c> for any value
+/// but a file's; <see langword="null"/> where they cannot be told option by option, or they name a file whose arguments or
+/// configuration it reads, which is not read.
+/// </param>
+public sealed record BuiltApplication(IReadOnlyList<string>? Extensions, IReadOnlyList<string> Variables, IReadOnlyList<string>? Options);
+
+/// <summary>
+/// How a part of a leg's run that failed, its reports naming red tests, ended, and what it was started as: what the strategy
+/// that serves its runner reads to say whether that failure is those tests' alone (<see cref="ITestShardStrategy.Beyond"/>).
+/// </summary>
+/// <param name="ExitCode">The code its program ended with; <see langword="null"/> where it ended otherwise.</param>
+/// <param name="Output">What it printed, as its phase keeps it.</param>
+/// <param name="Command">What was started.</param>
+/// <param name="Tests">The leg's tests, as a strategy reads them.</param>
+public sealed record RedRunEnded(int? ExitCode, Execution.PhaseOutput Output, TestCommand Command, SplitTests Tests)
+{
+    /// <summary>
+    /// Whether each test it was dealt reported an outcome; <see langword="null"/> where which tests it was dealt is not
+    /// listed, as of the leg's whole command run as one process.
+    /// </summary>
+    public bool? Reported { get; init; }
+
+    /// <summary>The test applications it ran, whole, as the leg's build said them; none where that is not known.</summary>
+    public IReadOnlyList<string> Applications { get; init; } = [];
+
+    /// <summary>
+    /// The variables its test applications start with, all of them, as they are told what they are asked
+    /// (<see cref="DotnetTest.Asked"/>); one that is removed holds <see langword="null"/>.
+    /// </summary>
+    public IReadOnlyDictionary<string, string?> Variables { get; init; } = new Dictionary<string, string?>();
 }
 
 /// <summary>What a command that runs no test answered.</summary>

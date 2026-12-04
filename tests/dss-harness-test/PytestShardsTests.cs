@@ -28,24 +28,54 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
 
     /// <summary>
     /// pytest says a failed run's failure is its red tests' alone by its exit code 1, which it ends with only where tests it
-    /// ran failed; every other ending says why its run may have failed beyond them, by what pytest ends with it for.
+    /// ran failed, where the header that run printed names no plugin it ran with - its line of them absent or empty, a line
+    /// a test printed after the header none; one that names any leaves it untold, naming them, and one whose output shows no
+    /// header - <c>-q</c> and <c>--no-header</c> leave it out, the latter its platform's line with it - or cannot be read
+    /// leaves it unread. Every other ending says why its run may have failed beyond them, by what pytest ends with it for,
+    /// whatever it printed.
     /// </summary>
     /// <param name="exitCode">What pytest ended with; none where it ended otherwise.</param>
+    /// <param name="output">
+    /// What it printed: <c>plugins</c>, <c>none</c>, <c>empty</c>, <c>later</c>, <c>quiet</c>, <c>no-header</c>,
+    /// <c>no-platform</c>, or <c>unread</c> where it cannot be read.
+    /// </param>
     /// <param name="beyond">Why its run may have failed beyond its red tests; empty where its failure is theirs alone.</param>
     [Theory]
-    [InlineData(1, "")]
-    [InlineData(0, "pytest ended 0, which it ends with where no test it ran failed, so what failed its run is none of its tests")]
-    [InlineData(2, "pytest ended 2, which it ends with where its run was interrupted")]
-    [InlineData(3, "pytest ended 3, which it ends with at an internal error")]
-    [InlineData(4, "pytest ended 4, which it ends with at a usage error")]
-    [InlineData(5, "pytest ended 5, which it ends with where it collected no test")]
-    [InlineData(9, "pytest ended 9, none of the codes it ends with of its own")]
-    [InlineData(null, "pytest ended otherwise than with a code of its own")]
-    public void AFailedRun_IsItsRedTestsAlone_OnlyWherePytestEnded1(int? exitCode, string beyond)
+    [InlineData(1, "none", "")]
+    [InlineData(1, "empty", "")]
+    [InlineData(1, "later", "")]
+    [InlineData(1, "plugins", "its header names the plugins it ran with, cov-6.0.0, timeout-2.3.1, any of which may end its run beside its tests")]
+    [InlineData(1, "quiet", "its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read")]
+    [InlineData(1, "no-header", "its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read")]
+    [InlineData(1, "no-platform", "its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read")]
+    [InlineData(1, "unread", "its output could not be read, so which plugins it ran with is not read: " + PhaseOutputTests.Unread.Said)]
+    [InlineData(0, "none", "pytest ended 0, which it ends with where no test it ran failed, so what failed its run is none of its tests")]
+    [InlineData(2, "none", "pytest ended 2, which it ends with where its run was interrupted")]
+    [InlineData(3, "none", "pytest ended 3, which it ends with at an internal error")]
+    [InlineData(4, "none", "pytest ended 4, which it ends with at a usage error")]
+    [InlineData(5, "none", "pytest ended 5, which it ends with where it collected no test")]
+    [InlineData(9, "none", "pytest ended 9, none of the codes it ends with of its own")]
+    [InlineData(null, "none", "pytest ended otherwise than with a code of its own")]
+    public void AFailedRun_IsItsRedTestsAlone_OnlyWherePytestEnded1_AndItsHeaderNamesNoPlugin(int? exitCode, string output, string beyond)
     {
-        Assert.Equal(beyond.Length == 0 ? null : beyond, _strategy.Beyond(exitCode));
+        const string Starts = "============================= test session starts ==============================\n";
+        const string Platform = "platform linux -- Python 3.14.3, pytest-9.2.0, pluggy-1.6.0\nrootdir: /w/tests\nconfigfile: pytest.ini\n";
+        const string Ran = "collected 2 items\n\ntests/test_cart.py .F                                                    [100%]\n";
+        var printed = output switch
+        {
+            "plugins" => Starts + Platform + "plugins: cov-6.0.0, timeout-2.3.1\n" + Ran,
+            "empty" => Starts + Platform + "plugins: \n" + Ran,
+            "later" => Starts + Platform + Ran + "plugins: cov-6.0.0\n",
+            "quiet" => ".F                                                                       [100%]\n",
+            "no-header" => Starts + Ran,
+            "no-platform" => Starts + "rootdir: /w/tests\nplugins: \n" + Ran,
+            _ => Starts + Platform + Ran,
+        };
+        var ended = Shards.Ended(exitCode, printed);
+
+        Assert.Equal(beyond.Length == 0 ? null : beyond, _strategy.Beyond(output == "unread" ? ended with { Output = new PhaseOutputTests.Unread() } : ended));
         Assert.Equal(
-            "its exit code 1, which pytest ends with where tests it collected and ran failed, and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test",
+            "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where the header its run prints names no plugin it ran with",
             _strategy.Tells);
         Assert.Null(_strategy.Untold);
     }

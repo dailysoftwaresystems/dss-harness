@@ -15246,14 +15246,30 @@ A part that failed and whose reports name red tests may have failed beyond them,
 why where it may (`LegRedBeyond`, the part and why, carried in `--json` as `red.beyond`): a structured
 entry of the leg's red, never text in its digest. Only the strategy that serves its runner says that
 failure is theirs alone, by what the runner itself defines (`ITestShardStrategy.Tells`, and its
-`Beyond` given the code the part's program ended with): pytest by its exit code 1, which it ends with
-only where tests it ran failed - 2 where its run was interrupted, 3 at an internal error, 4 at a usage
-error, 5 where it collected no test. Every other strategy leaves it untold, naming why
-(`ITestShardStrategy.Untold`, or that its runner defines nothing that tells it): Microsoft.Testing.Platform
-ends 2 where a test failed before it asks whether its session was aborted, stopped at a deadline, ran
-fewer tests than its minimum or missed a coverage threshold (read of 2.5.1's own code), and its TRX's run
-information says that code alone; VSTest ends 1 wherever its run failed, and its TRX's run information
-repeats its adapter's messages, each failed test's among them; jest's and vitest's reports say one
+`Beyond` given how the part ended, `RedRunEnded`: the code its program ended with, its output, what it
+was started as, whether each test it was dealt reported an outcome - not listed of a leg's one
+process - its test applications and the variables they start with), read of that run where the
+runner reads it, anything unread leaving it untold, naming what. pytest says it by its exit code 1,
+which it ends with only where tests it ran failed - 2 where its run was interrupted, 3 at an internal
+error, 4 at a usage error, 5 where it collected no test - where the header that run printed names no
+plugin it ran with, its `plugins:` line absent or empty; a header its output does not show, as `-q`
+and `--no-header` leave it, is not read. Microsoft.Testing.Platform ends 2 where a test failed before it
+asks whether its session was aborted, stopped at a deadline, ran fewer tests than its minimum or missed
+a coverage threshold (read of 1.9.1's and 2.5.1's own code), and `dotnet test` ends 2 only where each
+application that did not end 0 ended 2 (read of the SDKs' own code), so it says it where `dotnet test`
+ended 2 and each of those is read as not asked for: no least count of tests, no coverage and no deadline,
+by an option or a variable, in what the applications read, each through its one owner
+(`DotnetTest.Reading`: the command line, a response file, the configuration file, the variables they
+start with and those that file sets) and in what each project gives its application, as the leg's build
+said it (`MSBuildWitness.Applications`, `SplitTests.Built`: its options, its variables); no extension
+registered but those whose code shows they cannot end a session so (`Microsoft.Testing.Platform.MSBuild`,
+`Microsoft.Testing.Extensions.Telemetry`, `Microsoft.Testing.Extensions.TrxReport`), as each build's
+record says what the entry point it generates registers - each `TestingPlatformBuilderHook` item's type,
+where the platform's MSBuild package that generates it is there, as its own hook in the build says -
+and none is read of a project whose own entry point registers what its code says; and each test it was
+dealt reported. Every other strategy leaves it untold, naming why (`ITestShardStrategy.Untold`, or
+that its runner defines nothing that tells it): VSTest ends 1 wherever its run failed, and its TRX's
+run information repeats its adapter's messages, each failed test's among them; jest's and vitest's reports say one
 success, false wherever a test failed, vitest ending 1 by a coverage threshold and an error outside its
 tests too (read of 4.1.12's code); an invocation's own shard form says nothing of its runner; and where no
 one strategy serves the runner, nothing it defines is read (`LegRed.NoStrategy`). A shard is judged by

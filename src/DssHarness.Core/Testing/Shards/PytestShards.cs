@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
+using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
 
@@ -169,22 +170,78 @@ public sealed class PytestShards : ITestShardStrategy
     public int? NoTests => 5;
 
     /// <inheritdoc/>
-    /// <remarks>pytest's own exit codes (its <c>ExitCode</c>): 1 alone says tests it ran failed; 5 was measured (<see cref="NoTests"/>).</remarks>
-    public string? Tells => "its exit code 1, which pytest ends with where tests it collected and ran failed, and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test";
+    /// <remarks>
+    /// pytest's own exit codes (its <c>ExitCode</c>): 1 alone says tests it ran failed; 5 was measured (<see cref="NoTests"/>).
+    /// A plugin may end a run beside its tests, so a run is its red tests' alone only where its own header names none it ran
+    /// with: its line of them, after the line of its platform and versions, absent or empty (<see cref="Header"/>). One whose
+    /// header is not in its output - <c>-q</c> and <c>--no-header</c> leave it out - is not read.
+    /// </remarks>
+    public string? Tells => "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where the header its run prints names no plugin it ran with";
 
     /// <inheritdoc/>
-    /// <remarks>Its failure is its red tests' alone where pytest ended 1 (<see cref="Tells"/>); any other ending says why not.</remarks>
-    public string? Beyond(int? exitCode) => exitCode switch
+    /// <remarks>Its failure is its red tests' alone where pytest ended 1 and its header names no plugin (<see cref="Tells"/>); anything else says why not.</remarks>
+    public string? Beyond(RedRunEnded ended)
     {
-        1 => null,
-        0 => "pytest ended 0, which it ends with where no test it ran failed, so what failed its run is none of its tests",
-        2 => "pytest ended 2, which it ends with where its run was interrupted",
-        3 => "pytest ended 3, which it ends with at an internal error",
-        4 => "pytest ended 4, which it ends with at a usage error",
-        5 => "pytest ended 5, which it ends with where it collected no test",
-        null => "pytest ended otherwise than with a code of its own",
-        _ => $"pytest ended {exitCode.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}, none of the codes it ends with of its own",
-    };
+        ArgumentNullException.ThrowIfNull(ended);
+
+        if (ended.ExitCode != 1)
+        {
+            return ended.ExitCode switch
+            {
+                0 => "pytest ended 0, which it ends with where no test it ran failed, so what failed its run is none of its tests",
+                2 => "pytest ended 2, which it ends with where its run was interrupted",
+                3 => "pytest ended 3, which it ends with at an internal error",
+                4 => "pytest ended 4, which it ends with at a usage error",
+                5 => "pytest ended 5, which it ends with where it collected no test",
+                null => "pytest ended otherwise than with a code of its own",
+                { } code => $"pytest ended {code.ToString(System.Globalization.CultureInfo.InvariantCulture)}, none of the codes it ends with of its own",
+            };
+        }
+
+        IReadOnlyList<string>? header;
+
+        try
+        {
+            header = Header(ended.Output);
+        }
+        catch (Execution.PhaseOutputUnreadException ex)
+        {
+            return $"its output could not be read, so which plugins it ran with is not read: {ex.Message.TrimEnd('.')}";
+        }
+
+        return header is null
+            ? "its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read"
+            : header.FirstOrDefault(line => line.StartsWith(PluginsLine, StringComparison.Ordinal)) is { } plugins && plugins[PluginsLine.Length..].Trim() is { Length: > 0 } names
+                ? $"its header names the plugins it ran with, {names}, any of which may end its run beside its tests"
+                : null;
+    }
+
+    /// <summary>The line pytest begins the header of its session with.</summary>
+    private static readonly Regex SessionStarts = LinearRegex.Compile(@"^=+ test session starts =+$");
+
+    /// <summary>The line of its header that says its platform and its versions, which <c>--no-header</c> leaves out, and its first.</summary>
+    private static readonly Regex PlatformLine = LinearRegex.Compile(@"^platform \S+ -- Python \S+, pytest-");
+
+    /// <summary>What the line of its header that names the plugins it ran with begins with.</summary>
+    private const string PluginsLine = "plugins:";
+
+    /// <summary>
+    /// The lines of the header pytest printed of its session in <paramref name="output"/>, the first its platform's: those
+    /// after the line that begins it, up to the first that says what it collects or is empty; <see langword="null"/> where
+    /// the output holds none, or one without its platform's line.
+    /// </summary>
+    /// <exception cref="Execution.PhaseOutputUnreadException">The output could not be read.</exception>
+    private static List<string>? Header(Execution.PhaseOutput output)
+    {
+        var header = output.Lines()
+            .Select(line => line.TrimEnd())
+            .SkipWhile(line => !SessionStarts.IsMatch(line))
+            .Skip(1)
+            .TakeWhile(line => line.Length > 0 && !line.StartsWith("collect", StringComparison.Ordinal))
+            .ToList();
+
+        return header is [var first, ..] && PlatformLine.IsMatch(first) ? header : null;
+    }
 
     /// <inheritdoc/>
     public bool Matches(SplitTests tests)

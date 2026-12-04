@@ -235,12 +235,17 @@ first failures are among them; the digest keeps the first for a reader, and this
 
 Where a process, a shard or the whole command failed and its reports name red tests, `red` carries
 `beyond` - the part, and why - where its run may have failed beyond them. Only the runner's own
-strategy says that failure is theirs alone, by what the runner itself defines: pytest, by its exit
-code 1. Every other runner leaves it untold, naming why - Microsoft.Testing.Platform ends 2 where a
-test failed before it asks whether its session was aborted or missed a coverage threshold, VSTest
-ends 1 wherever its run failed, and jest's and vitest's reports say one success, false wherever a
-test failed - and `dssharness help legs` lists which runners say it. A leg whose run may have failed beyond its named tests is never held as red
-before a work item's changes.
+strategy says that failure is theirs alone, by what the runner itself defines, read of that run
+where the runner reads it, and anything unread leaves it untold, naming what: pytest, by its exit
+code 1 where the header it prints names no plugin it ran with; Microsoft.Testing.Platform, by
+`dotnet test` ending 2 where each test it was dealt reported an outcome, nothing its applications
+read - their command line, their configuration file, their variables, their project's own - asks
+for a least count of tests, coverage or a deadline, and their builds register no extension but
+those shown unable to end a session - a test failed ends it 2 before it asks of any of those.
+Every other runner leaves it untold, naming why - VSTest ends 1 wherever its run failed, and jest's
+and vitest's reports say one success, false wherever a test failed - and `dssharness help legs`
+lists which runners say it and how. A leg whose run may have failed beyond its named tests is never
+held as red before a work item's changes.
 
 A leg's red tests can be run again, to tell who broke them: the leg lists its tests on its own build
 and runs only the units that hold them, each found by the names its runner lists a test its report

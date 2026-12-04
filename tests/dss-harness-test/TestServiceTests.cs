@@ -438,17 +438,20 @@ public sealed partial class TestServiceTests
 
     /// <summary>
     /// A red leg whose tests ran in one process, its report naming red tests, may have failed beyond them unless the one
-    /// strategy that serves its runner says by the code it ended with that its failure is theirs alone: pytest's 1 says so,
-    /// its 2 does not, and a runner no strategy serves says nothing.
+    /// strategy that serves its runner says by how it ended - the code it ended with, the output it printed - that its
+    /// failure is theirs alone: pytest's 1 says so where the process's own header names no plugin, and leaves it unread where
+    /// its output shows no header; its 2 does not, and a runner no strategy serves says nothing.
     /// </summary>
     /// <param name="program">The leg's runner.</param>
     /// <param name="exitCode">What it ends with.</param>
+    /// <param name="output">What it prints.</param>
     /// <param name="beyond">What the leg's red says of it; empty where its failure is its red tests' alone.</param>
     [Theory]
-    [InlineData("pytest", 1, "")]
-    [InlineData("pytest", 2, "its run may have failed beyond the tests its reports name red: pytest ended 2, which it ends with where its run was interrupted")]
-    [InlineData("tools/run-tests", 1, "its run may have failed beyond the tests its reports name red: " + LegRed.NoStrategy)]
-    public async Task ARedLegOfOneProcess_MayHaveFailedBeyondItsRedTests_UnlessItsRunnerSaysOtherwise(string program, int exitCode, string beyond)
+    [InlineData("pytest", 1, Shards.PytestRan, "")]
+    [InlineData("pytest", 1, "boom", "its run may have failed beyond the tests its reports name red: its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read")]
+    [InlineData("pytest", 2, Shards.PytestRan, "its run may have failed beyond the tests its reports name red: pytest ended 2, which it ends with where its run was interrupted")]
+    [InlineData("tools/run-tests", 1, Shards.PytestRan, "its run may have failed beyond the tests its reports name red: " + LegRed.NoStrategy)]
+    public async Task ARedLegOfOneProcess_MayHaveFailedBeyondItsRedTests_UnlessItsRunnerSaysOtherwise(string program, int exitCode, string output, string beyond)
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
@@ -457,7 +460,7 @@ public sealed partial class TestServiceTests
         var runner = new ScriptedRunner(
             () => File.WriteAllTextAsync(Path.Combine(ResultsDirectory(temp), "junit.xml"), JUnit("brokenNow", "this run's failure"), TestContext.Current.CancellationToken),
             exitCode,
-            "boom");
+            output.Split('\n'));
         var result = await Service(factory, runner).RunAsync(
             Config(),
             Request(temp, new TestInvocation { Runner = program, Args = ["tests"], SuccessPattern = "tests passed" }, results: ["{resultsDir}/junit.xml"]),
@@ -2965,7 +2968,14 @@ public sealed partial class TestServiceTests
     /// Has the leg's build say it made each of <paramref name="made"/>, every one a test project's; and where its tests are
     /// to say what they run.
     /// </summary>
-    private static string Says(TempDirectory temp, HarnessFactory factory, params string[] made)
+    private static string Says(TempDirectory temp, HarnessFactory factory, params string[] made) => Says(temp, factory, null, made);
+
+    /// <summary>
+    /// Has the leg's build say it made <paramref name="made"/>, each registering <paramref name="hooks"/> with
+    /// Microsoft.Testing.Platform as its record says it (<see cref="MSBuildWords.Say"/>); its record says nothing of that
+    /// where <see langword="null"/>.
+    /// </summary>
+    private static string Says(TempDirectory temp, HarnessFactory factory, string? hooks, IReadOnlyList<string> made)
     {
         var directory = Output(temp);
         var witness = new MSBuildWitness(factory.FileSystem, temp.Path, directory, Built.Project);
@@ -2974,7 +2984,13 @@ public sealed partial class TestServiceTests
 
         foreach (var output in made)
         {
-            MSBuildWords.Say(MSBuildWords.In(directory, witness.MadeArgument), Path.GetFullPath("/tree/App.csproj"), Output(temp, output));
+            MSBuildWords.Say(
+                MSBuildWords.In(directory, witness.MadeArgument),
+                Path.GetFullPath("/tree/App.csproj"),
+                Output(temp, output),
+                calibration: hooks is null ? null : string.Empty,
+                shown: hooks is null ? null : string.Empty,
+                hooks: hooks);
         }
 
         witness.EndBuild();

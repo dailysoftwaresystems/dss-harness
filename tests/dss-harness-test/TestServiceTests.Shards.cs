@@ -44,6 +44,45 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
+    /// The strategy that serves a dotnet test is told, of a part that failed naming red tests - a shard, or the leg's one
+    /// process - the test applications the leg's build made, what each registers and is given as its build said it, and the
+    /// variables its applications start with, the host's among them.
+    /// </summary>
+    /// <param name="split">Whether the leg runs in shards.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ADotnetTestsStrategy_IsToldWhatTheLegsBuildMade_AndWhatEachApplicationRegistersAndIsGiven(bool split)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var kit = ASplitDotnet(
+            temp,
+            factory,
+            unit => [(unit == "T" ? "T.dll" : "U.dll", PlatformArguments)],
+            selection: "--filter-uid",
+            hooks: "generated Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook");
+        var strategy = new Filtering("--filter-uid", Units("T", "U"));
+
+        kit.Runner.Fails = test => test == "T.One";
+        kit.Runner.WholeReport = split ? null : Path.Combine(ResultsDirectory(temp), "junit.xml");
+
+        var result = await kit.RunAsync(
+            strategy,
+            split ? new ShardSplit(2) : null,
+            host: new Dictionary<string, string> { ["SAID_BY_HOST"] = "yes" },
+            results: split ? null : ["{resultsDir}/junit.xml"]);
+        var ended = Assert.Single(strategy.Ended);
+
+        Assert.Equal(LegVerdict.Failed, result.Verdict.Verdict);
+        Assert.Equal([Output(temp, "T.dll"), Output(temp, "U.dll")], ended.Applications.Order(StringComparer.Ordinal));
+        Assert.Equal(
+            [$"{Output(temp, "T.dll")}: Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook", $"{Output(temp, "U.dll")}: Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook"],
+            ended.Tests.Built!.OrderBy(application => application.Key, StringComparer.Ordinal).Select(application => $"{application.Key}: {string.Join(' ', application.Value.Extensions!)}"));
+        Assert.Equal("yes", ended.Variables["SAID_BY_HOST"]);
+    }
+
+    /// <summary>
     /// A split dotnet test on Microsoft.Testing.Platform runs each shard's applications one at a time where the configuration
     /// file beside one the leg's build made turns xUnit v3's own report on, as a run of them whole does: MSBuild said which
     /// applications the build made, and what each reads beside it is read as each shard is started. Where none does, a
@@ -322,6 +361,7 @@ public sealed partial class TestServiceTests
     /// <param name="selection">The option each shard's command is given to choose its tests; what a record of the platform then says its application was started with.</param>
     /// <param name="asks">How many times the listing is asked: once of every assembly, or twice, once of each.</param>
     /// <param name="handed">What a record of the platform says its application was started with after a shard's own selection.</param>
+    /// <param name="hooks">What the build's record of each application says it registers with the platform; nothing where <see langword="null"/>.</param>
     private static SplitDotnet ASplitDotnet(
         TempDirectory temp,
         HarnessFactory factory,
@@ -329,11 +369,12 @@ public sealed partial class TestServiceTests
         string? listingGives = null,
         string? selection = null,
         int asks = 1,
-        string handed = "")
+        string handed = "",
+        string? hooks = null)
     {
         temp.WriteFile(Fixture, "fixture");
 
-        _ = Says(temp, factory, made: ["T.dll", "U.dll"]);
+        _ = Says(temp, factory, hooks, ["T.dll", "U.dll"]);
 
         // One listing ask says every assembly; two say one each, so a record is seen to keep what its first process said.
         IReadOnlyList<IReadOnlyList<(string Output, string Gives)>> listing;
@@ -356,27 +397,44 @@ public sealed partial class TestServiceTests
         /// <summary>Its runner: what each process said and reported.</summary>
         public Witnessing Runner { get; } = runner;
 
-        /// <summary>Runs the leg's tests as <paramref name="strategy"/> splits them - or whole, where <paramref name="split"/> is <see langword="null"/> - its own args filtering them where <paramref name="legFilters"/> says, and given <paramref name="before"/> and <paramref name="after"/> around what its build is given.</summary>
-        public async Task<TestLegResult> RunAsync(ITestShardStrategy strategy, ShardSplit? split, bool legFilters = false, string[]? before = null, string[]? after = null)
-            => await TestServiceTests.Service(factory, Runner, strategies: [strategy]).RunAsync(
-                TestServiceTests.Config(),
-                TestServiceTests.Request(
-                    temp,
-                    new TestInvocation
-                    {
-                        Runner = "dotnet",
-                        Args =
-                        [
-                            "test", .. before ?? Array.Empty<string>(), "{buildProject}", "--no-build", "{buildArgs}",
-                            .. legFilters ? new[] { "--filter", "Name~One" } : Array.Empty<string>(), .. after ?? Array.Empty<string>(),
-                        ],
-                        SuccessPattern = "tests passed",
-                    }) with
+        /// <summary>
+        /// Runs the leg's tests as <paramref name="strategy"/> splits them - or whole, where <paramref name="split"/> is
+        /// <see langword="null"/> - its own args filtering them where <paramref name="legFilters"/> says, and given
+        /// <paramref name="before"/> and <paramref name="after"/> around what its build is given; on a host whose variables
+        /// are <paramref name="host"/> where given, its invocation naming <paramref name="results"/> as its results.
+        /// </summary>
+        public async Task<TestLegResult> RunAsync(
+            ITestShardStrategy strategy,
+            ShardSplit? split,
+            bool legFilters = false,
+            string[]? before = null,
+            string[]? after = null,
+            IReadOnlyDictionary<string, string>? host = null,
+            List<string>? results = null)
+        {
+            var request = TestServiceTests.Request(
+                temp,
+                new TestInvocation
                 {
-                    Build = TestServiceTests.Built,
-                    Split = split,
+                    Runner = "dotnet",
+                    Args =
+                    [
+                        "test", .. before ?? Array.Empty<string>(), "{buildProject}", "--no-build", "{buildArgs}",
+                        .. legFilters ? new[] { "--filter", "Name~One" } : Array.Empty<string>(), .. after ?? Array.Empty<string>(),
+                    ],
+                    SuccessPattern = "tests passed",
                 },
+                results: results) with
+            {
+                Build = TestServiceTests.Built,
+                Split = split,
+            };
+
+            return await TestServiceTests.Service(factory, Runner, strategies: [strategy]).RunAsync(
+                TestServiceTests.Config(),
+                host is null ? request : request with { HostEnvironment = host },
                 TestContext.Current.CancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -388,6 +446,16 @@ public sealed partial class TestServiceTests
     {
         /// <summary>The option that has dotnet test list the tests in place of running them.</summary>
         public const string ListOption = "--list-tests";
+
+        /// <summary>How each part it was asked of ended, in the order it was asked.</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<RedRunEnded> Ended { get; } = new();
+
+        public string? Beyond(RedRunEnded ended)
+        {
+            Ended.Enqueue(ended);
+
+            return null;
+        }
 
         public string Runner => "dotnet test of the test's own";
 
@@ -447,6 +515,12 @@ public sealed partial class TestServiceTests
         /// <summary>The tests each process reported, in the order they were given.</summary>
         public List<string> Reports { get; } = [];
 
+        /// <summary>Which tests its reports say failed; a process that reports one ends 2, as the platform does.</summary>
+        public Func<string, bool> Fails { get; set; } = _ => false;
+
+        /// <summary>Where the whole command of a leg that was not split writes its JUnit report of every test; none where it writes none.</summary>
+        public string? WholeReport { get; set; }
+
         /// <summary>What each shard's process was started with, in the order they were.</summary>
         public List<IReadOnlyList<string>> ShardCommands { get; } = [];
 
@@ -459,6 +533,8 @@ public sealed partial class TestServiceTests
             var record = MSBuildWords.In(
                 TestServiceTests.Output(temp),
                 request.Arguments.Last(argument => argument.StartsWith("-p:DssHarnessTested=", StringComparison.Ordinal)));
+
+            var failed = false;
 
             // What MSBuild says of an application of Microsoft.Testing.Platform, as of any other: that its tests run on it,
             // and what it is started with, option by option - the shard's own selection, each other value as MSBuild says it,
@@ -496,10 +572,8 @@ public sealed partial class TestServiceTests
                     Said(output, gives);
                 }
 
-                await File.WriteAllTextAsync(
-                    Path.Combine(given[..^".given".Length], "report.xml"),
-                    $"<testsuites><testsuite name=\"all\">{string.Concat(tests.Select(test => $"<testcase name=\"{test}\" />"))}</testsuite></testsuites>\n",
-                    cancellationToken).ConfigureAwait(false);
+                await File.WriteAllTextAsync(Path.Combine(given[..^".given".Length], "report.xml"), Report(tests), cancellationToken).ConfigureAwait(false);
+                failed = tests.Any(Fails);
             }
             else
             {
@@ -508,11 +582,24 @@ public sealed partial class TestServiceTests
                 {
                     Said(output, gives);
                 }
+
+                if (WholeReport is { } report)
+                {
+                    string[] every = ["T.One", "U.One"];
+
+                    Directory.CreateDirectory(Path.GetDirectoryName(report)!);
+                    await File.WriteAllTextAsync(report, Report(every), cancellationToken).ConfigureAwait(false);
+                    failed = every.Any(Fails);
+                }
             }
 
             request.OnOutputLine?.Invoke("tests passed");
 
-            return new ProcessResult(0, "tests passed\n", string.Empty, TimeSpan.FromMilliseconds(5), TimedOut: false);
+            return new ProcessResult(failed ? 2 : 0, "tests passed\n", string.Empty, TimeSpan.FromMilliseconds(5), TimedOut: false);
+
+            // A report of each test, those its kit fails with a failure.
+            string Report(IEnumerable<string> tests)
+                => $"<testsuites><testsuite name=\"all\">{string.Concat(tests.Select(test => Fails(test) ? $"<testcase name=\"{test}\"><failure message=\"broke\" /></testcase>" : $"<testcase name=\"{test}\" />"))}</testsuite></testsuites>\n";
         }
 
         public string? FindExecutable(string command) => command;

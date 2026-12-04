@@ -121,7 +121,7 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
     /// <summary>
     /// Why a part of a leg's run - one process, a shard's, the whole command its shards are held to - that failed, and whose
     /// reports name red tests, may have failed beyond them: what the one strategy that serves its runner says of a run of it
-    /// that ended with <paramref name="exitCode"/> (<see cref="Shards.ITestShardStrategy.Beyond"/>), by what that runner itself
+    /// that ended as <paramref name="ended"/> says (<see cref="Shards.ITestShardStrategy.Beyond"/>), by what that runner itself
     /// defines; and where none serves it, that nothing is read (<see cref="NoStrategy"/>). <see langword="null"/> where it did
     /// not fail, where its reports name no red test - its failure is none of theirs (<see cref="Unexplained"/>) - and where
     /// what its runner defines says its failure is theirs alone. The one owner of whether a failed part's red is wholly its
@@ -131,12 +131,16 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
     /// <param name="failed">Whether it failed.</param>
     /// <param name="namesRed">Whether a report of it names a red test.</param>
     /// <param name="strategy">The one strategy that serves the leg's runner; <see langword="null"/> where none does.</param>
-    /// <param name="exitCode">The code its program ended with; <see langword="null"/> where it ended otherwise.</param>
-    public static LegRedBeyond? BeyondOf(string? part, bool failed, bool namesRed, Shards.ITestShardStrategy? strategy, int? exitCode)
-        => !failed || !namesRed ? null
+    /// <param name="ended">How it ended, and what it was started as: asked of only where it failed and names red tests.</param>
+    public static LegRedBeyond? BeyondOf(string? part, bool failed, bool namesRed, Shards.ITestShardStrategy? strategy, Func<Shards.RedRunEnded> ended)
+    {
+        ArgumentNullException.ThrowIfNull(ended);
+
+        return !failed || !namesRed ? null
             : strategy is null ? new LegRedBeyond(part, NoStrategy)
-            : strategy.Beyond(exitCode) is { } why ? new LegRedBeyond(part, why)
+            : strategy.Beyond(ended()) is { } why ? new LegRedBeyond(part, why)
             : null;
+    }
 
     /// <summary>
     /// Why which of a leg's tests are red is not known whole for <paramref name="test"/>, as a clause says it: a red word of

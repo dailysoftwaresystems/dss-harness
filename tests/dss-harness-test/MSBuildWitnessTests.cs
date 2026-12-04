@@ -2393,6 +2393,57 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
+    /// What the last build said of each test application that bears on how a session of it can end beside its tests is what
+    /// its project's record said, by its path: each type its build registers with Microsoft.Testing.Platform where the entry
+    /// point the build generates registers them - none read where its project's own does - the names of the variables its
+    /// project gives it, and the options its project gives it on its command line, by their names: none read where they
+    /// cannot be told option by option, or name a file whose arguments or configuration it reads. One whose record does not
+    /// say what it registers - an older harness's, one not on the platform - and a project that is no test project are not
+    /// there.
+    /// </summary>
+    [Fact]
+    public void WhatEachTestApplicationRegistersAndIsGiven_IsWhatItsProjectsRecordSaid()
+    {
+        using var leg = new Leg();
+
+        leg.Lists(("A", true), ("B", true), ("C", true), ("D", true), ("E", true), ("F", true), ("G", true), ("H", true), ("I", true));
+        leg.Says(
+            "A",
+            "A.dll",
+            variables: "TESTINGPLATFORM_DEADLINE RETRIES",
+            options: "--timeout 5m",
+            runs: "--report-trx",
+            calibration: string.Empty,
+            shown: string.Empty,
+            hooks: "generated Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook X.TestingPlatformBuilderHook");
+        leg.Says("B", "B.dll", calibration: string.Empty, shown: string.Empty, hooks: "own");
+        leg.Says("C", "C.dll", calibration: string.Empty, shown: string.Empty, hooks: "generated");
+        leg.Says("D", "D.dll", calibration: string.Empty, shown: string.Empty);
+        leg.Says("E", "E.dll", options: "!", calibration: string.Empty, shown: string.Empty, hooks: "generated");
+        leg.Says("F", "F.dll", starts: "--report-trx @args.rsp", calibration: string.Empty, shown: string.Empty, hooks: "generated");
+        leg.Says("G", "G.dll", runs: "--config-file x.json", calibration: string.Empty, shown: string.Empty, hooks: "generated");
+        leg.Says("H", "H.dll", tests: false, calibration: string.Empty, shown: string.Empty, hooks: "generated");
+        leg.Says("I", "I.dll", calibration: string.Empty, shown: string.Empty, hooks: string.Empty);
+        leg.Witness.EndBuild();
+
+        Assert.Equal(
+            [
+                "A.dll: Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook X.TestingPlatformBuilderHook | TESTINGPLATFORM_DEADLINE RETRIES | --timeout --report-trx",
+                "B.dll: - |  | ",
+                "C.dll:  |  | ",
+                "E.dll:  |  | -",
+                "F.dll:  |  | -",
+                "G.dll:  |  | -",
+            ],
+            leg.Witness.Applications()
+                .OrderBy(application => application.Key, StringComparer.Ordinal)
+                .Select(application => $"{Path.GetFileName(application.Key)}: {Words(application.Value.Extensions)} | {string.Join(' ', application.Value.Variables)} | {Words(application.Value.Options)}"));
+        Assert.Equal(leg.Output("A.dll"), leg.Witness.Applications().Keys.Order(StringComparer.Ordinal).First());
+
+        static string Words(IReadOnlyList<string>? words) => words is null ? "-" : string.Join(' ', words);
+    }
+
+    /// <summary>
     /// Where the run's own record says a test application started is held to where the build said it starts, which what it
     /// is handed was read from before it started, by the one rule both are read by: each that started elsewhere - a property
     /// only the tests are given moved it - is said once, with where, or that its record does not say. None where each
@@ -3211,7 +3262,8 @@ public sealed class MSBuildWitnessTests
             string reports = "",
             string? start = "",
             string? calibration = null,
-            string? shown = null)
+            string? shown = null,
+            string? hooks = null)
             => MSBuildWords.Say(
                 directory ?? MadeIn,
                 Project(project),
@@ -3238,7 +3290,8 @@ public sealed class MSBuildWitnessTests
                 reports,
                 start,
                 calibration,
-                shown);
+                shown,
+                hooks);
 
         /// <summary>Has dotnet test say it entered the target that runs a project's tests, for <paramref name="framework"/>.</summary>
         public void Enters(string project, string framework) => MSBuildWords.Enter(TestedIn, Project(project), framework);

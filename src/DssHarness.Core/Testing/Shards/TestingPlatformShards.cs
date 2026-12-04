@@ -43,13 +43,175 @@ public sealed class TestingPlatformShards : ITestShardStrategy
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Read of Microsoft.Testing.Platform 2.5.1's own code (<c>TestApplicationResult.GetProcessExitCodeWithoutIgnore</c>):
+    /// <para>
+    /// Read of Microsoft.Testing.Platform's own code, 1.9.1 and 2.5.1 alike (<c>TestApplicationResult.GetProcessExitCode</c>):
     /// it asks in order whether its run stopped at the most failed tests it was given (13), whether its adapter failed the
     /// session (10), whether a test failed (2), whether the session was aborted (3), whether it stopped at a deadline (15),
     /// whether fewer tests ran than its minimum (9), whether none ran (8) and whether a coverage threshold was missed (14), and
-    /// asks nothing once it has one. Its report's run information says that code alone.
+    /// asks nothing once it has one. So a session that ended 2 failed by a test, and may also have been aborted, stopped at a
+    /// deadline, run fewer tests than its minimum or missed a coverage threshold; each of those is read where the platform
+    /// reads what asks for it (<see cref="Beyond"/>). Read of the .NET SDKs 10.0.115 and 11.0.100's own code
+    /// (<c>TestApplicationActionQueue</c>): <c>dotnet test</c> ends with what its applications ended with where they agree,
+    /// with another's where one ended 0, and 1 where two ended otherwise, so it ends 2 only where each that did not end 0
+    /// ended 2.
+    /// </para>
+    /// <para>
+    /// What the extensions a build registers can do, read of their code: of every version here of
+    /// <c>Microsoft.Testing.Platform.MSBuild</c> (1.9.1, 2.3.3, 2.4.0, 2.5.1), <c>Microsoft.Testing.Extensions.Telemetry</c>
+    /// (the same) and <c>Microsoft.Testing.Extensions.TrxReport</c> (2.5.1), none refers to the platform's means of aborting
+    /// a session - its application's cancellation source's <c>Cancel</c>, its stop policies - or to a coverage threshold's
+    /// message, and the process ends they call end it 1, or crash it: otherwise than 2 (<see cref="Harmless"/>). Each other
+    /// extension, a coverage, a hang dump's, a crash dump's or a retry's among them, is not shown harmless.
+    /// </para>
     /// </remarks>
-    public string? Untold => "Microsoft.Testing.Platform ends 2 where a test failed, and asks whether its session was aborted, stopped at a deadline, ran fewer tests than its minimum or missed a coverage threshold only of a run no test failed in, so a run that failed by its red tests alone ends as one that failed beside them too";
+    public string? Tells
+        => $"its exit code {TestFailed}, which dotnet test ends with only where each test application that failed ended {TestFailed}, as one "
+            + "does where a test failed, where each test it was dealt reported an outcome and nothing its applications read - their "
+            + "command line, their configuration file, their variables, their project's own - asks for a least count of tests, "
+            + $"coverage or a deadline, and their builds register no extension but {string.Join(", ", Harmless.Select(HookName))}";
+
+    /// <inheritdoc/>
+    public string? Beyond(RedRunEnded ended)
+    {
+        ArgumentNullException.ThrowIfNull(ended);
+
+        if (ended.ExitCode != TestFailed)
+        {
+            return $"dotnet test ended {(ended.ExitCode is { } code ? code.ToString(CultureInfo.InvariantCulture) : "otherwise than with a code of its own")}, "
+                + $"and it ends {TestFailed} only where each test application that failed ended {TestFailed}, as one does where a test failed";
+        }
+
+        var why = new List<string>();
+        var tests = ended.Tests;
+
+        if (ended.Applications.Count == 0)
+        {
+            why.Add("which test applications it ran is not known, so what they read and register is not read");
+        }
+
+        if (tests.ApplicationsStart is null)
+        {
+            why.Add("where its test applications start is not known, so what they read of a file is not read");
+        }
+
+        // What its command line, a response file, a configuration file and a variable ask, and the variables its applications
+        // start with, as the platform reads each (DotnetTest.Reading); and what each application's project gives it, as its
+        // build said (MSBuildWitness.Applications).
+        IReadOnlyList<(string Option, string Said)> asked = [];
+        List<(string Name, string Said)> variables = [];
+
+        try
+        {
+            var (arguments, set) = DotnetTest.Reading(ended.Command.Arguments, tests.Files, tests.Start, tests.ApplicationsStart, tests.Tree, ended.Applications, ended.Variables, HarnessExit.CommandFailed);
+
+            asked = [.. arguments.Where(argument => DotnetTest.OptionName(argument.Text) is not null).Select(argument => (DotnetTest.OptionName(argument.Text)!, argument.Said))];
+            variables = [.. set.Where(variable => variable.Value is { Length: > 0 }).Select(variable => (variable.Name, variable.Said))];
+        }
+        catch (HarnessException)
+        {
+            why.Add("a configuration file of its test applications could not be read, so what it asks is not read");
+        }
+
+        foreach (var application in ended.Applications)
+        {
+            if (tests.Built?.GetValueOrDefault(application) is not { } built)
+            {
+                why.Add($"the leg's build did not say what '{application}' registers and is given by its project");
+                continue;
+            }
+
+            if (built.Extensions is not { } extensions)
+            {
+                why.Add($"the entry point of '{application}' is its project's own, which registers what its code says");
+            }
+            else if (extensions.Where(extension => !Harmless.Contains(extension, StringComparer.Ordinal)).ToList() is { Count: > 0 } others)
+            {
+                why.Add($"'{application}' registers {string.Join(", ", others)}, which nothing here shows cannot end its session beside its tests");
+            }
+
+            if (built.Options is not { } options)
+            {
+                why.Add($"what the project of '{application}' gives it on its command line cannot be told option by option, or names a file that is not read");
+            }
+            else
+            {
+                asked = [.. asked, .. options.Select(option => (DotnetTest.OptionName(option)!, $"'{option}', which the project of '{application}' gives it"))];
+            }
+
+            foreach (var variable in built.Variables)
+            {
+                variables.Add((variable, $"{variable}, which the project of '{application}' gives it"));
+
+                if (TestingPlatformConfiguration.OptionOf(variable, null) is { On: true } entry)
+                {
+                    asked = [.. asked, (entry.Name, $"{variable}, which the project of '{application}' gives it")];
+                }
+            }
+        }
+
+        // Each that asks for what the platform asks of a session only where no test failed in it.
+        why.AddRange(asked.Where(one => one.Option.Equals(MinimumExpected, StringComparison.OrdinalIgnoreCase)).Select(one => $"a least count of tests is asked by {one.Said}").Take(1));
+        why.AddRange(asked.Where(one => IsCoverage(one.Option)).Select(one => $"coverage is asked by {one.Said}").Take(1));
+        why.AddRange(
+            asked.Where(one => one.Option.Equals(Deadline, StringComparison.OrdinalIgnoreCase)).Select(one => $"a deadline is given by {one.Said}")
+                .Concat(variables.Where(variable => variable.Name.Equals(DeadlineVariable, StringComparison.OrdinalIgnoreCase)).Select(variable => $"a deadline is given by {variable.Said}"))
+                .Take(1));
+
+        if (ended.Reported is not true)
+        {
+            why.Add(ended.Reported is null
+                ? "which tests it was dealt is not listed, so whether each reported an outcome is not read"
+                : "it did not report each test it was dealt, as a session aborted does not");
+        }
+
+        return why.Count == 0
+            ? null
+            : $"Microsoft.Testing.Platform ends {TestFailed} where a test failed, whatever else its session came to, and {string.Join("; ", why)}";
+    }
+
+    /// <summary>What Microsoft.Testing.Platform ends with where a test failed, and <c>dotnet test</c> where each of its applications that failed ended so.</summary>
+    private const int TestFailed = 2;
+
+    /// <summary>The option that asks a session of the platform for a least count of tests, without its dashes.</summary>
+    private static readonly string MinimumExpected = DotnetOptions.MinimumExpected.TrimStart('-');
+
+    /// <summary>The option that gives a session of the platform a deadline, without its dashes (1.9.1's and 2.5.1's own).</summary>
+    private const string Deadline = "timeout";
+
+    /// <summary>The variable that gives a session of the platform a deadline (2.5.1's <c>AbortAtDeadlineExtension</c>, read).</summary>
+    private const string DeadlineVariable = "TESTINGPLATFORM_DEADLINE";
+
+    /// <summary>
+    /// The option of the platform's coverage extension that asks for coverage, without its dashes, and the beginning of each
+    /// of its other options: the names 2.5.1's own code knows them by (<c>coverage</c>, <c>coverage-output</c>,
+    /// <c>coverage-output-format</c>, <c>coverage-settings</c>).
+    /// </summary>
+    private const string Coverage = "coverage";
+
+    /// <summary>
+    /// The extensions a build may register that are shown to end no session beside its tests, each by the type its build
+    /// registers: what no other can be taken for (<see cref="Tells"/>, read of their code).
+    /// </summary>
+    private static readonly string[] Harmless =
+    [
+        MSBuildHook,
+        "Microsoft.Testing.Extensions.Telemetry.TestingPlatformBuilderHook",
+        "Microsoft.Testing.Extensions.TrxReport.TestingPlatformBuilderHook",
+    ];
+
+    /// <summary>
+    /// The extension the platform's own MSBuild package registers in every build that holds it - the package whose targets
+    /// generate the entry point and what it registers - by its type: a build none of whose hooks is it generates neither,
+    /// and its application's entry point is its project's own (<see cref="Build.MSBuildWitness.Applications"/>).
+    /// </summary>
+    internal const string MSBuildHook = "Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook";
+
+    /// <summary>Whether <paramref name="option"/>, a name without its dashes, is one of the coverage extension's (<see cref="Coverage"/>).</summary>
+    private static bool IsCoverage(string option)
+        => option.Equals(Coverage, StringComparison.OrdinalIgnoreCase) || option.StartsWith(Coverage + "-", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The package an extension's type is of, as help names it.</summary>
+    private static string HookName(string type) => type[..type.LastIndexOf('.')];
 
     /// <inheritdoc/>
     public string Reports => "*.trx";

@@ -809,9 +809,10 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         var own = leg.Verdict(process.Phase, run.Command);
         var reached = own;
 
-        // Where its process failed and its reports name red tests, its runner says whether that failure is theirs alone; and
-        // where what it reported is wrong, it failed by that too.
-        var beyond = LegRed.BeyondOf(WholePart, own.Verdict == LegVerdict.Failed, red.Count > 0, leg.Strategy, process.Phase.ProgramExit)
+        // Where its process failed and its reports name red tests, its runner says whether that failure is theirs alone - each
+        // test it ran reported as its shards between them reported it, or not; and where what it reported is wrong, it failed
+        // by that too.
+        var beyond = LegRed.BeyondOf(WholePart, own.Verdict == LegVerdict.Failed, red.Count > 0, leg.Strategy, () => EndedAs(leg, process, unread is null && missed.Count == 0 && added.Count == 0))
             ?? (wrong.Count > 0 && red.Count > 0 ? new LegRedBeyond(WholePart, string.Join("; ", wrong)) : null);
 
         if (wrong.Count > 0)
@@ -978,9 +979,10 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
 
         // Each process of it that failed, by its own reports, named as its results are: one that names no red test failed by
         // none of them, beside red tests another names; one that names some may have failed beyond them, unless its runner
-        // says otherwise by what it ended with.
+        // says otherwise by how it ended - each test the shard was dealt reported, or not.
+        var reported = unreported.Count == 0 && unread is null;
         var failed = shard.Ran
-            .Select((ran, at) => (Part: Path.GetFileName(ran.Run.Results), ran.Phase.ProgramExit, NamesRed: namesRed[at], Failed: leg.Verdict(ran.Phase, ran.Run.Command).Verdict == LegVerdict.Failed))
+            .Select((ran, at) => (Part: Path.GetFileName(ran.Run.Results), Ran: ran, NamesRed: namesRed[at], Failed: leg.Verdict(ran.Phase, ran.Run.Command).Verdict == LegVerdict.Failed))
             .Where(ran => ran.Failed)
             .ToList();
 
@@ -996,10 +998,25 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
                 ?? unnamed
                 ?? failed.Select(ran => LegRed.Unexplained(ran.Part, ran.Failed, ran.NamesRed)).FirstOrDefault(why => why is not null)
                 ?? LegRed.Unexplained(dealt.Name, reached.Verdict == LegVerdict.Failed, red.Count > 0),
-            RedBeyond = failed.Select(ran => LegRed.BeyondOf(ran.Part, ran.Failed, ran.NamesRed, leg.Strategy, ran.ProgramExit)).FirstOrDefault(beyond => beyond is not null)
+            RedBeyond = failed.Select(ran => LegRed.BeyondOf(ran.Part, ran.Failed, ran.NamesRed, leg.Strategy, () => EndedAs(leg, ran.Ran, reported))).FirstOrDefault(beyond => beyond is not null)
                 ?? (wrongly is not null && red.Count > 0 ? new LegRedBeyond(dealt.Name, wrongly) : null),
         };
     }
+
+    /// <summary>
+    /// How <paramref name="process"/> of the leg's tests ended, and what it was started as: what the leg's strategy reads to
+    /// say whether its failure is its red tests' alone (<see cref="LegRed.BeyondOf"/>).
+    /// </summary>
+    /// <param name="leg">The leg.</param>
+    /// <param name="process">The process.</param>
+    /// <param name="reported">Whether each test it was dealt reported an outcome.</param>
+    private static RedRunEnded EndedAs(ShardedLeg leg, Process process, bool reported)
+        => new(process.Phase.ProgramExit, process.Phase.Output, process.Run.Command, leg.Tests)
+        {
+            Reported = reported,
+            Applications = leg.Applications,
+            Variables = leg.Variables(process.Run.Command),
+        };
 
     /// <summary>
     /// What is wrong with what a shard reported of what its machine took of it, to follow what its processes came to;

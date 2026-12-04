@@ -798,7 +798,18 @@ public sealed class TestService(
         // part's own reports in shards, read as each shard's were; in one process, the reports of each test its results name.
         // And of a run again, whatever it came to, how each red test it asked of came out, read from the same reports.
         var read = split is null && processes.Count > 0 && (reached.Verdict == LegVerdict.Failed || request.Again is not null)
-            ? ReadReports(ResultsRead(), paths.ResultsDirectory!, working, request.Again?.Names, TestShardStrategies.Serving(_strategies, listed()) is [var serving] ? serving : null, reached.Verdict == LegVerdict.Failed, processes[0].Phase.ProgramExit)
+            ? ReadReports(
+                ResultsRead(),
+                paths.ResultsDirectory!,
+                working,
+                request.Again?.Names,
+                TestShardStrategies.Serving(_strategies, listed()) is [var serving] ? serving : null,
+                reached.Verdict == LegVerdict.Failed,
+                () => new RedRunEnded(processes[0].Phase.ProgramExit, processes[0].Phase.Output, command, listed())
+                {
+                    Applications = applications,
+                    Variables = Variables(request.HostEnvironment)(command),
+                })
             : ((LegRed Red, IReadOnlyDictionary<string, string> Came)?)null;
         var redTests = reached.Verdict != LegVerdict.Failed ? null
             : split is null ? read?.Red ?? new LegRed([], LegRed.NoReport)
@@ -851,7 +862,7 @@ public sealed class TestService(
     /// test, the leg's tests write no report the harness reads, and which are red is not known (<see cref="LegRed.NoReport"/>);
     /// and where the run failed though those read whole name no red test, its failure is none of theirs, and what failed is
     /// not known (<see cref="LegRed.Unexplained"/>); where it failed and they name red tests, whether its runner says its failure
-    /// is theirs alone, by what it ended with (<see cref="LegRed.BeyondOf"/>).
+    /// is theirs alone, by how it ended (<see cref="LegRed.BeyondOf"/>).
     /// </summary>
     /// <param name="reports">The files its results name, whole.</param>
     /// <param name="results">The leg's results directory, which none is read through a link below.</param>
@@ -863,8 +874,11 @@ public sealed class TestService(
     /// <see langword="null"/> where none does.
     /// </param>
     /// <param name="failed">Whether the run failed.</param>
-    /// <param name="exitCode">The code its program ended with; <see langword="null"/> where it ended otherwise.</param>
-    private (LegRed Red, IReadOnlyDictionary<string, string> Came) ReadReports(IReadOnlyList<string> reports, string results, string start, IReadOnlySet<string>? asked, ITestShardStrategy? strategy, bool failed, int? exitCode)
+    /// <param name="ended">
+    /// How its one process ended, and what it was started as, which tests it was dealt not listed
+    /// (<see cref="RedRunEnded.Reported"/>).
+    /// </param>
+    private (LegRed Red, IReadOnlyDictionary<string, string> Came) ReadReports(IReadOnlyList<string> reports, string results, string start, IReadOnlySet<string>? asked, ITestShardStrategy? strategy, bool failed, Func<RedRunEnded> ended)
     {
         var red = new List<LegRedTest>();
         var came = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -921,7 +935,7 @@ public sealed class TestService(
         return (
             new LegRed(red, named ? unknown ?? unnamedFirst ?? LegRed.Unexplained(null, failed, red.Count > 0) : LegRed.NoReport)
             {
-                Beyond = LegRed.BeyondOf(null, failed, red.Count > 0, strategy, exitCode),
+                Beyond = LegRed.BeyondOf(null, failed, red.Count > 0, strategy, ended),
             },
             came);
     }
@@ -1446,6 +1460,7 @@ public sealed class TestService(
                 Start = start,
                 ApplicationsStart = ApplicationsStart(WitnessOf(request, invocation), start),
                 ApplicationStarts = WitnessOf(request, invocation)?.ApplicationStarts(start),
+                Built = WitnessOf(request, invocation)?.Applications(),
                 Tree = request.TreeRoot,
                 Platform = request.PlatformKey,
                 Files = _fileSystem,

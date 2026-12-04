@@ -29,7 +29,7 @@ public sealed class JestShardsTests : IDisposable
     {
         const string Untold = "jest ends with one code wherever its run failed, and its report says that as one success, false wherever a test failed, so neither tells a run that failed by its red tests alone from one that failed beside them too";
 
-        Assert.Equal((null, Untold, Untold), (_strategy.Tells, _strategy.Untold, ((ITestShardStrategy)_strategy).Beyond(exitCode)));
+        Assert.Equal((null, Untold, Untold), (_strategy.Tells, _strategy.Untold, ((ITestShardStrategy)_strategy).Beyond(Shards.Ended(exitCode))));
     }
 
     /// <summary>

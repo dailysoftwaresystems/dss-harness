@@ -50,6 +50,11 @@ internal static class MSBuildWords
     /// Each file a value names that the record shows by its path, as a digest, then '=' and the path, each after a '|', as
     /// the line after <paramref name="calibration"/> says them; <see langword="null"/> for a record that has no such line.
     /// </param>
+    /// <param name="hooks">
+    /// What its build registers with Microsoft.Testing.Platform, as the line after <paramref name="shown"/> says it: which
+    /// entry point registers them, <c>generated</c> or <c>own</c>, and after <c>generated</c> each type it registers, a space
+    /// between two; empty where it is not on the platform; <see langword="null"/> for a record that has no such line.
+    /// </param>
     public static void Say(
         string directory,
         string project,
@@ -76,7 +81,8 @@ internal static class MSBuildWords
         string reports = "",
         string? start = "",
         string? calibration = null,
-        string? shown = null)
+        string? shown = null,
+        string? hooks = null)
     {
         Directory.CreateDirectory(directory);
         File.WriteAllText(
@@ -87,7 +93,8 @@ internal static class MSBuildWords
             + $"options {options}\r\nstarts {starts}\r\nruns {runs}\r\nbase {@base}\r\nnamed {named}\r\ncli {cli}\r\nreports {reports}\r\n"
             + (start is null ? string.Empty : $"start {start}\r\n")
             + (calibration is null ? string.Empty : $"calibration {calibration}\r\n")
-            + (shown is null ? string.Empty : $"shown {shown}\r\n"));
+            + (shown is null ? string.Empty : $"shown {shown}\r\n")
+            + (hooks is null ? string.Empty : $"hooks {hooks}\r\n"));
     }
 
     /// <summary>Says <c>dotnet test</c> entered the target that runs a project's tests, as the targets file has it say so.</summary>

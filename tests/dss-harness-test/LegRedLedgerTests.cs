@@ -120,11 +120,11 @@ public sealed class LegRedLedgerTests
         var pytest = new Core.Testing.Shards.PytestShards();
         const string Interrupted = "pytest ended 2, which it ends with where its run was interrupted";
 
-        Assert.Null(LegRed.BeyondOf("s1of2", failed: false, namesRed: true, pytest, 2));
-        Assert.Null(LegRed.BeyondOf("s1of2", failed: true, namesRed: false, pytest, 2));
-        Assert.Null(LegRed.BeyondOf("s1of2", failed: true, namesRed: true, pytest, 1));
-        Assert.Equal(new LegRedBeyond("s1of2", Interrupted), LegRed.BeyondOf("s1of2", failed: true, namesRed: true, pytest, 2));
-        Assert.Equal(new LegRedBeyond(null, LegRed.NoStrategy), LegRed.BeyondOf(null, failed: true, namesRed: true, strategy: null, 1));
+        Assert.Null(LegRed.BeyondOf("s1of2", failed: false, namesRed: true, pytest, () => Shards.Ended(2, Shards.PytestRan)));
+        Assert.Null(LegRed.BeyondOf("s1of2", failed: true, namesRed: false, pytest, () => Shards.Ended(2, Shards.PytestRan)));
+        Assert.Null(LegRed.BeyondOf("s1of2", failed: true, namesRed: true, pytest, () => Shards.Ended(1, Shards.PytestRan)));
+        Assert.Equal(new LegRedBeyond("s1of2", Interrupted), LegRed.BeyondOf("s1of2", failed: true, namesRed: true, pytest, () => Shards.Ended(2, Shards.PytestRan)));
+        Assert.Equal(new LegRedBeyond(null, LegRed.NoStrategy), LegRed.BeyondOf(null, failed: true, namesRed: true, strategy: null, () => Shards.Ended(1, Shards.PytestRan)));
         Assert.Equal(
             $"1 test(s) reported red; s1of2 may have failed beyond the tests its reports name red: {Interrupted}",
             new LegRed([new LegRedTest("t")]) { Beyond = new LegRedBeyond("s1of2", Interrupted) }.Describe());

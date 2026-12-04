@@ -78,6 +78,39 @@ internal static class Shards
         };
     }
 
+    /// <summary>What a pytest run prints that failed by a test, its header naming no plugin it ran with.</summary>
+    public const string PytestRan =
+        "============================= test session starts ==============================\n"
+        + "platform linux -- Python 3.14.3, pytest-9.2.0, pluggy-1.6.0\nrootdir: /w/tests\ncollected 2 items\n\n"
+        + "tests/test_cart.py .F                                                    [100%]\n";
+
+    /// <summary>
+    /// How a run that failed, its reports naming red tests, ended, as its strategy is asked of it: with
+    /// <paramref name="exitCode"/>, having printed <paramref name="output"/>, started as <paramref name="tests"/>' command - a
+    /// leg's that reads nothing of its own where none is given.
+    /// </summary>
+    /// <param name="exitCode">What it ended with; none where it ended otherwise.</param>
+    /// <param name="output">What it printed.</param>
+    /// <param name="tests">The leg's tests.</param>
+    public static RedRunEnded Ended(int? exitCode, string output = "", SplitTests? tests = null)
+    {
+        tests ??= new SplitTests
+        {
+            Invocation = Invocation("runner"),
+            Command = new TestCommand("runner", [], new Dictionary<string, string>()),
+            Results = "results",
+            Start = "start",
+            ApplicationsStart = "start",
+            Tree = "tree",
+            Platform = PlatformNames.Linux,
+            Files = new PhysicalFileSystem(FilePermissionsFactory.Create()),
+            Variable = _ => null,
+            Variables = () => [],
+        };
+
+        return new RedRunEnded(exitCode, Core.Execution.PhaseOutput.Of(output), tests.Command, tests);
+    }
+
     /// <summary>Makes each run of a shard, its command given the run's own results directory in place of the listing's.</summary>
     /// <param name="tests">The leg's tests.</param>
     public static Func<ShardRun> Next(SplitTests tests)

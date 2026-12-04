@@ -776,6 +776,43 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// The strategy that serves the runner is told how a part that failed, its reports naming red tests, ended: whether each
+    /// test it was dealt reported an outcome - a shard that left one of them unreported did not, nor one whose reports were
+    /// not read whole, nor the whole command that reported otherwise than its shards between them or whose report was not
+    /// read whole - and the command it was started as.
+    /// </summary>
+    /// <param name="proved">Whether the part is the whole command, its shards passed, rather than a shard.</param>
+    /// <param name="how">How it reported: <c>all</c> its tests, it <c>drops</c> one, or its reports are <c>unread</c>.</param>
+    /// <param name="reported">What its strategy is told.</param>
+    [Theory]
+    [InlineData(false, "all", true)]
+    [InlineData(false, "drops", false)]
+    [InlineData(false, "unread", false)]
+    [InlineData(true, "all", true)]
+    [InlineData(true, "drops", false)]
+    [InlineData(true, "unread", false)]
+    public async Task ItsRunnersStrategy_IsToldWhetherEachTestAPartWasDealt_ReportedAnOutcome(bool proved, string how, bool? reported)
+    {
+        using var kit = new Kit(Units(("A", 3), ("B", 2)));
+        var part = proved ? "whole" : "s1of2";
+        var whole = false;
+
+        kit.Strategy.AloneBy = 1;
+        kit.During = process => whole = process == "whole";
+        kit.Exits = process => process == part ? 1 : 0;
+        kit.Fails = test => (!proved || whole) && test == "A.1";
+        kit.Reports = (process, tests) => how == "drops" && process == part ? [.. tests.Where(test => test != "A.2")] : tests;
+        kit.Strategy.Did = run => how == "unread" && !proved && Path.GetFileName(run.Results) == part ? "its report says it ran otherwise" : null;
+        kit.Written = report => how == "unread" && proved && report.Contains("A.1", StringComparison.Ordinal) && report.Contains("B.1", StringComparison.Ordinal)
+            ? report[..report.IndexOf("</testsuite>", StringComparison.Ordinal)]
+            : report;
+
+        await kit.RunAsync(new ShardSplit(2, null, Proves: proved));
+
+        Assert.Equal([(reported, part)], kit.Strategy.Ended.Select(ended => (ended.Reported, Path.GetFileName(ended.Command.Arguments[0]))));
+    }
+
+    /// <summary>
     /// A shard is judged by each of its processes: one that failed though its reports name no red test leaves which of the
     /// leg's tests are red not known whole, beside another process of it that named its red test - and that one, ending with
     /// the code its runner says its red tests alone end it with, failed beyond nothing.
@@ -3134,8 +3171,15 @@ public sealed class ShardedTestsTests
 
         public string? Tells => AloneBy is null ? null : "its exit code";
 
-        string? ITestShardStrategy.Beyond(int? exitCode)
-            => AloneBy is { } alone && exitCode == alone ? null : $"it ended {exitCode?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "otherwise"}";
+        /// <summary>How each part it was asked of ended, in the order it was asked.</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<RedRunEnded> Ended { get; } = new();
+
+        string? ITestShardStrategy.Beyond(RedRunEnded ended)
+        {
+            Ended.Enqueue(ended);
+
+            return AloneBy is { } alone && ended.ExitCode == alone ? null : $"it ended {ended.ExitCode?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "otherwise"}";
+        }
 
         /// <summary>Whether its runner's console says its summary, which a success pattern is read from.</summary>
         public bool PrintsItsSummary { get; set; } = true;

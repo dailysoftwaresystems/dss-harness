@@ -641,7 +641,8 @@ public sealed class DotnetTestEndToEndTests
     /// On Microsoft.Testing.Platform, dotnet test starts the application the leg's build made, whether this run built it
     /// or one before it did, and starts none where a response file it does not read moved what the build makes: what the
     /// build before left where it looks is gone, for what this one was given is not what that one was. Where an option has
-    /// it start something else, its leg says what.
+    /// it start something else, its leg says what. Its build's record says its entry point is its project's own: no package
+    /// of the platform's is there to generate one, whatever the project says it is.
     /// </summary>
     [Fact]
     public async Task OnMicrosoftTestingPlatform_OnlyWhatTheLegsOwnBuildMade_IsStarted()
@@ -703,7 +704,8 @@ public sealed class DotnetTestEndToEndTests
         File.AppendAllText(temp.Combine(".gitignore"), "build/\nsaid.txt\n");
         await harness.CommitAllAsync(temp.Path, "a test application that says which it is", token);
 
-        var made = Path.Combine(VariantKey.For(config, config.Legs["shipped"], harness.Platform.PlatformKey).DirectoryUnder(temp.Path), "bin", "App");
+        var built = VariantKey.For(config, config.Legs["shipped"], harness.Platform.PlatformKey).DirectoryUnder(temp.Path);
+        var made = Path.Combine(built, "bin", "App");
 
         async Task<string[]> StartedAsync(string leg = "shipped", string? instead = null, params string[] args)
         {
@@ -722,6 +724,10 @@ public sealed class DotnetTestEndToEndTests
             var its = Path.Combine(made, "release", "App.dll");
 
             Assert.Equal([its], await StartedAsync());
+            Assert.Equal(
+                [(its, true)],
+                new MSBuildWitness(harness.FileSystem, temp.Path, built, temp.Combine("App.csproj")).Applications()
+                    .Select(application => (application.Key, application.Value.Extensions is null)));
             Assert.Equal([its, its], await StartedAsync(args: "--no-build"));
             Assert.Equal([its, its], await StartedAsync("elsewhere", other, "--no-build"));
 

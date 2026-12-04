@@ -26,27 +26,134 @@ public sealed class DotnetShardsTests : IDisposable
     public void Dispose() => _temp.Dispose();
 
     /// <summary>
-    /// dotnet test on Microsoft.Testing.Platform and on VSTest leaves untold whether a failed run's failure is its red tests'
-    /// alone, whatever it ended with: the platform ends 2 where a test failed before it asks what else failed its session,
-    /// and VSTest ends 1 wherever its run failed, its report's run information repeating its adapter's word of each.
+    /// dotnet test on VSTest leaves untold whether a failed run's failure is its red tests' alone, whatever it ended with: it
+    /// ends 1 wherever its run failed, its report's run information repeating its adapter's word of each.
     /// </summary>
     /// <param name="exitCode">What the run ended with; none where it ended otherwise.</param>
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(null)]
-    public void TheDotnetRunners_LeaveItUntold_WhetherAFailureIsItsRedTestsAlone(int? exitCode)
+    public void Vstest_LeavesItUntold_WhetherAFailureIsItsRedTestsAlone(int? exitCode)
     {
-        ITestShardStrategy platform = new TestingPlatformShards();
         ITestShardStrategy vstest = new VstestShards();
 
-        Assert.Equal((null, null), (platform.Tells, vstest.Tells));
-        Assert.Equal(
-            "Microsoft.Testing.Platform ends 2 where a test failed, and asks whether its session was aborted, stopped at a deadline, ran fewer tests than its minimum or missed a coverage threshold only of a run no test failed in, so a run that failed by its red tests alone ends as one that failed beside them too",
-            platform.Beyond(exitCode));
+        Assert.Null(vstest.Tells);
         Assert.Equal(
             "dotnet test on VSTest ends 1 wherever its run failed, and its report's run information repeats its adapter's messages, each failed test's among them, so neither tells a run that failed by its red tests alone from one that failed beside them too",
-            vstest.Beyond(exitCode));
+            vstest.Beyond(Shards.Ended(exitCode)));
+    }
+
+    /// <summary>What dotnet test on Microsoft.Testing.Platform says first of a run that ended 2 that may have failed beyond its red tests.</summary>
+    private const string Session = "Microsoft.Testing.Platform ends 2 where a test failed, whatever else its session came to, and ";
+
+    /// <summary>
+    /// dotnet test on Microsoft.Testing.Platform says a failed run's failure is its red tests' alone only where it ended 2 -
+    /// which it ends with only where each application that failed ended 2, as one does where a test failed - and all else
+    /// that could have ended a session of it beside its tests is read and holds: nothing its applications read - their
+    /// command line, their configuration file, the variables they start with, what their project gives them - asks for a
+    /// least count of tests, coverage or a deadline, their builds register no extension but those shown harmless, by the
+    /// entry point the build generates, and each test they were dealt reported an outcome. Anything unread or set leaves it
+    /// untold, naming which.
+    /// </summary>
+    /// <param name="condition">What differs from a run of which all holds.</param>
+    /// <param name="beyond">
+    /// What the strategy says of it, <c>{app}</c> and <c>{config}</c> standing for the application and its configuration file;
+    /// empty where its failure is its red tests' alone.
+    /// </param>
+    [Theory]
+    [InlineData("holds", "")]
+    [InlineData("empty deadline", "")]
+    [InlineData("ended 1", "dotnet test ended 1, and it ends 2 only where each test application that failed ended 2, as one does where a test failed")]
+    [InlineData("ended otherwise", "dotnet test ended otherwise than with a code of its own, and it ends 2 only where each test application that failed ended 2, as one does where a test failed")]
+    [InlineData("minimum", Session + "a least count of tests is asked by '--minimum-expected-tests'")]
+    [InlineData("coverage", Session + "coverage is asked by '--coverage-output-format'")]
+    [InlineData("coverage variable", Session + "coverage is asked by '--coverage' in 'commandLineOptions__coverage'")]
+    [InlineData("timeout", Session + "a deadline is given by '--timeout'")]
+    [InlineData("deadline variable", Session + "a deadline is given by TESTINGPLATFORM_DEADLINE, which they start with")]
+    [InlineData("configured minimum", Session + "a least count of tests is asked by '--minimum-expected-tests' in '{config}'")]
+    [InlineData("configured deadline", Session + "a deadline is given by TESTINGPLATFORM_DEADLINE in '{config}'")]
+    [InlineData("configuration unread", Session + "a configuration file of its test applications could not be read, so what it asks is not read")]
+    [InlineData("no applications", Session + "which test applications it ran is not known, so what they read and register is not read")]
+    [InlineData("no start", Session + "where its test applications start is not known, so what they read of a file is not read")]
+    [InlineData("not built", Session + "the leg's build did not say what '{app}' registers and is given by its project")]
+    [InlineData("own entry point", Session + "the entry point of '{app}' is its project's own, which registers what its code says")]
+    [InlineData("hang dump", Session + "'{app}' registers Microsoft.Testing.Extensions.HangDump.TestingPlatformBuilderHook, which nothing here shows cannot end its session beside its tests")]
+    [InlineData("project options untold", Session + "what the project of '{app}' gives it on its command line cannot be told option by option, or names a file that is not read")]
+    [InlineData("project timeout", Session + "a deadline is given by '--timeout', which the project of '{app}' gives it")]
+    [InlineData("project deadline", Session + "a deadline is given by TESTINGPLATFORM_DEADLINE, which the project of '{app}' gives it")]
+    [InlineData("project minimum", Session + "a least count of tests is asked by commandLineOptions__minimum-expected-tests, which the project of '{app}' gives it")]
+    [InlineData("unlisted", Session + "which tests it was dealt is not listed, so whether each reported an outcome is not read")]
+    [InlineData("unreported", Session + "it did not report each test it was dealt, as a session aborted does not")]
+    [InlineData("several", Session + "a least count of tests is asked by '--minimum-expected-tests'; it did not report each test it was dealt, as a session aborted does not")]
+    public void ThePlatform_TellsAFailureIsItsRedTestsAlone_OnlyWhereItEnded2_AndNothingElseCouldHaveEndedItsSession(string condition, string beyond)
+    {
+        var application = _temp.Combine("bin", "T.dll");
+        var config = TestingPlatformConfiguration.Beside(application);
+        List<string> extensions = ["Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook", "Microsoft.Testing.Extensions.TrxReport.TestingPlatformBuilderHook"];
+
+        Directory.CreateDirectory(Path.GetDirectoryName(application)!);
+
+        if (condition == "hang dump")
+        {
+            extensions.Add("Microsoft.Testing.Extensions.HangDump.TestingPlatformBuilderHook");
+        }
+
+        if (condition.StartsWith("configur", StringComparison.Ordinal))
+        {
+            File.WriteAllText(
+                config,
+                condition switch
+                {
+                    "configured minimum" => """{ "commandLineOptions": { "minimum-expected-tests": 5 } }""",
+                    "configured deadline" => """{ "environmentVariables": { "TESTINGPLATFORM_DEADLINE": "600000" } }""",
+                    _ => "{ not json",
+                });
+        }
+
+        var built = new BuiltApplication(
+            condition == "own entry point" ? null : extensions,
+            condition switch
+            {
+                "project deadline" => ["TESTINGPLATFORM_DEADLINE"],
+                "project minimum" => ["commandLineOptions__minimum-expected-tests"],
+                _ => [],
+            },
+            condition switch
+            {
+                "project options untold" => null,
+                "project timeout" => ["--report-trx", "--timeout"],
+                _ => ["--report-trx"],
+            });
+        var tests = PlatformTests(
+            Unasked,
+            condition switch
+            {
+                "minimum" or "several" => ["--no-build", "--minimum-expected-tests", "5"],
+                "coverage" => ["--no-build", "--", "--coverage-output-format", "cobertura"],
+                "timeout" => ["--no-build", "--", "--timeout", "10m"],
+                _ => ["--no-build"],
+            }) with
+        {
+            ApplicationsStart = condition == "no start" ? null : _temp.Path,
+            Built = condition == "not built" ? new Dictionary<string, BuiltApplication>() : new Dictionary<string, BuiltApplication> { [application] = built },
+        };
+        var ended = Shards.Ended(condition switch { "ended 1" => 1, "ended otherwise" => (int?)null, _ => 2 }, string.Empty, tests) with
+        {
+            Applications = condition == "no applications" ? [] : [application],
+            Variables = condition switch
+            {
+                "deadline variable" => new Dictionary<string, string?> { ["TESTINGPLATFORM_DEADLINE"] = "600000" },
+                "empty deadline" => new Dictionary<string, string?> { ["TESTINGPLATFORM_DEADLINE"] = string.Empty },
+                "coverage variable" => new Dictionary<string, string?> { ["commandLineOptions__coverage"] = "true" },
+                _ => new Dictionary<string, string?>(),
+            },
+            Reported = condition switch { "unlisted" => (bool?)null, "unreported" or "several" => false, _ => true },
+        };
+
+        Assert.Equal(
+            beyond.Length == 0 ? null : beyond.Replace("{app}", application, StringComparison.Ordinal).Replace("{config}", config, StringComparison.Ordinal),
+            new TestingPlatformShards().Beyond(ended));
     }
 
     // ---- Which strategy serves which tests.

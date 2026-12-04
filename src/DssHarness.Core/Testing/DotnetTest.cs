@@ -224,6 +224,33 @@ internal static class DotnetTest
         IReadOnlyList<string> applications,
         IReadOnlyDictionary<string, string?> variables,
         int refusedWith)
+        => Reading(arguments, fileSystem, start, applicationsStart, tree, applications, variables, refusedWith).Asked;
+
+    /// <summary>
+    /// What a <c>dotnet test</c> on Microsoft.Testing.Platform and its test applications are asked (<see cref="Asked"/>), and
+    /// each variable they start with, as the same reading finds it: those of the environment they start in, with each that
+    /// <c>dotnet test</c>'s own <c>-e</c> gives over it, and each that the configuration file each of them reads sets on the
+    /// process that runs its tests (<see cref="TestingPlatformConfiguration.VariablesSection"/>) - each by its name, with what
+    /// it holds, where it is said.
+    /// </summary>
+    /// <param name="arguments">The command's arguments.</param>
+    /// <param name="fileSystem">What the files are read through.</param>
+    /// <param name="start">Where the command starts.</param>
+    /// <param name="applicationsStart">As <see cref="Asked"/>'s.</param>
+    /// <param name="tree">The tree of the leg whose tests these are, whole.</param>
+    /// <param name="applications">The test applications the command runs, whole, where they are known.</param>
+    /// <param name="variables">The variables they start with, all of them (<see cref="Processes.IProcessRunner.Sees"/>); one that is removed holds <see langword="null"/>.</param>
+    /// <param name="refusedWith">What a configuration file that could not be read is refused with.</param>
+    /// <exception cref="HarnessException">A configuration file could not be read.</exception>
+    public static (IReadOnlyList<AskedArgument> Asked, IReadOnlyList<(string Name, string? Value, string Said)> Variables) Reading(
+        IReadOnlyList<string> arguments,
+        IFileSystem fileSystem,
+        string start,
+        string? applicationsStart,
+        string tree,
+        IReadOnlyList<string> applications,
+        IReadOnlyDictionary<string, string?> variables,
+        int refusedWith)
     {
         ArgumentNullException.ThrowIfNull(applications);
         ArgumentNullException.ThrowIfNull(variables);
@@ -265,14 +292,23 @@ internal static class DotnetTest
             ? applications.Select(TestingPlatformConfiguration.Beside)
             : WholeFrom(named, applicationsStart) is { } whole ? [whole] : [];
 
+        var set = started.Select(variable => (variable.Key, variable.Value, Said: $"{variable.Key}, which they start with")).ToList();
+
         foreach (var file in files.Select(Path.GetFullPath).Distinct(StringComparer.FromComparison(comparison)).Where(fileSystem.FileExists))
         {
             try
             {
+                var entries = TestingPlatformConfiguration.Entries(TestingPlatformConfiguration.Read(fileSystem, tree, file, comparison));
+
                 // Each option it turns on, and what it says of it after it, as a command line would give its value.
-                asked.AddRange(TestingPlatformConfiguration.Entries(TestingPlatformConfiguration.Read(fileSystem, tree, file, comparison))
+                asked.AddRange(entries
                     .Where(entry => entry.On && string.Equals(entry.Section, TestingPlatformConfiguration.OptionsSection, StringComparison.OrdinalIgnoreCase))
                     .SelectMany(entry => Configured(entry, file)));
+
+                // Each variable it sets on the process that runs the tests.
+                set.AddRange(entries
+                    .Where(entry => string.Equals(entry.Section, TestingPlatformConfiguration.VariablesSection, StringComparison.OrdinalIgnoreCase))
+                    .Select(entry => (entry.Name, entry.Scalar, $"{entry.Name} in '{file}'")));
             }
             catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
             {
@@ -283,7 +319,7 @@ internal static class DotnetTest
             }
         }
 
-        return asked;
+        return (asked, set);
     }
 
     /// <summary>
