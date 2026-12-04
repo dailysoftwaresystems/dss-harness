@@ -1542,8 +1542,16 @@ public sealed class CypressShards : ITestShardStrategy
                 return (PathKind.None, null, null);
             }
 
-            return (tests.Files.FileExists(target) ? PathKind.File : tests.Files.DirectoryExists(target) ? PathKind.Directory : PathKind.None, target, Crossed(tests, path, followed));
+            return (Led(tests, target), target, Crossed(tests, path, followed));
         }
+
+        /// <summary>
+        /// What the end <paramref name="end"/> of a link the walk followed is taken for: what is there, as a stat that follows
+        /// links says - a file, a directory, or nothing where neither is. The one reading of where a followed link leads, for
+        /// what is met (<see cref="Met"/>) and for each link on the way to it (<see cref="Crossed"/>).
+        /// </summary>
+        private static PathKind Led(SplitTests tests, string end)
+            => tests.Files.FileExists(end) ? PathKind.File : tests.Files.DirectoryExists(end) ? PathKind.Directory : PathKind.None;
 
         /// <summary>
         /// <paramref name="link"/> with every link along it followed, no separator at its end, and each link the one walk of
@@ -1581,7 +1589,7 @@ public sealed class CypressShards : ITestShardStrategy
 
             foreach (var (link, to) in followed)
             {
-                var led = tests.Files.FileExists(to) ? PathKind.File : tests.Files.DirectoryExists(to) ? PathKind.Directory : PathKind.None;
+                var led = Led(tests, to);
 
                 if (led == PathKind.None)
                 {
