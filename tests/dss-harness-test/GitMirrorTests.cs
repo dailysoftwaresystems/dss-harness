@@ -1763,6 +1763,130 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// What the names the command line of a verb that opens no name of the work tree of its own gives it to open need
+    /// (<see cref="GitMirrors.Naming"/>), each spelling git reads weighed - an option's value as the next word, after a
+    /// <c>=</c>, glued, in a cluster, a long option by a start of its name, an operand, a word after <c>--</c>: a name that
+    /// leads into the tree from where git is asked meets the tree; the input, an address git reaches by another transport, a
+    /// name given whole of a place no work writes, and a form that names nothing need nothing; a verb whose every form opens
+    /// the tree meets it; and a name that leads out of the tree from where it is asked, one given whole of a place the work
+    /// writes, and a form whose input names what it opens are refused, said.
+    /// </summary>
+    [Fact]
+    public void TheNamesAVerbsCommandLineGives_AreWeighed_ThoseInTheTreeMet_ThoseItCannotMeetRefused()
+    {
+        using var temp = new TempDirectory();
+        var tree = temp.Combine("tree");
+        var below = Path.Combine(tree, "sub");
+        var outside = temp.Combine("scratch", "notes.md");
+        var written = temp.Combine("written");
+        var inTree = Path.Combine(tree, "x.cfg");
+        var idx = Path.Combine(written, "p.idx");
+        bool Writes(string place) => PathContainment.IsInsideOrSame(written, place, HeldDirectory.NamesCompared) || PathContainment.IsInsideOrSame(tree, place, HeldDirectory.NamesCompared);
+        string OutOf(string named, string whole) => $"{named}, which leads to '{whole}', out of the tree from where it is asked, and git runs over the tree's mirror, where that name leads elsewhere - a name out of the tree is given whole";
+        string WrittenBy(string named) => $"{named}, a place an isolated agent's work writes, which git would open as it stands - a file of the tree is named from where git is asked, so git opens it over the tree's mirror";
+
+        foreach (var (arguments, directory, meets, refused) in new (string[], string, bool, string?)[]
+        {
+            (["tag", "-F", "NOTES.md", "v1"], tree, true, null),
+            (["tag", "-FNOTES.md", "v1"], tree, true, null),
+            (["tag", "-aF", "NOTES.md", "v1"], tree, true, null),
+            (["tag", "--file=NOTES.md", "v1"], tree, true, null),
+            (["tag", "--fi", "NOTES.md", "v1"], tree, true, null),
+            (["-c", "a.b=c", "notes", "add", "-F", "../NOTES.md"], below, true, null),
+            (["pack-objects", "out"], tree, true, null),
+            (["fast-import", "--export-marks=marks"], tree, true, null),
+            (["merge-file", "a.txt", "b.txt", "c.txt"], tree, true, null),
+            (["fetch", "origin", "main:refs/heads/x"], tree, true, null),
+            (["unpack-file", "abc"], tree, true, null),
+            (["tag", "-F", "-", "v1"], tree, false, null),
+            (["tag", "-m", "x", "v1"], tree, false, null),
+            (["tag", "-F", outside, "v1"], tree, false, null),
+            (["pack-objects", "--stdout"], tree, false, null),
+            (["fetch", "https://example.invalid/r.git", "main:refs/heads/x"], tree, false, null),
+            (["ls-remote", "file://" + outside], tree, false, null),
+            (["rev-parse", "--resolve-git-dir", outside], tree, false, null),
+            (["rev-parse", "HEAD"], tree, false, null),
+            (["status", "--", "../x"], tree, false, null),
+            (["config", "--file", "../x.cfg", "--list"], tree, false, OutOf("its option '--file' names '../x.cfg'", temp.Combine("x.cfg"))),
+            (["push", "--repo=../other", "main"], tree, false, OutOf("its option '--repo' names '../other'", temp.Combine("other"))),
+            (["fetch", "--", "../other"], tree, false, OutOf("it names '../other'", temp.Combine("other"))),
+            (["maintenance", "register", "--config-file", "../c"], tree, false, OutOf("its option '--config-file' names '../c'", temp.Combine("c"))),
+            (["config", "-f", inTree, "--list"], tree, false, WrittenBy($"its option '-f' names '{inTree}'")),
+            (["index-pack", "-o", idx, outside], tree, false, WrittenBy($"its option '-o' names '{idx}'")),
+            (["ls-remote", "file://" + written], tree, false, WrittenBy($"it names 'file://{written}'")),
+            (["fast-import", "--allow-unsafe-features"], tree, false, "its option '--allow-unsafe-features' lets its input name the files it opens, which the tool cannot weigh"),
+        })
+        {
+            Assert.Equal((meets, refused), GitMirrors.Naming(arguments, directory, tree, Writes));
+        }
+    }
+
+    /// <summary>
+    /// A verb that opens no name of the work tree of its own meets the sync the names its command line gives need
+    /// (<see cref="GitMirrors.Naming"/>), on every system, over the real git: a tag whose message is a file of the tree written
+    /// since the mirror's last sync reads it as it stands - git's work tree the mirror's, synced first, where no open waits as
+    /// where one can; the packs a pack-objects writes at a name of the tree come back to the tree; a git directory of the
+    /// tree's made since, named to a verb that reads the git directory alone, is read as the mirror's work tree holds it; and
+    /// a name that leads out of the tree from where it is asked is refused, said, no git started for it.
+    /// </summary>
+    [Fact]
+    public async Task AVerbsNamesOfTheTree_MeetTheTreesSync_WhatItWritesThereComesBack_AndANameOutOfTheTreeIsRefused_OverTheRealGit()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var git = Path.Combine(tree, ".git");
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git, writesGitDirectory: true);
+        var output = Substitute.For<IHarnessOutput>();
+        var runner = new Gated(harness.ProcessRunner, verb: null, entered: null, gate: Task.CompletedTask);
+        var pinned = new GitClient(runner, output, localVariables: harness.LocalVariables, pins: pins);
+
+        // The mirror made before the message's file is written.
+        var first = await pinned.RunAsync(tree, ["tag", "-m", "zero", "v0"], cancellationToken: token);
+
+        Assert.True(first.Succeeded, first.StandardError);
+
+        File.WriteAllText(Path.Combine(tree, "NOTES.md"), "fresh\n");
+        var tagged = await pinned.RunAsync(tree, ["tag", "-F", "NOTES.md", "v1"], cancellationToken: token);
+
+        Assert.True(tagged.Succeeded, tagged.StandardError);
+        Assert.Equal(Path.Combine(git, GitMirrors.PlaceName, "tree"), runner.Asked[^1].WorkTree);
+        Assert.Equal(["fresh"], (await harness.RunGitAsync(tree, ["for-each-ref", "--format=%(contents:subject)", "refs/tags/v1"], token)).OutputLines);
+
+        var packed = await pinned.RunAsync(tree, ["pack-objects", "out"], cancellationToken: token);
+        var pack = packed.StandardOutput.Trim();
+
+        Assert.True(packed.Succeeded, packed.StandardError);
+        Assert.True(File.Exists(Path.Combine(tree, $"out-{pack}.pack")), packed.StandardOutput);
+        Assert.True(File.Exists(Path.Combine(tree, $"out-{pack}.idx")), packed.StandardOutput);
+
+        // A verb that reads the git directory alone meets the sync its names need too: a git directory of the tree's made
+        // since the mirror's last sync, read where it stands in the mirror's work tree.
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(tree, "g")).FullName, "HEAD"), "ref: refs/heads/main\n");
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(tree, "g", "objects")).FullName, "k"), string.Empty);
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(tree, "g", "refs")).FullName, "k"), string.Empty);
+        var resolved = await pinned.RunAsync(tree, ["rev-parse", "--resolve-git-dir", "g"], cancellationToken: token);
+
+        Assert.True(resolved.Succeeded, resolved.StandardError);
+        Assert.Equal(["g"], resolved.OutputLines);
+        Assert.Equal(Path.Combine(git, GitMirrors.PlaceName, "tree"), runner.Asked[^1].WorkTree);
+
+        var started = runner.Verbs.Length;
+        var said = $"'git tag -F ../NOTES.md v2' is refused in '{tree}', a tree an isolated agent works over: its option '-F' names '../NOTES.md', "
+            + $"which leads to '{Path.GetFullPath(Path.Combine(tree, "..", "NOTES.md"))}', out of the tree from where it is asked, and git runs "
+            + "over the tree's mirror, where that name leads elsewhere - a name out of the tree is given whole";
+
+        var refused = await pinned.RunAsync(tree, ["tag", "-F", "../NOTES.md", "v2"], cancellationToken: token);
+
+        Assert.Equal(128, refused.ExitCode);
+        Assert.Equal(said, refused.StandardError);
+        output.Received(1).Warn("git", said);
+        Assert.Equal(started, runner.Verbs.Length);
+    }
+
+    /// <summary>
     /// The records every process keeps are read once for each change, however many times a pin is answered from them: asked
     /// ten times, the file is read once; changed by a launch's record, once more - each answer the file's as it stands.
     /// </summary>
@@ -3286,8 +3410,9 @@ public sealed class GitMirrorTests
     /// fetch, the repository's own places - run over its mirror: the remotes found as the work configured them, as data, an
     /// address as written and never as a rewrite of the work's makes it; no ssh command and no credential helper of the
     /// work's run, where git over the repository itself runs the helper; a remote whose address runs a command, and a
-    /// conditional include, not carried and said once; no transport but the safe ones, so a fetch from a path on this
-    /// machine is refused by git; and every answer naming the repository, never its mirror.
+    /// conditional include, not carried and said once; no transport but the safe ones, so a fetch from a path in the tree
+    /// is refused by git, and one from a place the work writes named whole by the tool, before any git starts
+    /// (<see cref="GitMirrors.Naming"/>); and every answer naming the repository, never its mirror.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -3331,7 +3456,16 @@ public sealed class GitMirrorTests
         Assert.Equal([own], (await pinned.RunAsync(own, ["rev-parse", "--show-toplevel"], cancellationToken: token)).OutputLines);
         Assert.Equal([Path.Combine(own, ".git")], (await pinned.RunAsync(own, ["rev-parse", "--absolute-git-dir"], cancellationToken: token)).OutputLines);
 
-        var fetched = await pinned.RunAsync(own, ["fetch", tree], cancellationToken: token);
+        var unnamed = await pinned.RunAsync(own, ["fetch", tree], cancellationToken: token);
+        var said = $"'git fetch {tree}' is refused in '{own}', a tree an isolated agent works over: it names '{tree}', a place an isolated "
+            + "agent's work writes, which git would open as it stands - a file of the tree is named from where git is asked, so git opens it "
+            + "over the tree's mirror";
+
+        Assert.Equal(128, unnamed.ExitCode);
+        Assert.Equal(said, unnamed.StandardError);
+        output.Received(1).Warn("git", said);
+
+        var fetched = await pinned.RunAsync(own, ["fetch", "."], cancellationToken: token);
 
         Assert.False(fetched.Succeeded);
         Assert.Contains("transport 'file' not allowed", fetched.StandardError, StringComparison.Ordinal);

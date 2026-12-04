@@ -4779,12 +4779,27 @@ verb that opens no name of the work tree of its own and may write the git direct
 over the mirror as a writer does - a fetch, a push, a reading of the configuration or of a credential reading the
 configuration the mirror holds, the person's kept whole where the isolation seals it and the one the tool made where the
 work writes it, what it wrote (refs, objects) carried back - over the mirror of the git directories alone, the work
-tree's neither synced nor listed but where it is asked below the root, unless it opens what its command line names or
-makes a work tree (`AgentPolicy.GitTreelessNamingFiles`: `init`, `worktree`, `merge-file`, `unpack-file`); so is a
-`hash-object` of files of the caller's own outside the tree, read unfiltered (`GitMirrors.HashesNoTreeFile`, each file
-named whole by `GitClient.HashAsync`), a writer into the repository's store or a question into a store of its own - so a
-fold that merges k paths costs k syncs of the git directories and the tree once, never k times the tree - but a verb of worktrees that writes their records, which
-name the git directory each worktree's `.git` leads to: where the isolation seals them it runs where it is asked with the
+tree's neither synced nor listed but where it is asked below the root, unless its command line names a file of the tree
+or a repository at a path in it, or it makes a work tree. What each such verb's command line names for it to open is one
+table (`AgentPolicy.GitNamingForms`, each verb's `GitNamedForm`): the options whose value is a name (`tag`'s and
+`notes`'s `-F`/`--file`, `config`'s `--file`, `fast-import`'s marks, `index-pack`'s `-o`, `push`'s `--repo`,
+`rev-parse`'s `--resolve-git-dir`, `maintenance`'s `--config-file`), whether its operands are names (`index-pack`,
+`pack-objects`, `merge-file`) or repositories (`fetch`, `push`, `ls-remote`, `remote`: an address git reaches by
+another transport than a path on this machine names none, `GitTransport.Of`), and the verbs whose every form opens the
+tree (`init`, `worktree`, `unpack-file`). `GitMirrors.Naming` weighs each name against the tree, the input (`-`) none:
+one that leads into the tree from where git is asked meets the mirror's work tree, synced first and listed as a
+writer's, so a tag reads its message as the file stands and the packs a `pack-objects` writes come back, on every
+system - a reader's (`ls-remote`, `rev-parse`) too, git over the mirror's work tree where no open waits as well; one
+that leads out of the tree from where it is asked, which git over the mirror would find elsewhere, and one named whole
+in a place the work writes (`GitDirectoryPins.WorkWrites`), which git would open as it stands, are refused, said, run
+nowhere, as is `fast-import --allow-unsafe-features`, whose input names files no command line shows; one named whole
+of a place no work writes is git's to open as it stands. A long option is weighed by any start of its name, as git takes
+one, and a short one glued or in a cluster, so no spelling git reads passes unweighed; a word an option takes as its
+value is weighed as an operand where operands are names. A `hash-object` of files of the caller's own outside the tree,
+read unfiltered (`GitMirrors.HashesNoTreeFile`, each file named whole by `GitClient.HashAsync`), a writer into the
+repository's store or a question into a store of its own, meets the git directories alone too - so a fold that merges k
+paths costs k syncs of the git directories and the tree once, never k times the tree. A verb of worktrees that writes
+their records, which name the git directory each worktree's `.git` leads to, runs otherwise: where the isolation seals them it runs where it is asked with the
 tree's pinned git directories, as over the mirror a worktree it made would name the mirror's; where the work writes them
 it is refused, as the tool mirrors no linked worktree of such a repository, the records of its linked worktrees are the
 work's and its mirror leaves them out, and a listing of them is answered there only while it records none. An `init`

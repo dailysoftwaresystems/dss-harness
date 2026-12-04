@@ -1997,7 +1997,10 @@ back through held directories - journaled before the first write, so a crash's h
 the next start - the work tree's an entry at a time, the git directory's by git's own lock
 protocol (each file through its `.lock`, so a git of the work's and the tool's way back exclude
 each other; an object linked in once), an entry the work changed meanwhile, a lock held, or what
-the mirror leaves out, left as it is and said; nothing it stages is an entry left out. Each tree's
+the mirror leaves out, left as it is and said; nothing it stages is an entry left out. A file or a
+repository at a path a git's command line names - a tag's message, the packs a `pack-objects`
+writes - is met in the mirror's tree, synced first and carried back, and one that leads out of the
+tree from where it is asked, or names whole a place the work writes, is refused. Each tree's
 mirror is held by one lock, within a process as across processes, the same whatever pin leads there -
 a repository of its own met below a launch's tree held under that tree's place's lock and its own
 beside it: alone by a command that writes it, from its sync to its sync back, and by a git that reads

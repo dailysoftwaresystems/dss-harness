@@ -91,6 +91,27 @@ public abstract record AgentPolicyAnswer
 /// <param name="Writes">Whether the REST endpoint merges or starts CI only where the request writes, reading it allowed.</param>
 public sealed record GhCiReach(string Reached, bool Mutation, IReadOnlyList<string> Commands, bool Writes = false);
 
+/// <summary>
+/// How the command line of a verb that opens no name of the work tree of its own names what it opens: a file it reads or
+/// writes, a repository it reaches at a path on this machine (<see cref="AgentPolicy.GitNamingForms"/>).
+/// </summary>
+/// <param name="Options">
+/// The options whose value is such a name, each as git spells it whole: a long one given its value as the next word or after
+/// a <c>=</c>, by its whole name or any start of it, as git takes a start for the option it begins; a short one given its
+/// value as the next word or glued to it, alone or in a cluster of short options.
+/// </param>
+/// <param name="Operands">
+/// Whether each word that is no option names one - a value an option takes as the next word among them, weighed all the
+/// same - and every word after a <c>--</c> or a <c>--end-of-options</c>.
+/// </param>
+/// <param name="Repositories">
+/// Whether what it names are repositories: an address git reaches by another transport than a path on this machine names
+/// none (<see cref="Git.GitTransport.Of"/>), and a <c>file://</c> address names the path after it.
+/// </param>
+/// <param name="Always">Whether every form of it opens a name of the work tree, or makes a work tree, whatever it names.</param>
+/// <param name="Unweighed">The options that let its input name what it opens, where no name is there to weigh; none where null.</param>
+public sealed record GitNamedForm(IReadOnlyList<string> Options, bool Operands = false, bool Repositories = false, bool Always = false, IReadOnlyList<string>? Unweighed = null);
+
 /// <summary>One restriction, as the policy holds it: the rule's whole string, and where it comes from.</summary>
 /// <param name="Text">The rule, one string: <c>Run(git push *)</c>, <c>Write(.github/**)</c>, <c>Read(secrets/**)</c>.</param>
 /// <param name="Source">Where <paramref name="Text"/> is declared.</param>

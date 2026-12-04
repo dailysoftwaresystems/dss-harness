@@ -395,17 +395,33 @@ public sealed partial class AgentPolicy
     ];
 
     /// <summary>
-    /// The verbs of <see cref="GitTreelessVerbs"/> that open or write what their command line names - which may be a name of
-    /// the work tree - or make a work tree of their own: met over a tree an isolated agent works over with the mirror's work
-    /// tree synced and listed, as a writer's is. Every other treeless verb opens no name of the work tree at all, and meets the
-    /// mirror of the git directories alone (<see cref="Git.GitMirrors"/>).
+    /// What the command line of each verb that opens no name of the work tree of its own (<see cref="GitTreelessReaders"/>,
+    /// <see cref="GitTreelessVerbs"/>) names for it to open - a file it reads or writes, a repository it reaches at a path on
+    /// this machine - by its forms (<see cref="GitNamedForm"/>); every other such verb names nothing it opens. A form that
+    /// names nothing opens no name of the work tree, and meets the mirror of the git directories alone; one that names
+    /// anything meets the sync its names need (<see cref="Git.GitMirrors"/>) - a name of the work tree met over the mirror's
+    /// work tree, synced and listed as a writer's is, and one that leads out of the tree from where it is asked, or names
+    /// whole a place the work writes, refused - and a verb whose every form opens a name of the work tree or makes a work tree
+    /// meets it whatever it names. Each with what it names.
     /// </summary>
-    public static IReadOnlySet<string> GitTreelessNamingFiles { get; } = new HashSet<string>(StringComparer.Ordinal)
+    public static IReadOnlyDictionary<string, GitNamedForm> GitNamingForms { get; } = new Dictionary<string, GitNamedForm>(StringComparer.Ordinal)
     {
-        "init", // the repository it makes, where it is asked
-        "worktree", // a tree its command line names
-        "merge-file", // the three files its command line names
-        "unpack-file", // a file of its own where it runs
+        ["rev-parse"] = new(["--resolve-git-dir"]), // a directory it reads as a git directory
+        ["ls-remote"] = new([], Operands: true, Repositories: true), // a repository at a path
+        ["config"] = new(["--file", "-f"]), // the file it reads or writes
+        ["index-pack"] = new(["-o"], Operands: true), // the pack it is handed, the index it writes
+        ["pack-objects"] = new([], Operands: true), // the base of the names of the packs it writes
+        ["remote"] = new([], Operands: true, Repositories: true), // a repository at a path, which it adds or reaches
+        ["fetch"] = new([], Operands: true, Repositories: true), // a repository at a path
+        ["push"] = new(["--repo"], Operands: true, Repositories: true), // a repository at a path
+        ["init"] = new([], Always: true), // the repository it makes, where it is asked
+        ["worktree"] = new([], Always: true), // a tree its command line names
+        ["merge-file"] = new([], Operands: true), // the three files it merges, the first written
+        ["unpack-file"] = new([], Always: true), // a file of its own where it runs
+        ["maintenance"] = new(["--config-file"]), // the configuration it registers the repository in
+        ["tag"] = new(["--file", "-F"]), // the file of the message
+        ["notes"] = new(["--file", "-F"]), // the file of the note
+        ["fast-import"] = new(["--import-marks", "--import-marks-if-exists", "--export-marks", "--export-pack-edges"], Unweighed: ["--allow-unsafe-features"]), // the files of the marks, which that option lets its input name
     };
 
     /// <summary>
