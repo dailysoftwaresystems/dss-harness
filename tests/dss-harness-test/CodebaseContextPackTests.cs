@@ -1010,9 +1010,9 @@ public sealed class CodebaseContextPackTests
     /// The walk goes through a set of candidates as no hop of its own, a place on each side it is come to by and on by that
     /// side alone: a member reaches what names the set from itself, and another member from what names them both - as it
     /// would had each reference an edge to each candidate, as sure as a candidate - never from the set; and the walk itself
-    /// - each place settled and each step followed, the cards it asks of aside - is linear in what names a set and what the
-    /// set holds together (each step counted, by <see cref="LinearWork.Holds"/>), never the two multiplied. A set's card
-    /// names it by its members' names.
+    /// - each place settled and each step followed - and the pack's walk, which asks a card of each node it reaches, are
+    /// linear in what names a set and what the set holds together (each step counted, by <see cref="LinearWork.Holds"/>),
+    /// never the two multiplied. A set's card names it by its members' names.
     /// </summary>
     [Fact]
     public void TheWalk_GoesThroughASetOfCandidatesOnEachSideAlone_AsAnEdgeToEachWouldLead_NeverTheirProduct()
@@ -1058,6 +1058,18 @@ public sealed class CodebaseContextPackTests
             },
             Many,
             "as many methods of one name as calls of it");
+        LinearWork.Holds(
+            size =>
+            {
+                var made = Made(size);
+                return () =>
+                {
+                    var reached = CodebaseContextPack.BestFirst(made, [new GraphWalked("python:shop.calls.C0.save", 1, 0, 0)], CodebaseContextPack.Walked, impact: false, _ => true).ToList();
+                    Assert.Equal((size, size), (reached.Count(one => one.Id.StartsWith("python:shop.calls.C", StringComparison.Ordinal)), reached.Count(one => one.Id.StartsWith("python:shop.use.go", StringComparison.Ordinal))));
+                };
+            },
+            Many,
+            "the pack's walk of as many methods of one name as calls of it, a card of each");
     }
 
     [Fact]

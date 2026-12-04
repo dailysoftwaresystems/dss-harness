@@ -8,18 +8,17 @@ using DssHarness.Core.Repository;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// What <c>agentPolicy</c> says of an agent's commands - the names a child is given back, and how long a command runs where
-/// its call names no time - reaches every engine run: read once by the builder of each kind of ground, a step's and a
-/// side-task's, and carried by the step's request from its ground; the defaults where the configuration says nothing, and
-/// where a step has no ground.
+/// What <c>agentPolicy</c> says of an agent's children - the names a child is given back - reaches every engine run: read
+/// once by the builder of each kind of ground, a step's and a side-task's, and carried by the step's request from its
+/// ground; the defaults where the configuration says nothing, and where a step has no ground.
 /// </summary>
-public sealed class AgentCommandSettingsTests
+public sealed class AgentChildSettingsTests
 {
-    private static readonly AgentPolicyConfig Policy = new() { KeepEnvironment = ["NPM_TOKEN"], CommandTimeoutSeconds = 600 };
+    private static readonly AgentPolicyConfig Policy = new() { KeepEnvironment = ["NPM_TOKEN"] };
 
-    /// <summary>A step's ground carries what the configuration says of its commands, and so does the step's request.</summary>
+    /// <summary>A step's ground carries what the configuration says of its children, and so does the step's request.</summary>
     [Fact]
-    public void AStepsGround_CarriesWhatTheConfigurationSaysOfItsCommands_AndSoDoesItsRequest()
+    public void AStepsGround_CarriesWhatTheConfigurationSaysOfItsChildren_AndSoDoesItsRequest()
     {
         var ground = AgentStepGround.Of(
             new HarnessConfig { AgentPolicy = Policy },
@@ -31,35 +30,29 @@ public sealed class AgentCommandSettingsTests
             credentialPlaces: []);
         var step = Step() with { Ground = ground };
 
-        Assert.Equal(["NPM_TOKEN"], ground.Commands.KeepEnvironment);
-        Assert.Equal(600, ground.Commands.CommandTimeoutSeconds);
-        Assert.Same(ground.Commands, step.Commands);
+        Assert.Equal(["NPM_TOKEN"], ground.Child.KeepEnvironment);
+        Assert.Same(ground.Child, step.Child);
     }
 
-    /// <summary>A side-task's ground carries what the configuration says of its commands.</summary>
+    /// <summary>A side-task's ground carries what the configuration says of its children.</summary>
     [Fact]
-    public void ASideTasksGround_CarriesWhatTheConfigurationSaysOfItsCommands()
+    public void ASideTasksGround_CarriesWhatTheConfigurationSaysOfItsChildren()
     {
         using var main = new TempDirectory();
 
         var ground = SideTaskPolicy.Ground(new HarnessLayout(main.Path, main.Path), new HarnessConfig { AgentPolicy = Policy }, [], []);
 
-        Assert.Equal(["NPM_TOKEN"], ground.Commands.KeepEnvironment);
-        Assert.Equal(600, ground.Commands.CommandTimeoutSeconds);
+        Assert.Equal(["NPM_TOKEN"], ground.Child.KeepEnvironment);
     }
 
-    /// <summary>Where the configuration says nothing of an agent's commands, and where a step has no ground, the defaults hold.</summary>
+    /// <summary>Where the configuration says nothing of an agent's children, and where a step has no ground, the defaults hold.</summary>
     [Fact]
     public void WhereNothingIsSaid_TheDefaultsHold()
     {
         using var main = new TempDirectory();
 
-        Assert.Same(AgentCommandSettings.Default, Step().Commands);
-        Assert.Equal(
-            (0, (int?)null),
-            SideTaskPolicy.Ground(new HarnessLayout(main.Path, main.Path), new HarnessConfig(), [], []).Commands is var commands
-                ? (commands.KeepEnvironment.Count, commands.CommandTimeoutSeconds)
-                : default);
+        Assert.Same(AgentChildSettings.Default, Step().Child);
+        Assert.Empty(SideTaskPolicy.Ground(new HarnessLayout(main.Path, main.Path), new HarnessConfig(), [], []).Child.KeepEnvironment);
     }
 
     /// <summary>A step's request with no ground, as the engine makes one.</summary>

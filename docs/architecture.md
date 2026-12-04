@@ -404,7 +404,13 @@ its record removed and the end said in the command's lines and in its document's
 answers with one, where anything was left in it - but only where the process carrying its id still
 has the recorded start, or no process carries the id at all: none is given an id a session or a
 group still carries, so what a leader killed with the engine's tree handed on is still found by
-it. An id given to a later process ends nothing, and that record simply goes. A session or group
+it. An id given to a later process ends nothing, and that record simply goes. A side-task's leg
+tool calls are recorded in its own `.side-tasks/<task>/children/` and swept by the same sweep
+(`ChildSessions.SweepAsync(SideTaskLayout, ...)`, the record's end naming the side-task in place of
+a step): by `run-side-task` of a side-task it names - opened again, or begun by `--name`; a derived
+name holds no records - before anything of it runs or it is claimed, refusing (13), nothing
+changed, where a record kept holds the command itself, and by `list-side-tasks` over every
+side-task it lists. A session or group
 that holds the command sweeping - it runs in it, or descends from its leader, read up the chain of
 parents the walk's own refusal reads (`Containment.TheCallersChain`) - is never ended from inside:
 nothing in it is signalled, the refusal is said, and its record kept for a command run from outside
@@ -1405,8 +1411,8 @@ can leave it partly done on any platform, and running `delete-worktree <name> --
 
 The admission owner is the machine's dispatch queue (`Execution\MachineDispatchQueue.cs`): one queue per machine and
 per user of it, three classes of unit each with its own capacity - heavy legs (`heavyLegs`, 2), heavy processes - the
-shards of legs' tests (*Tests in shards* below) and the heavy programs legs and agents run whole (*Which processes ask
-the process class* below) - (`processes`, the machine's logical processors) and reasoning agents of
+shards of legs' tests (*Tests in shards* below) and the heavy programs legs run whole (*Which processes ask the
+process class* below) - (`processes`, the machine's logical processors) and reasoning agents of
 every run (`agents`, 8). Heavy legs and shards ask it, each class a line of its own in one implementation
 (`ClassLine`): the granting, the order, the cost and the crash rule below are the same for both. The agent class is
 configured and shown by `queue` with its capacity.
@@ -1422,8 +1428,8 @@ beside another of its leg's, before it asks for its slot and as it is about to s
 changes nothing: the last one stands, and memory never read holds nothing back. A workflow step whose legs' shards wait
 there is held by them, though each leg holds its own heavy slot meanwhile, which runs nothing (`StepHold`).
 
-**Which processes ask the process class.** Beside the shards, each heavy program a leg or an agent runs whole holds one
-process slot for exactly its run, taken by the one owner of running a program, the phase runner
+**Which processes ask the process class.** Beside the shards, each heavy program a leg runs whole holds one process
+slot for exactly its run, taken by the one owner of running a program, the phase runner
 (`PhaseRequest.ProcessSlot`): before anything of the phase is written, given back on every way out of it - its end, a
 start that failed, a stop, a throw - and its record told to the program in `DSSHARNESS_PROCESS_SLOT`
 (`LegAdmission.UnderSlot`, the form a shard's process is given it in), so a command of this tool it starts runs under it
@@ -1449,11 +1455,8 @@ not let start ends its arm `not-admitted` rather than judged on a build that nev
 leg in a WSL distribution runs on this machine, whose slots it takes: its process there asks this machine for each heavy
 program, by name, over the note its shards ask by (`ShardsNote.Unit`, sent `HostAgentRequest.AsksForSlots`), and this
 machine holds the slot until that process says the program has ended, or the dispatch ends with it
-(`DispatchedShards.Programs`); its process asks nothing of its own. A command an agent runs takes one where its program
-is heavy (`CommandSlots`), by the rule in force for the run's main checkout and charged to its repository
-(`TreeAdmission`, the one reading `queue` shows the classes by), and hands it to the phase runner as it is taken, nothing
-done between; how long it waited is said in the run's stream as its program is about to start (`PhaseRequest.Starting`),
-so a stream that cannot take it keeps no slot. What is heavy has one owner, `HeavyCommands`, which asks
+(`DispatchedShards.Programs`); its process asks nothing of its own. An agent runs no program of its own: its leg
+tools build, test and run legs through the services above, which take these slots as a leg step's do. What is heavy has one owner, `HeavyCommands`, which asks
 the two recognitions there are: each shard strategy's `Matches`, whose runner names the unit, then each build adapter's
 `Builds` - its own program as its phases start it (`cmake` but its `-E`, `-P`, `--install` and `--find-package` modes;
 dotnet's `build`, `clean`, `msbuild`, `pack`, `publish`, `restore`, `test` and `vstest`, and `run` and `watch`, which
@@ -1502,7 +1505,7 @@ however many wrappers stand in them, which the steps it takes pin.
 This tool (`CommandAnalysis.NamesThisTool`: its command or its package's name, in any case, by any path, with a version
 after `@`, run by `dotnet tool run`, `dotnet tool exec` or `dnx`, or as dotnet runs a local tool, `dotnet dssharness`)
 is never held so - it takes its own slots, and under one its legs would be admitted only behind their own command's -
-and a command, step or line that runs it beside a heavy program is refused (`CommandsRun.Mixed`; an agent's by
+and a step or a line that runs it beside a heavy program is refused (`CommandsRun.Mixed`; a typed `up`'s by
 `CommandSlots.Rule`), to be run as two; the policy refuses this tool's verbs by the same reading of its name. What
 the tool runs only to read a build - a runner's listing of its tests, ninja's `-t` tools, ctest's `--show-only` - builds
 nothing and runs no test, and takes none. Nothing that holds a process slot asks for another: a phase's slot is held
@@ -1575,8 +1578,8 @@ carries a credit past the unaged share, and no debt clears in fewer than one rou
 order that does not fit holds back the units behind it, the older builds' rule, and an aging bound of 0 clearing a
 debt in one round, each tenant's units in the order they asked, are this build's, which part 06 does not say. A server
 holding the queue in memory, the agent class's asker and an environment's weight arrive with their parts; the process
-class's askers are the shards of legs' tests and the heavy programs legs and agents run whole (*Which processes ask the
-process class*).
+class's askers are the shards of legs' tests and the heavy programs legs run whole (*Which processes ask the process
+class*).
 A machine shared by several users is not seen whole: each user's queue is their own.
 
 ## Orchestrators and agents
@@ -1682,7 +1685,8 @@ the same document, empty (`OrchestrationReports.Stopped`): `applied` false, `req
 `needs`, no `refusals`, and `folded` and `planned` null, its `exitCode` and `summary` the code it exits with and the line it ends on.
 Each of these documents, and list-orchestrator's, also says `ended` where finding the orchestrator ended a session a
 killed process left running (see containment, above): one object per session or group, its `orchestrator`, `agent`
-(null for a step no agent owns), `step`, `session` (the leader's id), `group` (whether it was the process group of
+(null for a step no agent owns), `step` - or, for one a side-task's leg tools left, `sideTask` in place of those three, as
+`run-side-task` and `list-side-tasks` say it - `session` (the leader's id), `group` (whether it was the process group of
 its legs' work), `program`, `owner` (the process id that had gone) and `unreached` (null where everything in it was
 reached); with nothing ended there is no `ended`, and the document is what it always was. No
 command writes it: the operation keeps what its sweeps ended (`EndedChildSessions`, one per operation), and its session
@@ -2098,7 +2102,11 @@ tree, through the one loop every hand-over takes - deletions, then files, each a
 deletion's, a refresh's and a rebase's apply, a commit step - takes the main tree's lock (`MainTreeWriteLock`, a
 `MachineWideMutex` named for the tree's path) once, before the measure its write is held to, and keeps that one hold to
 its last write - a commit step from its first read of the main tree's git through its commit's own check - which a
-side-task's writes and commands take for their duration too, the graph tool's edit among them, never its reads: each
+side-task's writes and commands take for their duration too, the graph tool's edit among them, never its reads, and a
+side-task's leg tool call's legs in their run's order (`LegRunRequest.TreeHold`, handed by the runtime as
+`AgentBuildCall.HoldTree`, taken by `SharedTreeHold` once for the legs that hold it side by side): the reading its
+copies are made of, before any leg waits, and each leg that works in the main tree once it is admitted, for its work -
+never while a leg waits for its slot, so a least-priority wait in the queue never becomes the run's: each
 side waits the other out, for a long command holds the folds back for as long as it runs, so nothing the engine weighed
 is changed under it before it writes, and the step's output says how long it waited and for what
 (`MainTreeWriteLock.WaitedFor`). The command's or the step's own stop ends the engine's wait, nothing weighed or
@@ -2115,7 +2123,8 @@ told from the fold's. Every intent the ledger writes says that its verb records 
 an intent left unsettled that does not say so - an earlier release's, whose verb recorded nothing of its write and may
 have written all of it - is read from the tree in the same way, never settled as found.
 On Claude Code the lock is taken where it is on the API clients: by the tool runtime, as the
-engine's tool server runs the call (`AgentToolRuntime.ServeAsync`).
+engine's tool server runs the call (`AgentToolRuntime.ServeAsync`), and for a leg tool by the
+call's leg run, through the hold the runtime hands it (`AgentToolRuntime.LegTreeHold`).
 A lock that cannot be taken denies the call with its refusal on every
 client (`MainTreeWriteLock.Refusal`), recorded as every denial is, the run going on; the
 side-task's policy refuses, on every client, a command that leaves a process running
@@ -2130,8 +2139,8 @@ last segment of any path to it, the shells' and PowerShell's own commands - `sta
 `disown` and their kin - by the bare word alone, so `./bin/start` and `scripts\start` are the repository's scripts, and
 where PowerShell reads the command (`CommandAnalysis.ReadBy`, the innermost shell that runs it) its cmdlets by a
 module-qualified name too (`Microsoft.PowerShell.Management\Start-Process`) - or one PowerShell reads given `-AsJob`,
-never another program's `-as` cluster - which a contained `run_command`'s end would not reach either where it leaves
-the session. A terminal session's program given what to run, `systemd-run`, and a `start` or `Start-Process`
+never another program's `-as` cluster - which a contained phase's end would not reach either where it leaves the
+session. A terminal session's program given what to run, `systemd-run`, and a `start` or `Start-Process`
 told to wait, which hands its program a command line of its own, are refused to every agent before the lock weighs
 them. The refusal is of what the command names: what a program detaches by itself - a dev server's own daemon mode, an
 interpreter's code - is not read, the OS layer standing behind the words. Holding the lock until the command's process
@@ -3088,7 +3097,8 @@ step's `prompt` and `resumePrompt`, a pull request's `body` - are read as the st
 its line, the iteration before only in a `resumePrompt`. A skill a prompt names is looked for by
 the skills' own lookup (`AgentSkills`): the first of the three
 places that has the folder decides, a `SKILL.md` that is there and cannot be used is refused
-without falling to the next, its `allowed-tools` held to the one table of Claude Code's tools and
+without falling to the next - one whose `allowed-tools` names a tool that runs a command among them, wherever it
+is read (`AgentSkillFileParser.NoCommandTool`) - its `allowed-tools` held to the one table of Claude Code's tools and
 the step's agent's capabilities - the capabilities of the definition the step works by, its own or
 the one the work it goes on with began with - a name that is not a folder's name alone is refused by
 the one rule the step's start holds it to too (`AgentSkills.NameIn`), a skill named twice in one
@@ -3688,8 +3698,12 @@ stream tells; `ClaudeCodeTools.ServerTools`, `Served`): the
 tools are the one
 registry `AgentTools.Registry` holds - the runtime's own and the run's graph and leg tools
 (`AgentToolDefinition.OfTheRun`, offered only where the run gives them) - and a step's are chosen
-from it in one place, `AgentTools.Offered`, by the step's capabilities and what its run gives
-(`AgentToolOffer`): what a step is offered, what the server serves, what help prints, what runs and
+from it in one place, `AgentTools.Offered`, by each row's one rule of the ground it is given on
+(`AgentTools.GivenOn`: its capability among the step's - the graph's on any ground,
+`AgentToolDefinition.ByCapability` - and never one that reads past a root, `PastARoot`, to the run's
+reporter and its report analyst, `AgentTools.ReportersTools`) and what its run gives
+(`AgentToolOffer`) - the engine building the run's leg tools by the same rule (`FlowLegTools`): what a
+step is offered, what the server serves, what help prints, what runs and
 what `docs/tools.md` says, which `ToolsDocumentTests` holds to the registry; each call is
 held to its tool's schema (`JsonSchemaSubset`), each path to the agent's roots by `ConfinedPaths` -
 its spelling, its links followed, a write through no link below its root - before the policy is
@@ -3711,26 +3725,43 @@ through `git_history` (`GitHistoryTool`: each operation's members alone, `GitHis
 answered by the harness's own git - its settings, pins and mirror - over typed questions of
 `IGitClient` (`LogAsync`, `ReadCommitAsync`, `ListChangesAsync`, `DiffAsync`, `BlameAsync`,
 `ReadBlobsAtCommitAsync`, `EmptyTreeAsync`, in `GitClient.Reading.cs`), every value a commit id
-resolved first (`ResolveCommitAsync`, a name that begins with `-` refused before git reads it) or a
+resolved first (`ResolveCommitAsync`, of a name `GitRefName.CommitProblem` holds to a ref's name or a
+hash and its steps to an ancestor, so no search of the messages, reflog entry, range or word that
+begins with `-` reaches git) or a
 literal pathspec from the root, every answer as large as the repository written by git to a file of
-the question's own and read from it a piece at a time, a diff's parts handed on by the name each is
+the question's own and read from it a piece at a time - a commit's file handed on as a stream that reads it from
+there a block at a time as it is read, its size read as git's whole number however large (`GitBatchAnswers`), so
+no file is held whole - a diff's parts handed on by the name each is
 of so a file the agent may not read is left out and counted, never shown, and no program the
 configuration names to show a change run (`GitOwnSettings.NoDiffPrograms`, given in
-`GitOwnSettings.Arguments` to every diff, log, show, blame and annotate of the tool's own);
+`GitOwnSettings.Arguments` to every diff, log, show, blame and annotate of the tool's own), nor any
+filter: the tools' host asks through a client that runs none (`GitClient`'s `filtersRun` false,
+composed so in `ServiceRegistration`), which gives every git it runs but the read of the drivers
+(`GitOwnSettings.ConfiguredFilters`, `FilterDrivers`) each configured driver's clean, smudge and
+process set empty and none required (`GitOwnSettings.NoFilters`, given whole through
+`GIT_CONFIG_COUNT` by `GitOwnSettings.Counted`) - linear in the drivers, so no name a planted
+`.gitattributes` gives runs anything, and a file one would convert is compared as its bytes stand;
+as does every git of a process that carries the agent's mark, `harness_read`'s child among them;
 this tool's own reading verbs through `harness_read` (`HarnessReadVerbs`: the verbs served, each with the members
 it takes - written from each command's own options, `HarnessReadVerbsTests` holding the two equal - the verbs left
 out and the options withheld, each with why), each run as a child of this tool started as it starts itself
 (`AgentToolHost.Self`, `DetachedProcessLauncher.Self`) through `PhaseRunner` as a contained phase, with `--json`
-where the verb answers in a document and the environment every child of an agent has, its answer what the verb writes
+where the verb answers in a document and the environment every child of an agent has - so its process, which launches
+nothing, reads the pins of the live launch it works under from the records every process of the tool's shares
+(`GitWorkRecords.Pinned`, `GitDirectoryPins`) and meets that launch's trees over their mirrors as the launching
+process's gits do, and its gits run no filter (`GitClient`'s `filtersRun`, false under the agent's mark) - its answer
+what the verb writes
 on its standard output, a line at a time, and its log - both streams - beside it (`AgentCallRecords.PhaseLogFile`),
 its every text refused where the verb's parser would read it as an option or a file of words; edits through `EditedText` over `EncodedText` (the encoding rule the graph's `CodeFileText` reads
-by too, its lines cut by `CodeFileText.Spans`), a command through `PhaseRunner` as a contained
-phase - its environment `AgentChildEnvironment`'s, every name the configuration appoints and every
-secret-shaped one gone but those `agentPolicy.keepEnvironment` gives back, its time the call's
-`timeout_seconds`, else `agentPolicy.commandTimeoutSeconds` where given, else none of its own
-(`AgentCommandSettings`, read from `agentPolicy` by the one builder of each kind of ground - `AgentStepGround` for a
-step's, `SideTaskPolicy` for a side-task's - and carried to every run on it, `AgentPolicyGround.Commands`, which
-`AgentStepRequest.Commands` reads; `maxCommandTimeoutSeconds` retired, refused by `MisplacedKeys`) - and a page through `Web\HarnessFetch`,
+by too, its lines cut by `CodeFileText.Spans`); no command - the leg tools run what `config.json` declares through the
+services a leg step runs by, bounded as a leg step is, `agentPolicy.commandTimeoutSeconds` and
+`maxCommandTimeoutSeconds` retired and refused by `MisplacedKeys`, a `Run(...)` rule by `AgentRule.Problem`, and a
+call of a tool an earlier release gave answered from `AgentTools.RetiredTools`, which `ClaudeCodeTools.ServedAs` and
+`AgentStreamAccount` read a stream that release stored by; a child's environment `AgentChildEnvironment`'s, every name
+the configuration appoints and every secret-shaped one gone but those `agentPolicy.keepEnvironment` gives back
+(`AgentChildSettings`, read from `agentPolicy` by the one builder of each kind of ground - `AgentStepGround` for a
+step's, `SideTaskPolicy` for a side-task's - and carried to every run on it, `AgentPolicyGround.Child`, which
+`AgentStepRequest.Child` reads) - and a page through `Web\HarnessFetch`,
 which decides every address before it is asked and gives it its turn (`WebFetchGate`: the decision, the record, the
 reader's pace, waited for outside the step's stall bound, which measures an answer's silence alone), asks only the `http` and `https` addresses of public hosts
 `WebAddresses` allows - checked on the lookup and again on the connection made - and reduces HTML to text by
@@ -4124,9 +4155,9 @@ class, invariant, home, sites before and after, searches citing the tool calls t
 the pin, the arm, each neighbour and its measurement, the closing claim), each class's arm in its own entry; where the
 repository declares legs, each reason step - and each side-task - whose agent runs is given the leg tools (`AgentLegs`
 on the step's request and run, each standing alone in its turn): `measure`, `build_leg` and, where the repository
-declares runners, `run_runner`, by one rule - `AgentLegs.OfferedOn`, the ground's tools given `run` - that the engine
-gives them by, the tool runtime offers them by and the Claude Code client serves them by, so no launch is told to take
-a tool its server does not list. One builder makes them for every ground (`FlowLegTools`, over `ITestLegs`,
+declares runners, `run_runner`, each by its row of the registry - `AgentTools.GivenOn`, the ground's tools given `run`
+- the one rule the engine gives them by, the tool runtime offers them by and the Claude Code client serves them by, so
+no launch is told to take a tool its server does not list. One builder makes them for every ground (`FlowLegTools`, over `ITestLegs`,
 `IBuildLegs` and `IRunnerLegs`): a reason step's (`ReasonStepRunner`) and a side-task's turn by turn, by the ground the
 turn runs on (`SideTaskService`, over the main tree); every call runs as a leg step's legs are (`FlowStepLegs`, the one
 owner of a step's legs: the isolation decided first, the process scope over the step's directory, the ledger kept),
@@ -4134,11 +4165,17 @@ asking the machine's queue at the run's priority (`FlowLegToolsGround.Priority`;
 belongs to no run), in the agent's worktree where it has one - an agent that only reads measures its own tree, at the
 main checkout's HEAD or the commit its step names, which no fold moves and the start of its next step takes back - in a
 local copy of the main tree where it does not, and a side-task's in the main tree itself, as the person's own build
-there, each of its calls holding the main tree's lock. A `build_leg` call builds the legs
+there, its legs holding the main tree's lock once each that works in it is admitted, never while it waits for its
+slot (`LegRunRequest.TreeHold`). A `build_leg` call builds the legs
 it names, as a build step does; a `run_runner` call runs a runner the configuration declares, as a run step does, on
 its legs and with the values of its action's inputs - one that writes the tree (`HarnessConfig.WritingRunners`) in the
 agent's tree itself, refused where the agent writes no file, its step's `writes` narrow what it writes, or it has no
-tree of its own, and followed as every write is (`AfterWrites`); each answers a leg step's own output
+tree of its own - the agent's rule, asked by the one owner of whether a run writes the tree, `RunnerLegs`, by the
+configuration the legs run with (`RunnerLegsRequest.WritesTheTree`), never decided by the run's own reading - and
+followed as every write is (`AfterWrites`, by `LegRunResult.WritesTheTree`); its inputs are held to what an agent's
+call may give (`InputsGivenBy.Agent`, read by `ActionInputs` here and, by `--inputs-of-an-agent`, on the machine each
+leg runs on): never a value the runner's `.env` or secrets supply, never one beginning with `-` its input's pattern
+does not take; each answers a leg step's own output
 (`LegStepRunner.Output`) with the run's summary and its isolation, its records in `builds/<call id>/` or
 `runner-runs/<call id>/` of the step's directory (`AgentLegCalls.RecordsOf`, `call.json` holding the answer). A red
 leg's entry - in a leg step's output, a `measure` answer's `red` and the other leg tools' answers alike - is made by one
@@ -4147,7 +4184,8 @@ of a read) and its last lines beside its digest where it may not. A leg tool's c
 refused before anything runs. A `measure` call - a leg, its variant, a filter, the cell measured - runs through
 `ITestLegs`, read by
 `FlowLegVerdicts.ClassOf` - a red leg failed, a leg that passed passed, every other verdict unmeasured with the leg's
-words as why - and answered with the verdict as the ledger spells it, the run's directory and the call's own records,
+words as why and what it showed (`LegRedEntry.Unpassed`, the red entry's own builder, so its last lines and its log
+are handed as a red leg's are) - and answered with the verdict as the ledger spells it, the run's directory and the call's own records,
 `measures/<call id>/` of the step's directory (`AgentMeasureSupport.RecordsOf`: the ledger, a red leg's log in an
 agent's worktree, and what the call answered, `measure.json` at `AgentMeasureSupport.RecordFileOf` - the one owner of
 where it is, which the tool runtime writes it at and `AgentMeasureSupport.RecordOf` reads it back from, a record with
@@ -4160,7 +4198,7 @@ by its id, its tool named as the runtime names it - Claude Code's `mcp__dssharne
 `measure` - and its input's texts unescaped; every call answered, `AgentStreamCalls.Answered`, each with whether its
 tool ran, for the searches - `ToolCallFinished.Ran`, which every client writes: the tool runtime's false for a call
 refused and one its tool did none of its work for (`Answer.NotRun`: an input that did not read or that its tool does
-not take, a program that could not be started), Claude Code's by its own stamp of a call it did not run and, of a call
+not take, a verb `harness_read` could not start), Claude Code's by its own stamp of a call it did not run and, of a call
 of the engine's tool server, by the runtime's too; a stream written before it was said read by whether the call went
 through - and every measure call answered - a cell that failed or went unmeasured answers that its call did not
 succeed - each with what its own record in the directory of the step whose stream holds it says it measured, its leg,
@@ -4173,8 +4211,8 @@ matched as the machine compares paths, the item's own commits left out by the fo
 steps: those known to be its own, whichever instance carried it then, `FlowItems.KnownItemOf`, and a step of no
 `forEach` its own alone): every planned site accounted for and the planned
 home kept or its move said, a deleted site no longer declaring its symbol, a site that reads its home among the paths
-changed, every search citing a tool call of the streams that ran, however its program exited - `rg`, `grep` and
-`git grep` exit 1 finding nothing - one of whose input's texts holds its query, a call that never ran refused as one
+changed, every search citing a tool call of the streams that ran, whatever it found - a search that found nothing was
+made all the same - one of whose input's texts holds its query, a call that never ran refused as one
 that searched nothing, every neighbour measured by a `measure` call whose record can be read, names the neighbour's cell and
 answered its result (`failed` for `failed-fixed`: the measurement showed the failure, and the fix is the item's), and the
 newest call of that measurement to measure anything - answered `passed` or `failed`, the same leg, variant, filter and
@@ -4351,7 +4389,7 @@ reaches from the worktree - and git's own files beneath both, `AgentPolicyGround
 looked up
 again where the step starts (`AgentSkills.Find`, its name by `AgentSkills.NameIn`'s one rule), the folder copied
 whole into the step's own `handed/skills/<name>/` (`OrchestratorLayout.HandedDirectory`, a root the agent reads and the
-tool alone writes, through no link - never the work directory, where the agent's commands write and could plant one)
+tool alone writes, through no link - never the work directory, which the agent writes and where it could plant one)
 and the block put where the placeholder stood, its `${CLAUDE_SESSION_ID}` the
 id the run's first session begins as (`AgentStepRequest.SessionId`), each skill handed recorded on the request, in
 the stream's `sessionStarted` and on the step's record (`FlowStepResult.Skills`, kept once each over the visit's
@@ -4434,8 +4472,8 @@ Before its agent is launched, a step, the advisor, the reporter and a side-task 
 isolation of the launch (`IAgentIsolation`, `AgentIsolation.ForLaunchAsync`, through `ReasonLaunch.IsolationAsync` for
 the three of a run). A launch and an execution of the tool's own reach one builder (`AgentIsolation`'s held decision,
 over an `IsolationGround` made of either's ground), which keeps no list of its own beside the ground's and the
-declared caches. An agent that may run no command - the reporter - needs none (`LaunchIsolation.Unneeded`), and
-nothing is probed. Otherwise the platform's mechanism, proved once per process (`IIsolationPlatform`), and a profile
+declared caches. An agent that may run no command - the reporter, an advisor that only reads, the shipped one among
+them - needs none (`LaunchIsolation.Unneeded`), and nothing is probed: it starts on any machine. Otherwise the platform's mechanism, proved once per process (`IIsolationPlatform`), and a profile
 of the ground, the machine read-only: written, the ground's writable roots, what git writes of each of its trees that
 is itself one of them and its repository's top level (`AgentIsolation.GitPlacesAsync`: `rev-parse
 --path-format=absolute --git-dir --git-common-dir --git-path hooks --git-path reftable --show-toplevel`, git 2.31 or
@@ -4940,13 +4978,12 @@ the mode, and the mechanism with its version, what it leaves reached and what
 its anchors cost, or why there was none), and each side-task turn its own (`SideTaskTurn.Isolation`). The request
 carries the launch's isolation (`AgentStepRequest.Isolation`, on to `AgentRun.Isolation`, what its processes run under -
 `LaunchIsolation.Processes`, `LaunchProcesses` - so a client is handed nothing it could end, the decision released
-by its asker once the launch has run): the tool runtime starts each `run_command` inside the commands' profile
-(`LaunchIsolation.ForCommands`, through `PhaseRequest.Isolation`). The claude-code client runs no
+by its asker once the launch has run); no tool of the runtime runs a command, so nothing starts inside the commands'
+profile (`LaunchIsolation.ForCommands`). The claude-code client runs no
 command and opens no file of the agent's in Claude Code's own process: no launch is given Claude
 Code's shell or file tools (`ClaudeCodeTools.Of`, `--tools ""` - a side-task's own `WebFetch` and
 `WebSearch` alone), and the engine's tool server serves every tool of the runtime in their place
-(`ClaudeCodeTools.ServerTools`, `Served`), each command started by `run_command` inside the
-commands' profile and each file read by `AgentFiles` and decided again by where the system names
+(`ClaudeCodeTools.ServerTools`, `Served`), each file read by `AgentFiles` and decided again by where the system names
 the open file, each written, made, moved or deleted relative to its directory held from the
 writable root it was decided in (`AgentFiles.Write`, `UnfollowedFiles`), as on the API clients.
 Claude Code reads its login and the key it is handed in its own process. On Linux Claude Code's
@@ -5912,8 +5949,10 @@ or, of `others`, the target whose turn it is (`FlowStepRun.Target`), and its key
 reader of which text each template key holds, the definition's check its other caller). The leg steps - `build`, `test`,
 `run`, `check-mutations` and `shard-form` (`WorkflowStepTypes.LegSteps`, every type that answers what its legs came to) -
 share `LegStepRunner`: the use case of each command (`IBuildLegs`, `ITestLegs`,
-`IRunnerLegs` - a run that writes the tree in place, by `HarnessConfig.WritingRunners`, the answer the step's claim of
-write reads through `ConfiguredRunnerFacts` - and `IMutationLegs`) run in the agent's worktree or the main checkout, its
+`IRunnerLegs` - a run that writes the tree in place where the step's claim of write on it was taken, the claim read
+through `ConfiguredRunnerFacts`; whether it writes is `RunnerLegs`'s to decide, by `HarnessConfig.WritingRunners` of the
+configuration the legs run with, which asks the step (`RunnerLegsRequest.WritesTheTree`) and refuses a writer the
+step's claim holds no write for - and `IMutationLegs`) run in the agent's worktree or the main checkout, its
 legs told to the engine as `LegRunService` says them through the request's `ILegRunWatch` (each leg placed, in a copy or
 the tree; each copy made, said where the leg takes its tree after the sync; each leg ended, said by `LegLedger` as its
 line is kept), each leg's verdict read on its own and `red` holding the red legs only, with the phase that did not pass
@@ -6275,7 +6314,9 @@ over `FlowRunContext.DigestOf`): the entry the definition's check makes now, and
 build reads a frozen one (`FrozenDefinition`), whichever build froze it - each member that may be null and that an
 earlier release left out, as it left out every null and had none of the members added since, read as null, and each
 member a new definition is refused for naming, which an earlier release's may hold (`FrozenDefinition.Retired`: the
-advisor's `kinds`, the codebase graph's `maxFileBytes`), read in its shape and ignored, and each member written in a
+advisor's `kinds`, the codebase graph's `maxFileBytes`), read in its shape and ignored, each value of a list a new
+definition is refused for naming (`FrozenDefinition.RetiredValues`: a step's `Run(...)` rule) dropped from the list as
+it is read, the rest kept as written, and each member written in a
 shape this build changed (`FrozenDefinition.Reshaped`: a sweep's `arms`, a test step's `filter`) held to the shape that
 release wrote it in and read as what this build's parser makes of the same words - a sweep's list of arm ids, written
 empty on every step that named none, read as no arms, every arm swept, and the ids it listed as the list they are; a
@@ -7481,12 +7522,25 @@ the value its anchor names), the strings its
 give, however deep in their lists and objects, read by the one
 rule package.json's sections are (`NpmTools.Loaded`), so a change of a set-up file is one of the project - each from the
 root the object holding it gives as its runner reads one, by one rule every reader takes (`NpmTools.RootOf`,
-`NpmTools.Root`): Jest's `rootDir`, of its configuration or a project of it alone, a project that gives none named from
-the configuration's directory (jest-config 30.5.2's `readConfigFileAndSetRootDir` and `readInitialOptions`); Vitest's and
+`NpmTools.Root`): Jest's `rootDir`, of its configuration or a project of it alone, a `<rootDir>` it begins with the
+configuration's directory (`replaceRootDirInPath`), a project that gives none named from the configuration's directory
+(jest-config 30.5.2's `readConfigFileAndSetRootDir` and `readInitialOptions`); Vitest's and
 Vite's `root`, the nearest of that object and those around it, `test.root` before `root` (vitest 3.0.0's `resolveConfig`
 resolves `setupFiles` and `globalSetup` from the resolved root); none for Playwright's, Mocha's and Cypress's, named from
-the configuration's directory or the run's. Where an object on the way spreads another in, its loads are named from every
-root the file gives as well. A key of those inside what another loads is that one's alone, and each value is read once
+the configuration's directory or the run's. Where an object on the way spreads another in, or one held by no other gives
+no root in a file that gives one - which may place it under a root by a name - its loads are named from every root the
+file gives as well. A property of the root's name written alone (`{ root }`) gives a root the reader does not read. Vitest
+names what its configuration loads from the root of a Vite configuration it merges in: every root a configuration gives
+that the reader reads is its extract's (`FileExtract.LoadRoots`), and a load named from no root the file gives - or from
+one a configuration merged in may give over it, spread into its object or an argument of `mergeConfig` after another -
+where the file merges in one of another file, bound by an import of it by a relative path to a runner's configuration, is
+named from that one's roots first (`ExtractImport.RootFrom`; the linker's `RootedBy`, from the importing file's directory
+where that one gives none), then as the file names it where that one is no file of the tree. A configuration merged in
+whose root the reader cannot tell - a package's, a call's, a file's no runner reads as a configuration - is marked at the
+line it is merged in, every root the reader does not read is marked at its line whether or not the file loads anything
+(a configuration that merges it in may name its loads from it), and so is one a Vite configuration merges in from another
+file under no root of its own, which a Vitest configuration that merges the Vite one in names its loads from unseen. A
+key of those inside what another loads is that one's alone, and each value is read once
 however many keys reach it - an anchor's among them. A value of them, or a root, the reader does not read - a root from
 the root of a disk among them - is marked `ProjectWide`, a doubt of every change below the project's folder - and so, in
 JSON and YAML (`NpmTools.LoadsOf`, `DataNodes.Wide`), is a value that is an alias whose anchor the file does not hold, a
@@ -7587,18 +7641,21 @@ before any test is imported, so a change of it is one of the project: each plugi
 `-p no:` turns off - and pytest-django's settings module (`DJANGO_SETTINGS_MODULE`, `--ds`), each a dotted name found as
 Python finds a module, its file or its package's `__init__.py`, from the file's directory and then under each root of the
 layout. pytest's options are read by one owner (`PyprojectExtractor.PytestTables`) wherever pytest reads them - a
-pyproject.toml's `[tool.pytest.ini_options]` and native `[tool.pytest]`, a pytest.toml's `[pytest]`, a setup.cfg's
-`[tool:pytest]` alone, a pytest.ini's, a .pytest.ini's and a tox.ini's `[pytest]` alone, as pytest's `config/findpaths.py`
-(`load_config_dict_from_file`) reads each by its extension - so a tox.ini holding only `[tool:pytest]` is no configuration
-of pytest's, and a pytest.ini holding only that one of pytest's defaults - with no interpolation, as pytest reads them;
+pyproject.toml's `[tool.pytest.ini_options]` and native `[tool.pytest]`, and so any TOML file's a workflow hands a run by
+`-c`, a pytest.toml's and a .pytest.toml's `[pytest]` by their names alone, a setup.cfg's `[tool:pytest]` alone, a
+pytest.ini's, a .pytest.ini's and a tox.ini's `[pytest]` alone, as pytest's `config/findpaths.py`
+(`load_config_dict_from_file`) reads each by its name and extension - so a tox.ini holding only `[tool:pytest]` is no
+configuration of pytest's, a pytest.ini holding only that one of pytest's defaults, and a `ci/pytest-ci.toml` holding only
+`[pytest]` one of pytest's defaults too - with no interpolation, as pytest reads them;
 a change of what one of pytest's own files loads reaches the project that looks for that file, and every test below the
 file's directory, the root pytest runs them from (`FileExtract.TestsBelow`, which the walk of what changes affect follows
 from the file's text to the tests below its folder) - whatever project holds them, or none - but a `testpaths` entry
 outside that directory, by `..` or written from a disk's root, whose tests the file's place does not tell: its line is
 marked dynamic with the folder the entry names (`ExtractDynamic.Folder`, by its path from the tree's root), a doubt met by
-every change below the file's projects - by every change where it is in none - of the projects of the tests the graph sees
-below that folder, and of every test where it sees none there or one there is built with none, as of a folder outside the
-tree. A configuration of pytest's - one of pytest's own files, or a project's file that heads pytest's table or section,
+every change below the file's projects - by every change where it is in none - and by whatever reaches the file, what it
+loads among them wherever that lives, of the projects of the tests the graph sees below that folder, told once a folder
+however many entries name it, and of every test where it sees none there or one there is built with none, as of a folder
+outside the tree. A configuration of pytest's - one of pytest's own files, or a project's file that heads pytest's table or section,
 even one that sets nothing in it, or sets anything there, a string or not, as pytest 9.2.0's `config/findpaths.py` takes one,
 but a `pyproject.toml`'s bare `[tool.pytest]` - gives the Python files below it what pytest collects tests by
 (`FileExtract.Gives`: kind `pytest`, its `python_files`, `python_classes` and `python_functions`, each word as pytest reads
@@ -7624,11 +7681,12 @@ costs its lines once. `async for`, `async with` and `match` head compound statem
 path - `pkg/sub/mod.py` is `pkg.sub.mod`, an
 `__init__.py` its directory's package - one open scope that every name it declares is reachable from and that its own
 top-level code is looked up in, the code of a member of its own over the file's lines, `(module)`, where that names
-anything. A `test*` name a pytest file's top or a class binds to a value (`test_x = make()`) is a test listed as a
-function or a method of its name is, its code the value's, so a change of `make` reaches it; one bound to a value that
-says nothing of what it runs (`cases[0]`) is marked `ProjectWide`, as is one whose value's code another name holds (`a`
-of `test_a = test_b = make()` and of `test_a, test_b = make()`). Each file imports the `__init__.py` of its package,
-and each a runner collects, with each `conftest.py`, every
+anything. A `test*` name a pytest file's top or a class binds to a value (`test_x = make()`) - or one a class binds that
+a run's `python_functions` names - is a test listed as a function or a method of its name is, its code the value's, so a
+change of `make` reaches it; one bound to a value that says nothing of what it runs (`cases[0]`) is marked `ProjectWide`
+wherever it is listed - on its class, or for the classes built on it alone - as is one whose value's code another name
+holds (`a` of `test_a = test_b = make()` and of `test_a, test_b = make()`). Each file imports the `__init__.py` of its
+package, and each a runner collects, with each `conftest.py`, every
 `conftest.py` above it - on its first line, by a prefix no code writes - since Python and pytest run those first. A class is a type and a scope; a function's body is a closed scope under the function's
 qualified name, whose parent is the function or the module around it and never a class, as Python looks a body's names up -
 what it declares is held by the function as its `Parent` and named under it. What a function's or a class's head runs where it
@@ -7744,14 +7802,17 @@ it finds from where a run starts, and reads all of it, and nothing says where a 
 configuration of pytest's above it a run may take, each whole (`CodeFileInput.Settings`, `FileSettings`, `ExtractSettings`,
 `CodeGraphSettings`) - a setting one does not set its default - and with pytest's defaults where none stands at the tree's
 root, so a run started there finds none. A module is a test module where one of those runs collects it - a package's
-`__init__.py` whatever `python_files` says, as pytest before 8 took it up, for the graph cannot tell which pytest runs and
-its rare names only widen a run - and its classes and functions tests where one of the runs that collect it names them. A
+`__init__.py` as any other, by `python_files`: pytest 7 matched one only to make its package's collector, whose module it
+collected where `python_files` names it, and 8 and 9 collect it so alone - and its classes and functions tests where one
+of the runs that collect it names them. A
 class's methods, and the names it binds, are named by every run of any file of the tree (`FileSettings.Anywhere`,
 `PytestNaming.Members`): a class built on it may stand in any file, whose run runs what it inherits by its own naming, so a
 method one of those runs names is listed for the test classes built on it, the class's own among them where a run of its
 own file runs it there (`PythonReading.RunsOwn`, one rule of a method and of a name the class binds), so never by pytest's
 naming where no run collects the file, and none of a `TestCase`'s that pytest's naming alone names, as pytest runs a
-`TestCase` by unittest's `test*`. So no test a run collects is left out, and none is listed that no run collects but where two runs collect one
+`TestCase` by unittest's `test*` - of a class the file knows is one; a class that only may be one, by a base another file
+declares, lists what any run's naming names too, for the classes built on it alone (`PythonReading.NamesMember`), for
+where the link finds no `TestCase` among its bases a pytest class built on it runs them. So no test a run collects is left out, and none is listed that no run collects but where two runs collect one
 module, or a method one run's naming names stands in a class a test class of another run is built on. What a directory's
 files are read with is made once, of its parent's and its own configuration's; what any file is read with besides, once a
 tree, each configuration once however many share one naming. A `python_files` pattern holds a `/` to be matched to the file's
@@ -7877,13 +7938,31 @@ members' ids and its edges to them made once, so the edges grow with the referen
 the two multiplied - `Name` read by six thousand references and declared by three hundred is some six thousand three
 hundred edges, not two million. The keys' join makes its sets alike, and a test's call of a set is one `tests` edge to
 the set of `tests` of the same members. Every answer of one hop, a card's counts and a `related` walk read a set as an
-edge to each member, as sure as the edge into it, and a set is no hop of its own; a best-first walk - a context pack's,
+edge to each member, as sure as the edge into it, and a set is no hop of its own - a node reached by an edge sure of it
+and through a set too as sure as the surest; a card counts each node it reaches once, whichever ways, but counts through
+a set once a view - what names it and its members gathered once, the sets one node reaches together told once for each
+group of them (`CodebaseGraphQueries.Counted`) - so the cards of every member of a set and of all that names it take work
+linear in the two; a best-first walk - a context pack's,
 a change's impact, what a change affects - goes through it as a node, once on each side it is come to by and on by that
 side alone: from a member to what names the set, from what names it to each member, so one member reaches another
 through what names them both - the step out carrying the score on whole, as sure as the less sure of its two edges, and
-the node it reaches reached from the one before the set. Of what a change affects, a set is a place of its own
-(`through`, by the way it was come to), what its members make to run where they are called is told once a set, and what
-a change took from one view is kept by the view before it as it keeps a set of files'. Every node's id is one string in
+the node it reaches reached from the one before the set. A set stands in an edge of a kind a reference may ask for, or
+a test's, and in no other (`CodeCandidateSet.MayStandIn`). Of what a change affects, a set is a place of its own
+(`through:<way> <set>`, by the way it was come to), gone on from by that way's edges, which follow each such kind one
+way only - a way that would follow one both ways is refused as it is made - so from a set it goes on the way it came and
+its place needs no side. What its members make to run where they are called is told once a set: a set called that one
+such function is a member of is such a function's place too (`made`, `CodebaseAffectedIndex.MakingCalled`), and the
+files its members' tests run in are those of what calls the set, told once for it and shared by each member - but for
+what calls it from inside one member, a test that member makes: the link cannot tell which member it calls, so it calls
+every other, and is the own of the one it is inside, as a caller a function declares itself is never its caller
+(`CodebaseAffectedIndex.CallingFiles`); a set in a cycle with a function that calls it shares that one's files whole. And what the
+walk asks of a view besides goes through a set once too: whether nothing linked names a type marked found
+(`Unlinked`), the types built on one that is handed on (`AndBuilt`), whether a type is built on something the tree
+does not hold, the names of a set's members gathered once a set (`HandedOn`), the types that run a type's tests or
+declare those it runs and the members an override's marks come from (`CodebaseAffectedIndex.Narrow`, a set a node it
+goes through and never one it takes), and the projects built on a project or a solution is built of (the `building`
+and `built` ways). What a change took from one view is kept
+by the view before it as it keeps a set of files'. Every node's id is one string in
 a link, made once and named by every edge from or to the node and by the link made from it, which keeps what this one
 found. The graph's records hold each set as a node with no file whose edges name its members; one whose id is not its
 kind's and members' is refused. A link result counts only what references named outside the repository - never a probe
@@ -8414,8 +8493,10 @@ no page and no `graph-pages/` file holds one; the verb, a person's own view, kee
 for the edit check, the files whose lines it served, each as its lines were read (`GraphFileRead`), never as the file
 stands when the page is given. The last page of every answer ends naming the files whose extract the view no longer
 holds (`CodebaseGraphQueries.Unheld`), whose declarations no answer gives. Where the graph is not sure - no node
-matched, a name it does not hold, an edge of `candidates` - in a `node`, but a use's, which is recall and never a doubt
-(`CodeEdgeKinds.Recall`, the one rule `CodebaseGraphQueries.Doubts` judges an edge an answer gives by) - a node named
+matched, a name it does not hold, a node every way to which is of `candidates` - in a `node`, but a use's, which is recall and never a doubt
+(`CodeEdgeKinds.Recall`, the one rule `CodebaseGraphQueries.Doubts` judges an edge an answer gives by), a node an
+edge sure of it reaches being sure however many sets of candidates reach it too (`CodebaseGraphQueries.Merged`, the one
+rule of how sure the steps to a node make it, a hop's and a `related` walk's) - a node named
 with external callees or in a file `dynamic` or generated - the answer adds the lines that hold the name as a whole word, searched by
 `AgentFiles.SearchAsync` as `search_files` searches - but in every file whatever it holds, the whole word looked for by its
 characters (`GraphWord.Whole`) in time linear in a line and so never timed, no word refused for its length, each hit's line whole - a section of their own at `CodebaseGraphTool.TextHits` a page of
@@ -8443,11 +8524,11 @@ between the reads - held to the write rules as `replace_in_file` is and counted 
 `wholeFile`, which changes how the reads beside it are narrowed, every other read operation running with the turn's
 other reads (`AgentToolRuntime.Alone`); a side-task's edit alone holds the main tree's lock (`AgentToolRuntime.Locks`),
 and the files a `wholeFile` lifted are kept in a set that Claude Code's served calls, which run beside its own reads, may
-read and write at once. A page of a body and an edit made count as views of the files whose lines they served or wrote for the edit check, each as it was read or written. After each write and each command of the agent's, on every client - the runtime's file tools,
-its `run_command`, the graph's edit, and Claude Code's own `Write`, `Edit`, `NotebookEdit` and `Bash` - the one owner
+read and write at once. A page of a body and an edit made count as views of the files whose lines they served or wrote for the edit check, each as it was read or written. After each write of the agent's, on every client - the runtime's file tools, the graph's edit
+and a runner `run_runner` ran that writes the tree - the one owner
 of what follows a write (`AfterWrites.FollowAsync`) syncs the view: by the paths written, beneath the view's tree alone
 (`AgentPolicy.Beneath`) - a directory moved or deleted naming every file git lists beneath it and every file the graph
-held there (`ICodebaseGraphService.SyncPathsAsync`) - and whole after a command, which may have written anything; the
+held there (`ICodebaseGraphService.SyncPathsAsync`) - and whole after a writing runner, which may have written anything; the
 sync's record names the step and the tool, a sync that cannot be made says nothing to the agent, whose write stands,
 and the tool then answers from the view the sync left (`CodebaseGraphTool.RefreshAsync`, under the lock its own
 extractions take). A path the tool is given is the file the view holds by the tree's own rule of case
@@ -8532,16 +8613,23 @@ a directory code lists - so what changes made together changed is told as it was
 of the view without them and the view with them, kept as a `GraphBefore`): for each place of what they changed and all
 it declares - a namespace left out, which other files declare too - and of each set of files one was in and what
 generated code read one by, the steps it had and has no more; and, there and at every type built on one of them, whose
-bases say how it may be found, the doubt it was and is no more, or is of other projects now. Each is kept once for all
+bases say how it may be found, the doubt it was and is no more, or is of other projects now; and, of the marks that may
+load or run any file of their projects, those each change met and meets no more - every one above a file no longer read,
+and, above one read still, each the batch took away whose tests the marks above the file then do not add, none of them
+naming no project and not all its projects named between them - each folder told once a batch from the folder it is in,
+a taken-away mark the marks after cover dropped at the folder where they cover it and never looked at below it
+(`CodebaseAffected.WideGone`). Each is kept once for all
 the changes and what still holds is not, so it is as small as what they took away, and one thing taken out leads through
 another, taken out with it or after it, to what is left. The record names the build of the graph that made it - the
 linker's revision and the extractors' versions (`GraphBefore.Revision`, `Extractors`): one of another build is kept as
 none, each change it told `unheld`, saying which build told it; and a step one keeps from a place the view still holds to a
-place it does not hold, which no change of the batch names, is a doubt said too, never dropped - from a declaration the
-batch took out it is held, the record's own. A change that none of them is of, an added one among them, is
+place it does not hold, which no change of the batch names, is a doubt said too, never dropped - from a declaration, a
+file or a set the batch took out it is held, the record's own. A change that none of them is of, an added one among them, is
 in doubt, so a caller that asks for none misses no test. It answers each test a change reaches, once for each type that
 runs it, with the changes that reach it and the best path from one (`Tests`, `ChangesOf`, `PathOf`); each change that
-reaches no test and meets no doubt, with everything it did reach (`Untested`, `ReachedBy`); each doubt, with why, and
+reaches no test and meets no doubt, with everything it did reach (`Untested`, `ReachedBy`) - a set of files or of
+candidates named by none, told a set by its own id (`CodebaseAffectedPlaces.SetOf`) whether or not the view still holds
+it, so a set a change took a member from, gone from the view after it, is no node of a path; each doubt, with why, and
 the tests it adds (`Doubts`, `DoubtTests`, `Unbounded`); and the declarations reached that a program begins at
 (`Programs`, by `Entry`). It knows no language and no runner: a test is told with what its implementation says a runner
 lists it by (`GraphAffectedTest.Listed`), the type that runs it with those around it, their scope and their files, and
@@ -8600,8 +8688,9 @@ mark with `ProjectWide`: a runner's set-up a variable names, a test bound to a v
 file's projects - the tree's root where it is built with none, so a change anywhere is in doubt for every test, which never
 leaves a test out where the projects cannot say which tests are the file's - or, where the mark names a folder whose
 tests run with what it loads (`ExtractDynamic.Folder`: a pytest `testpaths` entry outside its configuration's directory),
-the projects of the tests the graph sees below that folder, and every test where it sees none there, as outside the
-tree; each mark met once a batch of changes, by the first change below its projects' folders, with every such change -
+the projects of the tests the graph sees below that folder, told once a folder however many marks name it, and every test
+where it sees none there, as outside the tree - such a mark met too where the walk reaches its file, by what the file
+loads wherever that lives; each mark met once a batch of changes, by the first change below its projects' folders, with every such change -
 the changes' folders walked each once from the nearest up to one walked before, the changes below a folder found by a
 search among them sorted by their folders, one list for every mark a folder holds - among the files the view lists with
 such a mark as it is indexed (`CodebaseGraphQueries.WideFiles`), never once a change; a test made in a
@@ -12450,7 +12539,15 @@ sibling directory whose name merely starts the same way is outside, not inside.
   a default its own input refuses. One rule gives every input its value and holds it to its input
   (`ActionInputs`), asked wherever the values are known and always before a leg is admitted: by
   `run` and a workflow's `run` step (`RunnerLegs`) before any leg is placed, synced, locked or
-  admitted, and by each leg's runner as it starts. A required input with no value and a value its
+  admitted, and by each leg's runner as it starts. It is told who gave the values
+  (`InputsGivenBy`): an agent's `run_runner` call's are held to more - never one the runner's
+  `.env` supplies or one its secrets name, never one beginning with `-` unless the input's own
+  pattern takes it - and a host running one of its legs is told so with the hidden
+  `--inputs-of-an-agent`, so it holds them by its own values; a person's `--input` is held to
+  neither. One owner words every refusal that says how a value is given or what named an input
+  (`InputsGiven`), by who gives them - a person `--input`, an agent's call its `run_runner` call's
+  inputs - a runner a run check starts said in the words of the run that started it. A runner that names its `legs` runs on them alone: `RunnerLegs` refuses any other
+  before a host is measured, from the command line and an agent's call alike. A required input with no value and a value its
   input refuses are refused at once, every such input named, as a usage error (10); then a step
   naming an input that is not required and has no value, as a configuration error (12), for it is
   the file that lets the input go without one. Before any leg is placed, a leg this machine runs is
@@ -13274,11 +13371,11 @@ an earlier one, or for another of its own:
   once it has nothing left to do but run its shards, and in a distribution those wait for nothing else. On an ssh host
   they may wait for that machine's memory and process slots while turns are held for them, but one of them always waits
   for a slot alone, and nothing that holds a slot there waits for this run's turns. So what is held is always given back.
-- A heavy program a leg or an agent runs whole holds its process slot for its run alone and asks for nothing while it
+- A heavy program a leg runs whole holds its process slot for its run alone and asks for nothing while it
   holds it: each phase of a leg's build, its tests where they are not split, a runner's step and a set-up's line ask
   after the leg's heavy slot - a down line without a wait - a sweep's builds and runs after the sweep's unit, a WSL leg's programs of this machine as
-  its shards do, after the leg's heavy slot, and never while the leg's shards hold theirs; an agent's command holds no
-  slot of the heavy class. So each slot comes free as its program ends.
+  its shards do, after the leg's heavy slot, and never while the leg's shards hold theirs; an agent runs no program of
+  its own, its leg tools running legs. So each slot comes free as its program ends.
 - A `dssharness` command that a test starts could wait for a slot, memory or room whose holder waits for the slot its own
   test is under. So each process of a shard that holds a slot is told the record it is in
   (`LegAdmission.ProcessSlotVariable`), and a command that finds this machine's own there

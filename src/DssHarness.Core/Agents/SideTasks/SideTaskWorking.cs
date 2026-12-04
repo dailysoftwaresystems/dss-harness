@@ -38,7 +38,7 @@ internal sealed class Working
     /// <summary>Why the side-task runs without the graph it was to have, said once - in its chat, or its one shot's answer; null where nothing is missing.</summary>
     private readonly string? _withoutGraph;
 
-    /// <summary>The leg tools a turn on a ground is given, as a reason step's are (<see cref="AgentLegs.OfferedOn"/>); none where not given.</summary>
+    /// <summary>The leg tools a turn on a ground is given, as a reason step's are (<see cref="Runtime.AgentTools.GivenOn(Policy.AgentPolicyGround, string)"/>); none where not given.</summary>
     private readonly Func<Policy.AgentPolicyGround, AgentLegs?>? _legs;
     private readonly StreamTail _stream;
     private readonly List<SideTaskTurn> _turns = [];

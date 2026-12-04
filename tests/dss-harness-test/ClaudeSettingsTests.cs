@@ -46,7 +46,7 @@ public sealed class ClaudeSettingsTests
     /// The tools of a launch by Claude Code's own names: the engine's tool server's - none of Claude Code's own shell or
     /// file tools is ever given.
     /// </summary>
-    private static readonly string[] Served = ["mcp__dssharness__view_file", "mcp__dssharness__run_command"];
+    private static readonly string[] Served = ["mcp__dssharness__view_file", "mcp__dssharness__measure"];
 
     /// <summary>
     /// The settings hold the engine's names and nothing else: no name of Claude Code's own shell - no launch is given it -
@@ -83,7 +83,7 @@ public sealed class ClaudeSettingsTests
               "permissions": {
                 "ask": [
                   "mcp__dssharness__view_file",
-                  "mcp__dssharness__run_command"
+                  "mcp__dssharness__measure"
                 ],
                 "deny": []
               }

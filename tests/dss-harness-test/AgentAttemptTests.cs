@@ -118,8 +118,9 @@ public sealed class AgentAttemptTests
     }
 
     /// <summary>
-    /// The engine's handoff lists every command the attempt ran, in order, however many - an agent that ran 5,000 over two
-    /// days among them, past the 20 it once listed - for the continuation record holds the handoff whole, a page at a time.
+    /// The engine's handoff lists every command the attempt ran, in order, however many - an agent of an earlier release
+    /// that ran 5,000 over two days among them, past the 20 it once listed - for the continuation record holds the handoff
+    /// whole, a page at a time.
     /// </summary>
     [Fact]
     public void AnAccountOfFiveThousandCommands_ListsEveryOne()
@@ -129,7 +130,7 @@ public sealed class AgentAttemptTests
         for (var each = 1; each <= 5000; each++)
         {
             var id = $"c-{each}";
-            stream.Add(new ToolCallStarted(id, AgentTools.RunCommand, AgentToolRunner.Harness));
+            stream.Add(new ToolCallStarted(id, RunCommand, AgentToolRunner.Harness));
             stream.Add(new ToolCallFinished(id, Ok: true, TimeSpan.Zero, $$"""{"program":"step","args":["{{each}}"]}""", "ok"));
         }
 
@@ -149,8 +150,9 @@ public sealed class AgentAttemptTests
 
     /// <summary>
     /// What the attempt ran is every call of a tool of the run capability, as the one registry names them, in order: a
-    /// command by its program and its arguments, a leg tool by its name and its typed input on one line - a Claude Code
-    /// call of the engine's tool server read as the runtime's tool it is - each with how it ended.
+    /// leg tool by its name and its typed input on one line - a Claude Code call of the engine's tool server read as the
+    /// runtime's tool it is - and a command an earlier release's agent ran by its program and its arguments, each with how
+    /// it ended.
     /// </summary>
     [Fact]
     public void WhatItRan_NamesEachCommandAndEachLegToolCall()
@@ -161,7 +163,7 @@ public sealed class AgentAttemptTests
             new RunStarted(1),
             new ToolCallStarted("c-1", AgentLegCalls.BuildToolName, AgentToolRunner.Harness),
             new ToolCallFinished("c-1", Ok: false, TimeSpan.Zero, "{\n  \"legs\": [\"windows\"],\n  \"keep_going\": true\n}", "red"),
-            new ToolCallStarted("c-2", AgentTools.RunCommand, AgentToolRunner.Harness),
+            new ToolCallStarted("c-2", RunCommand, AgentToolRunner.Harness),
             new ToolCallFinished("c-2", Ok: true, TimeSpan.Zero, """{"program":"git","args":["status"]}""", "ok"),
             new ToolCallStarted("c-3", AgentMeasureSupport.ToolName, AgentToolRunner.Harness),
             new ToolCallFinished("c-3", Ok: true, TimeSpan.Zero, """{"leg":"windows","variant":"debug","filter":"Shape","cell":"the plain form"}""", "passed"),
@@ -182,6 +184,37 @@ public sealed class AgentAttemptTests
                 """- run_runner {"runner":"bench","inputs":[{"name":"size","value":"3"}]} (ended ok)""",
                 "The agent's last messages: the attempt wrote none."),
             AgentStreamAccount.Of(stream, [], keepMessages: 1));
+    }
+
+    /// <summary>
+    /// A conversation an earlier release began holds its agent's commands - each a call of run_command, as the API clients
+    /// stored it and as Claude Code called it through the engine's tool server - and the account still tells each, by its
+    /// program and its arguments, as that release told them: no agent runs a command now, and what one ran is still the
+    /// truth of where its work stood.
+    /// </summary>
+    [Fact]
+    public void AnEarlierReleasesCommands_AreStillTold()
+    {
+        var served = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeTools.Server;
+        AgentEvent[] stream =
+        [
+            new RunStarted(1),
+            new ToolCallStarted("c-1", RunCommand, AgentToolRunner.Harness),
+            new ToolCallFinished("c-1", Ok: false, TimeSpan.Zero, """{"program":"dotnet","args":["test","--no-build"]}""", "2 failed"),
+            new ToolCallStarted("toolu_2", $"mcp__{served}__{RunCommand}", AgentToolRunner.Harness),
+            new ToolCallFinished("toolu_2", Ok: true, TimeSpan.Zero, """{"program":"git","args":["status"]}""", "clean"),
+        ];
+
+        Assert.Equal(
+            string.Join(
+                Environment.NewLine,
+                "The files the attempt wrote: none.",
+                "What it ran and how each ended, in order:",
+                "- dotnet test --no-build (failed)",
+                "- git status (ended ok)",
+                "The agent's last messages: the attempt wrote none."),
+            AgentStreamAccount.Of(stream, [], keepMessages: 1));
+        Assert.NotNull(AgentTools.Retired(RunCommand));
     }
 
     /// <summary>
@@ -211,4 +244,7 @@ public sealed class AgentAttemptTests
                 "wrote it"),
             AgentStreamAccount.Of(stream, [], keepMessages: 1));
     }
+
+    /// <summary>The tool an earlier release gave an agent to run a command with, by the name its streams hold it by.</summary>
+    private const string RunCommand = "run_command";
 }

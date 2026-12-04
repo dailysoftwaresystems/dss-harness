@@ -14,7 +14,9 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// read alike, so what a step is handed of a red leg and what an agent's call is answered with are one document. Each
 /// entry holds the leg, its verdict, the phase that did not pass, the ledger's line for it, the digest of what the phase
 /// printed with the raw lines beside it the digest does not hold, and the log that phase wrote, whose lines the digest's
-/// ranges number; a sweep's entries each name their arm, and a sharded leg's names each shard that did not pass.
+/// ranges number; a sweep's entries each name their arm, and a sharded leg's names each shard that did not pass. What a
+/// leg that neither passed nor is red shows (<see cref="Unpassed"/>) is the same entry, by the same builder, so what a
+/// leg's failure shows is decided once.
 /// </summary>
 public static class LegRedEntry
 {
@@ -41,43 +43,64 @@ public static class LegRedEntry
         // sweep's leg is red by the worst of its own verdicts and its arms', and neither hides the other.
         if (!redArms.Any(arm => arm.Verdict == line.Verdict))
         {
-            var entry = Entry(line.Leg, line.Verdict, line.TailPhase, line.Detail, line.LogTail, arms, arm: null, line.FailedUnits, line.Digest, logOf?.Invoke(line, line.TailPhase));
-
-            // The entry's phase, tail and log are one shard's, so each that did not pass is named beside them with its
-            // own: a shard whose runner crashed says so nowhere else. No other leg's entry has the key.
-            if (line.Shards is { } shards)
-            {
-                entry["shards"] = new JsonArray(
-                [
-                    .. shards.Ran.Where(shard => shard.Detail is not null).Select(shard => (JsonNode)new JsonObject
-                    {
-                        ["shard"] = LegShard.NameOf(shard.Index, shard.Count),
-                        ["verdict"] = shard.Verdict,
-                        ["detail"] = shard.Detail,
-                        ["unreported"] = new JsonArray([.. (shard.Unreported ?? []).Select(unit => (JsonNode?)unit)]),
-                        ["undealt"] = new JsonArray([.. (shard.Undealt ?? []).Select(test => (JsonNode?)test.Describe())]),
-                        ["log"] = logOf?.Invoke(line, shard.Phase),
-                    }),
-                ]);
-
-                // Shards that each passed, and were not shown to run what their whole command does.
-                if (shards.Whole is { Holds: false } whole)
-                {
-                    entry[LegWhole.Name] = new JsonObject
-                    {
-                        ["verdict"] = whole.Verdict,
-                        ["detail"] = whole.Detail,
-                        ["missed"] = new JsonArray([.. (whole.Missed ?? []).Select(test => (JsonNode?)test)]),
-                        ["added"] = new JsonArray([.. (whole.Added ?? []).Select(test => (JsonNode?)test)]),
-                        ["log"] = logOf?.Invoke(line, whole.Phase),
-                    };
-                }
-            }
-
-            entries.Add(entry);
+            entries.Add(LegsOwn(line, arms, logOf));
         }
 
         return entries;
+    }
+
+    /// <summary>
+    /// What <paramref name="line"/> shows, a leg's that neither passed nor is red - it reached no verdict of its own, or it
+    /// failed in a way that is no finding about the code: the entry its own red one would be, by the one builder - the
+    /// phase it ended in, the ledger's line for it, the digest of what it printed with the raw lines beside it the digest
+    /// does not hold, and the log that phase wrote - so its last lines and its log are one read away, as a red leg's are.
+    /// </summary>
+    /// <param name="line">The leg's line of the ledger.</param>
+    /// <param name="logOf">Where the leg's log of a phase is, as its reader may open it; null where it is nowhere it may. None where not given.</param>
+    public static JsonObject Unpassed(LedgerLine line, Func<LedgerLine, string?, string?>? logOf)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+
+        return LegsOwn(line, arms: false, logOf);
+    }
+
+    /// <summary>The leg's own entry, its verdict its own and not an arm's: of every red leg, and of a leg that neither passed nor is red.</summary>
+    private static JsonObject LegsOwn(LedgerLine line, bool arms, Func<LedgerLine, string?, string?>? logOf)
+    {
+        var entry = Entry(line.Leg, line.Verdict, line.TailPhase, line.Detail, line.LogTail, arms, arm: null, line.FailedUnits, line.Digest, logOf?.Invoke(line, line.TailPhase));
+
+        // The entry's phase, tail and log are one shard's, so each that did not pass is named beside them with its
+        // own: a shard whose runner crashed says so nowhere else. No other leg's entry has the key.
+        if (line.Shards is { } shards)
+        {
+            entry["shards"] = new JsonArray(
+            [
+                .. shards.Ran.Where(shard => shard.Detail is not null).Select(shard => (JsonNode)new JsonObject
+                {
+                    ["shard"] = LegShard.NameOf(shard.Index, shard.Count),
+                    ["verdict"] = shard.Verdict,
+                    ["detail"] = shard.Detail,
+                    ["unreported"] = new JsonArray([.. (shard.Unreported ?? []).Select(unit => (JsonNode?)unit)]),
+                    ["undealt"] = new JsonArray([.. (shard.Undealt ?? []).Select(test => (JsonNode?)test.Describe())]),
+                    ["log"] = logOf?.Invoke(line, shard.Phase),
+                }),
+            ]);
+
+            // Shards that each passed, and were not shown to run what their whole command does.
+            if (shards.Whole is { Holds: false } whole)
+            {
+                entry[LegWhole.Name] = new JsonObject
+                {
+                    ["verdict"] = whole.Verdict,
+                    ["detail"] = whole.Detail,
+                    ["missed"] = new JsonArray([.. (whole.Missed ?? []).Select(test => (JsonNode?)test)]),
+                    ["added"] = new JsonArray([.. (whole.Added ?? []).Select(test => (JsonNode?)test)]),
+                    ["log"] = logOf?.Invoke(line, whole.Phase),
+                };
+            }
+        }
+
+        return entry;
     }
 
     /// <summary>One entry: the leg's or an arm's, as <see cref="Of"/> says it.</summary>

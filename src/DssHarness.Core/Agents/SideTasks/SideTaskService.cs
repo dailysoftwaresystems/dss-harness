@@ -117,6 +117,10 @@ internal sealed record SideTaskSetUp(
 /// <param name="isolation">Decides the operating system's isolation the side-task's agent runs under.</param>
 /// <param name="graph">The one graph service every codebase graph is read and written by, the side-task's own among them.</param>
 /// <param name="legTools">Builds the leg tools the side-task's agent is given where the repository declares legs and the agent runs, as a reason step's are.</param>
+/// <param name="children">
+/// Ends what an earlier process of a side-task left running - the groups its leg tools' work leads, recorded in its own
+/// directory - once that process has gone, as every command over an orchestrator ends what its steps left.
+/// </param>
 /// <param name="clock">Tells when each turn began and what the balancing of keys reads.</param>
 /// <param name="environment">Reads this process's environment, where the mark of an agent's child is looked for.</param>
 public sealed class SideTaskService(
@@ -136,6 +140,7 @@ public sealed class SideTaskService(
     Isolation.IAgentIsolation isolation,
     Codebase.ICodebaseGraphService graph,
     FlowLegTools legTools,
+    ChildSessions children,
     TimeProvider? clock = null,
     Func<string, string?>? environment = null) : ISideTaskService
 {
@@ -196,6 +201,7 @@ public sealed class SideTaskService(
     private readonly WebSearchKeys _webKeys = webKeys ?? throw new ArgumentNullException(nameof(webKeys));
     private readonly IFileSystem _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
     private readonly FlowLegTools _legTools = legTools ?? throw new ArgumentNullException(nameof(legTools));
+    private readonly ChildSessions _children = children ?? throw new ArgumentNullException(nameof(children));
 
     // This machine's limit on a path's length - the one owner of it - which a new side-task's records are held to.
     private readonly IPathBudget _paths = new PathBudget(platform ?? throw new ArgumentNullException(nameof(platform)));
@@ -323,6 +329,23 @@ public sealed class SideTaskService(
             return Unwritten(new CommandOutcome(ex.ExitCode, ex.Message));
         }
 
+        // What an earlier process of the side-task this command names - opened again, or begun by the person's name - left
+        // running once it had gone, the groups its leg tools' work leads, recorded in its own directory, is ended before
+        // anything of this command runs or the side-task is claimed, as every command over an orchestrator ends what its
+        // steps left; a name derived for a new side-task is one no entry holds, so it holds no records. One that holds this
+        // very process refuses the side-task, nothing changed: its work would run inside what the next command run from
+        // outside ends.
+        if ((call.Resume ?? call.Name) is { } named)
+        {
+            var own = SideTaskLayout.Of(context.Layout, named);
+            var swept = await _children.SweepAsync(own, RunCommand).ConfigureAwait(false);
+
+            if (swept.Refusal($"side-task '{named}' was not opened", "its work inside it would be ended with it by the next command run from outside", RunCommand) is { } holding)
+            {
+                return Told(CommandOutcome.Refused(holding), call.Json, own);
+            }
+        }
+
         // What the side-task keeps going on its web search: every source turned on, each key read as a step's is; the mask
         // its records and its answers are held to, a step's - every secret the configuration appoints that the slot
         // answers, and every form each search key is sent in (ReasonLaunch.Mask); and the names the configuration
@@ -374,8 +397,17 @@ public sealed class SideTaskService(
 
         try
         {
-            var tasks = new SideTaskStore(_fileSystem).List(root)
-                .Select(listed => (listed.Layout, listed.Record, Open: owner.Open(listed.Layout)))
+            var listed = new SideTaskStore(_fileSystem).List(root);
+
+            // What an earlier process of each side-task left running once it had gone is ended first, as list-orchestrator
+            // ends what every run's steps left.
+            foreach (var (layout, _) in listed)
+            {
+                await _children.SweepAsync(layout, ListCommand).ConfigureAwait(false);
+            }
+
+            var tasks = listed
+                .Select(one => (one.Layout, one.Record, Open: owner.Open(one.Layout)))
                 .ToList();
 
             return SideTaskReports.List(root, tasks, json);
@@ -551,8 +583,8 @@ public sealed class SideTaskService(
                 withoutGraph,
 
                 // The leg tools, by the ground each turn runs on, as a reason step's: run in the main tree the side-task works
-                // over, as the person's own build there would - its writes held by the lock on the main tree every call that
-                // moves it takes - each call's records kept in the side-task's own.
+                // over, as the person's own build there would - its legs holding the lock on the main tree once each that
+                // works in it is admitted, as the call's runtime hands it - each call's records kept in the side-task's own.
                 ground => _legTools.Of(new FlowLegToolsGround(
                     common.Context,
                     common.Context.Layout.MainCheckoutRoot,

@@ -152,20 +152,12 @@ public sealed class AgentPolicyConfig
     public bool? ProtectedPaths { get; init; }
 
     /// <summary>
-    /// The secret-shaped names a command an agent runs keeps from the tool's environment: every name ending with one of
-    /// <see cref="Agents.AgentChildEnvironment.SecretSuffixes"/> is taken from it otherwise, beside every name the
-    /// configuration appoints, which is never given back. Left out where none is given back, which is the default; given
-    /// empty it is refused.
+    /// The secret-shaped names a child of an agent keeps from the tool's environment - the <c>claude</c> child and the verb
+    /// <c>harness_read</c> runs: every name ending with one of <see cref="Agents.AgentChildEnvironment.SecretSuffixes"/> is
+    /// taken from it otherwise, beside every name the configuration appoints, which is never given back. Left out where
+    /// none is given back, which is the default; given empty it is refused.
     /// </summary>
     public List<string>? KeepEnvironment { get; init; }
-
-    /// <summary>
-    /// How many seconds a command an agent runs may take where its call names no time, at most
-    /// <see cref="Agents.AgentCommandSettings.MostTimeoutSeconds"/>, what a command's timer holds. Left out, which is the
-    /// default, such a command has no time of its own: it runs until it ends, the step's stall bound ends it, or the
-    /// step's own bounds do. A call names any time up to what a timer holds, whatever this says.
-    /// </summary>
-    public int? CommandTimeoutSeconds { get; init; }
 
     /// <summary>
     /// Whether an agent may start where this machine has no operating-system isolation of its commands

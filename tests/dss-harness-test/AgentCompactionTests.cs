@@ -376,7 +376,7 @@ public sealed class AgentCompactionTests : IDisposable
             new RunStarted(1),
             new MessageSent("do the work", AgentMessageKind.FirstPrompt),
             new TurnStarted(1),
-            new AssistantMessage("one", [new AgentToolCall("c-1", AgentTools.RunCommand)]),
+            new AssistantMessage("one", [new AgentToolCall("c-1", AgentTools.SearchFiles)]),
             new ToolCallFinished("c-1", Ok: true, TimeSpan.Zero, longInput, "ok"),
             new TurnStarted(2),
             new AssistantMessage("two", []),

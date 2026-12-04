@@ -6,33 +6,23 @@ using DssHarness.Core.Text;
 namespace DssHarness.Core.Agents;
 
 /// <summary>
-/// What the configuration says of an agent's commands, under <c>agentPolicy</c>: the names a child is given back, and how
-/// long a command runs where its call names no time of its own - none of the tool's: where neither says, a command runs
-/// until it ends, the step's stall bound ends it, or the step's own bounds do (its <c>timeoutMinutes</c>, its budget).
+/// What the configuration says of an agent's children, under <c>agentPolicy</c> - the <c>claude</c> child and the verb
+/// <c>harness_read</c> runs: the secret-shaped names a child is given back. No agent runs a command, so nothing here
+/// bounds one: a leg tool's run is bounded as a leg step's is.
 /// </summary>
 /// <param name="KeepEnvironment">The secret-shaped names a child keeps (<c>agentPolicy.keepEnvironment</c>); empty where none is given back.</param>
-/// <param name="CommandTimeoutSeconds">
-/// How long a command runs where its call names no time (<c>agentPolicy.commandTimeoutSeconds</c>); null where the
-/// configuration names none, and such a command runs with no time of its own.
-/// </param>
-public sealed record AgentCommandSettings(IReadOnlyList<string> KeepEnvironment, int? CommandTimeoutSeconds)
+public sealed record AgentChildSettings(IReadOnlyList<string> KeepEnvironment)
 {
-    /// <summary>
-    /// The most a time may say: what a timer of milliseconds holds - the runner's, and Claude Code's - about 24 days. A
-    /// time past it would end no command, but fail the one it was set on once it had started.
-    /// </summary>
-    public const int MostTimeoutSeconds = int.MaxValue / 1000;
+    /// <summary>What holds where the configuration says nothing: no name given back.</summary>
+    public static AgentChildSettings Default { get; } = new([]);
 
-    /// <summary>What holds where the configuration says nothing: no name given back, and no time of a command's.</summary>
-    public static AgentCommandSettings Default { get; } = new([], null);
-
-    /// <summary>What <paramref name="policy"/> says: no name given back where it gives none, and no time where it names none.</summary>
+    /// <summary>What <paramref name="policy"/> says: no name given back where it gives none.</summary>
     /// <param name="policy">The configuration's <c>agentPolicy</c>; null where it has none.</param>
-    public static AgentCommandSettings Of(AgentPolicyConfig? policy) => new(policy?.KeepEnvironment ?? [], policy?.CommandTimeoutSeconds);
+    public static AgentChildSettings Of(AgentPolicyConfig? policy) => new(policy?.KeepEnvironment ?? []);
 }
 
 /// <summary>
-/// The environment a child of an agent is given, on every client: a command of the tool runtime, and the <c>claude</c>
+/// The environment a child of an agent is given, on every client: the verb <c>harness_read</c> runs, and the <c>claude</c>
 /// child, which loses the same before its own names are set. It loses every name the configuration appoints a value of
 /// the slot for - a provider's keys, a client's settings, whether or not the tool's own environment holds them - and every
 /// secret-shaped name (<see cref="SecretSuffixes"/>), less those <c>agentPolicy.keepEnvironment</c> gives back; an
@@ -122,9 +112,9 @@ public static class AgentChildEnvironment
     }
 
     /// <summary>
-    /// Every problem <paramref name="policy"/>'s command keys hold, each by its key: <c>keepEnvironment</c> given empty, or
-    /// naming what is no variable's name, no secret-shaped name - which nothing takes away - or a name the configuration
-    /// appoints, which is never given; a command's time below one second, or past what a command's timer holds.
+    /// Every problem <paramref name="policy"/>'s <c>keepEnvironment</c> holds, each by its key: given empty, or naming what
+    /// is no variable's name, no secret-shaped name - which nothing takes away - or a name the configuration appoints,
+    /// which is never given.
     /// </summary>
     /// <param name="policy">The configuration's <c>agentPolicy</c>; null where it has none.</param>
     /// <param name="appointed">Every name the configuration appoints.</param>
@@ -158,15 +148,6 @@ public static class AgentChildEnvironment
             {
                 problems.Add($"agentPolicy.keepEnvironment[{at}] '{name}' gives back nothing: a child loses only the names the configuration appoints and those ending {string.Join(", ", SecretSuffixes)}");
             }
-        }
-
-        if (policy.CommandTimeoutSeconds is { } seconds && seconds < 1)
-        {
-            problems.Add($"agentPolicy.commandTimeoutSeconds is {seconds.ToString(CultureInfo.InvariantCulture)}, and a command runs for one second at least");
-        }
-        else if (policy.CommandTimeoutSeconds is { } past && past > AgentCommandSettings.MostTimeoutSeconds)
-        {
-            problems.Add($"agentPolicy.commandTimeoutSeconds is {past.ToString(CultureInfo.InvariantCulture)}, past the {AgentCommandSettings.MostTimeoutSeconds.ToString(CultureInfo.InvariantCulture)} a command's timer holds");
         }
 
         return problems;

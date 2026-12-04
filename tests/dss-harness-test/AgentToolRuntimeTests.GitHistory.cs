@@ -1,4 +1,5 @@
 using DssHarness.Core.Agents.Runtime;
+using DssHarness.Core.Git;
 
 namespace DssHarness.Tests;
 
@@ -36,12 +37,54 @@ public sealed partial class AgentToolRuntimeTests
         await _harness.InitializeGitRepositoryAsync(_worktree, Token);
         var runtime = Open();
         Assert.Equal(
-            (false, "to '--output=written' is no name of a commit: name one by its hash, a branch, a tag or HEAD, never by a word that begins with '-'"),
+            (false, $"to '--output=written' is no name of a commit: it begins with '-', which git would read as an option. Name one by {GitRefName.CommitNamed} - log lists the commits with their messages"),
             Said(await Call(runtime, AgentTools.GitHistory, ("op", "log"), ("to", "--output=written"))));
         Assert.False(File.Exists(Path.Combine(_worktree, "written")));
         Assert.Equal(
             (false, "commit 'no-such-branch' names no commit of the repository at '.'"),
             Said(await Call(runtime, AgentTools.GitHistory, ("op", "show"), ("commit", "no-such-branch"))));
+    }
+
+    /// <summary>
+    /// A commit is named by a ref's name or a hash, and steps to an ancestor after it, alone: every other form of git's
+    /// revision grammar - a search of the commits' messages, which git matches by a regular expression in time nothing
+    /// bounds, a reflog's entry, a peeling, a path in a tree, a range - is refused before git is asked, though each names a
+    /// commit of the repository; the names it takes resolve.
+    /// </summary>
+    [Fact]
+    public async Task GitHistory_ACommitNamedByARevisionSearchOrRange_IsRefusedBeforeGitIsAsked()
+    {
+        await _harness.InitializeGitRepositoryAsync(_worktree, Token);
+        Write("a.txt", "one\n");
+        await _harness.CommitAllAsync(_worktree, "first", Token);
+        Write("a.txt", "two\n");
+        await _harness.CommitAllAsync(_worktree, "second", Token);
+        var runtime = Open();
+        string Refused(string named, string why) => $"from '{named}' is no name of a commit: {why}. Name one by {GitRefName.CommitNamed} - log lists the commits with their messages";
+
+        foreach (var (named, why) in new[]
+        {
+            (":/first", "it holds ':'"),
+            ("HEAD^{/first}", "what follows 'HEAD' is no step to an ancestor: it holds '{'"),
+            ("HEAD@{1}", "it holds '@{'"),
+            ("HEAD^{commit}", "what follows 'HEAD' is no step to an ancestor: it holds '{'"),
+            ("HEAD:a.txt", "it holds ':'"),
+            ("HEAD~1..HEAD", "what follows 'HEAD' is no step to an ancestor: it holds '.'"),
+            ("HEAD..HEAD", "it holds '..'"),
+            ("HEAD^!", "what follows 'HEAD' is no step to an ancestor: it holds '!'"),
+            ("@", "it is '@' alone"),
+            ("", "it is empty"),
+        })
+        {
+            Assert.Equal((false, Refused(named, why)), Said(await Call(runtime, AgentTools.GitHistory, ("op", "log"), ("from", named))));
+        }
+
+        var head = (await _harness.GitClient.ResolveCommitAsync(_worktree, "HEAD", Token))!;
+
+        foreach (var named in new[] { "HEAD~1", "HEAD^", "HEAD^~0", head, head[..12] + "~1" })
+        {
+            Assert.True((await Call(runtime, AgentTools.GitHistory, ("op", "log"), ("from", named))).Ok, named);
+        }
     }
 
     /// <summary>

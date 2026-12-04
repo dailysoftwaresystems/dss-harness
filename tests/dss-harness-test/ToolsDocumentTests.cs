@@ -1,6 +1,9 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.ClaudeCode;
+using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Agents.Runtime;
+using DssHarness.Core.Agents.SideTasks;
+using DssHarness.Core.Hosts;
 
 namespace DssHarness.Tests;
 
@@ -17,6 +20,9 @@ public sealed class ToolsDocumentTests
 
     /// <summary>The chapter of the page that says Claude Code's own tools.</summary>
     private const string ClaudeCodesChapter = "Claude Code's own tools";
+
+    /// <summary>The chapter of the page whose sections are the tools an earlier release gave and this one gives none.</summary>
+    private const string RetiredChapter = "Retired tools";
 
     /// <summary>
     /// The page's tool sections are the registry's tools, in its order, each under a heading that is its name alone -
@@ -51,6 +57,56 @@ public sealed class ToolsDocumentTests
     }
 
     /// <summary>
+    /// <c>harness_read</c>'s section says every verb it serves, in the table's order, each with the members it takes in
+    /// theirs - each it needs said to be required, and "nothing more" where it takes none - and the verbs that answer in
+    /// text, in that order: so a verb or a member added to the table, or moved between verbs, is said where it belongs.
+    /// </summary>
+    [Fact]
+    public void HarnessReadsSection_SaysEveryVerbItServes_WithItsMembers_AndThoseThatAnswerInText()
+    {
+        var lines = SectionLines(AgentTools.HarnessRead);
+        var said = ListUnder(lines, "- **Input:**");
+
+        Assert.Equal(HarnessReadVerbs.Served.Select(verb => verb.Name), said.Select(item => Quoted([item])[0]));
+        Assert.All(HarnessReadVerbs.Served.Zip(said), pair =>
+        {
+            var (verb, item) = pair;
+
+            Assert.Equal([verb.Name, .. verb.Members.Select(member => member.Name)], Quoted([item]));
+            Assert.Equal(verb.Members.Count == 0, item.TrimEnd(';', '.') == $"`{verb.Name}`: nothing more");
+            Assert.All(verb.Members, member => Assert.Equal(member.Needed, item.Contains($"`{member.Name}` (required)", StringComparison.Ordinal)));
+        });
+        Assert.Contains(
+            $"these answer in text, on both their streams: {string.Join(", ", HarnessReadVerbs.Served.Where(verb => !verb.Json).Select(verb => $"`{verb.Name}`"))}.",
+            Prose.Words(string.Join('\n', lines)),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// <c>harness_read</c>'s section says every verb it refuses with the reason the tool gives - those left out, the
+    /// side-task's, and every other as one that reads a slot or writes the tool's own state - and every option of a served
+    /// verb's that is not given, with its reason, in the table's order: the page refuses what the tool refuses, as it says it.
+    /// </summary>
+    [Fact]
+    public void HarnessReadsSection_SaysEveryVerbItRefuses_AndEveryOptionNotGiven_EachWithWhy()
+    {
+        var lines = SectionLines(AgentTools.HarnessRead);
+        var withheld = HarnessReadVerbs.Served.SelectMany(verb => verb.Withheld.Select(option => (Verb: verb.Name, option.Option, option.Why))).ToList();
+
+        Assert.Equal(
+            [
+                .. HarnessReadVerbs.LeftOut.Select(left => $"`{left.Verb}`: {left.Why};"),
+                $"`{SideTaskService.RunCommand}`: {SideTaskService.NoAgentStartsOne};",
+                $"every other verb the tool has: {HarnessReadVerbs.WhyNot(AgentPolicy.SlotOrStateVerbs[0])}.",
+            ],
+            ListUnder(lines, "- **Refuses:**"));
+        Assert.NotEmpty(withheld);
+        Assert.Equal(
+            withheld.Select((option, index) => $"`{option.Option}` of `{option.Verb}`: {option.Why}{(index == withheld.Count - 1 ? '.' : ';')}"),
+            ListUnder(lines, "  An option that is not given, saying why:"));
+    }
+
+    /// <summary>
     /// The chapter on Claude Code's own tools names exactly the ones a side-task's launch keeps and the ones no launch is
     /// ever given, each as Claude Code names it.
     /// </summary>
@@ -60,6 +116,29 @@ public sealed class ToolsDocumentTests
         Assert.Equal(
             [.. ClaudeCodeTools.OwnWeb.Select(tool => tool.Name), .. ClaudeCodeTools.NeverOffered],
             Quoted(Chapter(ClaudeCodesChapter)));
+    }
+
+    /// <summary>
+    /// The chapter on retired tools has a section for each tool an earlier release gave and this one gives none, in the
+    /// table's order and no other, each saying the sentence a call of it is refused with; and no other part of the page
+    /// names one, so no section reads as if it were still given.
+    /// </summary>
+    [Fact]
+    public void TheRetiredChapter_SaysEveryRetiredTool_WithWhatACallOfItIsRefusedWith_AndNoOtherPartNamesIt()
+    {
+        var sections = Sections(RetiredChapter);
+
+        Assert.Equal(AgentTools.RetiredTools.Select(tool => tool.Name), sections.Select(section => section.Name));
+        Assert.All(AgentTools.RetiredTools, tool => Assert.Contains(
+            $"**Refused with:** {tool.Refusal}",
+            sections.Single(section => section.Name == tool.Name).Words,
+            StringComparison.Ordinal));
+
+        var lines = Page.ReplaceLineEndings("\n").Split('\n');
+        var start = Array.IndexOf(lines, $"## {RetiredChapter}");
+        var rest = string.Join('\n', [.. lines.Take(start), .. lines.Skip(start + 1).SkipWhile(line => !line.StartsWith("## ", StringComparison.Ordinal))]);
+
+        Assert.All(AgentTools.RetiredTools, tool => Assert.DoesNotContain(tool.Name, rest, StringComparison.Ordinal));
     }
 
     /// <summary>The README's list of documents links the page, its line read whole.</summary>
@@ -72,11 +151,15 @@ public sealed class ToolsDocumentTests
             StringComparison.Ordinal);
     }
 
-    /// <summary>The page help names by its address is this page: the address ends with the path the page is read at here.</summary>
+    /// <summary>
+    /// The page help names by its address is this page: the address is the project's, on its main branch, and ends with the
+    /// path the page is read at here, which reads this page.
+    /// </summary>
     [Fact]
     public void TheAddressHelpNames_IsThisPagesPath()
     {
-        Assert.Equal("https://github.com/dailysoftwaresystems/dss-harness/blob/main/docs/tools.md", AgentTools.DocumentAddress);
+        Assert.StartsWith($"{ToolPackage.ProjectUrl}/blob/main/", AgentTools.DocumentAddress, StringComparison.Ordinal);
+        Assert.EndsWith($"/{AgentTools.DocumentPath}", AgentTools.DocumentAddress, StringComparison.Ordinal);
         Assert.Equal(Page, Prose.Raw(AgentTools.DocumentPath.Split('/')));
     }
 
@@ -95,14 +178,58 @@ public sealed class ToolsDocumentTests
     }
 
     /// <summary>
-    /// The tool sections of the tools chapter, each its name and its words as a person reads them; a heading in that
-    /// chapter that is not a tool's name alone fails the test.
+    /// The tool sections of the chapter <paramref name="chapter"/> - the tools chapter where none is named - each its name
+    /// and its words as a person reads them; a heading in that chapter that is not a tool's name alone fails the test.
     /// </summary>
-    private static IReadOnlyList<(string Name, string Words)> Sections()
+    private static IReadOnlyList<(string Name, string Words)> Sections(string chapter = ToolsChapter)
+        => [.. RawSections(chapter).Select(section => (section.Name, Prose.Words(string.Join('\n', section.Lines))))];
+
+    /// <summary>The lines of the tools chapter's section on <paramref name="tool"/>, as they are stored.</summary>
+    private static IReadOnlyList<string> SectionLines(string tool)
+        => RawSections().Single(section => section.Name == tool).Lines;
+
+    /// <summary>
+    /// The items of the list right under the line of <paramref name="lines"/> that begins with <paramref name="heading"/>,
+    /// each with the lines it wraps onto joined by a space: the lines that begin <c>"  - "</c> after it, and those indented
+    /// further that carry one on, to the first line that does neither; a line indented as the heading's own wrapping, before
+    /// the first item, is the heading's.
+    /// </summary>
+    private static IReadOnlyList<string> ListUnder(IReadOnlyList<string> lines, string heading)
+    {
+        var start = lines.ToList().FindIndex(line => line.StartsWith(heading, StringComparison.Ordinal));
+        var items = new List<string>();
+
+        Assert.True(start >= 0, $"the section has no line beginning '{heading}'");
+
+        foreach (var line in lines.Skip(start + 1))
+        {
+            if (line.StartsWith("  - ", StringComparison.Ordinal))
+            {
+                items.Add(line["  - ".Length..]);
+            }
+            else if (items.Count > 0 && line.StartsWith("    ", StringComparison.Ordinal))
+            {
+                items[^1] += " " + line.TrimStart();
+            }
+            else if (items.Count > 0 || !line.StartsWith("  ", StringComparison.Ordinal) || line.Trim().Length == 0)
+            {
+                break;
+            }
+        }
+
+        Assert.NotEmpty(items);
+        return items;
+    }
+
+    /// <summary>
+    /// The tool sections of the chapter <paramref name="chapter"/> - the tools chapter where none is named - each its name
+    /// and its lines as they are stored; a heading in that chapter that is not a tool's name alone fails the test.
+    /// </summary>
+    private static IReadOnlyList<(string Name, IReadOnlyList<string> Lines)> RawSections(string chapter = ToolsChapter)
     {
         var sections = new List<(string Name, List<string> Lines)>();
 
-        foreach (var line in Chapter(ToolsChapter))
+        foreach (var line in Chapter(chapter))
         {
             if (line.StartsWith("### ", StringComparison.Ordinal))
             {
@@ -117,7 +244,7 @@ public sealed class ToolsDocumentTests
             }
         }
 
-        return [.. sections.Select(section => (section.Name, Prose.Words(string.Join('\n', section.Lines))))];
+        return [.. sections.Select(section => (section.Name, (IReadOnlyList<string>)section.Lines))];
     }
 
     /// <summary>Each word of <paramref name="lines"/> in backquotes, in the order they stand.</summary>

@@ -158,7 +158,15 @@ public static class ServiceRegistration
             provider.GetRequiredService<IFileSystem>(),
             provider.GetRequiredService<IProcessIdentity>(),
             GitWorkRecords.FileIn(provider.GetRequiredService<IHostPlatform>(), Environment.GetEnvironmentVariable))));
-        services.AddSingleton<IGitClient, GitClient>();
+
+        // The mirrors of the pinned trees, one set for the process, whichever client asks over them.
+        services.AddSingleton(provider => new GitMirrors(provider.GetRequiredService<IFileSystem>()));
+
+        // Every git of the tool's runs the filters the configuration names where a repository's attributes name them, but
+        // in a process an agent's tool started - which carries the agent's mark (AgentChildEnvironment.AgentMarker), as
+        // every child of an agent's does - whose gits run none (GitOwnSettings.NoFilters): the attributes are a file of the
+        // tree, which the agent writes, and choose what runs.
+        services.AddSingleton<IGitClient>(provider => GitClientOf(provider, filtersRun: Environment.GetEnvironmentVariable(AgentChildEnvironment.AgentMarker) is null));
         services.AddSingleton<IRepositoryLocator, RepositoryLocator>();
         services.AddSingleton<IConfigStore, JsonConfigStore>();
         services.AddSingleton<IGitIgnoreManager, GitIgnoreManager>();
@@ -343,6 +351,7 @@ public static class ServiceRegistration
             provider.GetRequiredService<Agents.Isolation.IAgentIsolation>(),
             provider.GetRequiredService<Codebase.ICodebaseGraphService>(),
             provider.GetRequiredService<FlowLegTools>(),
+            provider.GetRequiredService<ChildSessions>(),
             provider.GetRequiredService<TimeProvider>()));
 
         // The harness's own tools, built for the API clients to give their agents and served to Claude Code's through the
@@ -373,20 +382,19 @@ public static class ServiceRegistration
         });
         services.AddSingleton<Web.Search.HarnessWebSearch>();
         services.AddSingleton<Web.Search.WebSearchKeys>();
+        // The agent's tools ask git through a client that runs no filter the configuration names (GitOwnSettings.NoFilters):
+        // the attributes that choose one are a file of the tree, which the agent writes, and its tools' gits run outside
+        // every isolation.
         services.AddSingleton(provider => new Agents.Runtime.AgentToolHost(
             provider.GetRequiredService<IFileSystem>(),
             provider.GetRequiredService<IHostPlatform>(),
-            provider.GetRequiredService<IGitClient>(),
+            GitClientOf(provider, filtersRun: false),
             provider.GetRequiredService<PhaseRunner>(),
             provider.GetRequiredService<ChildSessions>(),
             provider.GetRequiredService<Web.HarnessFetch>(),
             provider.GetRequiredService<IToolIdentityProvider>(),
             provider.GetRequiredService<TimeProvider>(),
-            search: provider.GetRequiredService<Web.Search.HarnessWebSearch>())
-        {
-            // A command whose program is heavy holds one of this machine's process slots for its run, as a shard does.
-            CommandSlots = provider.GetRequiredService<CommandSlots>(),
-        });
+            search: provider.GetRequiredService<Web.Search.HarnessWebSearch>()));
         services.AddSingleton<IWorkflowValidationService, WorkflowValidationService>();
         services.AddSingleton<IWorkflowExportService, WorkflowExportService>();
         services.AddSingleton<IWorkflowCacheService, WorkflowCacheService>();
@@ -586,4 +594,21 @@ public static class ServiceRegistration
 
         return services;
     }
+
+    /// <summary>
+    /// A git client over what <paramref name="provider"/> registers - its process runner, its output, its pins and the
+    /// process's one set of mirrors among them - that runs the filters the configuration names where
+    /// <paramref name="filtersRun"/> says so.
+    /// </summary>
+    private static GitClient GitClientOf(IServiceProvider provider, bool filtersRun)
+        => new(
+            provider.GetRequiredService<IProcessRunner>(),
+            provider.GetRequiredService<IHarnessOutput>(),
+            provider.GetRequiredService<IFilePermissions>(),
+            provider.GetRequiredService<GitLocalVariables>(),
+            provider.GetRequiredService<IFileSystem>(),
+            provider.GetRequiredService<IHostPlatform>(),
+            provider.GetRequiredService<GitDirectoryPins>(),
+            provider.GetRequiredService<GitMirrors>(),
+            filtersRun);
 }

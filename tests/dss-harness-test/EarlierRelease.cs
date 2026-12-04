@@ -127,6 +127,29 @@ internal static class EarlierRelease
     }
 
     /// <summary>
+    /// <paramref name="frozen"/> with <paramref name="rule"/>, a <c>Run(...)</c> rule, second among the restrictions of every
+    /// step that holds any, as release 0.7.2 wrote a step's rules in the order its file gave them - where this build refuses
+    /// a file that declares one.
+    /// </summary>
+    /// <param name="frozen">The definition as this build froze it.</param>
+    /// <param name="rule">The rule.</param>
+    public static JsonObject WithRunRule(JsonObject frozen, string rule)
+    {
+        var earlier = frozen.DeepClone().AsObject();
+        var ruled = 0;
+
+        foreach (var restrictions in Steps(earlier).Select(step => step["restrictions"]).OfType<JsonArray>().Where(rules => rules.Count > 0).ToList())
+        {
+            restrictions.Insert(1, JsonValue.Create(rule));
+            ruled++;
+        }
+
+        // A form that changed nothing would let a test pass over the definition it meant to change.
+        Assert.NotEqual(0, ruled);
+        return earlier;
+    }
+
+    /// <summary>
     /// Writes <paramref name="earlier"/> as the run's <c>definition.json</c>, and in its <c>flow.json</c> the digest the
     /// earlier release recorded of it - the SHA-256 of the definition as that release wrote it, its path left empty.
     /// </summary>

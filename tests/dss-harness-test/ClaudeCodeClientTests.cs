@@ -334,7 +334,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         kit.Own["MCP_GITHUB_TOKEN"] = "mcp-1";
         kit.Own["CLAUDE_CODE_MESSAGING_TOKEN"] = "session-1";
 
-        var result = await kit.Client().RunAsync(kit.Run() with { Commands = AgentCommandSettings.Default with { KeepEnvironment = ["NPM_TOKEN", "MCP_GITHUB_TOKEN"] } }, new Sink(), Token);
+        var result = await kit.Client().RunAsync(kit.Run() with { Child = AgentChildSettings.Default with { KeepEnvironment = ["NPM_TOKEN", "MCP_GITHUB_TOKEN"] } }, new Sink(), Token);
 
         Assert.Equal(AgentRunStatus.Completed, result.Status);
 
@@ -429,15 +429,14 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// A Claude Code launch serves commands and reads through the harness: <c>--tools</c> names none of Claude Code's own -
-    /// no <c>Bash</c>, <c>Read</c>, <c>Edit</c> or <c>Write</c> - and the launch is served the runtime's command tool and
-    /// file tools, each with an ask rule; a served <c>run_command</c> runs through the tool runtime - its answer the
-    /// runtime's, its output kept where the runtime keeps every command's - and a served read and write go through it too.
-    /// Red where a launch keeps Claude Code's own shell or file tools: <c>--tools</c> names them, the init offers them, and
-    /// the served list holds no <c>run_command</c>.
+    /// A Claude Code launch serves reads and writes through the harness, and no command: <c>--tools</c> names none of
+    /// Claude Code's own - no <c>Bash</c>, <c>Read</c>, <c>Edit</c> or <c>Write</c> - and the launch is served the
+    /// runtime's file tools, each with an ask rule, and no tool that runs a command, <c>run_command</c> retired; a served
+    /// read and write go through the tool runtime. Red where a launch keeps Claude Code's own shell or file tools:
+    /// <c>--tools</c> names them, or the init offers them.
     /// </summary>
     [Fact]
-    public async Task AClaudeCodeLaunch_ServesCommandsAndReadsThroughTheHarness()
+    public async Task AClaudeCodeLaunch_ServesReadsAndWritesThroughTheHarness_AndNoCommand()
     {
         using var kit = new Kit();
         kit.Script(
@@ -446,8 +445,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             {
                 ["calls"] = new JsonArray(
                     new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" } },
-                    new JsonObject { ["tool"] = "mcp__dssharness__create_file", ["input"] = new JsonObject { ["path"] = "made.txt", ["content"] = "made\n" } },
-                    new JsonObject { ["tool"] = "mcp__dssharness__run_command", ["input"] = new JsonObject { ["program"] = "git", ["args"] = new JsonArray("--version") } }),
+                    new JsonObject { ["tool"] = "mcp__dssharness__create_file", ["input"] = new JsonObject { ["path"] = "made.txt", ["content"] = "made\n" } }),
             },
         ]);
         var sink = new Sink();
@@ -462,22 +460,46 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.Equal(Given, settings["permissions"]!["ask"]!.AsArray().Select(rule => rule!.GetValue<string>()));
 
         var offered = Assert.Single(sink.Of<SessionStarted>()).Tools;
-        Assert.Contains("mcp__dssharness__run_command", offered);
+        Assert.DoesNotContain("mcp__dssharness__run_command", offered);
         Assert.Contains(ViewFile, offered);
         Assert.Contains("mcp__dssharness__create_file", offered);
         Assert.DoesNotContain(offered, tool => tool is "Bash" or "Read" or "Edit" or "Write" or "Grep" or "Glob" or "NotebookEdit");
 
-        // Each call ran through the runtime: the read its lines, the write its file, the command its answer and its log.
+        // Each call ran through the runtime: the read its lines, the write its file.
         Assert.Equal(0, result.Denials);
         Assert.Equal(1, result.FilesWritten);
         Assert.Equal("made\n", File.ReadAllText(Path.Combine(kit.Worktree, "made.txt")));
 
         var finished = sink.Of<ToolCallFinished>();
-        Assert.Equal([true, true, true], finished.Select(call => call.Ok));
+        Assert.Equal([true, true], finished.Select(call => call.Ok));
         Assert.All(finished, call => Assert.True(call.Ran));
         Assert.Contains("1\talpha", finished[0].Result, StringComparison.Ordinal);
-        Assert.Matches(@"^exit 0, after \d+[.,]\d s:\ngit version", finished[2].Result);
-        Assert.True(File.Exists(AgentCallRecords.ResultFile(kit.StepDirectory, finished[2].Id)), "the command's output was not kept where the runtime keeps every command's");
+    }
+
+    /// <summary>
+    /// A stream an earlier release's Claude Code launch stored holds its calls of <c>run_command</c> by the name the
+    /// engine's tool server served it by, <c>mcp__dssharness__run_command</c>: each is read as the runtime's tool it was -
+    /// paired with its answer, its input as written - by the one reading of a stream's calls, so the account and
+    /// class-closure read it as they read an API client's. No launch is served it now.
+    /// </summary>
+    [Fact]
+    public void AStoredCallOfRunCommand_IsReadAsTheRuntimesTool()
+    {
+        var served = ClaudeCodeTools.ServedName("run_command");
+        AgentEvent[] stream =
+        [
+            new RunStarted(1),
+            new AssistantMessage("checking", [new AgentToolCall("toolu_1", served)]),
+            new ToolCallFinished("toolu_1", Ok: true, TimeSpan.Zero, """{"program":"git","args":["status"]}""", "clean"),
+        ];
+
+        Assert.Equal("mcp__dssharness__run_command", served);
+        Assert.Equal("run_command", AgentStreamCalls.ToolOf(served));
+
+        var call = Assert.Single(AgentStreamCalls.Answered(stream));
+
+        Assert.Equal(("toolu_1", "run_command", "git"), (call.Id, call.Tool, call.Input["program"]!.GetValue<string>()));
+        Assert.DoesNotContain(served, Given);
     }
 
     /// <summary>
@@ -3105,8 +3127,8 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// The run's reporter is given the engine's tool server's tools that read and no other, whatever capabilities its ground
-    /// names, and none of Claude Code's own.
+    /// The run's reporter is given the engine's tool server's tools that read inside its one root and no other, whatever
+    /// capabilities its ground names, and none of Claude Code's own.
     /// </summary>
     [Fact]
     public async Task TheRunsReporter_IsGivenTheToolsThatReadAlone()
@@ -3120,7 +3142,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.Equal(AgentRunStatus.Completed, result.Status);
         Assert.Equal(string.Empty, Value(Assert.Single(kit.Launches()).Arguments, "--tools"));
         Assert.Equal(
-            ["mcp__dssharness__find_files", "mcp__dssharness__git_history", "mcp__dssharness__harness_read", "mcp__dssharness__read_result", "mcp__dssharness__search_files", ViewFile],
+            ["mcp__dssharness__find_files", "mcp__dssharness__read_result", "mcp__dssharness__search_files", ViewFile],
             JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!["permissions"]!["ask"]!.AsArray().Select(rule => rule!.GetValue<string>()));
     }
 
@@ -3848,7 +3870,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         .. new[]
         {
             "create_directory", "create_file", "delete_directory", "delete_file", "find_files", "git_history", "harness_read", "insert_in_file",
-            "move_path", "read_result", "replace_in_file", "run_command", "search_files", "view_file", "web_fetch",
+            "move_path", "read_result", "replace_in_file", "search_files", "view_file", "web_fetch",
         }.Select(tool => "mcp__dssharness__" + tool),
     ];
 

@@ -500,9 +500,9 @@ public sealed class AdvisorRunnerTests
     }
 
     /// <summary>
-    /// The advice's agent may run commands that only read, so it is isolated as a step's is: asked over its own ground and
-    /// directory, and where agentPolicy.isolation is required and this machine has no isolation, no advice is obtained -
-    /// the refusal its reason - and the advisor's run is never asked.
+    /// An advisor a repository's own definition gives run - here by naming no capabilities - is given the leg tools, so it
+    /// is isolated as a step's is: asked over its own ground and directory, and where agentPolicy.isolation is required and
+    /// this machine has no isolation, no advice is obtained - the refusal its reason - and the advisor's run is never asked.
     /// </summary>
     [Fact]
     public async Task WithNoIsolationWhereItIsRequired_NoAdviceIsObtained_AndNoRunAsked()
@@ -522,6 +522,29 @@ public sealed class AdvisorRunnerTests
         Assert.Empty(agents.Asked);
         Assert.Equal(directory, Assert.Single(isolation.Asked).LaunchDirectory);
         Assert.Contains(AgentCapability.Run, Assert.Single(isolation.Asked).Ground.Given);
+    }
+
+    /// <summary>
+    /// An advisor that only reads - the shipped one is given read alone - may run no command, so it needs no isolation:
+    /// where agentPolicy.isolation is required and this machine has none, it advises all the same, and nothing is probed.
+    /// </summary>
+    [Fact]
+    public async Task AnAdvisorThatOnlyReads_AdvisesWithNoIsolationWhereItIsRequired_NothingProbed()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "agents", "advisor.md"), "---\nname: advisor\ndescription: recommends\ncapabilities: [read]\nwrites: false\n---\nYou recommend.\n");
+        agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"retry","why":"it went wrong"}""");
+        var platform = new FixedIsolationPlatform(DssHarness.Core.Platform.IsolationAvailability.None("bubblewrap is not here", "install it"));
+        var isolation = new DssHarness.Core.Agents.Isolation.AgentIsolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+
+        var advice = await Runner(kit, agents, isolation: isolation).AdviseAsync(Call(kit), Token);
+
+        Assert.Equal(("retry", (string?)null), (advice.Answer, advice.NotObtained));
+        Assert.Equal([AgentCapability.Read], Assert.Single(agents.Asked).Ground!.Given);
+        Assert.Empty(platform.Probed);
     }
 
     /// <summary>

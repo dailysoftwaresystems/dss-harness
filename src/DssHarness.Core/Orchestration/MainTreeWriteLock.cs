@@ -12,7 +12,9 @@ namespace DssHarness.Core.Orchestration;
 /// <para>
 /// Every write the engine makes in the main tree - a fold, a deletion that folds, a refresh, a rebase, a commit step -
 /// takes it, from the measure its write is weighed by to its last write, and so does every write tool and every command
-/// of a side-task's agent, for the duration of the one write or command. A fold never weighs or writes a file a running
+/// of a side-task's agent, for the duration of the one write or command, and each leg of a side-task's leg tool call
+/// that works in the main tree, once its machine admits it, for its work - never while it waits for its slot, so a wait
+/// in the machine's queue never holds the folds back (<see cref="Runs.LegRunRequest.TreeHold"/>). A fold never weighs or writes a file a running
 /// write or command is part way through, and a side-task's write waits while a fold applies; a long command holds the
 /// folds back for as long as it runs, and each side waits out the other rather than refusing, for neither can tell how
 /// long the other's work is, and both end. The engine's wait ends with the command's or the step's own stop, nothing

@@ -152,6 +152,10 @@ public static partial class HelpTopics
             "ignored; one side-task: its task.json, stored stream, transcript, denials and web, its conversation where "
             + "its client stores one, and its own codebase graph (graph/, its map and each call of the graph tool) where it "
             + $"was given one, and {OrchestratorLayout.StepPagesDirectoryName}/ (the whole result of each ask of more than one page its graph tool answered, and where each page of a call's whole result read_result reads begins, which their later pages read); <task>.owner.json beside it while a side-task holds it open"),
+        ($"{HarnessLayout.SideTasksDirectoryName}/<task>/{OrchestratorLayout.ChildrenDirectoryName}/<session>{OrchestratorLayout.ChildExtension}",
+            "ignored; on Linux and macOS: a session or process group what one of the side-task's leg tool calls starts "
+            + "leads while anything is in it, ended by the next run-side-task of the side-task - before anything of it runs - "
+            + "and by list-side-tasks, once its starter has gone, by one that runs outside it"),
         ($"{HarnessLayout.MutationsDirectoryName}/",
             $"contents ignored, {HarnessLayout.GitKeepFileName} tracked; the tree's mutation workers, in every tree, never "
             + $"sent to a host by sync ('{ToolPackage.Command} help mutations')"),

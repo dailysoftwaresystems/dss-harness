@@ -1623,8 +1623,9 @@ public sealed class CheckStepRunnerTests : IDisposable
     }
 
     /// <summary>
-    /// A search is made by a call whose tool ran, however its program exited: grep, rg and git grep exit 1 finding nothing,
-    /// a call that did not succeed and the very evidence a class of one site rests on, so a search citing it stands. A call
+    /// A search is made by a call whose tool ran, however its program exited: in a stream an earlier release wrote - its
+    /// agents given <c>run_command</c>, which this one retires and whose streams still read - rg exits 1 finding nothing, a
+    /// call that did not succeed and the very evidence a class of one site rests on, so a search citing it stands. A call
     /// that never ran - refused, or its input unread - searched nothing, and a search citing it is refused as one; so is a
     /// call that did not succeed in a stream written before its client said whether it ran, read by whether it went through.
     /// </summary>
@@ -1636,6 +1637,7 @@ public sealed class CheckStepRunnerTests : IDisposable
         var kit = await OrchestrationKit.PrepareAsync(temp);
         await kit.CreateAgentAsync("builder");
 
+        // A stream an earlier release wrote: its agent searched with run_command, retired since.
         WriteStream(
             kit.Harness,
             kit.Layout,

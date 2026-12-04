@@ -131,7 +131,7 @@ public sealed class AdmissionSettings
     /// <summary>
     /// Units of the dispatch queue's process class the machine runs at once, of every command on it, at least one; when no
     /// section says, or none declares admission at all, the machine's logical processors. Its units are the shards of a
-    /// leg's tests and the heavy programs legs and agents run whole (<see cref="Execution.DispatchClassName.Process"/>).
+    /// leg's tests and the heavy programs legs run whole (<see cref="Execution.DispatchClassName.Process"/>).
     /// Each run's own <c>maxParallelProcesses</c> keeps capping its counted types within it.
     /// </summary>
     public int? Processes { get; init; }

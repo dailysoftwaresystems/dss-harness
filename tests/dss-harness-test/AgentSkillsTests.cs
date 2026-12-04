@@ -125,6 +125,24 @@ public sealed class AgentSkillsTests
         Assert.Equal([$"line 4 sets '{key}', which {why}; here its text is put into the step's own prompt. Put a copy without the key in .harness-config/skills/release-notes"], problems);
     }
 
+    /// <summary>
+    /// A skill whose <c>allowed-tools</c> names Claude Code's shell - bare, narrowed to its commands, in a list or a string -
+    /// is refused wherever it is read, each naming its line and the leg tools that do its work: no agent runs a command.
+    /// </summary>
+    [Theory]
+    [InlineData("[Read, Bash]", "Bash")]
+    [InlineData("Read, Bash(git status:*)", "Bash(git status:*)")]
+    public void ASkillWhoseAllowedToolsNameTheShell_IsRefusedWhereverItIsRead(string tools, string shell)
+    {
+        var (skill, problems) = AgentSkillFileParser.Parse($"---\nname: release-notes\ndescription: writes the notes\nallowed-tools: {tools}\n---\nWrites them.\n", "release-notes");
+
+        Assert.Null(skill);
+        Assert.Equal(
+            $"line 4 names '{shell}' in allowed-tools, which runs a command, and no agent runs one: the leg tools - measure, build_leg and "
+                + "run_runner - build, test and run what config.json declares. Put a copy without it in .harness-config/skills/release-notes",
+            Assert.Single(problems));
+    }
+
     [Fact]
     public void AKeyThisToolDoesNotKnowIsRefusedNamingTheKnown()
     {
@@ -306,11 +324,11 @@ public sealed class AgentSkillsTests
     [Fact]
     public void AllowedToolsAreHeldToTheAgentsCapabilities()
     {
-        var skill = Found(SkillAt(AgentSkills.HarnessPlace, "release-notes", "---\nname: release-notes\ndescription: d\nallowed-tools: [Read, Bash, mcp__other__tool]\n---\nWrites.\n"));
+        var skill = Found(SkillAt(AgentSkills.HarnessPlace, "release-notes", "---\nname: release-notes\ndescription: d\nallowed-tools: [Read, Edit, mcp__other__tool]\n---\nWrites.\n"));
 
         Assert.Equal(
             [
-                $"skill 'release-notes' ('{skill.File}') cannot be used by step 'review.comments': it asks for the tool 'Bash', and agent 'reviewer-comments' has no 'run' capability",
+                $"skill 'release-notes' ('{skill.File}') cannot be used by step 'review.comments': it asks for the tool 'Edit', and agent 'reviewer-comments' has no 'write' capability",
                 $"skill 'release-notes' ('{skill.File}') cannot be used by step 'review.comments': it asks for the tool 'mcp__other__tool', which no capability of this tool names - an MCP tool, the sub-agent tool and the skill tool among them - and no client of this tool gives an agent one",
             ],
             skill.ProblemsFor("review.comments", "reviewer-comments", ["read"]));
@@ -433,7 +451,7 @@ public sealed class AgentSkillsTests
     [Fact]
     public void AnUnusableSkillIsRefusedWhenTheDefinitionIsChecked()
     {
-        SkillAt(AgentSkills.HarnessPlace, "release-notes", "---\nname: release-notes\ndescription: d\nallowed-tools: [Bash]\n---\nUses ${CLAUDE_PLUGIN_ROOT}.\n");
+        SkillAt(AgentSkills.HarnessPlace, "release-notes", "---\nname: release-notes\ndescription: d\nallowed-tools: [Read]\n---\nUses ${CLAUDE_PLUGIN_ROOT}.\n");
 
         var problems = Checked(prompt: "Use {skill.release-notes} here.\n");
 
