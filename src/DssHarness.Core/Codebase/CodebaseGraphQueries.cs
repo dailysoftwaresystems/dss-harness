@@ -57,8 +57,8 @@ public sealed class CodebaseGraphQueries
     /// </summary>
     private readonly ConcurrentDictionary<(string Set, GraphSide Side), SetEnds> _setEnds = new();
 
-    /// <summary>How many distinct nodes the sets of candidates of each group a card's counts went through reach together, by the group (<see cref="Together"/>): told once a group.</summary>
-    private readonly ConcurrentDictionary<string, int> _together = new(StringComparer.Ordinal);
+    /// <summary>The distinct nodes the sets of candidates of each group a card's counts went through reach together, by the group (<see cref="Together"/>): gathered once a group.</summary>
+    private readonly ConcurrentDictionary<string, HashSet<string>> _together = new(StringComparer.Ordinal);
 
     /// <summary>Which of those sets hold a file, by its names: made once, where a walk first asks.</summary>
     private readonly Lazy<CodeFileSets> _holding;
@@ -1110,9 +1110,10 @@ public sealed class CodebaseGraphQueries
     /// <summary>
     /// How many distinct nodes the view holds that one edge of <paramref name="edges"/> reaches from <paramref name="id"/> -
     /// those <see cref="Steps"/> gives, each set of candidates gone through - counted as a card counts them: the node's own
-    /// edges looked at, what a set reaches gathered once a view (<see cref="EndsOf"/>) and the sets it reaches together told
-    /// once for each group of them (<see cref="Together"/>), each node its own edges reach checked against those sets - so the
-    /// cards of every member of a set and of everything that names it take work linear in the two, never their product.
+    /// edges looked at, what a set reaches gathered once a view (<see cref="EndsOf"/>) and what the sets it reaches reach
+    /// together gathered once for each group of them (<see cref="Together"/>), each node its own edges reach looked up there
+    /// once - so the cards of every member of a set and of everything that names it take work linear in the two, and a card
+    /// that reaches many sets and many nodes of its own the sets' ends and its own edges, never their product.
     /// </summary>
     private int Counted(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges)
     {
@@ -1136,9 +1137,8 @@ public sealed class CodebaseGraphQueries
             }
         }
 
-        // The set that reaches most first, so each other's are counted where none before it reaches them.
-        List<SetEnds> ordered = [.. sets.DistinctBy(set => set.Key, StringComparer.Ordinal).OrderByDescending(set => set.Ends.Count).ThenBy(set => set.Key, StringComparer.Ordinal)];
-        return Together(ordered) + Work.Each(direct).Count(one => !ordered.Exists(set => set.Ends.Contains(one)));
+        var ends = Together([.. sets.DistinctBy(set => set.Key, StringComparer.Ordinal).OrderBy(set => set.Key, StringComparer.Ordinal)]);
+        return ends.Count + Work.Each(direct).Count(one => !ends.Contains(one));
     }
 
     /// <summary>The distinct nodes the view holds on <paramref name="side"/> of the set of candidates <paramref name="set"/> names: what names it, or its members - gathered once a view.</summary>
@@ -1148,20 +1148,19 @@ public sealed class CodebaseGraphQueries
             Work.Each(key.Side == GraphSide.Out ? _out[key.Set] : _in[key.Set]).Select(edge => key.Side == GraphSide.Out ? edge.To : edge.From).Where(_symbols.ContainsKey).ToHashSet(StringComparer.Ordinal)));
 
     /// <summary>
-    /// How many distinct nodes <paramref name="sets"/> reach together, the one that reaches most first: told once for each
-    /// group, as the group without its last and the last's that none of the others reach - so a group that shares its
-    /// larger sets with others counts those once, and its own last alone.
+    /// The distinct nodes <paramref name="sets"/>, in ordinal order of their keys, reach together: none for none, a set's own
+    /// for one, and for more gathered once a group, each set's ends marked once - so a card looks each node its own edges
+    /// reach up once, however many sets it reaches.
     /// </summary>
-    private int Together(List<SetEnds> sets) => sets switch
+    private IReadOnlySet<string> Together(List<SetEnds> sets) => sets switch
     {
-        [] => 0,
-        [var one] => one.Ends.Count,
-        _ => _together.GetOrAdd(string.Join('\n', sets.Select(set => set.Key)), _ =>
-        {
-            List<SetEnds> before = [.. sets.Take(sets.Count - 1)];
-            return Together(before) + Work.Each(sets[^1].Ends).Count(one => !before.Exists(set => set.Ends.Contains(one)));
-        }),
+        [] => NoEnds,
+        [var one] => one.Ends,
+        _ => _together.GetOrAdd(string.Join('\n', sets.Select(set => set.Key)), _ => sets.SelectMany(set => Work.Each(set.Ends)).ToHashSet(StringComparer.Ordinal)),
     };
+
+    /// <summary>What no set reaches.</summary>
+    private static readonly IReadOnlySet<string> NoEnds = new HashSet<string>(StringComparer.Ordinal);
 
     /// <summary>What one side of a set of candidates reaches, as a card counts through it.</summary>
     /// <param name="Key">The side and the set's id.</param>

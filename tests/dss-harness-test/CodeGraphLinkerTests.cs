@@ -4418,6 +4418,28 @@ public sealed class CodeGraphLinkerTests
             },
             Many,
             "the cards of as many methods of one name as calls of it");
+
+        // A function that calls as many names two methods share each as names one method has: each of its own callees
+        // looked up once in what its sets reach together, gathered once - never each against each set.
+        static CodebaseGraphQueries Wide(int many)
+            => CodebaseAffectedTests.QueriesOf(
+            [
+                File("a.t", [Type("app.P"), Type("app.Q"), Type("app.R"), .. Enumerable.Range(0, many).SelectMany(at => new[] { Member($"app.P.N{at}", 0), Member($"app.Q.N{at}", 0), Member($"app.R.M{at}", 0) })], scopes: [Open("app")]),
+                File("b.t", [Type("use.U"), Member("use.U.Go", 0)], [.. Enumerable.Range(0, many).SelectMany(at => new[] { Call("use.U.Go", $"N{at}", 0, new ExtractQualifier(CodeQualifierKinds.Value)), Call("use.U.Go", $"M{at}", 0, new ExtractQualifier(CodeQualifierKinds.Value)) })], [Open("use")]),
+            ]);
+
+        var wide = Wide(Many);
+        Assert.True(wide.IsCandidates(CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["t:app.P.N0", "t:app.Q.N0"])));
+        Assert.Equal((0, 3 * Many), (wide.Card("t:use.U.Go").Callers, wide.Card("t:use.U.Go").Callees));
+        Assert.Equal((1, 0), (wide.Card("t:app.R.M0").Callers, wide.Card("t:app.R.M0").Callees));
+        LinearWork.Holds(
+            size =>
+            {
+                var calls = Wide(size);
+                return () => Assert.Equal(3 * size, calls.Card("t:use.U.Go").Callees);
+            },
+            Many,
+            "the card of a function that calls as many names two methods share as names one method has");
     }
 
     /// <summary>
