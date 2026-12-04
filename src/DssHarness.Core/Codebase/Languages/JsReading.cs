@@ -1078,7 +1078,7 @@ internal sealed class JsReading
     /// root the file gives and from its directory. A load named from no root the file gives - or from one a configuration
     /// merged in may give over it: spread into its object, or an argument of <c>mergeConfig</c> after another - where the file
     /// merges in a configuration another file of the tree is, bound by an import of it, is named from that one's roots first
-    /// (<see cref="ExtractImport.RootFrom"/>, <see cref="FileExtract.RunnerRoots"/>), as Vitest names what its configuration
+    /// (<see cref="ExtractImport.RootFrom"/>, <see cref="FileExtract.LoadRoots"/>), as Vitest names what its configuration
     /// loads from the root of a Vite configuration it merges in; one the file declares is read by its own roots. Any other
     /// value - a variable, a call, a template with a hole - and any root given one - a property of the root's name written
     /// alone (<c>{ root }</c>) among them - or a path from the root of a disk, is marked: what it, or a configuration that
@@ -1087,7 +1087,7 @@ internal sealed class JsReading
     /// the top - whose root the reader cannot tell: a package's, a call's, a file's no runner reads as a configuration; and so
     /// is one a Vite configuration merges in from another file under no root of its own, from which Vitest names what a
     /// configuration that merges the Vite one in loads, unseen by that one's reader. Every root the file gives the reader
-    /// reads is the file's (<see cref="FileExtract.RunnerRoots"/>). Gone through once, a step a token, and each load's value once.
+    /// reads is the file's (<see cref="FileExtract.LoadRoots"/>). Gone through once, a step a token, and each load's value once.
     /// </summary>
     private void RunnerLoads()
     {
@@ -1210,7 +1210,7 @@ internal sealed class JsReading
 
         if (rooted.Select(root => root.Root.Directory).OfType<string>().Select(CodeGraphIds.Clean).Distinct(StringComparer.Ordinal).ToList() is { Count: > 0 } roots)
         {
-            _extract.RunnerRoots = roots;
+            _extract.LoadRoots = roots;
         }
 
         // The objects a load is in and those around them, and each at the top: a configuration spread into one may give the
@@ -1259,7 +1259,7 @@ internal sealed class JsReading
 
         // Vitest names what its configuration loads from the root of a Vite configuration it merges in; where that one merges
         // in another file's under no root of its own, the root is that file's, which the reader of Vitest's does not follow.
-        if (name.StartsWith("vite.config.", StringComparison.Ordinal) && (_extract.RunnerRoots is null || overridden))
+        if (name.StartsWith("vite.config.", StringComparison.Ordinal) && (_extract.LoadRoots is null || overridden))
         {
             foreach (var line in crosses.Select(cross => cross.Line).Distinct())
             {

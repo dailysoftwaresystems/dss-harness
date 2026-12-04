@@ -7470,7 +7470,7 @@ the configuration's directory or the run's. Where an object on the way spreads a
 no root in a file that gives one - which may place it under a root by a name - its loads are named from every root the
 file gives as well. A property of the root's name written alone (`{ root }`) gives a root the reader does not read. Vitest
 names what its configuration loads from the root of a Vite configuration it merges in: every root a configuration gives
-that the reader reads is its extract's (`FileExtract.RunnerRoots`), and a load named from no root the file gives - or from
+that the reader reads is its extract's (`FileExtract.LoadRoots`), and a load named from no root the file gives - or from
 one a configuration merged in may give over it, spread into its object or an argument of `mergeConfig` after another -
 where the file merges in one of another file, bound by an import of it by a relative path to a runner's configuration, is
 named from that one's roots first (`ExtractImport.RootFrom`; the linker's `RootedBy`, from the importing file's directory

@@ -148,7 +148,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// that merges this one in names its own loads from (<see cref="ExtractImport.RootFrom"/>). <see langword="null"/> where it
     /// gives none the reader reads; one it gives a value the reader does not read is marked, a doubt of its projects' tests.
     /// </summary>
-    public IReadOnlyList<string>? RunnerRoots { get; init; }
+    public IReadOnlyList<string>? LoadRoots { get; init; }
 
     /// <summary>
     /// Whether a name the file's code reads that none of its scopes declares and none of its imports makes visible is bound by
@@ -326,7 +326,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             ?? (Published is { } published && published.Any(string.IsNullOrWhiteSpace) ? "a name it publishes is empty" : null)
             ?? (PublishesTaken && Published is null ? "it publishes what its imports take, and publishes nothing of its own: only a file it publishes names of does" : null)
             ?? (LayoutRoots is { } layoutRoots && (layoutRoots.Count == 0 || layoutRoots.Any(string.IsNullOrWhiteSpace)) ? "a root of its layout it names is empty, or it names none" : null)
-            ?? (RunnerRoots is { } runnerRoots && (runnerRoots.Count == 0 || runnerRoots.Any(root => string.IsNullOrWhiteSpace(root) || root != CodeGraphIds.Clean(root)) || runnerRoots.Distinct(StringComparer.Ordinal).Count() < runnerRoots.Count)
+            ?? (LoadRoots is { } loadRoots && (loadRoots.Count == 0 || loadRoots.Any(root => string.IsNullOrWhiteSpace(root) || root != CodeGraphIds.Clean(root)) || loadRoots.Distinct(StringComparer.Ordinal).Count() < loadRoots.Count)
                 ? "a root a runner names what it loads from that it gives is empty or not cleaned, or given twice, or it gives none" : null)
             ?? (Generated is { } generated && string.IsNullOrWhiteSpace(generated) ? "it says it is generated and not why" : null)
             ?? Gives?.Problem()
@@ -675,7 +675,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             .Concat((AddressRoots ?? []).SelectMany(root => (string?[])[root.Prefix, root.Directory]))
             .Concat(Published ?? [])
             .Concat(LayoutRoots ?? [])
-            .Concat(RunnerRoots ?? [])
+            .Concat(LoadRoots ?? [])
             .Concat((References ?? []).SelectMany(reference => (string?[])[reference.From.ToString(), reference.Kind, reference.Name, reference.Qualifier?.Kind, reference.Qualifier?.Name?.ToString()]))
             .Concat((Dynamic ?? []).SelectMany(dynamic => (string?[])[dynamic.Why, dynamic.Kind, dynamic.Folder]))
             .Concat((Literals ?? []).SelectMany(literal => (string?[])[literal.Value, .. (literal.Places ?? []).Select(place => place?.Node?.ToString())]))
@@ -1145,7 +1145,7 @@ public sealed record ExtractImport(string Form, string Target, int Line)
 
     /// <summary>
     /// The test runner's configuration, relative to the file's own directory, that this one - a configuration too - merges
-    /// in, from whose root (<see cref="FileExtract.RunnerRoots"/>) <see cref="Target"/> is named: Vitest names what its own
+    /// in, from whose root (<see cref="FileExtract.LoadRoots"/>) <see cref="Target"/> is named: Vitest names what its own
     /// configuration loads from the root of a Vite configuration it merges in. From this file's own directory where that
     /// configuration gives none; none where it is no file of the tree, so an import standing in for this one is taken. Only
     /// an import by a relative path says it.

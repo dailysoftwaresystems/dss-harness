@@ -3991,7 +3991,7 @@ public static class CodeGraphLinker
         /// <summary>
         /// The files <paramref name="target"/> names from the root of the test runner's configuration <paramref name="config"/>
         /// names beside the file at <paramref name="path"/>, which that one merges in (<see cref="ExtractImport.RootFrom"/>): from
-        /// each root it gives (<see cref="FileExtract.RunnerRoots"/>), else from the file's own directory, as the runner names it
+        /// each root it gives (<see cref="FileExtract.LoadRoots"/>), else from the file's own directory, as the runner names it
         /// where none is given - each a file of the tree; none where that configuration is no file of the tree, so an import
         /// standing in for this one is taken.
         /// </summary>
@@ -4002,7 +4002,7 @@ public static class CodeGraphLinker
                 return [];
             }
 
-            IEnumerable<string?> named = held.Extract?.RunnerRoots is { } roots ? roots.Select(root => CodeGraphIds.Beside(merged, CodeGraphIds.In(root, target))) : [CodeGraphIds.Beside(path, target)];
+            IEnumerable<string?> named = held.Extract?.LoadRoots is { } roots ? roots.Select(root => CodeGraphIds.Beside(merged, CodeGraphIds.In(root, target))) : [CodeGraphIds.Beside(path, target)];
             return [.. named.OfType<string>().Where(IsFile).Distinct(StringComparer.Ordinal)];
         }
 
