@@ -38,6 +38,29 @@ public sealed class SpeltPathTests
     }
 
     /// <summary>
+    /// A name the system takes for another where a path that ends at it is asked for is told: on Windows one that ends in a
+    /// dot or a space, and a device's name. Never a <c>.</c> or a <c>..</c>, which are steps of a path and no names, nor a
+    /// name kept before another, nor any on Linux and macOS, where every name is as it is spelt.
+    /// </summary>
+    [Theory]
+    [InlineData("x.", true)]
+    [InlineData("x ", true)]
+    [InlineData("x..", true)]
+    [InlineData("con", true)]
+    [InlineData("x", false)]
+    [InlineData(".x", false)]
+    [InlineData(".", false)]
+    [InlineData("..", false)]
+    public void ANameTheSystemTakesForAnother_IsToldByTheSystemsOwnRule(string name, bool onWindows)
+    {
+        using var temp = new TempDirectory();
+
+        Assert.Equal(onWindows && OperatingSystem.IsWindows(), SpeltPath.TakesForAnother(Path.Combine(temp.Path, name)));
+        Assert.Equal(onWindows && OperatingSystem.IsWindows(), SpeltPath.TakesForAnother(temp.Path + "/sub/../" + name));
+        Assert.False(SpeltPath.TakesForAnother(Path.Combine(temp.Path, name, "a")));
+    }
+
+    /// <summary>
     /// What another machine's share or a device is spelt by is told with either separator, and each way Windows takes to
     /// spell a share is that share. Any other device is what it is called, though a share can be reached through it. A
     /// drive of this machine, and what is from where it is said, are none of them.
