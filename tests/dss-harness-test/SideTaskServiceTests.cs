@@ -1075,10 +1075,11 @@ public sealed class SideTaskServiceTests
     }
 
     /// <summary>
-    /// Where agentPolicy.isolation is required and the machine has no isolation of an agent's commands, the side-task is
+    /// Where agentPolicy.isolation is required and the machine has no isolation of the agents' work, the side-task is
     /// refused with the code for what could not be started, saying why and what would give it one, and nothing is started;
-    /// where its isolation was decided, each turn's record says what its commands ran under, and the client is handed it.
-    /// The isolation is asked of the side-task's own ground and its records' directory.
+    /// where its isolation was decided, each turn's record says what it ran under, and the client is handed what a Claude
+    /// Code launch's whole process runs under. The isolation is asked of the side-task's own ground and its records'
+    /// directory.
     /// </summary>
     [Fact]
     public async Task ASideTaskWithNoIsolationWhereItIsRequired_IsRefused_AndEachTurnRecordsItsIsolation()
@@ -1090,7 +1091,7 @@ public sealed class SideTaskServiceTests
         var refused = await refusedService.RunAsync(new SideTaskCall(refusedTemp.Path, Prompt: "add a search source", Model: "glm-5.4", Name: "one"), Token);
 
         Assert.Equal(
-            (HarnessExit.ToolMissing, "'run-side-task' is refused: agentPolicy.isolation is \"required\" and bubblewrap is not here, so no agent that may run a command starts here; install it. Nothing was started."),
+            (HarnessExit.ToolMissing, "'run-side-task' is refused: agentPolicy.isolation is \"required\" and bubblewrap is not here, so no agent given run starts here; install it. Nothing was started."),
             (refused.ExitCode, refused.Message));
         Assert.Empty(refusedStored.Runs);
 
@@ -1099,14 +1100,14 @@ public sealed class SideTaskServiceTests
         Assert.Equal((true, LayoutOf(refusedTemp, "one").Directory), (ground.SideTask, launchDirectory));
         Assert.Contains(Path.Combine(refusedHarness.Platform.HomeDirectory, ".ssh"), ground.CredentialPlaces.Select(place => place.Path));
 
-        var under = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0"), DssHarness.Core.Processes.IsolationProfile.Nothing, null, null);
+        var under = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0"), null, null) { ClaudeCode = DssHarness.Core.Processes.IsolationProfile.Nothing };
         var (harness, temp, service, stored, _) = await RepoAsync(isolation: new TestIsolation((_, _) => under));
         using var tree = temp;
 
         var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "add a search source", Model: "glm-5.4", Name: "one"), Token);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
-        Assert.Equal(under.Processes, Assert.Single(stored.Runs).Isolation);
+        Assert.Equal(under.ForClaudeCode, Assert.Single(stored.Runs).Isolation);
         Assert.Equal(
             new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { Mechanism = "bubblewrap", Version = "0.9.0" },
             Assert.Single(RecordOf(harness, temp, LayoutOf(temp, "one").Directory)!.Turns).Isolation);

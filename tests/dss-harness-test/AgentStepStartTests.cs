@@ -51,7 +51,7 @@ public sealed class AgentStepStartTests : IDisposable
     /// <summary>
     /// The record is taken as the step first starts: every file git lists untracked in the worktree - none it tracks, none
     /// it ignores - written in the step's directory, a head and a path to a line; and every later start of the step reads
-    /// that record, so a path its commands made after the first start is never taken for one that was there.
+    /// that record, so a path its work made after the first start is never taken for one that was there.
     /// </summary>
     [Fact]
     public async Task TheRecord_IsTakenAsTheStepFirstStarts_AndEveryLaterStartReadsIt()

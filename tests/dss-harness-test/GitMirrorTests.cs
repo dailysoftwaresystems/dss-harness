@@ -15,7 +15,7 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// How a git question meets the tree of an isolated agent (<see cref="GitMirrors"/>): never over the tree, whose files the
-/// agent's commands write, or over its git directories, but over the mirror of them - synced before the question, the
+/// agents' work writes, or over its git directories, but over the mirror of them - synced before the question, the
 /// mirror of the git directories given git by name, the mirror's copy of the tree's index named for git, refreshed once
 /// where it was made now, <c>--no-optional-locks</c> given - so that a pipe planted where git would read holds nothing. Asked through a runner that answers as asked and keeps each request, so that no break can hang:
 /// what is asserted is where git would run and with what. Linux and macOS, where an open can wait; on Windows a question is

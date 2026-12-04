@@ -148,7 +148,7 @@ public sealed record PhaseRequest
 
     /// <summary>
     /// Whether what the phase starts is contained (<see cref="ProcessRequest.Contained"/>): ended whole with it, at its own
-    /// end as at a stop, what detached itself among it - a command an agent runs. A phase that is not is ended by its
+    /// end as at a stop, what detached itself among it - a verb of this tool's <c>harness_read</c> runs for an agent. A phase that is not is ended by its
     /// process tree, as a leg's always is.
     /// </summary>
     public bool Contained { get; init; }

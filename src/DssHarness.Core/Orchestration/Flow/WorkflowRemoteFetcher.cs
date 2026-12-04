@@ -155,7 +155,7 @@ public sealed class WorkflowRemoteFetcher(
     /// </summary>
     /// <param name="source">The source a step's <c>use:</c> names, parsed.</param>
     /// <param name="settings">The repository's <c>workflowSources</c>; null where the file holds none.</param>
-    /// <param name="environment">Reads this process's environment: a host's credential, and the mark of an agent's command.</param>
+    /// <param name="environment">Reads this process's environment: a host's credential, and the mark of an agent's child.</param>
     /// <param name="recorded">What this run's own record holds for the source - its commit, and the run's own copy - where one does; null else.</param>
     /// <param name="cancellationToken">Stops the fetch.</param>
     /// <exception cref="HarnessException">
@@ -220,7 +220,7 @@ public sealed class WorkflowRemoteFetcher(
         // at once, as the cache's own failure, and asks the forge nothing it could not keep.
         _ = _cache.Directory;
 
-        // A command an agent runs reads what the person's cache holds and nothing else: it reaches no forge with the
+        // A command run under an agent reads what the person's cache holds and nothing else: it reaches no forge with the
         // person's login, and writes nothing of the tool's own. It is told by the one rule run-side-task is told by -
         // the mark, which a child can take away, and the process tree, which it cannot - and one whose tree could not be
         // read is no person's either.
@@ -453,7 +453,7 @@ public sealed class WorkflowRemoteFetcher(
     }
 
     /// <summary>
-    /// The workflow resolved from the cache alone, for a command an agent runs or one that cannot tell it is no agent's: the
+    /// The workflow resolved from the cache alone, for a command run under an agent or one that cannot tell it is no agent's: the
     /// commit the run's record or the source names, or the cache's newest resolution of its ref that the pin takes - read,
     /// its every file hashed again, and nothing written, not even the use's date. Refused where the cache does not hold it
     /// whole, saying what made the command an agent's and where a person fills the cache instead; a record or a blob of the

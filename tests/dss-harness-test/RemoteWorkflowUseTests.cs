@@ -20,7 +20,7 @@ namespace DssHarness.Tests;
 /// to a commit of the repository's own through every ref it lists, the commit's tree read whole at the workflow's
 /// directory, every path under it held to the tree's rule and every blob checked against the hash the tree gives - the
 /// hash cache it is kept in as bytes, read again as it is read, the trust a configuration alone grants and the one
-/// credential a host is given, the offline fallback, an agent's command that reads the cache alone, the pruning, and
+/// credential a host is given, the offline fallback, a command run under an agent that reads the cache alone, the pruning, and
 /// the export that vendors the whole for review. Each remote is a real repository git serves at its file:// address.
 /// </summary>
 public sealed class RemoteWorkflowUseTests
@@ -908,7 +908,7 @@ public sealed class RemoteWorkflowUseTests
     }
 
     /// <summary>
-    /// A command an agent runs - its environment marked - reads the workflow cache alone: a tag is resolved by the
+    /// A command run under an agent - its environment marked - reads the workflow cache alone: a tag is resolved by the
     /// cache's newest resolution of it, nothing is asked of the remote and nothing of the cache is written, not even the
     /// use's date; one the cache does not hold is refused saying the mark made the command an agent's and where a person
     /// fills the cache instead.
@@ -1823,7 +1823,7 @@ public sealed class RemoteWorkflowUseTests
     }
 
     /// <summary>
-    /// A command an agent runs is told by the one rule run-side-task is told by: with its mark taken away, the process tree
+    /// A command run under an agent is told by the one rule run-side-task is told by: with its mark taken away, the process tree
     /// still says the engine started it, and it reads the workflow cache alone, asking the remote nothing and writing
     /// nothing - refused, where the cache does not hold it, naming the process of this tool's that made it an agent's by
     /// its name and id, so a person whose own command a leg or a step started knows what refused it; one whose tree cannot

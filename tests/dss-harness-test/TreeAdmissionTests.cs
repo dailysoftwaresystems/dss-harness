@@ -6,7 +6,7 @@ using NSubstitute;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// What a program this tool starts outside any leg's work - a command an agent runs, a typed up or down's line - is admitted
+/// What a program this tool starts outside any leg's work - a typed up or down's line - is admitted
 /// by, and charged to: the rule in force for the tree it is charged to, the built-in rule where no section declares one, and
 /// that tree's repository as its main checkout is spelt; none where the tree is in no initialised repository.
 /// </summary>

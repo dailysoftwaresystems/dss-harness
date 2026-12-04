@@ -493,10 +493,10 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>
-    /// Where agentPolicy.isolation is required and the machine has no isolation of an agent's commands, the step does not
+    /// Where agentPolicy.isolation is required and the machine has no isolation of the agents' work, the step does not
     /// start: it ends failed with the code for what could not be started, saying why and what would give it one, and no
     /// agent is asked. The isolation is asked of the step's own ground and its own directory. Where it is preferred, the
-    /// step starts, its request carrying why it runs on the words policy alone.
+    /// step starts, its request carrying why it runs with no isolation of the operating system's.
     /// </summary>
     [Fact]
     public async Task AStepWithNoIsolationWhereItIsRequired_DoesNotStart_AndWherePreferredCarriesWhy()
@@ -508,7 +508,7 @@ public sealed class ReasonStepRunnerTests
         var refused = await Runner(kit, agents, isolation: isolation).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")) with { WorksIn = "a9" }, Token);
 
         Assert.Equal(
-            (false, HarnessExit.ToolMissing, "'think' is refused: agentPolicy.isolation is \"required\" and bubblewrap is not here, so no agent that may run a command starts here; install it"),
+            (false, HarnessExit.ToolMissing, "'think' is refused: agentPolicy.isolation is \"required\" and bubblewrap is not here, so no agent given run starts here; install it"),
             (refused.Passed, refused.Exit, refused.Error));
         Assert.Empty(agents.Asked);
 
@@ -517,12 +517,12 @@ public sealed class ReasonStepRunnerTests
         Assert.Equal([kit.Worktree("a9"), kit.Layout.WorkDirectory("a9")], ground.WritableRoots);
         Assert.Equal(kit.Layout.InstanceDirectory("think", "a9"), launchDirectory);
 
-        var preferred = new TestIsolation((_, _) => new DssHarness.Core.Agents.Isolation.LaunchIsolation("preferred", null, null, "bubblewrap is not here", "install it"));
+        var preferred = new TestIsolation((_, _) => new DssHarness.Core.Agents.Isolation.LaunchIsolation("preferred", null, "bubblewrap is not here", "install it"));
         var ran = await Runner(kit, agents, isolation: preferred).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")) with { WorksIn = "a9" }, Token);
 
         Assert.True(ran.Passed, ran.Error);
         Assert.Equal(
-            "agentPolicy.isolation is \"preferred\" and bubblewrap is not here, so the agent's commands run on the words policy alone, with no isolation of the operating system's; install it",
+            "agentPolicy.isolation is \"preferred\" and bubblewrap is not here, so the agent runs with no isolation of the operating system's; install it",
             agents.Asked.Single().Isolation!.Notice);
     }
 
@@ -2934,7 +2934,7 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>
-    /// A step whose agent may run no command - a read-only reviewer's definition says <c>capabilities: [read, web]</c> -
+    /// A step whose agent is not given run - a read-only reviewer's definition says <c>capabilities: [read, web]</c> -
     /// is given no measure tool where the repository declares legs, by the one rule every client serves it by: a
     /// measurement builds and runs what it measures. Its launch is then asked to take no tool its server does not list.
     /// </summary>

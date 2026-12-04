@@ -269,10 +269,10 @@ public sealed class ReasonStepRunner(
         }
         catch (HarnessException untold)
         {
-            return FlowStepResult.Ended(passed: false, untold.ExitCode, $"'{run.Instance}' does not start: what its worktree held untracked as the step began cannot be told, so nothing its commands make could be told apart: {untold.Message}");
+            return FlowStepResult.Ended(passed: false, untold.ExitCode, $"'{run.Instance}' does not start: what its worktree held untracked as the step began cannot be told, so nothing the step makes could be told apart: {untold.Message}");
         }
 
-        // The operating system's isolation the agent's commands run under, decided before anything of the step is handed
+        // The operating system's isolation the launch runs under, decided before anything of the step is handed
         // over: where agentPolicy.isolation is required and this machine has none, the step does not start, saying why and
         // what would give it one.
         using var isolated = await launch.IsolationAsync(context.Config, ground, context.Layout, StepDirectoryOf(layout, run.Instance, agent), cancellationToken).ConfigureAwait(false);

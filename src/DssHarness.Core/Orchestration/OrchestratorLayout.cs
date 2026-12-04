@@ -832,7 +832,7 @@ public sealed record OrchestratorLayout(string Name, string Directory)
 
     /// <summary>
     /// The places of a run's own directory, and of each agent's in it, whose writers keep bytes as they came - copied in,
-    /// or written by an agent, its commands or a provider - never through the mask a session keeps the run's records
+    /// or written by an agent, its tools or a provider - never through the mask a session keeps the run's records
     /// through: each agent's Claude transcripts, its scratch and task files, the plans, the files the run's file inputs
     /// were given, the run's artifacts, the remote workflows' files as they were fetched, and both sides of each file an
     /// agent changed itself; and of each agent the bytes of each file it was handed from the main tree, the anchor rows it

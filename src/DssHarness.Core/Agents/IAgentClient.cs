@@ -663,9 +663,8 @@ public sealed record AgentStepRequest(
     public Action<AgentCodebaseGiven>? CodebaseGiven { get; init; }
 
     /// <summary>
-    /// The operating system's isolation the launch's agent runs under - the mechanism and what it denies each command, or
-    /// why there is none - as the engine decided it from the ground; null where none was decided, and every command then
-    /// runs on the words policy alone.
+    /// The operating system's isolation the launch runs under - the mechanism and what it denies Claude Code's own process,
+    /// or why there is none - as the engine decided it from the ground; null where none was decided.
     /// </summary>
     public Isolation.LaunchIsolation? Isolation { get; init; }
 
@@ -849,12 +848,12 @@ public sealed record AgentRun(
     public Policy.AgentPolicyGround? Ground { get; init; }
 
     /// <summary>
-    /// The operating system's isolation the run's processes are started under (<see cref="Agents.Isolation.LaunchIsolation.Processes"/>):
-    /// a command of the API clients' runtime, and each shell command a Claude Code launch hands over through its shell
-    /// prefix, Claude Code's own process outside it - or that whole process inside, where the mechanism takes no command
-    /// handed to it; null where none was decided.
+    /// The operating system's isolation a Claude Code launch's whole process is started under
+    /// (<see cref="Agents.Isolation.LaunchIsolation.ForClaudeCode"/>): in an outer layer of its own, or whole inside where
+    /// the mechanism runs a program whole; null where none was decided, or Claude Code's own process runs outside every
+    /// layer. An API client's launch starts no process of its own, and reads none.
     /// </summary>
-    public Isolation.LaunchProcesses? Isolation { get; init; }
+    public Processes.ProcessIsolation? Isolation { get; init; }
 
     /// <summary>
     /// The credential the run signs in with, where its client signs in; null for the machine's login. Its keys are the

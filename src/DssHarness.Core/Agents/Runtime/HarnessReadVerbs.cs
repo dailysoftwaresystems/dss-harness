@@ -154,8 +154,31 @@ public static class HarnessReadVerbs
     ];
 
     /// <summary>
+    /// This tool's verbs that read a credential slot or write the tool's own state or install, which a person runs and no
+    /// agent, a side-task's as well as a step's: each would read what no agent may, or change what the tool runs by. None
+    /// is served (<see cref="WhyNot"/>); every verb of the tool's is served, left out (<see cref="LeftOut"/>), one of these,
+    /// or <c>run-side-task</c>, its tests holding the lists to the tool's own commands. Each is the command's own name, as
+    /// the service that serves it declares it.
+    /// </summary>
+    public static IReadOnlyList<string> SlotOrStateVerbs { get; } =
+    [
+        Commands.InitService.CommandName, Worktrees.WorktreeService.CreateCommand, Worktrees.WorktreeService.DeleteCommand,
+        OrchestratorService.CreateCommand, OrchestratorService.DeleteCommand, AgentProvidersService.ListCommand,
+        FlowService.RunCommand, FlowService.ResumeCommand, FlowService.AnswerCommand, FlowService.AmendCommand,
+        FlowService.PauseCommand, FlowService.StopCommand, FlowService.AskStatusCommand, FlowService.AskCommand,
+        FlowService.AnalyzeReportCommand,
+        AgentService.CreateCommand, AgentService.SeedCommand, AgentService.RefreshCommand, AgentService.RebaseCommand,
+        AgentService.FoldCommand, AgentService.DeleteCommand, Legs.LegsService.CommandName, Tools.ToolProvisionService.CommandName,
+        Hosts.ToolUpdateService.CommandName, Sync.SyncService.CommandName, Build.BuildService.CommandName, Testing.TestService.CommandName,
+        Runners.RunnerRunService.CommandName, Mutations.MutationService.CommandName, Mutations.AffectedProof.CommandName, Runs.RunStopService.CommandName,
+        Runs.CleanService.CommandName, Hosts.HostExecService.CommandName, SetUps.SetUpService.UpCommand, SetUps.SetUpService.DownCommand,
+        Hosts.HostAgentProtocol.CommandName, Sync.SyncServe.CommandName, HoldAwakeService.CommandName, Processes.ContainExec.CommandName,
+        Processes.MxcProcessContainer.CommandName, WorkflowCacheService.CommandName,
+    ];
+
+    /// <summary>
     /// Why <paramref name="verb"/> is not served: its reason among <see cref="LeftOut"/>, or that it reads a slot or writes
-    /// the tool's state (<see cref="Policy.AgentPolicy.SlotOrStateVerbs"/>), or that no agent starts a side-task; null for a
+    /// the tool's state (<see cref="SlotOrStateVerbs"/>), or that no agent starts a side-task; null for a
     /// verb served, or one the tool lacks.
     /// </summary>
     /// <param name="verb">A verb, as the tool's command line names it.</param>
@@ -169,7 +192,7 @@ public static class HarnessReadVerbs
         }
 
         return verb == SideTaskService.RunCommand ? SideTaskService.NoAgentStartsOne
-            : Policy.AgentPolicy.SlotOrStateVerbs.Contains(verb, StringComparer.Ordinal) ? SlotOrState
+            : SlotOrStateVerbs.Contains(verb, StringComparer.Ordinal) ? SlotOrState
             : null;
     }
 

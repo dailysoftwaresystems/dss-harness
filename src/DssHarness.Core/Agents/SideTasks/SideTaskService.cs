@@ -84,7 +84,7 @@ public sealed record SideTaskCall(
 /// <param name="ProgramVersion">Its version, where it was made ready.</param>
 /// <param name="Ground">What the agent works under.</param>
 /// <param name="RunsOn">What the person asked, which a <c>--resume</c> goes on with.</param>
-/// <param name="Isolation">The operating system's isolation the agent's commands run under, or why none.</param>
+/// <param name="Isolation">The operating system's isolation the agent's launch runs under, or why none.</param>
 internal sealed record SideTaskSetUp(
     AgentResolution Resolution,
     IReadOnlyList<AgentRunEntry> Order,
@@ -699,7 +699,7 @@ public sealed class SideTaskService(
             _launch.CredentialPlaces(common.Context.Config),
             liveRun: () => LiveRunOf(layout));
 
-        // The operating system's isolation the agent's commands run under: where agentPolicy.isolation is required and this
+        // The operating system's isolation the agent's launch runs under: where agentPolicy.isolation is required and this
         // machine has none, the side-task is refused (14), saying why and what would give it one.
         var isolated = await _launch.IsolationAsync(common.Context.Config, ground, layout, SideTaskLayout.Of(layout, task).Directory, cancellationToken).ConfigureAwait(false);
 

@@ -69,33 +69,34 @@ public sealed class AgentRunnerTests
     }
 
     /// <summary>
-    /// A launch the engine decided runs on the words policy alone says so at its start, in its own stream, right after the
-    /// run starts; the client is handed what its processes run under, never the decision its asker releases; and the result
-    /// records the isolation the launch ran under - one that runs under a mechanism says no notice and records the mechanism.
+    /// A launch the engine decided runs with no isolation of the operating system's says so at its start, in its own
+    /// stream, right after the run starts; the client is handed what a Claude Code launch's whole process runs under, never
+    /// the decision its asker releases; and the result records the isolation the launch ran under - one that runs under a
+    /// mechanism says no notice and records the mechanism.
     /// </summary>
     [Fact]
     public async Task ALaunchWithoutIsolation_SaysSoAtItsStart_AndItsResultRecordsWhatItRanUnder()
     {
         using var temp = new TempDirectory();
         var client = new FakeClient { Script = (run, _, _) => Task.FromResult(Completed(run)) };
-        var without = new DssHarness.Core.Agents.Isolation.LaunchIsolation("preferred", null, null, "bubblewrap is not here", "install it");
+        var without = new DssHarness.Core.Agents.Isolation.LaunchIsolation("preferred", null, "bubblewrap is not here", "install it");
         var seen = new List<AgentEvent>();
 
         var result = await Runner(client).RunAsync(Step(temp) with { Isolation = without }, new Collecting(seen), TestContext.Current.CancellationToken);
 
         Assert.Equal(["runStarted", "notice", "runFinished"], seen.Select(Kind));
         Assert.Equal(new Notice(without.Notice!) { At = seen[1].At, Seq = 2 }, seen[1]);
-        Assert.Equal(without.Processes, client.Run!.Isolation);
+        Assert.Null(client.Run!.Isolation);
         Assert.Equal(new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("preferred") { None = "bubblewrap is not here" }, result.Isolation);
         Assert.Contains("\"isolation\": {\n    \"mode\": \"preferred\",\n    \"none\": \"bubblewrap is not here\"\n  }", File.ReadAllText(ResultFile(temp)), StringComparison.Ordinal);
 
         seen.Clear();
-        var under = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0"), DssHarness.Core.Processes.IsolationProfile.Nothing, null, null);
+        var under = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0"), null, null) { ClaudeCode = DssHarness.Core.Processes.IsolationProfile.Nothing };
         var isolated = await Runner(client).RunAsync(Step(temp) with { Isolation = under, Attempt = 2 }, new Collecting(seen), TestContext.Current.CancellationToken);
 
         Assert.Equal(["runStarted", "runFinished"], seen.Select(Kind));
-        Assert.Equal(new DssHarness.Core.Agents.Isolation.LaunchProcesses(under.ForCommands, null), client.Run!.Isolation);
-        Assert.Same(under.Mechanism, client.Run.Isolation!.Commands!.Mechanism);
+        Assert.Equal(under.ForClaudeCode, client.Run!.Isolation);
+        Assert.Same(under.Mechanism, client.Run.Isolation!.Mechanism);
         Assert.Equal(new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { Mechanism = "bubblewrap", Version = "0.9.0" }, isolated.Isolation);
     }
 
@@ -109,12 +110,7 @@ public sealed class AgentRunnerTests
     {
         using var temp = new TempDirectory();
         var client = new FakeClient { Script = (run, _, _) => Task.FromResult(Completed(run)) };
-        var isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation(
-            "required",
-            new PassThroughMechanism("bubblewrap", "0.9.0"),
-            DssHarness.Core.Processes.IsolationProfile.Nothing,
-            null,
-            null)
+        var isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0"), null, null)
         {
             LegacyWorktrees = [$"'{Path.Combine(temp.Path, "wt")}' is a linked worktree an earlier version made: git add and fetch fail there; delete-agent and a new agent give it a repository of its own"],
         };
@@ -128,8 +124,8 @@ public sealed class AgentRunnerTests
 
     /// <summary>
     /// A launch under a mechanism that leaves something reached says what at its start, as one under none does; and what its
-    /// agent's commands made in the trees' git directories that no git may go on over fails its run, saying it, in its
-    /// result and its record's end.
+    /// work made in the trees' git directories that no git may go on over fails its run, saying it, in its result and its
+    /// record's end.
     /// </summary>
     [Fact]
     public async Task ALaunchUnderAMechanismThatLeavesSomething_SaysIt_AndOneThatMadeAPointer_Fails()
@@ -137,18 +133,16 @@ public sealed class AgentRunnerTests
         using var temp = new TempDirectory();
         var client = new FakeClient { Script = (run, _, _) => Task.FromResult(Completed(run)) };
         const string Made = "'x' was made while it ran";
-        var leaving = new DssHarness.Core.Agents.Isolation.LaunchIsolation(
-            "required",
-            new PassThroughMechanism("bubblewrap", "0.9.0") { Leaves = "abstract Unix sockets" },
-            DssHarness.Core.Processes.IsolationProfile.Nothing,
-            null,
-            null) { After = (_, _) => Task.FromResult<string?>(Made) };
+        var leaving = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0") { Leaves = "abstract Unix sockets" }, null, null)
+        {
+            After = (_, _) => Task.FromResult<string?>(Made),
+        };
         var seen = new List<AgentEvent>();
 
         var result = await Runner(client).RunAsync(Step(temp) with { Isolation = leaving }, new Collecting(seen), TestContext.Current.CancellationToken);
 
         Assert.Equal(["runStarted", "notice", "runFinished"], seen.Select(Kind));
-        Assert.Equal(new Notice("the agent's commands run inside bubblewrap, which leaves abstract Unix sockets reached") { At = seen[1].At, Seq = 2 }, seen[1]);
+        Assert.Equal(new Notice("the agent runs inside bubblewrap, which leaves abstract Unix sockets reached") { At = seen[1].At, Seq = 2 }, seen[1]);
         Assert.Equal((AgentRunStatus.Failed, Made), (result.Status, result.Error));
         Assert.Equal((AgentRunStatus.Failed, Made), (((RunFinished)seen[2]).Status, ((RunFinished)seen[2]).Error));
     }

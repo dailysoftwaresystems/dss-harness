@@ -1,6 +1,5 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.ClaudeCode;
-using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Agents.SideTasks;
 using DssHarness.Core.Hosts;
@@ -97,7 +96,7 @@ public sealed class ToolsDocumentTests
             [
                 .. HarnessReadVerbs.LeftOut.Select(left => $"`{left.Verb}`: {left.Why};"),
                 $"`{SideTaskService.RunCommand}`: {SideTaskService.NoAgentStartsOne};",
-                $"every other verb the tool has: {HarnessReadVerbs.WhyNot(AgentPolicy.SlotOrStateVerbs[0])}.",
+                $"every other verb the tool has: {HarnessReadVerbs.WhyNot(HarnessReadVerbs.SlotOrStateVerbs[0])}.",
             ],
             ListUnder(lines, "- **Refuses:**"));
         Assert.NotEmpty(withheld);

@@ -216,7 +216,7 @@ public sealed class SetUpConfinement(IReadOnlyList<string> trees, string directo
     }
 
     /// <summary>
-    /// Where a move among <paramref name="words"/> (<see cref="AgentPolicy.Movers"/>) takes the commands after it - each
+    /// Where a move among <paramref name="words"/> (<see cref="CommandAnalysis.Movers"/>) takes the commands after it - each
     /// whole directory it names, the home where it names none - or why it cannot be told: a directory that is no whole
     /// path, read against where the shell stands or a <c>CDPATH</c> the line cannot be seen to set, or the place the shell
     /// stood before. Null where the words are no move.
@@ -225,7 +225,7 @@ public sealed class SetUpConfinement(IReadOnlyList<string> trees, string directo
     {
         var environment = CommandAnalysis.EnvironmentOf(words);
 
-        if (environment == words.Count || !AgentPolicy.Movers.Contains(CommandAnalysis.Name(words[environment]), StringComparer.OrdinalIgnoreCase))
+        if (environment == words.Count || !CommandAnalysis.Movers.Contains(CommandAnalysis.Name(words[environment]), StringComparer.OrdinalIgnoreCase))
         {
             return null;
         }

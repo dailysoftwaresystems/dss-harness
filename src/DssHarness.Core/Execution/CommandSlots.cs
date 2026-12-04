@@ -7,8 +7,8 @@ namespace DssHarness.Core.Execution;
 
 /// <summary>
 /// Takes one of this machine's process slots (<see cref="DispatchClassName.Process"/>) for a program this tool starts outside
-/// any leg's work whose program is heavy (<see cref="HeavyCommands"/>) - a command an agent runs, a set-up's line a typed
-/// <c>up</c> or <c>down</c> runs - for exactly that program's run: asked as a shard of a leg's tests asks for its own, by the
+/// any leg's work whose program is heavy (<see cref="HeavyCommands"/>) - a set-up's line a typed <c>up</c> or <c>down</c>
+/// runs - for exactly that program's run: asked as a shard of a leg's tests asks for its own, by the
 /// rule in force for the tree it is charged to - the machine's settings file, then that tree's config.json, the built-in
 /// rule where none declares admission - and charged to that tree's repository (<see cref="TreeAdmission.ChargedAsync"/>).
 /// A process already under a slot takes none (<see cref="LegAdmission.UnderAProcessSlot"/>): its programs run inside the
@@ -22,9 +22,6 @@ public sealed class CommandSlots(
     Func<string, CancellationToken, Task<(AdmissionRule Rule, string? Repository)>> rules,
     IFileSystem files)
 {
-    /// <summary>The rule a command that runs this tool beside a heavy program is refused by.</summary>
-    public const string Rule = "the machine's process slots";
-
     private readonly LegAdmission _admission = admission ?? throw new ArgumentNullException(nameof(admission));
     private readonly Func<string, CancellationToken, Task<(AdmissionRule Rule, string? Repository)>> _rules = rules ?? throw new ArgumentNullException(nameof(rules));
     private readonly IFileSystem _files = files ?? throw new ArgumentNullException(nameof(files));

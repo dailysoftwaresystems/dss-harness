@@ -2130,6 +2130,15 @@ public static partial class CommandAnalysis
     private sealed record EnvRead(List<string> Pairs, int At, string? Split, List<(string Directory, int Word)> Directories);
 
     /// <summary>
+    /// The commands that move the commands after them to another directory, by their names in any case: the shell's
+    /// <c>cd</c>, <c>pushd</c> and <c>chdir</c>, and PowerShell's <c>Set-Location</c> and <c>Push-Location</c> with their
+    /// aliases - <c>sl</c>, and the shell's three names, which PowerShell gives them too. A program that starts what it
+    /// runs elsewhere - env's <c>-C</c>, pwsh's <c>-WorkingDirectory</c> - is read as a <c>cd</c> before it
+    /// (<see cref="MovesOf"/>), so this is the one list of every move, which the heavy check and a set-up's confinement read.
+    /// </summary>
+    internal static IReadOnlyList<string> Movers { get; } = ["cd", "pushd", "chdir", "Set-Location", "sl", "Push-Location"];
+
+    /// <summary>
     /// The directories the program <paramref name="words"/> begin with starts what it runs in, or works in - env's
     /// <c>-C</c> and <c>--chdir</c>, cmake's <c>-E chdir</c>, PowerShell's <c>-WorkingDirectory</c>, tar's, make's,
     /// ninja's and git's <c>-C</c>, patch's <c>-d</c> (<see cref="OwnDirectories"/>) - each a move read as a <c>cd</c>
@@ -2627,7 +2636,7 @@ public static partial class CommandAnalysis
     /// names their packages install them under - fish's read on their own (<see cref="FishScripts"/>); a csh's script, and a
     /// fish's, never read (<see cref="UnreadGrammar"/>).
     /// </summary>
-    internal static readonly string[] Shells =
+    private static readonly string[] Shells =
     [
         "sh", "bash", "rbash", "bash-static", "zsh", "rzsh", "zsh-static", "dash", "ash", "hush", "ksh", "ksh93", "rksh", "mksh", "lksh",
         "mksh-static", "pdksh", "oksh", "posh", "yash", "csh", "tcsh",

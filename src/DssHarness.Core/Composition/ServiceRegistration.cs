@@ -303,7 +303,7 @@ public static class ServiceRegistration
             provider.GetRequiredService<Agents.Http.ApiConnection>()));
         services.AddSingleton<IAgentRunner, AgentRunner>();
 
-        // The operating system's isolation of agents' commands: this machine's mechanism, proved once per process by its
+        // The operating system's isolation of the agents' work: this machine's mechanism, proved once per process by its
         // probe, and the owner that builds each launch's profiles from its ground and decides by agentPolicy.isolation.
         services.AddSingleton<IIsolationPlatform>(provider => new IsolationPlatform(
             provider.GetRequiredService<IHostPlatform>(),

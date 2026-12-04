@@ -517,7 +517,7 @@ public sealed class AdvisorRunnerTests
         var directory = Path.Combine(kit.Layout.InstanceDirectory("think", "reader"), "advice", "1");
 
         Assert.Equal(
-            ((string?)null, "the advisor is refused: agentPolicy.isolation is \"required\" and bubblewrap is not here, so no agent that may run a command starts here; install it"),
+            ((string?)null, "the advisor is refused: agentPolicy.isolation is \"required\" and bubblewrap is not here, so no agent given run starts here; install it"),
             (advice.Answer, advice.NotObtained));
         Assert.Empty(agents.Asked);
         Assert.Equal(directory, Assert.Single(isolation.Asked).LaunchDirectory);
@@ -525,7 +525,7 @@ public sealed class AdvisorRunnerTests
     }
 
     /// <summary>
-    /// An advisor that only reads - the shipped one is given read alone - may run no command, so it needs no isolation:
+    /// An advisor that only reads - the shipped one is given read alone - is not given run, so it needs no isolation:
     /// where agentPolicy.isolation is required and this machine has none, it advises all the same, and nothing is probed.
     /// </summary>
     [Fact]

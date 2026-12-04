@@ -1,8 +1,6 @@
 using System.Collections.Concurrent;
-using System.Collections.Frozen;
 using System.Text;
 using DssHarness.Core.Agents.Isolation;
-using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Waiting;
@@ -13,8 +11,8 @@ namespace DssHarness.Core.Git;
 /// The mirrors of the trees isolated agents work over (<see cref="TreeMirror"/>), one for each tree whose git directories are
 /// pinned (<see cref="GitDirectoryPins"/>) and for each submodule of one, and the one way a git of the tool's meets such a
 /// tree. A question - a verb that reads the work tree and writes neither it nor the index
-/// (<see cref="AgentPolicy.GitTreeQuestions"/>) - is never asked over the tree itself, whose files the agent's commands
-/// write - a pipe named <c>.gitignore</c>, <c>.gitattributes</c> or <c>.gitmodules</c> holds git for ever (measured: WSL
+/// (<see cref="GitVerbClasses.TreeQuestions"/>) - is never asked over the tree itself, whose files the agents' work
+/// writes - a pipe named <c>.gitignore</c>, <c>.gitattributes</c> or <c>.gitmodules</c> holds git for ever (measured: WSL
 /// Ubuntu 24.04, git 2.43.0, under <c>bwrap --unshare-pid</c> too) - but over the mirror of it, synced before the question,
 /// with the mirror's copy of the tree's index named by <c>GIT_INDEX_FILE</c>, refreshed once where it was made now (measured:
 /// 14 ms a status over the refreshed copy, against about 200 ms over the tree's own index after the links moved every
@@ -36,14 +34,14 @@ namespace DssHarness.Core.Git;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Every verb a git of the tool's runs is classed by what it opens, by one owner (<see cref="AgentPolicy"/>): the questions;
+/// Every verb a git of the tool's runs is classed by what it opens, by one owner (<see cref="GitVerbClasses"/>): the questions;
 /// the verbs that open no name of the work tree and write nothing, and the forms of a question that read no name of it
-/// (<see cref="AgentPolicy.GitTreelessReaders"/>, <see cref="AgentPolicy.GitReadingForms"/>), asked over the mirror of the git
+/// (<see cref="GitVerbClasses.TreelessReaders"/>, <see cref="GitVerbClasses.ReadingForms"/>), asked over the mirror of the git
 /// directories alone, the work tree's synced only where one is asked below its root, so its path from there is the tree's,
 /// and nothing carried back; the verbs that open no name of the work tree of their own and may write the git directory
-/// (<see cref="AgentPolicy.GitTreelessVerbs"/>), run over the mirror of the git directories as a writer is - its work tree
+/// (<see cref="GitVerbClasses.TreelessVerbs"/>), run over the mirror of the git directories as a writer is - its work tree
 /// neither synced nor listed, as a hash of files outside the tree is (<see cref="HashesNoTreeFile"/>), but where its
-/// command line names a file of the tree or a repository at a path in it (<see cref="AgentPolicy.GitNamingForms"/>,
+/// command line names a file of the tree or a repository at a path in it (<see cref="GitVerbClasses.NamingForms"/>,
 /// <see cref="Naming"/>): a reader's or a writer's names then met in the mirror's work tree, synced first and carried back,
 /// and one that leads out of the tree from where it is asked, or names whole a place the work writes, refused - so that a fetch, a push, a reading of
 /// the configuration or of a credential reads the configuration the mirror holds - the person's own, kept whole, where the
@@ -53,7 +51,7 @@ namespace DssHarness.Core.Git;
 /// where it is asked with the tree's pinned git directories, whose records the isolation seals, and refused where the work
 /// writes them; an init in the mirror, which the isolation seals, with no git directory given, the repository it makes
 /// carried into the tree by the way back, refused where it would make one elsewhere (<see cref="Unmade"/>); and the verbs
-/// that write the tree or the index from it (<see cref="AgentPolicy.GitTreeWriters"/>), run over
+/// that write the tree or the index from it (<see cref="GitVerbClasses.TreeWriters"/>), run over
 /// the mirror too, with the index of the mirror of the git directory named, every entry the mirror leaves out left out of
 /// what stages from the work tree (<see cref="Staged"/>), and what git did to the mirror's work tree and to the mirror of
 /// the git directory carried back once it has run, however it ended (<see cref="TreeMirror.SyncBack"/>) - the git
@@ -97,17 +95,6 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// <summary>What a tree's mirror is called, in the tree's git directory.</summary>
     public const string PlaceName = "dssharness-mirror";
 
-    /// <summary>Each verb a git of the tool's runs, with its class, as its owner lists it (<see cref="AgentPolicy"/>).</summary>
-    private static readonly FrozenDictionary<string, GitVerbKind> Kinds = new[]
-        {
-            AgentPolicy.GitTreeQuestions.Select(verb => KeyValuePair.Create(verb, GitVerbKind.Question)),
-            AgentPolicy.GitTreelessReaders.Select(verb => KeyValuePair.Create(verb, GitVerbKind.Reader)),
-            AgentPolicy.GitTreelessVerbs.Select(verb => KeyValuePair.Create(verb, GitVerbKind.Treeless)),
-            AgentPolicy.GitTreeWriters.Select(verb => KeyValuePair.Create(verb, GitVerbKind.Writer)),
-        }
-        .SelectMany(kinds => kinds)
-        .ToFrozenDictionary(StringComparer.Ordinal);
-
     /// <summary>How the mirrors' places and their locks' files are acted on: this system's own, or what a test stands in for it.</summary>
     internal IHeldNative Native { get; init; } = HeldDirectory.SystemNative;
 
@@ -146,7 +133,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
     /// <summary>
     /// Whether the command <paramref name="arguments"/> ask for is a question: one that reads the work tree and writes
-    /// nothing there and nothing in the index (<see cref="AgentPolicy.GitTreeQuestions"/>), so it is asked over the mirror
+    /// nothing there and nothing in the index (<see cref="GitVerbClasses.TreeQuestions"/>), so it is asked over the mirror
     /// of a pinned tree, with <c>--no-optional-locks</c>, so that status writes no index.
     /// </summary>
     /// <param name="arguments">The command's arguments, as git takes them.</param>
@@ -163,8 +150,8 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
     /// <summary>
     /// The class of the verb <paramref name="arguments"/> run, as its owner lists it - a question in a form that reads no
-    /// name of the work tree (<see cref="AgentPolicy.GitReadingForms"/>) one that reads the git directory alone, and in a
-    /// form that writes objects into the repository's store (<see cref="AgentPolicy.GitWritingForms"/>) a writer - null where
+    /// name of the work tree (<see cref="GitVerbClasses.ReadingForms"/>) one that reads the git directory alone, and in a
+    /// form that writes objects into the repository's store (<see cref="GitVerbClasses.WritingForms"/>) a writer - null where
     /// it is in none of the lists, or they run none: refused over a pinned tree.
     /// </summary>
     /// <param name="arguments">The command's arguments, as git takes them.</param>
@@ -175,24 +162,24 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
         var at = GitHooks.SubcommandAt(arguments);
 
-        if (at < 0 || at >= arguments.Count || !Kinds.TryGetValue(arguments[at], out var kind))
+        if (at < 0 || at >= arguments.Count || !GitVerbClasses.Kinds.TryGetValue(arguments[at], out var kind))
         {
             return null;
         }
 
-        if (kind is GitVerbKind.Question && !ownObjects && AgentPolicy.GitWritingForms.TryGetValue(arguments[at], out var writes) && Writes(arguments, at, writes))
+        if (kind is GitVerbKind.Question && !ownObjects && GitVerbClasses.WritingForms.TryGetValue(arguments[at], out var writes) && Writes(arguments, at, writes))
         {
             return GitVerbKind.Writer;
         }
 
-        return kind is GitVerbKind.Question && AgentPolicy.GitReadingForms.TryGetValue(arguments[at], out var options) && ReadsNoTree(arguments, at, options)
+        return kind is GitVerbKind.Question && GitVerbClasses.ReadingForms.TryGetValue(arguments[at], out var options) && ReadsNoTree(arguments, at, options)
             ? GitVerbKind.Reader
             : kind;
     }
 
     /// <summary>
     /// Whether a word past the verb at <paramref name="at"/> and before a <c>--</c> is the short option
-    /// <paramref name="option"/>, given whole or in a cluster of short options (<see cref="AgentPolicy.GitWritingForms"/>).
+    /// <paramref name="option"/>, given whole or in a cluster of short options (<see cref="GitVerbClasses.WritingForms"/>).
     /// </summary>
     private static bool Writes(IReadOnlyList<string> arguments, int at, char option)
         => arguments.Skip(at + 1)
@@ -487,7 +474,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         var kind = apart ? GitVerbKind.Reader : KindOf(arguments, objects is not null);
 
         // What the command line of a verb that opens no name of the work tree of its own names for it to open - a file, a
-        // repository at a path (AgentPolicy.GitNamingForms) - meets the sync its names need: a name of the tree over the
+        // repository at a path (GitVerbClasses.NamingForms) - meets the sync its names need: a name of the tree over the
         // mirror's work tree, synced and listed as a writer's; one that leads out of the tree from where it is asked, which git
         // over the mirror would find elsewhere, or one named whole in a place the work writes, which git would open as it
         // stands, refused. A git apart names what it opens where it runs, in a repository of its own.
@@ -1066,7 +1053,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
     /// <summary>
     /// What the names the command line <paramref name="arguments"/> gives a verb that opens no name of the work tree of its
-    /// own to open (<see cref="AgentPolicy.GitNamingForms"/>) need of a git of the tool's asked in <paramref name="directory"/>,
+    /// own to open (<see cref="GitVerbClasses.NamingForms"/>) need of a git of the tool's asked in <paramref name="directory"/>,
     /// over the mirror of the tree <paramref name="tree"/>: whether one is a name of the tree - git, run over the mirror, then
     /// opens the mirror's, synced first and carried back - or the verb opens one whatever it names; and why one cannot be met,
     /// null where each can: a name that leads out of the tree from where it is asked, which git over the mirror would find
@@ -1086,7 +1073,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
         var at = GitHooks.SubcommandAt(arguments);
 
-        if (at < 0 || at >= arguments.Count || !AgentPolicy.GitNamingForms.TryGetValue(arguments[at], out var form))
+        if (at < 0 || at >= arguments.Count || !GitVerbClasses.NamingForms.TryGetValue(arguments[at], out var form))
         {
             return (false, null);
         }
@@ -1997,22 +1984,6 @@ internal sealed class Stamped
 {
     /// <summary>The stamp, as <see cref="MirrorLock.Stamp"/> reads it; null before any.</summary>
     public string? Last { get; set; }
-}
-
-/// <summary>The class of a verb a git of the tool's runs, by what it opens (<see cref="GitMirrors.KindOf"/>).</summary>
-internal enum GitVerbKind
-{
-    /// <summary>It reads the work tree and writes neither it nor the index (<see cref="AgentPolicy.GitTreeQuestions"/>).</summary>
-    Question,
-
-    /// <summary>It opens no name of the work tree and writes nothing: it reads the git directory alone (<see cref="AgentPolicy.GitTreelessReaders"/>, <see cref="AgentPolicy.GitReadingForms"/>).</summary>
-    Reader,
-
-    /// <summary>It opens no name of the work tree of its own, and may write the git directory (<see cref="AgentPolicy.GitTreelessVerbs"/>).</summary>
-    Treeless,
-
-    /// <summary>It writes the work tree, or the index from it (<see cref="AgentPolicy.GitTreeWriters"/>).</summary>
-    Writer,
 }
 
 /// <summary>How a git of the tool's meets a pinned tree (<see cref="GitMirrors.MeetAsync"/>).</summary>

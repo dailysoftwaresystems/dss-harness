@@ -37,8 +37,8 @@ public interface IBuildAdapter
     /// <summary>
     /// Whether <paramref name="program"/> given <paramref name="arguments"/> is a build of this kind - its own program as its
     /// phases start it, or a build tool its builds run (<see cref="Reads"/>) - which holds one of its machine's process slots
-    /// for its run where something other than its own phases starts it: a runner's step, a set-up's line, a command an agent
-    /// runs (<see cref="HeavyCommands"/>). Its name is asked first, its arguments read only where it is one of those. A run
+    /// for its run where something other than its own phases starts it: a runner's step, a set-up's line
+    /// (<see cref="HeavyCommands"/>). Its name is asked first, its arguments read only where it is one of those. A run
     /// that only asks a program its version or its help is told apart before any adapter is asked
     /// (<see cref="HeavyCommands.OnlyAsks"/>).
     /// </summary>

@@ -9,8 +9,9 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// Which programs are heavy is told by the two recognitions there are - the shard strategies' of a test runner, then the
-/// build adapters' of a build - and by nothing else; a command is read as the agent policy reads it, so no shell or wrapper
-/// hides one, and this tool is told apart however it is spelt.
+/// build adapters' of a build - and by nothing else; a command is read by the one reader of a command
+/// (<see cref="DssHarness.Core.Agents.Policy.CommandAnalysis"/>), so no shell or wrapper hides one, and this tool is told
+/// apart however it is spelt.
 /// </summary>
 public sealed class HeavyCommandsTests : IDisposable
 {
@@ -29,11 +30,13 @@ public sealed class HeavyCommandsTests : IDisposable
     /// build adapter says it is a build of its kind - named for that adapter's type; one only asked its version or its help -
     /// every option it is given such a question, whatever words name what it is asked of - is not, whichever program it is.
     /// dotnet run and watch, and dart run, build first, so they are builds - but dotnet's with --no-build, an option of its
-    /// own and not of the program it runs, where the program it runs is the project's own.
+    /// own and not of the program it runs, where the program it runs is the project's own. A program is named as Windows
+    /// reaches it, its trailing dots and spaces gone.
     /// </summary>
     [Theory]
     [InlineData(new[] { "dotnet", "build" }, "dotnet")]
     [InlineData(new[] { "C:/sdk/dotnet.exe", "publish", "-c", "Release" }, "dotnet")]
+    [InlineData(new[] { "dotnet. ", "build" }, "dotnet")]
     [InlineData(new[] { "dotnet", "test" }, "dotnet test on VSTest")]
     [InlineData(new[] { "dotnet", "run" }, "dotnet")]
     [InlineData(new[] { "dotnet", "run", "--project", "app", "--no-build" }, null)]
@@ -72,11 +75,13 @@ public sealed class HeavyCommandsTests : IDisposable
         => Assert.Equal("dotnet test on Microsoft.Testing.Platform", HeavyCommands.Of(["dotnet", "test"], Place(_temp.Combine("platform"))));
 
     /// <summary>
-    /// A command is read as the policy reads it - through sh -c, pwsh -c, cmd /c and its start, env, cross-env's pairs and
-    /// cross-env-shell's command line, timeout, xargs within xargs, the commands ssh's options run, and each runner past its
-    /// options, read by its whole grammar - so the first heavy program it runs is found wherever it stands; this tool is told apart, never heavy, as spelt - by its command or its package's
-    /// name, with a version after @, run by dotnet tool run, dotnet tool exec or dnx, or as dotnet runs a local tool; words a
-    /// program is merely given are no program, and another tool a tool runner runs is judged as any program is.
+    /// A command is read by the one reader of a command - through sh -c, pwsh -c, cmd /c and its start, env, cross-env's
+    /// pairs and cross-env-shell's command line, timeout, xargs within xargs, the commands ssh's options run, wsl past its
+    /// own options, the user it starts the command as among them, and each runner past its options, read by its whole
+    /// grammar - so the first heavy program it runs is found wherever it stands; this tool is told apart, never heavy, as
+    /// spelt - by its command or its package's name, with a version after @, run by dotnet tool run, dotnet tool exec or
+    /// dnx, as dotnet runs a local tool, or as its assembly dotnet runs; words a program is merely given are no program, and
+    /// another tool a tool runner runs is judged as any program is.
     /// </summary>
     [Theory]
     [InlineData(new[] { "sh", "-c", "cd sub && dotnet build" }, "dotnet", null)]
@@ -88,6 +93,7 @@ public sealed class HeavyCommandsTests : IDisposable
     [InlineData(new[] { "sh", "-c", "dssharness help && dotnet build" }, "dotnet", "dssharness")]
     [InlineData(new[] { "dotnet", "tool", "run", "dssharness", "help" }, null, "dssharness")]
     [InlineData(new[] { "dotnet", "dssharness", "help" }, null, "dssharness")]
+    [InlineData(new[] { "dotnet", "./tools/dssharness.dll", "help" }, null, "./tools/dssharness.dll")]
     [InlineData(new[] { "dnx", "DssHarness@0.7.2", "help" }, null, "DssHarness@0.7.2")]
     [InlineData(new[] { "dotnet", "tool", "exec", "--version", "0.7.2", "-y", "DssHarness", "help" }, null, "DssHarness")]
     [InlineData(new[] { "sh", "-c", "dotnet tool run dssharness help && dotnet test" }, "dotnet test on VSTest", "dssharness")]
@@ -132,7 +138,8 @@ public sealed class HeavyCommandsTests : IDisposable
     [InlineData(new[] { "xargs", "xargs", "-I{}", "xargs", "ctest", "{}" }, "ctest", null)]
     [InlineData(new[] { "runuser", "-u", "bob", "--", "ninja", "-j8" }, "cmake", null)]
     [InlineData(new[] { "faketime", "-f", "--date-prog", "gdate", "+1d", "ninja" }, "cmake", null)]
-    public void ACommand_IsReadAsThePolicyReadsIt(string[] argv, string? heavy, string? tool)
+    [InlineData(new[] { "wsl", "-u", "root", "dotnet", "build" }, "dotnet", null)]
+    public void ACommand_IsReadThroughItsShellsWrappersAndRunners(string[] argv, string? heavy, string? tool)
         => Assert.Equal(new CommandsRun(heavy, tool), HeavyCommands.Read(argv, Place(_temp.Path)));
 
     /// <summary>
@@ -177,6 +184,7 @@ public sealed class HeavyCommandsTests : IDisposable
     [InlineData(new[] { "sh", "-c", "cd sub && npm run dev" }, "npm")]
     [InlineData(new[] { "npm", "run", "dev", "-w", "web" }, "npm")]
     [InlineData(new[] { "npm", "--prefix", "web", "run", "dev" }, "npm")]
+    [InlineData(new[] { "cmake", "-E", "chdir", "sub", "npm", "run", "dev" }, "npm")]
     public void AProjectScript_IsReadByItsText_ThroughTheOneReading(string[] argv, string? heavy)
     {
         _temp.WriteFile("package.json", """
@@ -323,8 +331,9 @@ public sealed class HeavyCommandsTests : IDisposable
     /// of a program the recognitions read - dotnet's, npm's, so any of its commands - and a command it cannot read at all,
     /// a program named by such a word among them: a wrapper's, a runner's, ssh's, wsl's or cmd's start's option its grammar
     /// does not name, a word with a dash among the command's words of a runner that reads its options there, a word
-    /// cross-env rewrites, an xargs that fills at another replace string within one. A program none of them reads is not made heavy by such a word, nor is
-    /// this tool, which is never run in a slot.
+    /// cross-env rewrites, an xargs that fills at another replace string within one, a file a shell runs as it starts
+    /// (bash's --rcfile) named by such a word. A program none of them reads is not made heavy by such a word, nor is this
+    /// tool, which is never run in a slot.
     /// </summary>
     [Theory]
     [InlineData(new[] { "sh", "-c", "dotnet $VERB" }, "dotnet", null)]
@@ -354,6 +363,7 @@ public sealed class HeavyCommandsTests : IDisposable
     [InlineData(new[] { "watch", "-j", "true" }, "watch", null)]
     [InlineData(new[] { "cross-env", "c'test" }, "cross-env", null)]
     [InlineData(new[] { "xargs", "-I{}", "xargs", "-I%", "echo" }, "xargs", null)]
+    [InlineData(new[] { "sh", "-c", "bash --rcfile \"$F\" -c 'git status'" }, "sh", null)]
     public void WhatTheReadingCannotTell_IsHeavyByItsName(string[] argv, string? heavy, string? tool)
         => Assert.Equal(new CommandsRun(heavy, tool), HeavyCommands.Read(argv, Place(_temp.Path)));
 

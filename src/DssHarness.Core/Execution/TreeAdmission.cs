@@ -11,7 +11,7 @@ namespace DssHarness.Core.Execution;
 /// field's value (<see cref="AdmissionSettings.InForce"/>), or by the settings file alone where the directory is in no
 /// initialised repository; and the repository the tree's units are charged to. The one reading of it for what admits no
 /// leg of its own: <c>queue</c>, which shows the classes by it, and a program this tool starts outside any leg's work - a
-/// command an agent runs, a typed up or down's line - which takes a process slot by it (<see cref="CommandSlots"/>).
+/// typed up or down's line - which takes a process slot by it (<see cref="CommandSlots"/>).
 /// </summary>
 /// <param name="settings">This machine's settings file.</param>
 /// <param name="locator">Finds the repository the directory is in, where it is in one.</param>

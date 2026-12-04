@@ -376,7 +376,7 @@ that is its
 own, said in `ProcessResult.OutputHeld` and not read: a process
 that made a session of its own away from the child's tree is not reached, and nothing waits for
 what it holds. On macOS, where the isolation keeps no process namespace, such a process of an
-isolated command's outlives its launch and goes on writing the places it was given; every file
+isolated child's outlives what started it and goes on writing the places it was given; every file
 operation of the tool's over those places - a fold, a hand-over, evidence kept, a removal, a sync -
 acts relative to directories it holds (`UnfollowedFiles`, `HeldDirectory`), so a link it swaps in
 meanwhile reaches nothing of the tool's. git's own removal of a worktree, which a forced
@@ -1562,8 +1562,8 @@ builds, tests and runs legs through its leg tools alone.
 This tool (`CommandAnalysis.NamesThisTool`: its command or its package's name, in any case, by any path, with a version
 after `@`, run by `dotnet tool run`, `dotnet tool exec` or `dnx`, or as dotnet runs a local tool, `dotnet dssharness`)
 is never held so - it takes its own slots, and under one its legs would be admitted only behind their own command's -
-and a step or a line that runs it beside a heavy program is refused (`CommandsRun.Mixed`; a typed `up`'s by
-`CommandSlots.Rule`), to be run as two. What
+and a step or a line that runs it beside a heavy program is refused (`CommandsRun.Mixed`, a typed `up`'s line
+among them), to be run as two. What
 the tool runs only to read a build - a runner's listing of its tests, ninja's `-t` tools, ctest's `--show-only` - builds
 nothing and runs no test, and takes none. Nothing that holds a process slot asks for another: a phase's slot is held
 only while its program runs, never while its leg's shards ask for theirs, and a leg's heavy slot, or a sweep's unit, is
@@ -4258,8 +4258,8 @@ Before its agent is launched, a step, the advisor, the reporter and a side-task 
 isolation of the launch (`IAgentIsolation`, `AgentIsolation.ForLaunchAsync`, through `ReasonLaunch.IsolationAsync` for
 the three of a run). A launch and an execution of the tool's own reach one builder (`AgentIsolation`'s held decision,
 over an `IsolationGround` made of either's ground), which keeps no list of its own beside the ground's and the
-declared caches. An agent that may run no command - the reporter, an advisor that only reads, the shipped one among
-them - needs none (`LaunchIsolation.Unneeded`), and nothing is probed: it starts on any machine. Otherwise the platform's mechanism, proved once per process (`IIsolationPlatform`), and a profile
+declared caches. An agent not given `run` - the reporter, an advisor that only reads, the shipped one among
+them - needs none (`LaunchIsolation.Unneeded`, `LaunchIsolation.NotGivenRun`), and nothing is probed: it starts on any machine. Otherwise the platform's mechanism, proved once per process (`IIsolationPlatform`), and a profile
 of the ground, the machine read-only: written, the ground's writable roots, what git writes of each of its trees that
 is itself one of them and its repository's top level (`AgentIsolation.GitPlacesAsync`: `rev-parse
 --path-format=absolute --git-dir --git-common-dir --git-path hooks --git-path reftable --show-toplevel`, git 2.31 or
@@ -4278,11 +4278,10 @@ checkout and in an agent's repository, while `git worktree add`, `move`, `remove
 `prune` and a `git gc` that expires another worktree's reflog fail in a main checkout. The refs so written are those
 of a repository whose git directory the work writes whole, every branch, tag, stash and remote-tracking ref and their
 reflogs; the push step sends the commit the run's
-commit steps recorded, never what the branch names later - the launch's own temporary directory, kept in the
-run's temp (`OrchestratorLayout.TempDirectory`, `temp/` under the run's directory: one directory a launch,
-named by the hash of the launch's directory, held for the run's life and taken away with the run's directory)
-where the launch belongs to a run, and under the isolation's own (`UserState.IsolationDirectory`, then `tmp/`, taken
-away when the launch ends) for a side-task's; none where the mechanism gives one, `OwnTemp`) and the declared
+commit steps recorded, never what the branch names later - an execution's own temporary directory, under the
+isolation's own (`UserState.IsolationDirectory`, then `tmp/`, `IsolationCaches.TempDirectory`, taken away when it
+ends; none where the mechanism gives one, `OwnTemp`), a launch keeping none, for no agent runs a command - and the
+declared
 tool caches (`IsolationCaches.Declared`, each variable
 pointed into the directory of the child's write scope under `caches/`, `IsolationCaches.Prepared`: one for each set of
 outermost places written and sockets reached, named by their hash, `IsolationCaches.ScopeName`, beside a `.scope`
@@ -4293,8 +4292,7 @@ decision; a cache is code a later build runs, so the user's own stay read-only; 
 browsers, which the moved `XDG_CACHE_HOME` would hide, named where the user has them, `IsolationCaches.Installed`);
 hidden, every credential slot (`AgentPolicyGround.SlotDirectories`) and every Claude Code directory - one list for a
 launch and an execution alike, `ClaudeCodeDirectories.Of`: `~/.claude`, the tool's own and the one the slot names for
-the claude-code client's logins - with `~/.claude.json` beside `~/.claude`, the shell snapshots Claude Code sources
-read again (`Reopened`); hidden too, on every system, each tree's mirror place in its git
+the claude-code client's logins - with `~/.claude.json` beside `~/.claude`; hidden too, on every system, each tree's mirror place in its git
 directory, `dssharness-mirror`, made first where it is not there, which holds the mirror of the tree, of its git
 directories and of every repository of its own below the tree - a main checkout's walks every agent tree below it: a
 command that could write the place could put there what git over a mirror opens; and, whatever trees the launch works
@@ -4314,9 +4312,9 @@ and Cargo's and Gradle's homes are moved into the isolation's caches anyway; NuG
 feeds and refuses one it cannot read. A credential place that is not there is made empty only inside a written place,
 as every guarded place is - never in the home, which every child reads alone, so nothing of the user's is changed -
 and one that holds a tree or a written place leaves the launch with no isolation, for hiding it would hide them. The
-words policy holds the same list (`AgentPolicy`'s one list of the places no action reaches: the slots, the Claude
-Code directories and these, each refusal of one read from it): a file tool's read and write in one, a search over one and every command naming
-one or a directory holding one are refused, ssh's own files among them, which inside only ssh reads; written by nobody, git's code-running files and its pointers to its own directories and to
+policy holds the same list (`AgentPolicy`'s one list of the places no action reaches: the slots, the Claude Code
+directories and these, each refusal of one read from it): a file tool's read and write in one and a search over one
+are refused, ssh's own files among them; written by nobody, git's code-running files and its pointers to its own directories and to
 other content as git names them (the hooks git runs and the common directory's own `hooks/`, which git runs again once
 `core.hooksPath` is gone; the common directory's `config`, `config.worktree`, `info/`, `refs/replace/` and
 `objects/info/`; its own `commondir` (`AgentIsolation.CommonDirectoryFile`), made where a main checkout's `.git`
@@ -4348,7 +4346,7 @@ first - empty, but a `commondir`, made naming its own directory, and one in a re
 reftable never, its path held absent instead (`IIsolationMechanism.HoldsAnAbsentFile`) - so no command makes it inside
 and has it read or
 run outside later; a state file never is (`HarnessLayout.StateFileNames`), for the tool reads one as meaning
-something, and the words policy alone guards it. A launch has no isolation, said, where its places cannot be held: a
+something, and the agent policy alone guards it, refusing an agent's write of it. A launch has no isolation, said, where its places cannot be held: a
 git that cannot say where a tree keeps its files (`AgentIsolation.Unwhole`) or list its repository's replacements, a
 main checkout's `.git` holding a `commondir` that leads anywhere but to itself (`AgentIsolation.LeadsToItself`, read
 as git reads it, never through a link and never past a line's worth), which git's answers there would follow - a
@@ -4427,11 +4425,11 @@ gits the launch's own process runs. No git of the tool's starts in a repository 
 (`GitMirrors.InTheWorks`).
 On Linux and macOS, where an open of a file can wait for ever - a pipe the work put where git reads, a `.gitignore`, a
 `.gitattributes`, a `.gitmodules`, a file it compares - a git of the tool's meets a tree an isolated agent works over by
-its verb's class, every verb a git of the tool's runs listed by what it opens by one owner
-(`AgentPolicy.GitTreeQuestions`, `AgentPolicy.GitTreelessReaders`, `AgentPolicy.GitTreelessVerbs`,
-`AgentPolicy.GitTreeWriters`, beside the policy's own `GitStateVerbs` and `GitIndexVerbs`, each classed among them, and
-`AgentPolicy.GitReadingForms`, the forms of a question that read no name of the work tree - `cat-file` with no filter, no
-text conversion and no mailmap, `ls-files` listing the index alone - and `AgentPolicy.GitWritingForms`, the forms of a
+its verb's class, every verb a git of the tool's runs listed by what it opens by one owner, `GitVerbClasses`
+(`GitVerbClasses.TreeQuestions`, `GitVerbClasses.TreelessReaders`, `GitVerbClasses.TreelessVerbs`,
+`GitVerbClasses.TreeWriters`, the index's writers, `GitVerbClasses.IndexVerbs`, among them, and
+`GitVerbClasses.ReadingForms`, the forms of a question that read no name of the work tree - `cat-file` with no filter, no
+text conversion and no mailmap, `ls-files` listing the index alone - and `GitVerbClasses.WritingForms`, the forms of a
 question that write objects into the repository's store - `hash-object -w`, which runs as a writer does, the object it
 wrote carried back, but where what it writes goes to a store of the question's own), and a verb in none of them refused there, said
 under git and run nowhere (`GitMirrors.MeetAsync`, git's 128). No git of the tool's opens a name of such a tree or of
@@ -4623,13 +4621,13 @@ where any other `.git` stands between - a link, a file
 naming a git directory elsewhere - is refused, said, for the tool neither made nor pinned it, and where it leads is the
 work's. A repository nested in a tree is held in that tree's mirror as any directory, its files for the tree's git to
 list over a copy of its index (`NestedRepositoryFiles`) and its `.git` so git takes it for the repository it is. A
-verb that opens no name of the work tree of its own and may write the git directory (`AgentPolicy.GitTreelessVerbs`) runs
+verb that opens no name of the work tree of its own and may write the git directory (`GitVerbClasses.TreelessVerbs`) runs
 over the mirror as a writer does - a fetch, a push, a reading of the configuration or of a credential reading the
 configuration the mirror holds, the person's kept whole where the isolation seals it and the one the tool made where the
 work writes it, what it wrote (refs, objects) carried back - over the mirror of the git directories alone, the work
 tree's neither synced nor listed but where it is asked below the root, unless its command line names a file of the tree
 or a repository at a path in it, or it makes a work tree. What each such verb's command line names for it to open is one
-table (`AgentPolicy.GitNamingForms`, each verb's `GitNamedForm`): the options whose value is a name (`tag`'s and
+table (`GitVerbClasses.NamingForms`, each verb's `GitNamedForm`): the options whose value is a name (`tag`'s and
 `notes`'s `-F`/`--file`, `config`'s `--file`, `fast-import`'s marks, `index-pack`'s `-o`, `push`'s `--repo`,
 `rev-parse`'s `--resolve-git-dir`, `maintenance`'s `--config-file`), whether its operands are names (`index-pack`,
 `pack-objects`, `merge-file`) or repositories (`fetch`, `push`, `ls-remote`, `remote`: an address git reaches by
@@ -4846,10 +4844,10 @@ its common directory), as a leg whose ground writes one says the same on its lin
 result carries what it ran under (`AgentRunResult.Isolation`, `result.json`'s `isolation`, an `AgentIsolationRecord`:
 the mode, and the mechanism with its version, what it leaves reached and what
 its anchors cost, or why there was none), and each side-task turn its own (`SideTaskTurn.Isolation`). The request
-carries the launch's isolation (`AgentStepRequest.Isolation`, on to `AgentRun.Isolation`, what its processes run under -
-`LaunchIsolation.Processes`, `LaunchProcesses` - so a client is handed nothing it could end, the decision released
-by its asker once the launch has run); no tool of the runtime runs a command, so nothing starts inside the commands'
-profile (`LaunchIsolation.ForCommands`). The claude-code client runs no
+carries the launch's isolation (`AgentStepRequest.Isolation`), and the run what a Claude Code launch's whole process
+runs under (`AgentRun.Isolation`, `LaunchIsolation.ForClaudeCode` - so a client is handed nothing it could end, the
+decision released by its asker once the launch has run; an API client's launch starts no process of its own); no
+agent runs a command, so nothing else of a launch starts inside its profile. The claude-code client runs no
 command and opens no file of the agent's in Claude Code's own process: no launch is given Claude
 Code's shell or file tools (`ClaudeCodeTools.Of`, `--tools ""` - a side-task's own `WebFetch` and
 `WebSearch` alone), and the engine's tool server serves every tool of the runtime in their place
@@ -4859,31 +4857,32 @@ writable root it was decided in (`AgentFiles.Write`, `UnfollowedFiles`), as on t
 Claude Code reads its login and the key it is handed in its own process. On Linux Claude Code's
 own process runs in an outer layer of bubblewrap, which holds its process alone
 (`LaunchIsolation.ForClaudeCode`, the profile `AgentIsolation.ClaudeCodeOf` builds): the
-commands' profile, its slots still hidden and git's code-running files, the tool's state and the
+launch's profile, its slots still hidden and git's code-running files, the tool's state and the
 launch's directory still sealed, but Claude Code's own directories and `~/.claude.json` written -
 Claude Code ends at once, saying nothing, with no `.claude.json` it can write - and its own
-temporary directory beside the launch's commands' in the run's temp
-(`AgentIsolation.ClaudeCodeTempDirectory`, `claude-tmp`, named to it by `TMPDIR` and
-`CLAUDE_CODE_TMPDIR` both, so its temp is put away with the run and shared with no command's
-layer), its rules laid parent first
+temporary directory in the run's temp (`OrchestratorLayout.LaunchTemp`, under `temp/` in the run's
+directory: one directory a launch, named by the hash of the launch's directory and `-claude-tmp`, held for
+the run's life and taken away with the run's directory), in the launch's
+own records for a side-task's (`AgentIsolation.ClaudeCodeTempDirectory`, `claude-tmp`) - made by the
+client, named to it by `TMPDIR` and `CLAUDE_CODE_TMPDIR` both, so its temp is put away with the run -
+its rules laid parent first
 (`IsolationProfiles.Ordered`); the outer layer's own process namespace ends whatever the launch
 left running once bubblewrap's first process inside is ended. Where Claude Code never ran, the
 client makes its directory and the file it keeps its state in (`ClaudeTranscripts.StateFile`,
 holding `{}`) before the launch, for inside it could make neither. Where the mechanism starts none
 inside (`IIsolationMechanism.Unnested`: macOS's sandbox, `SandboxExec.NoSandboxInside`), Claude
-Code's own process runs outside every layer, and runs nothing of
-the agent's there. Where the mechanism takes no handed command (MXC's container, on Windows), the
-whole `claude` runs inside the profile that leaves the Claude Code
-directories and `~/.claude.json` read alone (`LaunchIsolation.ForClaudeCode`): written, they would let a command plant
-what Claude Code runs outside later - its settings' hooks, its own file's servers - so a login whose token has run out
-is not renewed inside until a `claude` run outside renews it, and the launch's commands read its login there, its
-temporary directory MXC's own inside it. Where a
-launch has no isolation at all (`preferred` on a machine with none), the runtime's tools run
-outside, the words policy alone between them. Claude
-Code's own Bash sandbox is not used: the tool's own mechanism holds every command, one mechanism for every client, and
+Code's own process runs outside every layer, and nothing of the agents' work runs there. Where the
+mechanism takes no handed command (MXC's container, on Windows), the whole `claude` runs inside the
+launch's profile with the Claude Code directories and `~/.claude.json` read alone
+(`LaunchIsolation.ForClaudeCode`): written, they would let what runs inside plant what Claude Code runs outside
+later - its settings' hooks, its own file's servers - so a login whose token has run out is not renewed inside until
+a `claude` run outside renews it, its temporary directory MXC's own inside it. Where a launch has no isolation at all
+(`preferred` on a machine with none), the runtime's tools serve it all the same, the runtime's decisions alone between
+the agent and the machine. Claude
+Code's own Bash sandbox is not used: the tool's own mechanism holds what it isolates, one mechanism for every client, and
 nothing rests on how that sandbox treats the network in print mode or weighs its own write rules against the profile -
 and the launch's settings turn it off (`ClaudeSettings.Render`'s `isolated`, `"sandbox": {"enabled": false}`) over any
-the user's own settings ask for, for nothing nests inside a layer of the tool's and each command would fail in it.
+the user's own settings ask for, for nothing nests inside a layer of the tool's.
 The machine stays readable as the user reads it but the hidden places - a credential kept anywhere else among it - and
 the system's own credential stores are services, not places: on macOS the login keychain is reached through the
 services that trust certificates, which are the keychain's; on Windows MXC's container shows the Credential Manager
@@ -4895,13 +4894,13 @@ from the machine's files into a written place: under bubblewrap each place is a 
 across mounts (`EXDEV`), macOS's sandbox denies every operation it does not allow and no rule of the profile's allows
 one, and MXC's container grants the machine read alone, which a hard link
 needs written - each held by a canary in its mechanism's real suite (`BubblewrapTests`, `SandboxExecTests`,
-`MxcProcessContainerTests`), whose failure would name the link allowed. Inside the isolation a verb of this tool's that reads a slot or writes state or its install would fail part
-way, so the words policy refuses each to every agent by name (`AgentPolicy.SlotOrStateVerbs`, after `ToolVerbs` for a
-step and the side-task's own refusal for a side-task); the verbs that only read, and those that write only the tree's
-own files, stay open (`HarnessReadVerbs.Served` and `HarnessReadVerbs.LeftOut`), every verb the tool lists in one or the
-other, or `run-side-task`. `validate-workflow` and
-`export-workflow`, which a person's command may have fetch a remote workflow into the workflow cache, are open because
-under an agent they do not: the fetcher tells it by the one rule `run-side-task` refuses itself by
+`MxcProcessContainerTests`), whose failure would name the link allowed. A verb of this tool's that reads a slot or
+writes state or its install is no agent's: `harness_read` serves none of them (`HarnessReadVerbs.SlotOrStateVerbs`,
+said by `HarnessReadVerbs.WhyNot`), a side-task's as well as a step's, and a person runs them; it serves the verbs that
+read local state alone (`HarnessReadVerbs.Served`), the rest left out with why (`HarnessReadVerbs.LeftOut`), every
+verb the tool lists in one of the three, or `run-side-task`. `validate-workflow`, which it serves, and
+`export-workflow`, which a person's command may have fetch a remote workflow into the workflow cache, fetch nothing
+under an agent: the fetcher tells it by the one rule `run-side-task` refuses itself by
 (`AgentAncestry.UnderAnAgentAsync`: the agent's mark, or a process of this tool's above it in the process tree, one whose
 tree cannot be read taken as no person's), and reads the cache alone and writes nothing to it (`WorkflowRemoteFetcher`),
 refusing what the cache does not hold saying what made the command an agent's and where a person fills the cache instead
@@ -4949,7 +4948,7 @@ held decision and removed with it), so a program that finds its project where it
 agents', and `LegSetUps` skips the leg before any set-up is held where a line, read by the one reader of a command
 (`CommandAnalysis.Commands`, every command it runs, `CommandAnalysis.PathsNamed` with each part of a `source:target`
 or a search path, a home at a word's start expanded by `AgentPolicy.HomeExpanded`, each against the directory it runs
-from and every whole directory an `AgentPolicy.Movers` command moves to), or a value of the leg's environment, names a
+from and every whole directory a `CommandAnalysis.Movers` command moves to), or a value of the leg's environment, names a
 place in the leg's tree, the run's or the main checkout, or a directory holding one, as spelt or as its links lead;
 names a place by an expansion its shell makes (`CommandAnalysis.Expansion`); moves to a directory that is no whole
 path; or cannot be read whole. A line that fails there says where it ran and that nothing of the tree is found there,

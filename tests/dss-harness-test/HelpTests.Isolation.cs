@@ -121,11 +121,12 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "Beneath the policy, the operating system isolates every command an agent runs, so a command spelt past a reader of "
-                + "words still reads no credential slot, and writes none of git's code-running files, none of its pointers to another "
-                + "repository and none of the tool's state; what it leaves that git outside would go on with as it lies - an "
-                + "operation's state, a replacement - fails what ran once it has, and the rest it writes is the work itself, whose "
-                + "limits are said below.",
+            "Beneath the policy, the operating system isolates what runs the agents' work - a leg's build, tests and runs, a "
+                + "commit's and a push's hooks, each said below - and a claude-code launch's own process, so the repository's code, "
+                + "whatever an agent wrote into it, still reads no credential slot, and writes none of git's code-running files, none "
+                + "of its pointers to another repository and none of the tool's state; what it leaves that git outside would go on "
+                + "with as it lies - an operation's state, a replacement - fails what ran once it has, and the rest it writes is the "
+                + "work itself, whose limits are said below. No agent runs a command.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -145,12 +146,10 @@ public sealed partial class HelpTests
                 + "prune, git gc where there are linked worktrees. The refs written are those of a repository whose git "
                 + "directory the work writes whole - the main checkout's over a side-task, a leg in place and a run's commit "
                 + "and push hooks, an agent's own in its repository - every branch, "
-                + "tag, stash and remote-tracking ref, and their reflogs - which a command spelt past the words policy can move; "
+                + "tag, stash and remote-tracking ref, and their reflogs - which the work run there can move; "
                 + "a run's push sends the commit its commit step recorded, never what the branch names later. Written too are a "
-                + "temporary directory of the launch's own - in the run's temp under .orchestrators/<run>/temp/, one directory a "
-                + "launch, held for the run's life and taken away with the run's directory, where the launch belongs to a run; "
-                + "under the isolation's own, taken away when the launch ends, for a side-task's - named by TMPDIR - on Linux the "
-                + "system's /tmp inside, so nothing another process "
+                + "temporary directory of the execution's own - under the isolation's own, taken away when it ends, named by "
+                + "TMPDIR - on Linux the system's /tmp inside, so nothing another process "
                 + "keeps there is reached, on Windows MXC's own; and the declared tool caches,",
             prose,
             StringComparison.Ordinal);
@@ -180,7 +179,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "An agent's launch runs every git of its commands with a bare repository used only where it is named "
+            "A claude-code launch's own process runs every git it starts with a bare repository used only where it is named "
                 + "(safe.bareRepository=explicit, through GIT_CONFIG_COUNT, counted after the user's own pairs, which it keeps, so "
                 + "it stands over theirs; git reads GIT_CONFIG_PARAMETERS - a git -c above the launch, inherited - after it, so a "
                 + "setting there stands over this one; a count git would refuse refuses the launch) - a cheap default, not a guard, as a process that "
@@ -191,14 +190,14 @@ public sealed partial class HelpTests
             "Hidden - an empty place under bubblewrap, refused by macOS's sandbox, denied by MXC's container - are every credential "
                 + "slot of the main checkout and every Claude Code directory - ~/.claude, the tool's own and the one the slot names for "
                 + "the claude-code client's logins, one list for a launch and for the tool's executions alike - with ~/.claude.json "
-                + "beside each, the shell snapshots Claude Code sources read again, each tree's place for its "
+                + "beside each, each tree's place for its "
                 + $"mirror, {DssHarness.Core.Git.GitMirrors.PlaceName} in its git directory, made first where it is not there - which "
                 + "holds the mirror of the tree, of its git directories and of every repository of its own below it - and the "
                 + $"directory {DssHarness.Core.Git.GitWorkRecords.LocksName} in the account's isolation directory, below the account's home as the "
                 + "system keeps it, that holds the lock every git of the tool's over a mirror holds, whatever tree the launch works "
-                + "over and whichever process launched it, which a command that could open it could hold for ever - and on Windows "
-                + "a claude-code launch's own read, below. Hidden too, from every isolated command and every execution of the "
-                + "agents' work alike,",
+                + "over and whichever process launched it, which a process that could open it could hold for ever - and on Windows "
+                + "a claude-code launch's own read, below. Hidden too, from every execution of the agents' work and a claude-code "
+                + "launch's own process alike,",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -223,7 +222,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "Hidden too, from every isolated command and every execution of the agents' work alike, are the places the user keeps "
+            "Hidden too, from every execution of the agents' work and a claude-code launch's own process alike, are the places the user keeps "
                 + "credentials in: ssh's keys (~/.ssh but its known_hosts and config), AWS's credentials and sign-in caches (~/.aws, "
                 + "$AWS_SHARED_CREDENTIALS_FILE, $AWS_CONFIG_FILE), Azure's sign-in tokens (~/.azure, $AZURE_CONFIG_DIR), gh's login "
                 + "($XDG_CONFIG_HOME/gh, $GH_CONFIG_DIR, %APPDATA%/GitHub CLI on Windows), Kubernetes' cluster credentials (~/.kube, "
@@ -240,10 +239,9 @@ public sealed partial class HelpTests
                 + "~/.config where it names none, %APPDATA% AppData\\Roaming in the home where it names none. ssh's known_hosts and "
                 + "config are read again, for ssh reads them itself to reach a host - but under MXC's container, which grants nothing "
                 + "beneath a denial, where ssh's directory is hidden whole. agentPolicy.hiddenPlaces adds more and takes none away: "
-                + "each a whole path or one under ~/, a directory where it ends with a separator, else a file. The words policy "
-                + "refuses a file tool's read and write in one, a search over one, and a command that names one - ssh's own files "
-                + "among them, which inside only the program that needs them reads - or a directory that holds one and may read it, "
-                + "as it refuses a slot. Left out, for builds read them: ~/.nuget/NuGet/NuGet.Config and "
+                + "each a whole path or one under ~/, a directory where it ends with a separator, else a file. The policy refuses a "
+                + "file tool's read and write in one, ssh's own files among them, and a search over one, as it refuses a slot. Left "
+                + "out, for builds read them: ~/.nuget/NuGet/NuGet.Config and "
                 + "%APPDATA%/NuGet/NuGet.Config, for every restore reads its package sources there and refuses one it cannot read; "
                 + "~/.m2/settings.xml, for every Maven build reads its mirrors and repositories there and refuses one it cannot read - "
                 + "a password either holds is better given as a value. A build that reads a hidden place fails inside - a private "
@@ -411,7 +409,7 @@ public sealed partial class HelpTests
                 + "LaunchServices free to start a program outside it - and allows what a build, a test and a shell do as the user: its "
                 + "own processes, the system's settings by the names a build asks - never another process's arguments or environment "
                 + "- a terminal, the network, the services that resolve names and trust certificates, every file read and no Unix "
-                + "socket but the name resolver's and those under the launch's temporary directory, each place ruled at its real "
+                + "socket but the name resolver's and those under the child's own temporary directory, each place ruled at its real "
                 + "spelling (/var is /private/var there); it is no mechanism where this tool already runs inside a sandbox, for macOS "
                 + "starts none inside another.",
             prose,
@@ -440,19 +438,19 @@ public sealed partial class HelpTests
                 + "through the file the engine opened, decided again by where the system names it - git_history's by the engine's own git, "
                 + "which reads a link in a work tree as the link it is - and each written, made, moved or "
                 + "deleted relative to its directory held from the writable root it was decided in with no link on the way, so a "
-                + "link a command - one left running in the background among them - puts on a path between the decision and the act "
-                + "reaches nothing. Claude Code's own process runs apart from the agent's commands, reading its login and the key it "
-                + "is handed there. On Linux it runs inside an outer layer of bubblewrap, which holds its process alone: the machine "
-                + "read-only, every credential slot hidden, git's code-running files and the tool's state sealed as for the commands, "
-                + "and written but its writable roots, its own temporary directory beside its commands' - in the run's temp where "
-                + "the launch belongs to a run, in the launch's own records for a side-task's - named to it by "
-                + "CLAUDE_CODE_TMPDIR, so its temp is put away with the run and shared with no command's layer - the declared "
-                + "caches, Claude Code's own directories "
+                + "link put on a path between the decision and the act - by work left running in the background, another agent's "
+                + "among it - reaches nothing. Claude Code's own process runs apart from the agents' work, reading its login and the "
+                + "key it is handed there. On Linux it runs inside an outer layer of bubblewrap, which holds its process alone: the "
+                + "machine read-only, every credential slot hidden, git's code-running files and the tool's state sealed as for the "
+                + "agents' work, and written but its writable roots, its own temporary directory - in the run's temp under "
+                + ".orchestrators/<run>/temp/, one directory a launch, held for the run's life and taken away with the run's "
+                + "directory, where the launch belongs to a run, in the launch's own records for a side-task's - named to it by "
+                + "CLAUDE_CODE_TMPDIR, so its temp is put away with the run - the declared caches, Claude Code's own directories "
                 + "and ~/.claude.json, without which it does not start. Where Claude Code never ran, its directory and .claude.json "
                 + "(holding {}) are made first, for inside it can make neither. On macOS, whose sandbox starts none inside another, "
-                + "Claude Code's own process runs outside every layer, and each launch says so as it starts: there it runs with the "
-                + "user's rights, though no command of the agent's and no file of its runs there. Claude Code's own sandbox is turned "
-                + "off in its settings, for none nests in this tool's.",
+                + "Claude Code's own process runs outside every layer: there it runs with the user's rights, though no file of the "
+                + "agent's is opened and nothing of its work runs there. Claude Code's own sandbox is turned off in its settings, for "
+                + "none nests in this tool's.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -475,13 +473,13 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "agentPolicy.isolation says what happens where this machine has none: required, where nothing is said, starts no agent "
-                + $"that may run a command - its step ends failed ({HarnessExit.ToolMissing}), an advisor given run gives no advice - a "
+                + $"given run - its step ends failed ({HarnessExit.ToolMissing}), an advisor given run gives no advice - a "
                 + $"repository's own, as the shipped one only reads - run-side-task exits {HarnessExit.ToolMissing}, each saying why and "
                 + "the remedy (on Ubuntu, where "
                 + "/proc/sys/kernel/apparmor_restrict_unprivileged_userns is 1, the bwrap-userns-restrict AppArmor profile; on Windows "
                 + "the builds MXC needs, or WSL 2); preferred "
-                + "runs it on the words policy alone, said at every launch. An agent that may run no command - the reporter, an "
-                + "advisor that only reads, the shipped one among them - needs none, and none is probed: it starts on any machine.",
+                + "runs it with no isolation of the operating system's, said at every launch. An agent not given run - the reporter, "
+                + "an advisor that only reads, the shipped one among them - needs none, and none is probed: it starts on any machine.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -498,17 +496,18 @@ public sealed partial class HelpTests
                 + "written - each held by a canary in its real suite, whose failure would name the link allowed. git's "
                 + "refs and object store, and Git LFS's, are written as git needs them in each ground's own repository - the "
                 + "main checkout's over a side-task, a leg in place and a run's commit and push hooks, an agent's repository "
-                + "its own, a linked worktree's none, its common directory read-only to the work: so a command over the main "
+                + "its own, a linked worktree's none, its common directory read-only to the work: so the work run over the main "
                 + "checkout can move any branch, tag, stash or remote-tracking ref, which a person's checkout outside then takes, "
                 + "and, as git's checkout reads an object as it lies without hashing it again, put other "
                 + "content under a name the store already holds, which a checkout outside then writes.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "so each is refused to every agent by name, a side-task's as well as a step's: "
-                + $"{string.Join(", ", DssHarness.Core.Agents.Policy.AgentPolicy.SlotOrStateVerbs)}; those that only read, and those "
-                + $"that write only the tree's own files, stay open. {WorkflowValidationService.CommandName} and {WorkflowExportService.CommandName} "
-                + "are among them: where a person's run of either would fetch a remote workflow into the workflow cache, an agent's - "
+            "state or install are no agent's, a side-task's as well as a step's - "
+                + $"{DssHarness.Core.Agents.Runtime.AgentTools.HarnessRead} serves none of them, and a person runs them: "
+                + $"{string.Join(", ", DssHarness.Core.Agents.Runtime.HarnessReadVerbs.SlotOrStateVerbs)}; it serves those that read "
+                + $"local state alone. {WorkflowValidationService.CommandName}, which it serves, and {WorkflowExportService.CommandName} "
+                + "are two of the rest: where a person's run of either would fetch a remote workflow into the workflow cache, an agent's - "
                 + $"told as {DssHarness.Core.Agents.SideTasks.SideTaskService.RunCommand} tells it, by {DssHarness.Core.Agents.AgentChildEnvironment.AgentMarker}, "
                 + "which its every child carries, or a process of this tool's above it in the process tree, one whose tree cannot be read "
                 + "taken as no person's - reads the cache alone and writes nothing to it, and one the cache does not hold is refused saying what "

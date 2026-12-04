@@ -61,7 +61,7 @@ public sealed record CommandsRun(string? Heavy, string? Tool)
 
 /// <summary>
 /// Which programs are heavy - each holds one of its machine's process slots for its run (<see cref="DispatchClassName.Process"/>)
-/// where what starts it is told it rather than knowing it: a command an agent runs, a runner's step, a set-up's line; a
+/// where what starts it is told it rather than knowing it: a runner's step, a set-up's line; a
 /// leg's build phases and its tests are heavy by what they are - told by the two recognitions there are, and by nothing else:
 /// a test runner one of the shard strategies knows (<see cref="ITestShardStrategy.Matches"/>), its unit named by that
 /// runner, and else a build one of the build adapters knows (<see cref="IBuildAdapter.Builds"/>), named by its adapter's
@@ -243,7 +243,7 @@ public static class HeavyCommands
                 var words = CommandWords.From(command.Words, 0);
                 var environment = CommandAnalysis.EnvironmentOf(words);
 
-                if (environment < words.Count && AgentPolicy.Movers.Contains(CommandAnalysis.Name(words[environment]), StringComparer.OrdinalIgnoreCase))
+                if (environment < words.Count && CommandAnalysis.Movers.Contains(CommandAnalysis.Name(words[environment]), StringComparer.OrdinalIgnoreCase))
                 {
                     moved = true;
                     continue;

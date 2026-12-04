@@ -4,7 +4,7 @@ using DssHarness.Core.Processes;
 namespace DssHarness.Core.Agents.Isolation;
 
 /// <summary>
-/// The places the isolation hides from every isolated command, neither read nor written: the credential slots, every
+/// The places the isolation hides from every isolated child, neither read nor written: the credential slots, every
 /// Claude Code directory and the file Claude Code keeps beside one named <c>.claude</c> (<c>~/.claude.json</c>). The one
 /// list every profile hides (<see cref="AgentIsolation"/>) and every read of the tool's out of a place isolated work writes
 /// that follows a link refuses to reach (a pull, <see cref="Sync.ISyncTransport.PullFileAsync"/>).
