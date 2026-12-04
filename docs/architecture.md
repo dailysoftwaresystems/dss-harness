@@ -4653,8 +4653,8 @@ objects, that mirror synced and held until it has run (`GitMet.Objects`, `GitMet
 read objects of a pinned tree that no mirror of the repository it is met for stands in for is refused, said
 (`GitMirrors.ObjectsUnmet`). An index the caller names at or below a pinned git directory is the one of the same name in
 that directory's mirror (`GitMet.Index`), carried back as every file of it - git opens no name of a pinned git
-directory - and an index the tool puts in place itself is built beside it and renamed over it through its directory
-held, a lock a stopped git left on it stopping nothing (`GitClient.IndexExactlyAsync`). A file of a git directory the tool reads or copies itself by a name git
+directory - and an index the tool puts in place itself is built beside it and put in place by git's own lock protocol
+through its directory held (`GitClient.IndexExactlyAsync`), below. A file of a git directory the tool reads or copies itself by a name git
 answered - `MERGE_HEAD`, `shallow`, an index it copies - is reached through its directory held by its handle from the
 repository's top, a link on the way refused, and opened only as a regular file, a pipe refused unopened
 (`GitDirectoryFiles`), never by the path alone. A question in a directory below the tree is asked in that directory of the
@@ -11792,7 +11792,16 @@ directory here cannot drift apart.
   every build there after the first started from clean and every such guard watched nothing,
   without a word. A file written through a link in the copy is outside it and is not staged; the
   write is warned of, and the verification refuses the copy. A tree git tracks nothing in is now
-  said, by a build and by a step that asked for its inputs held still.
+  said, by a build and by a step that asked for its inputs held still. It is built beside the index
+  git reads and put in place by git's own lock protocol (`GitClient.IndexExactlyAsync`): renamed to
+  `index.lock` where none is there, then over the index, so a git still running in the copy - a
+  build step's `git describe --dirty` refreshing the index - is never written past, nor writes past
+  it. A lock that is there is refused, naming it and saying to remove it once no git runs there:
+  git records no holder in its lock, so a lock is proved a stopped git's only where it is the
+  tool's own. That is the one a sync stopped between its two renames leaves, and it is proved by
+  the record the sync writes beside the index first - the very file the staging is, holding the
+  very bytes, which no other git's lock is, as git makes its lock a new file - and let go by the
+  next sync, as its staging and the lock git took on that are; the syncs of one copy never overlap.
 - **The copy's HEAD names the commit the tree was at** when it was read (`SyncService.CarryHistoryAsync`),
   so what a step asks git about HEAD - which commit, what a file held there - is answered in the
   copy as it is in the tree. It never was: a copy this tool made named no commit, and a clone it

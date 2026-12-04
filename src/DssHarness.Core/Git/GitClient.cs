@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
@@ -63,6 +64,14 @@ public sealed partial class GitClient(
     /// a file of this name, so one a stopped sync left, and the lock git took on it, are this tool's own.
     /// </summary>
     private const string StagingIndexSuffix = ".harness-sync";
+
+    /// <summary>
+    /// What the record a staging leaves beside the index while it is git's lock is called (<see cref="StagingIndexSuffix"/>
+    /// and this): what its file is and what it holds, written before it is renamed to the lock and removed once the lock is
+    /// renamed over the index or let go - so a lock that is that very file, holding those very bytes, is a lock of this tool's
+    /// own that a sync stopped between the two renames left, and no other git's.
+    /// </summary>
+    private const string TakenLockSuffix = ".taken";
 
     /// <summary>
     /// How git says a directory is in no repository it can open: in none at all, or below a .git file naming one that is
@@ -647,6 +656,20 @@ public sealed partial class GitClient(
         var staging = index + StagingIndexSuffix;
         var name = Path.GetFileName(index);
 
+        // A lock on the index a sync of this tool's own left between its two renames below - provably its own, by the record
+        // it wrote first - is let go before anything is built; every other lock is a git's that may still run, met below.
+        try
+        {
+            using var held = IndexDirectory(directory, index);
+            LetGoOwnLeftLock(held, name);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new HarnessException(
+                HarnessExit.CommandFailed,
+                $"The lock on '{index}' a staging that stopped part way left could not be let go: {ex.Message}");
+        }
+
         // What a stopped sync left of its own staging, removed through the index's directory held - never through a link
         // the work put on the way to it.
         foreach (var left in new[] { staging, staging + ".lock" })
@@ -714,15 +737,49 @@ public sealed partial class GitClient(
             Ensure(written, "write the index");
         }
 
-        // Put in place whole, the staging renamed over the index through the index's directory held, never by the path
-        // alone. A lock another git left on the index stops nothing: a git stopped part way - a dropped connection kills it
-        // where it stands - leaves its lock for good, and every sync after it would fail until somebody removed it by hand.
-        // Where the tree is one an isolated agent works over, git wrote the staging in the mirror, and the way back carried
-        // it in.
+        // Put in place by git's own lock protocol, through the index's directory held, never by the path alone: the staging
+        // renamed to the index's lock where none is there - a git that holds it, or may, is never written past, nor writes
+        // past this - and the lock renamed over the index. What it is and holds is recorded first, so a sync stopped between
+        // the two renames leaves a lock provably its own, which the next lets go. Where the tree is one an isolated agent
+        // works over, git wrote the staging in the mirror, and the way back carried it in.
         try
         {
             using var held = IndexDirectory(directory, index);
-            held.Move(name + StagingIndexSuffix, held, name, replace: true);
+            var taken = name + StagingIndexSuffix + TakenLockSuffix;
+            var record = Convert.ToHexString(held.IdentityOf(name + StagingIndexSuffix) ?? []) + "\n" + DigestOf(held, name + StagingIndexSuffix) + "\n";
+            held.Write(taken, stream => stream.Write(Encoding.ASCII.GetBytes(record)), durable: true);
+
+            try
+            {
+                held.Move(name + StagingIndexSuffix, held, name + ".lock", replace: false);
+            }
+            catch (IOException) when (held.KindOf(name + ".lock") is not PathKind.None)
+            {
+                // Another git's lock, which may still be writing the index: nothing of this staging's is left behind.
+                held.DeleteFile(taken);
+                held.DeleteFile(name + StagingIndexSuffix);
+
+                throw new HarnessException(
+                    HarnessExit.CommandFailed,
+                    $"The index built for '{directory}' could not replace '{index}': '{index}.lock' is there - a git that may still "
+                    + "run there holds the index's lock - and git's own protocol writes nothing past it. Once no git runs in "
+                    + $"'{directory}', remove '{index}.lock' and run again.");
+            }
+
+            try
+            {
+                held.Move(name + ".lock", held, name, replace: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The lock this staging took let go, so no git meets it; where it cannot be, its record stays, and the next
+                // sync lets it go.
+                held.DeleteFile(name + ".lock");
+                held.DeleteFile(taken);
+                throw;
+            }
+
+            held.DeleteFile(taken);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -730,6 +787,50 @@ public sealed partial class GitClient(
                 HarnessExit.CommandFailed,
                 $"The index built for '{directory}' could not replace '{index}': {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Lets go the lock on the index named <paramref name="name"/> of <paramref name="held"/> that a sync of this tool's own
+    /// left between renaming its staging to the lock and the lock over the index, where its record (<see cref="TakenLockSuffix"/>)
+    /// is there: only a lock that is the very file the record names, holding the very bytes it records - one no other git
+    /// made, since git makes its lock a new file - and the record itself. A lock of any other git's stays as it is.
+    /// </summary>
+    /// <exception cref="IOException">The lock or the record could not be read or removed.</exception>
+    private static void LetGoOwnLeftLock(HeldDirectory held, string name)
+    {
+        var taken = name + StagingIndexSuffix + TakenLockSuffix;
+        var locked = name + ".lock";
+
+        if (held.KindOf(taken) is not PathKind.File)
+        {
+            return;
+        }
+
+        string[] record;
+
+        using (var read = new StreamReader(held.OpenRead(taken), Encoding.ASCII))
+        {
+            record = read.ReadToEnd().Split('\n');
+        }
+
+        if (record is [{ Length: > 0 } identity, { Length: > 0 } digest, ""]
+            && held.KindOf(locked) is PathKind.File
+            && held.IdentityOf(locked) is { } lockIdentity
+            && string.Equals(Convert.ToHexString(lockIdentity), identity, StringComparison.Ordinal)
+            && string.Equals(DigestOf(held, locked), digest, StringComparison.Ordinal))
+        {
+            held.DeleteFile(locked);
+        }
+
+        held.DeleteFile(taken);
+    }
+
+    /// <summary>The SHA-256 of the regular file <paramref name="name"/> of <paramref name="held"/>, in hexadecimal.</summary>
+    /// <exception cref="IOException">It is no regular file, or could not be read.</exception>
+    private static string DigestOf(HeldDirectory held, string name)
+    {
+        using var read = held.OpenRead(name);
+        return Convert.ToHexString(SHA256.HashData(read));
     }
 
     /// <summary>
