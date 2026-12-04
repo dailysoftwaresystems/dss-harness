@@ -111,12 +111,12 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
     public LegRedBeyond? Beyond { get; init; }
 
     /// <summary>
-    /// Whether the leg's red is wholly the tests its run named: it named some, which are red is known whole
-    /// (<see cref="Unknown"/>), and its run's failure is known to be theirs alone (<see cref="Beyond"/>). The one reading of
-    /// a red as its named tests' alone: a proof holds a leg red before a work item's changes only where it is so, and a leg
-    /// red otherwise is never stood for by a run whose red is so.
+    /// Whether the leg's red is named: its run named red tests, and which are red is known whole (<see cref="Unknown"/>) -
+    /// whatever it says of whether its run failed beyond them (<see cref="Beyond"/>), a doubt and no evidence of a failure
+    /// beside them. The one reading of a red as its named tests: a leg whose red is not so is its one red test itself, and is
+    /// red in a run again only where that run's red is not so either, for a run whose red is so failed otherwise.
     /// </summary>
-    public bool Wholly => Tests.Count > 0 && Unknown is null && Beyond is null;
+    public bool Named => Tests.Count > 0 && Unknown is null;
 
     /// <summary>
     /// Why a part of a leg's run - one process, a shard, the whole command its shards are held to - says what of its red is

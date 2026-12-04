@@ -120,6 +120,14 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     public const string SyncPiecesDirectoryName = "sync-pieces";
 
     /// <summary>
+    /// The directory, under <see cref="DirectoryName"/> in every tree, of what each build of a leg there said of what it made
+    /// as it ended, by its build directory and its project (<see cref="Build.MSBuildWitness"/>): the tool's own state, which
+    /// the leg's isolated work cannot write - never the build directory, which it can - so the tests a build made, the work's
+    /// own code, cannot rewrite what they are held to. It ignores itself (<see cref="SelfIgnoreRule"/>).
+    /// </summary>
+    public const string BuildsSaidDirectoryName = "builds-said";
+
+    /// <summary>
     /// Name of the directory a mutation worker keeps the dependency sources its leg's own build fetched in, one
     /// directory to each: never carried by a sync, nor deleted by one, nor removed by a build from clean.
     /// </summary>
@@ -337,6 +345,7 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
             MutationRecordDirectoryRelative,
             DependencySourcesDirectoryRelative,
             SyncPiecesDirectoryRelative,
+            BuildsSaidDirectoryRelative,
             DirectoryName + "/" + LockFileName,
             DirectoryName + "/" + SyncedCopyMarkerName,
         ];
@@ -618,6 +627,9 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
 
     /// <summary>Where a file on its way into a tree is kept in pieces, relative to the tree's root, with forward separators.</summary>
     public const string SyncPiecesDirectoryRelative = DirectoryName + "/" + SyncPiecesDirectoryName;
+
+    /// <summary>The directory of what each build of a leg said as it ended (<see cref="BuildsSaidDirectoryName"/>), relative to its tree.</summary>
+    public const string BuildsSaidDirectoryRelative = DirectoryName + "/" + BuildsSaidDirectoryName;
 
     /// <summary>
     /// Where the values actions read live, resolved against the main checkout because they are

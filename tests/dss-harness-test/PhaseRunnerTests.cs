@@ -274,6 +274,38 @@ public sealed class PhaseRunnerTests
     }
 
     /// <summary>
+    /// A phase that asks for it keeps what its child wrote to stderr apart, beside its log and named for it, held to the
+    /// same exit line its log is - and read as its output's errors, while its output is both streams as they came; one that
+    /// does not ask keeps nothing beside its log and its output tells no errors apart.
+    /// </summary>
+    [Fact]
+    public async Task APhaseThatKeepsErrorsApart_KeepsWhatItsChildWroteToStderr_BesideItsLog_HeldToItsExitLine()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var lines = new ScriptedLines(("collected 2 items", false), ("Traceback (most recent call last):", true), ("1 failed in 0.05s", false), ("KeyError: 'rate'", true));
+
+        var apart = await new PhaseRunner(lines, factory.FileSystem, factory.Output).RunAsync(
+            Child("exit", temp.Combine("test.log")) with { ErrorsApart = true },
+            TestContext.Current.CancellationToken);
+        var woven = await new PhaseRunner(lines, factory.FileSystem, factory.Output).RunAsync(
+            Child("exit", temp.Combine("other.log")),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(["collected 2 items", "Traceback (most recent call last):", "1 failed in 0.05s", "KeyError: 'rate'"], apart.Output.Lines());
+        Assert.Equal(["Traceback (most recent call last):", "KeyError: 'rate'"], apart.Output.Errors!.Lines());
+        Assert.Equal(["Traceback (most recent call last):", "KeyError: 'rate'"], Lines(File.ReadAllText(temp.Combine("test.stderr")))[..^1]);
+        Assert.StartsWith("# exit 0 after ", Lines(File.ReadAllText(temp.Combine("test.stderr")))[^1], StringComparison.Ordinal);
+        Assert.Null(woven.Output.Errors);
+        Assert.False(File.Exists(temp.Combine("other.stderr")));
+
+        // Written again since: no longer held to the exit line it closed with, so it is said as unread, never read as what is there.
+        await File.WriteAllTextAsync(temp.Combine("test.stderr"), "warning\n", TestContext.Current.CancellationToken);
+
+        Assert.Throws<PhaseOutputUnreadException>(() => apart.Output.Errors!.Lines().ToList());
+    }
+
+    /// <summary>
     /// Every phase is bound to the process that runs it - on Windows that process ending in any way ends what the phase
     /// started - but one whose processes are to outlive it, a set-up's up line, which is left running on purpose.
     /// </summary>

@@ -8,6 +8,7 @@ using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Affected;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
 
@@ -170,9 +171,11 @@ public sealed class RedProofTests
     /// <summary>
     /// A leg whose one red test is the leg itself - a hook its item's change broke threw, so which tests are red is not
     /// known - beside an older red test in the unit it ran: without the item's changes the hook is fine and the leg fails
-    /// by that older test alone, its red wholly the tests its run named. That is another failure than the step's run's, so
-    /// the leg came out there as neither red nor passed: untold, never before, and never held. Red where any failed line
-    /// stands for the leg as one test, so the older red masks the item's own broken hook.
+    /// by that older test alone, its reports read whole and naming it - though, as Mocha says of every run, it may have
+    /// failed beyond it, which is a doubt and no evidence that it failed as the step's run did. That is another failure
+    /// than the step's run's, so the leg came out there as neither red nor passed: untold, never before, and never held.
+    /// Red where any failed line stands for the leg as one test, or one that may have failed beyond its named tests does,
+    /// so the older red masks the item's own broken hook.
     /// </summary>
     [Fact]
     public async Task ALegWhoseOneRedTestIsItself_FailingWithoutTheChangesByNamedRedsAlone_IsUntold_NeverBefore()
@@ -181,6 +184,9 @@ public sealed class RedProofTests
         var (kit, items, context) = await ReadyAsync(temp);
         var mine = await items.AgentAsync(ItemSteps.One, "a1");
         OrchestrationKit.Write(mine, Rate, "broken\n");
+
+        // What a failed Mocha run whose reports name its red tests says of whether it failed beyond them: Mocha's own reason.
+        var beyond = new LegRedBeyond(null, (await ((ITestShardStrategy)new MochaShards()).BeyondAsync(Shards.Ended(1), Token))!);
         var line = new LegEntry
         {
             Leg = Leg,
@@ -194,7 +200,7 @@ public sealed class RedProofTests
             (run, _) =>
             {
                 // The older red test fails wherever the unit runs; the broken rate makes its hook throw as well.
-                var red = Broken(run.Tree, Rate) ? line.Red : new LegRed([new LegRedTest("Shop.RateTests.Rounds", RateUnit)]);
+                var red = Broken(run.Tree, Rate) ? line.Red : new LegRed([new LegRedTest("Shop.RateTests.Rounds", RateUnit)]) { Beyond = beyond };
                 var entry = new LegEntry { Leg = Assert.Single(run.Asks).Key, Verdict = LegVerdict.Failed, Again = [], Red = red };
 
                 return Task.FromResult<LegRunResult?>(new LegRunResult("test", RunId.New(), null, LedgerReport.From([entry], 0), 0, "ran", Cancelled: false, Unfinished: [], Details: []));
@@ -998,8 +1004,9 @@ public sealed class RedProofTests
     /// How a red test came out of a run's line: absent where the run again found no unit of its leg's listing that holds it,
     /// or none of the units the run that found its leg red chose, whatever its leg came to - never stopped; stopped with no
     /// line or a verdict that proves nothing; a leg's build passed where it built and red where it did not; a leg's tests by
-    /// its verdict, not built where its build failed; a named test as the run again said it, not built where its leg's
-    /// build failed.
+    /// its verdict, not built where its build failed, and neither red nor passed where its reports, read whole, name its red
+    /// tests, whether or not it may have failed beyond them; a named test as the run again said it, not built where its
+    /// leg's build failed.
     /// </summary>
     [Fact]
     public void HowARedTestCameOut_IsReadFromItsLegsLine()
@@ -1021,7 +1028,7 @@ public sealed class RedProofTests
         Assert.Equal(AgainOutcomes.Red, RedProof.Came(Line(LegVerdict.Failed, again: []), Leg, whole: true, build: false));
         Assert.Equal(FlowProofOutcomes.NamedOnly, RedProof.Came(Line(LegVerdict.Failed, again: [], red: new LegRed([new LegRedTest(RateTest, RateUnit)])), Leg, whole: true, build: false));
         Assert.Equal(AgainOutcomes.Red, RedProof.Came(Line(LegVerdict.Failed, again: [], red: new LegRed([new LegRedTest(RateTest, RateUnit)], LegRed.NoReport)), Leg, whole: true, build: false));
-        Assert.Equal(AgainOutcomes.Red, RedProof.Came(Line(LegVerdict.Failed, again: [], red: new LegRed([new LegRedTest(RateTest, RateUnit)]) { Beyond = new LegRedBeyond(null, "it ended 1") }), Leg, whole: true, build: false));
+        Assert.Equal(FlowProofOutcomes.NamedOnly, RedProof.Came(Line(LegVerdict.Failed, again: [], red: new LegRed([new LegRedTest(RateTest, RateUnit)]) { Beyond = new LegRedBeyond(null, "it ended 1") }), Leg, whole: true, build: false));
         Assert.Equal(AgainOutcomes.Red, RedProof.Came(Line(LegVerdict.Failed, again: [], red: new LegRed([], "a hook threw")), Leg, whole: true, build: false));
         Assert.Equal(AgainOutcomes.Passed, RedProof.Came(Line(LegVerdict.Passed, again: []), Leg, whole: true, build: false));
         Assert.Equal(AgainOutcomes.Absent, RedProof.Came(Line(LegVerdict.Passed, again: [new LegAgainTest(RateTest, null, AgainOutcomes.Absent)]), RateTest, whole: false, build: false));

@@ -44,6 +44,21 @@ public static class PhaseLogs
     /// <param name="phase">The phase, as the ledger shows it.</param>
     public static string OfLeg(string directory, string leg, string phase) => Path.Combine(directory, $"{leg}.{NameFor(phase)}{Extension}");
 
+    /// <summary>What every record of what a phase's child wrote to stderr, kept apart beside its log, is named with after the log's own name.</summary>
+    public const string ErrorsExtension = ".stderr";
+
+    /// <summary>
+    /// Where what the child of the phase whose log is <paramref name="logFile"/> wrote to stderr is kept apart, where the
+    /// phase keeps it so (<see cref="PhaseRequest.ErrorsApart"/>): beside the log, named for it - never a name of a log.
+    /// </summary>
+    /// <param name="logFile">The phase's log.</param>
+    public static string ErrorsOf(string logFile)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(logFile);
+
+        return Path.Combine(Path.GetDirectoryName(logFile) ?? string.Empty, Path.GetFileNameWithoutExtension(logFile) + ErrorsExtension);
+    }
+
     /// <summary>The phase <paramref name="file"/> is the log of, or <see langword="null"/> where it is no phase's log.</summary>
     /// <param name="file">A file's name or its path.</param>
     public static string? PhaseOf(string file)

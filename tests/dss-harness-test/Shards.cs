@@ -118,13 +118,15 @@ internal static class Shards
 
     /// <summary>
     /// How a run that failed, its reports naming red tests, ended, as its strategy is asked of it: with
-    /// <paramref name="exitCode"/>, having printed <paramref name="output"/>, started as <paramref name="tests"/>' command - a
-    /// leg's that reads nothing of its own where none is given.
+    /// <paramref name="exitCode"/>, having printed <paramref name="output"/>, of it <paramref name="errors"/> to stderr, kept
+    /// apart as the harness keeps a test's, started as <paramref name="tests"/>' command - a leg's that reads nothing of its
+    /// own where none is given.
     /// </summary>
     /// <param name="exitCode">What it ended with; none where it ended otherwise.</param>
-    /// <param name="output">What it printed.</param>
+    /// <param name="output">What it printed, both streams.</param>
     /// <param name="tests">The leg's tests.</param>
-    public static RedRunEnded Ended(int? exitCode, string output = "", SplitTests? tests = null)
+    /// <param name="errors">What of it went to stderr.</param>
+    public static RedRunEnded Ended(int? exitCode, string output = "", SplitTests? tests = null, string errors = "")
     {
         tests ??= new SplitTests
         {
@@ -140,7 +142,7 @@ internal static class Shards
             Variables = () => [],
         };
 
-        return new RedRunEnded(exitCode, Core.Execution.PhaseOutput.Of(output), tests.Command, tests);
+        return new RedRunEnded(exitCode, Core.Execution.PhaseOutput.Of(output, errors), tests.Command, tests);
     }
 
     /// <summary>Makes each run of a shard, its command given the run's own results directory in place of the listing's.</summary>

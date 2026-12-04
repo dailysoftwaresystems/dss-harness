@@ -258,7 +258,8 @@ public sealed class PhaseOutputTests
 
     /// <summary>
     /// Output made up rather than run reads as a child's stream is read - each line however it ended, one too long in
-    /// pieces - and several phases' outputs read one after another.
+    /// pieces - and several phases' outputs read one after another; what each wrote to stderr, kept apart, joins in the
+    /// same order, and is not told apart where any of them did not keep it so.
     /// </summary>
     [Fact]
     public void OutputMadeUp_ReadsAsAChildsStreamIs_AndOutputsJoinInOrder()
@@ -272,6 +273,11 @@ public sealed class PhaseOutputTests
         Assert.Equal(
             ["configure", "build 1", "build 2"],
             PhaseOutput.Joined([PhaseOutput.Of("configure\n"), PhaseOutput.Empty, PhaseOutput.Of("build 1\nbuild 2")]).Lines());
+        Assert.Equal(
+            ["warning: old", "error: gone"],
+            PhaseOutput.Joined([PhaseOutput.Of("configure\nwarning: old\n", "warning: old\n"), PhaseOutput.Of("error: gone\n", "error: gone\n")]).Errors!.Lines());
+        Assert.Null(PhaseOutput.Joined([PhaseOutput.Of("configure\n", string.Empty), PhaseOutput.Of("build 1\n")]).Errors);
+        Assert.Null(PhaseOutput.Of("build 1\n").Errors);
     }
 
     /// <summary>

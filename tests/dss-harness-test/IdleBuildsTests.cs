@@ -272,7 +272,8 @@ public sealed class IdleBuildsTests
     /// <summary>
     /// A removal moves a build into an aside of its own process's, and deletes only that: an aside a process still running
     /// is removing is never touched nor counted, while one an ended process left, or a build before this one named by no
-    /// process, is taken over and removed with the build.
+    /// process, is taken over and removed with the build. What the harness saved of the directory's builds in its tree's own
+    /// state goes with it, and nothing it saved of another directory's.
     /// </summary>
     [Fact]
     public void ARemoval_TakesOverWhatEndedRemovalsLeftAside_AndNeverOneARunningProcessIsRemoving()
@@ -286,12 +287,21 @@ public sealed class IdleBuildsTests
         var ended = Aside(temp, "tree", "-4343", 200);
         var older = Aside(temp, "tree", string.Empty, 300);
         var build = Size(tree.Build);
+        var saved = MSBuildWitness.SavedOf(tree.Root, tree.Build, Path.Combine(tree.Root, "App.slnx"));
+        var another = MSBuildWitness.SavedOf(tree.Root, Path.Combine(tree.Root, VariantKey.BuildRootName, "other"), Path.Combine(tree.Root, "App.slnx"));
+
+        foreach (var directory in new[] { saved, another })
+        {
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory, "said.txt"), "said");
+        }
 
         Assert.Equal([older, ended], removal.LeftAside(tree.Build));
 
         var removed = removal.Remove(MainLayout(temp), tree.Root, tree.Build, PlacedLeg.BuildLock(HostId.Local, tree.Root, Variant, RunId.New(), "clean"));
 
         Assert.Equal(new BuildDirectoryRemoved(build + 300 + 200, Moved: true, HeldBy: null), removed);
+        Assert.Equal([false, true], new[] { Path.GetDirectoryName(saved)!, Path.GetDirectoryName(another)! }.Select(Directory.Exists));
         Assert.False(Directory.Exists(tree.Build));
         Assert.False(Directory.Exists(ended));
         Assert.False(Directory.Exists(older));

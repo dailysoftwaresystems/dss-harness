@@ -80,6 +80,9 @@ public sealed class BuildDirectoryRemoval(RunLock runLock, IFileSystem fileSyste
                 UnfollowedFiles.Move(_fileSystem, root, directory, own, replace: false);
                 moved = true;
             }
+
+            // What the harness saved of its builds goes with it, while no build of it can begin and save anew.
+            Build.MSBuildWitness.Forget(_fileSystem, root, directory);
         });
 
         if (holder is not null)

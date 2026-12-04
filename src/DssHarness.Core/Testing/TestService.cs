@@ -565,6 +565,9 @@ public sealed class TestService(
                 // test would start it; every command of the leg's own, where its tests start.
                 WorkingDirectory = TestInvocationResolver.StartDirectory(starting.WorkingDirectory, request.TreeRoot),
                 Environment = witness?.Saying(startedWith, [], atOnce) ?? startedWith,
+
+                // What its tests write to stderr kept apart, for the strategy that reads how a run of them ended there.
+                ErrorsApart = true,
                 SuccessPattern = invocation.SuccessPattern,
                 StallSeconds = config.Defaults.StallSeconds,
                 TimingPatterns = TimingPatterns(config, request),

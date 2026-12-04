@@ -121,6 +121,13 @@ public sealed record PhaseRequest
     public Action<string>? OnErrorLine { get; init; }
 
     /// <summary>
+    /// Whether what the child writes to stderr is kept apart as well, beside the log (<see cref="PhaseLogs.ErrorsOf"/>), for a
+    /// reader of its output that tells the two streams apart (<see cref="PhaseOutput.Errors"/>): the log weaves them as their
+    /// lines came, which is no order to trust of two pipes read apart.
+    /// </summary>
+    public bool ErrorsApart { get; init; }
+
+    /// <summary>
     /// Wall-clock bound on the whole phase, or <see langword="null"/> for none. The silence bound
     /// (<see cref="StallSeconds"/>) is the one in force for a phase that declares none of its own:
     /// a wall-clock budget is a guess about workload size, and an honest run that exceeds it gets
@@ -276,6 +283,17 @@ public sealed class PhaseRunner(
             NewLine = LogLineEnding,
         };
 
+        // What the child writes to stderr, kept apart beside the log where the phase asks, as the log is kept and closed by
+        // the same exit line: the log weaves the two streams in an order two pipes read apart give no ground to trust.
+        var errorsFile = request.ErrorsApart ? PhaseLogs.ErrorsOf(request.LogFile) : null;
+        await using var errorsApart = errorsFile is null
+            ? null
+            : new StreamWriter(new FileStream(errorsFile, FileMode.Create, FileAccess.Write, FileShare.ReadWrite), Utf8NoBom)
+            {
+                AutoFlush = true,
+                NewLine = LogLineEnding,
+            };
+
         var gate = new Lock();
         // Silence is the child's, so the clock is told when the child starts. Everything before that
         // — reading the request, opening the log, resolving the program, a machine under load taking
@@ -313,6 +331,11 @@ public sealed class PhaseRunner(
             lock (gate)
             {
                 log.WriteLine(line);
+
+                if (error)
+                {
+                    errorsApart?.WriteLine(line);
+                }
 
                 // Read as it is kept, and now: a phase stopped for stalling, or one whose child printed
                 // more than any string holds, has nothing else to be read from but its log.
@@ -418,6 +441,7 @@ public sealed class PhaseRunner(
         var stepped = ClockStep.IsPast(drift, request.ClockStepToleranceMilliseconds);
 
         long end;
+        long? errorsEnd;
 
         // What closes the child's own lines in the log, which the log is held to wherever they are read back: it says
         // how the phase ended and, to the tick, how long it ran, so a log another phase wrote since does not hold it.
@@ -425,9 +449,12 @@ public sealed class PhaseRunner(
 
         lock (gate)
         {
-            // Where the child's own lines end: what follows is the exit line this run writes.
+            // Where the child's own lines end: what follows is the exit line this run writes - in what it wrote to stderr
+            // kept apart, too.
             end = log.BaseStream.Position;
             log.WriteLine(exit);
+            errorsEnd = errorsApart?.BaseStream.Position;
+            errorsApart?.WriteLine(exit);
 
             // Every mark found is in the record, for whatever reads them back.
             marks?.Flush();
@@ -454,7 +481,13 @@ public sealed class PhaseRunner(
             // The child's lines as the log keeps them, already masked: read back from there by whatever
             // needs more of them than was read above, never held as text. A redaction every reader of
             // the output had to remember is one a new reader would not.
-            Output: PhaseOutput.InLog(_fileSystem, request.LogFile, start, end, Utf8NoBom.GetBytes(exit + LogLineEnding)))
+            Output: PhaseOutput.InLog(
+                _fileSystem,
+                request.LogFile,
+                start,
+                end,
+                Utf8NoBom.GetBytes(exit + LogLineEnding),
+                errorsFile is null ? null : PhaseOutput.InLog(_fileSystem, errorsFile, 0, errorsEnd!.Value, Utf8NoBom.GetBytes(exit + LogLineEnding))))
         {
             // In the order the lines came, masked as each came, whichever stream carried each.
             LastLines = reading.LastLines,

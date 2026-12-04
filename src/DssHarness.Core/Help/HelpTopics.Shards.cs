@@ -238,9 +238,11 @@ public static partial class HelpTopics
         builder.AppendLine("node ids are refused, as is what reruns or stops on failures. Each pytest empties its");
         builder.AppendLine("--basetemp as it starts, so each shard is given one of its own, last, over any its");
         builder.AppendLine("command, addopts or PYTEST_ADDOPTS gives. A configuration's verbosity_test_cases,");
-        builder.AppendLine("which pytest reads over --verbosity for its listing, is overridden where it is set. Its");
-        builder.AppendLine("shards write one .pytest_cache, as its whole run would. unittest is given its shard's");
-        builder.AppendLine("test ids, of discover too.");
+        builder.AppendLine("which pytest reads over --verbosity for its listing, is overridden where it is set. A");
+        builder.AppendLine("file of arguments its command names (@) is read in its place where the pytest that runs");
+        builder.AppendLine("reads one - from 8.2, as it says asked --version once as its tests are listed - and a");
+        builder.AppendLine("version whose rules are not read refuses the split. Its shards write one .pytest_cache,");
+        builder.AppendLine("as its whole run would. unittest is given its shard's test ids, of discover too.");
         builder.AppendLine();
         builder.AppendLine("Cypress is the one runner whose way rests on its documentation and its source alone:");
         builder.AppendLine("nothing of it was measured. Its spec files are found by the specPattern its");

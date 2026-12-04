@@ -858,6 +858,18 @@ public sealed class BuildService(
         // nothing watched.
         async Task<BuildResult> FinishAsync(ReachedVerdict reached, NinjaDependencyReport? dependencies, FailedUnits? failedUnits = null)
         {
+            // A build that ended without finishing keeps which project each thing it made was made of, as it said it, with every
+            // earlier build's, before anything reads them; where that cannot be kept, it stays one that began and did not end,
+            // whose making cannot be told until the directory starts from clean.
+            try
+            {
+                witness?.Ended();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _output.Warn(CommandName, $"{request.Leg}: which project each thing its build made was made of could not be kept, so what it made cannot be told until the directory starts from clean: {ex.Message.TrimEnd('.')}");
+            }
+
             var finishing = floor?.Mark ?? 0;
             var seen = await guards.CloseAsync(cancellationToken).ConfigureAwait(false);
             var verdict = seen.Decide(request.Leg, [reached]);

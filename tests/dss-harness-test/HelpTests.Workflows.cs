@@ -151,7 +151,7 @@ public sealed partial class HelpTests
             $"{nameof(RedProof)}.NothingTaken",
             $"{nameof(RedProof)}.SameError",
             $"{nameof(RedProof)}.TryAsync",
-            $"{nameof(Core.Testing.LegRed)}.{nameof(Core.Testing.LegRed.Wholly)}",
+            $"{nameof(Core.Testing.LegRed)}.{nameof(Core.Testing.LegRed.Named)}",
             $"{nameof(FlowAffectedResult)}.{nameof(FlowAffectedResult.Order)}",
         })
         {

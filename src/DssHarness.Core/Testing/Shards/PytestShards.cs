@@ -80,7 +80,7 @@ public sealed class PytestShards : ITestShardStrategy
             + "--log-cli-format --log-cli-date-format --log-file --log-file-mode --log-file-level --log-file-format --log-file-date-format "
             + "--log-auto-indent --log-disable -k -m -n --numprocesses --dist --maxprocesses --rsyncdir -p"),
         Flags = RunnerOptions.Set(
-            "-x --exitfirst --strict-config --strict-markers --strict --fixtures --funcargs --fixtures-per-test --pdb --trace --runxfail --lf "
+            "-s -x --exitfirst --strict-config --strict-markers --strict --fixtures --funcargs --fixtures-per-test --pdb --trace --runxfail --lf "
             + "--last-failed --ff --failed-first --nf --new-first --cache-clear --sw --stepwise --sw-skip --stepwise-skip --sw-reset "
             + "--stepwise-reset -v --verbose --no-header --no-summary --no-fold-skipped --force-short-summary -q --quiet --disable-warnings "
             + "--disable-pytest-warnings -l --showlocals --no-showlocals --xfail-tb --full-trace -V --version -h --help --collect-only --co "
@@ -160,9 +160,10 @@ public sealed class PytestShards : ITestShardStrategy
 
         var start = StartOf(tests.Command)!;
 
-        var (words, unread) = Own(tests, start);
+        // Asked before it runs, when which pytest runs - and so whether it reads a file of arguments - is not known yet: such a
+        // word may give any of them, and is said itself.
+        var (words, unread) = Own(tests, start, version: null);
 
-        // A file of arguments that cannot be read may give any of them: it is said itself.
         if (unread is not null)
         {
             return [.. start.Own.Where(word => word.StartsWith('@'))];
@@ -203,7 +204,10 @@ public sealed class PytestShards : ITestShardStrategy
             + "as that version holds it; it was started as pytest found on its search path, as the script an installer writes for pytest's "
             + "command, or as Python given -m pytest where it starts holds no module or package of pytest's name; its reports hold an outcome "
             + "of each test it was to run - each a shard was dealt, or as many as it says it collected, with no error collecting - its output "
-            + "says nothing between rows of ! and ends with its summary, and no -x, --maxfail or --stepwise stops it early; and it loads no "
+            + "says nothing between rows of ! and ends with its summary, what it wrote to stderr, kept apart from its stdout, holds no line "
+            + "that begins Traceback (most recent call last):, Python's report of an exception nothing caught, as one raised once its "
+            + "tests ended writes - with -s or --capture=no a test's own such report goes there too and leaves the run untold - and no "
+            + "-x, --maxfail or --stepwise stops it early; and it loads no "
             + "plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its command line, in "
             + "PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, each file of arguments (@) read in place as its "
             + "version reads them, PYTEST_PLUGINS is not set, no test module or package's __init__.py it may import binds pytest_plugins at "
@@ -263,7 +267,7 @@ public sealed class PytestShards : ITestShardStrategy
 
                 if (unknown is not null)
                 {
-                    why.Add(unknown);
+                    why.Add($"its header names {unknown}");
                 }
             }
 
@@ -342,10 +346,20 @@ public sealed class PytestShards : ITestShardStrategy
     private static readonly Regex SummaryLine = LinearRegex.Compile(@"^=+ .+ in [0-9]+(\.[0-9]+)?s( \([0-9:]+\))? =+$");
 
     /// <summary>
+    /// The line Python begins its report of an exception nothing caught with, on stderr, at a line's start: pytest writes its
+    /// own reports of its tests to stdout, so one on stderr is Python's - an exception that ended its run after its session,
+    /// as one raised as it cleans up does, after its summary is written - or, where its capture is off (<c>-s</c>,
+    /// <c>--capture=no</c>), what a test of it printed there.
+    /// </summary>
+    private const string PythonTraceback = "Traceback (most recent call last):";
+
+    /// <summary>
     /// Why the run that printed <paramref name="output"/> may have ended by more than its tests, as pytest printed it: each line
-    /// between rows of <c>!</c> it wrote where it stopped early or was interrupted (<see cref="StoppedLine"/>), the first; and an
-    /// output whose last line is not its summary (<see cref="SummaryLine"/>) - what Python printed after it, an error that ended
-    /// it once its session was over.
+    /// between rows of <c>!</c> it wrote where it stopped early or was interrupted (<see cref="StoppedLine"/>), the first; what
+    /// it wrote to stderr holding Python's report of an exception nothing caught (<see cref="PythonTraceback"/>), or not kept
+    /// apart from stdout - the output weaves the two in no order to trust, so a summary last is no evidence that nothing
+    /// ended the run after it; and an output whose last line is not its summary (<see cref="SummaryLine"/>) - what Python
+    /// printed after it, an error that ended it once its session was over.
     /// </summary>
     /// <param name="output">What it printed.</param>
     /// <exception cref="Execution.PhaseOutputUnreadException">The output could not be read.</exception>
@@ -356,6 +370,15 @@ public sealed class PytestShards : ITestShardStrategy
         if (lines.Select(line => StoppedLine.Match(line)).FirstOrDefault(match => match.Success) is { } stopped)
         {
             yield return $"its output says '{stopped.Groups[1].Value}' between rows of !, as pytest says where its run stops before its last test or is interrupted";
+        }
+
+        if (output.Errors is not { } errors)
+        {
+            yield return "what it wrote to stderr was not kept apart from what it wrote to stdout, so whether Python reported an exception that ended its run after its tests is not read";
+        }
+        else if (errors.Lines().Any(line => line.StartsWith(PythonTraceback, StringComparison.Ordinal)))
+        {
+            yield return $"it wrote '{PythonTraceback}' to stderr, which Python begins its report of an exception nothing caught with - one that ended its run after its tests, or, with its capture off (-s, --capture=no), one a test printed there";
         }
 
         if (lines.LastOrDefault(line => line.Length > 0) is not { } last || !SummaryLine.IsMatch(last))
@@ -549,7 +572,7 @@ public sealed class PytestShards : ITestShardStrategy
         // The words of a place, each file of arguments they name read in place, as the version reads them.
         void Add(string place, List<string>? words)
         {
-            var (expanded, unread) = words is null ? (null, null) : PytestRules.Expanded(tests.Files, tests.Start, words, rules?.ArgsFiles);
+            var (expanded, unread) = words is null ? (null, null) : PytestRules.Expanded(tests.Files, tests.Start, words, rules?.ArgsFiles, "which version ran is not read");
 
             if (words is null)
             {
@@ -1191,16 +1214,29 @@ public sealed class PytestShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(tests);
 
         var start = StartOf(tests.Command)!;
-        var (words, unread) = Own(tests, start);
 
-        return start.Problem
+        // Asked before it runs, when which pytest runs is not known yet: a file of arguments its words name is read, and what
+        // it gives refused, as its tests are listed, once it is (ListAsync).
+        return ProblemOf(start, Own(tests, start, version: null).Words, unread: null);
+    }
+
+    /// <summary>
+    /// Why a split of the tests <paramref name="start"/> starts pytest on, given <paramref name="words"/> of its own, is
+    /// refused, to end a sentence that names them; <see langword="null"/> where it is not. The one reading of it, before
+    /// pytest runs (<see cref="Problem"/>) and as its tests are listed, its words read as the version that runs reads them
+    /// (<see cref="ListAsync"/>).
+    /// </summary>
+    /// <param name="start">How the command starts pytest.</param>
+    /// <param name="words">Its own words, as they are read (<see cref="Own"/>).</param>
+    /// <param name="unread">Why they cannot be read; <see langword="null"/> where they can.</param>
+    private static string? ProblemOf(RunnerStart start, RunnerWords words, string? unread)
+        => start.Problem
             ?? (unread is null ? null : $"its args give {unread}")
             ?? words.UnclearProblem
             ?? words.Refused(Refused)
             ?? (words.Targets.FirstOrDefault(target => target.Contains(Separator, StringComparison.Ordinal)) is { } node
                 ? $"its args choose tests by node id, '{node}', and a shard is given node ids in place of the command's own: give a directory or a file"
                 : null);
-    }
 
     /// <inheritdoc/>
     public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
@@ -1209,6 +1245,18 @@ public sealed class PytestShards : ITestShardStrategy
 
         var start = StartOf(tests.Command)!;
         var environment = new Dictionary<string, string>(tests.Command.Environment, StringComparer.OrdinalIgnoreCase) { [OutputEncoding] = "utf-8" };
+
+        // Which pytest runs, asked once where its own words name a file of arguments, which that version alone says it reads:
+        // the listing and each shard's command are given its words as it reads them (Own), and the listing says it (Give).
+        var version = start.Own.Any(word => word.StartsWith('@')) ? await VersionAsync(tests, start, environment, cancellationToken).ConfigureAwait(false) : null;
+        var (own, unread) = Own(tests, start, version);
+
+        if (ProblemOf(start, own, unread) is { } problem)
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"pytest cannot be given a choice of its tests as its command gives them: {problem}. No test was run.");
+        }
+
+        IReadOnlyList<string> about = version is null ? [] : [version];
         var (answer, ids) = await ListedAsync([]).ConfigureAwait(false);
 
         // A configuration that sets verbosity_test_cases has pytest print its collection by that, over --verbosity: a tree, or a
@@ -1220,7 +1268,7 @@ public sealed class PytestShards : ITestShardStrategy
 
         if (answer.ExitCode == NoTests && ids.Count == 0)
         {
-            return new TestListing([]);
+            return new TestListing([], about);
         }
 
         if (answer.ExitCode != 0 || ids.Count == 0)
@@ -1244,14 +1292,14 @@ public sealed class PytestShards : ITestShardStrategy
 
         var sources = new SourceFiles(tests.Files, tests.Start);
 
-        return new TestListing([.. ids.Select(id => new TestUnit(id, [new ListedTest(Reported(id), id)]) { Source = sources.Name(FileOf(id)) })]);
+        return new TestListing([.. ids.Select(id => new TestUnit(id, [new ListedTest(Reported(id), id)]) { Source = sources.Name(FileOf(id)) })], about);
 
         static string FileOf(string id) => id[..id.IndexOf(Separator, StringComparison.Ordinal)];
 
         // The collection asked with what is given last, and the node ids it printed before its first blank line.
         async Task<(ShardAnswer Answer, List<string> Ids)> ListedAsync(IReadOnlyList<string> last)
         {
-            var listing = start.Giving(tests.Command, Own(tests, start).Words.With(["--collect-only", "--verbosity=-1", .. last], null, Report, Alternative)) with { Environment = environment };
+            var listing = start.Giving(tests.Command, own.With(["--collect-only", "--verbosity=-1", .. last], null, Report, Alternative)) with { Environment = environment };
             var said = await tests.Ask(listing, cancellationToken).ConfigureAwait(false);
 
             return (said, [.. said.Output.Split('\n').Select(line => line.TrimEnd('\r')).TakeWhile(line => line.Length > 0).Where(line => line.Contains(Separator, StringComparison.Ordinal))]);
@@ -1285,6 +1333,10 @@ public sealed class PytestShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(units);
         ArgumentNullException.ThrowIfNull(next);
         ArgumentOutOfRangeException.ThrowIfZero(units.Count);
+        ArgumentNullException.ThrowIfNull(listing);
+
+        // Its words as the pytest that listed them reads them, which its listing says where they name a file of arguments.
+        var version = listing.About is [var said] ? said : null;
 
         return GivenText.Runs(
             Runner,
@@ -1296,10 +1348,16 @@ public sealed class PytestShards : ITestShardStrategy
                 var run = next();
                 var start = StartOf(run.Command)!;
                 var report = Path.Combine(run.Results, ReportName);
+                var (own, unread) = Own(tests, start, version);
+
+                if (unread is not null)
+                {
+                    throw new HarnessException(HarnessExit.CommandFailed, $"pytest cannot be given a shard's tests as its command gives them: its args give {unread}. No test was run.");
+                }
 
                 return run with
                 {
-                    Command = start.Giving(run.Command, Own(tests, start).Words.With([$"{Report}={report}", $"{BaseTemp}={run.Results}{BaseTempEnding}"], [.. ids], Report, Alternative, BaseTemp)),
+                    Command = start.Giving(run.Command, own.With([$"{Report}={report}", $"{BaseTemp}={run.Results}{BaseTempEnding}"], [.. ids], Report, Alternative, BaseTemp)),
                     Report = ShardReports.At(tests, report, tests.Start),
                 };
             });
@@ -1378,19 +1436,54 @@ public sealed class PytestShards : ITestShardStrategy
 
     /// <summary>
     /// The words pytest is given of its own by <paramref name="start"/>, read as its command line is (<see cref="Options"/>),
-    /// each file of arguments they name read in its place as pytest would read it, the version that runs not known before it
-    /// runs (<see cref="PytestRules.Expanded"/>): the one reading of them for what refuses a split, the listing and each shard's
+    /// each file of arguments they name read in its place where the pytest that runs reads one, as its version says
+    /// (<see cref="PytestRules.Expanded"/>): the one reading of them for what refuses a split, the listing and each shard's
     /// command - which reads them where they are, so that each shard is given them, read - as a run's are read where it is told
-    /// by (<see cref="Places"/>). Why they cannot be read where they cannot; its words as they stand then, for nothing is
-    /// split.
+    /// by (<see cref="Places"/>). A version whose rules are not read leaves such a word unread, naming the version; and so does
+    /// none, before pytest is asked which it is. Why they cannot be read where they cannot; its words as they stand then, for
+    /// nothing is split.
     /// </summary>
     /// <param name="tests">The leg's tests: where they start, and the file system they are on.</param>
     /// <param name="start">How the command starts pytest.</param>
-    private static (RunnerWords Words, string? Unread) Own(SplitTests tests, RunnerStart start)
+    /// <param name="version">
+    /// Which pytest runs, as it says it (<see cref="VersionAsync"/>); <see langword="null"/> before it is asked, or where its
+    /// words name no file of arguments and it is not.
+    /// </param>
+    private static (RunnerWords Words, string? Unread) Own(SplitTests tests, RunnerStart start, string? version)
     {
-        var (expanded, unread) = PytestRules.Expanded(tests.Files, tests.Start, start.Own, argsFiles: null);
+        var (rules, unknown) = version is null ? (null, null) : PytestRules.Of(version, tests.Platform);
+        var (expanded, unread) = PytestRules.Expanded(
+            tests.Files,
+            tests.Start,
+            start.Own,
+            rules?.ArgsFiles,
+            unknown is null ? "which pytest runs is not known before it is asked" : $"the pytest that runs says it is {unknown}");
 
         return (Options.Read(expanded ?? start.Own), unread);
+    }
+
+    /// <summary>What pytest says on stdout asked with <c>--version</c> - from 7.0, the oldest whose rules are read: its version.</summary>
+    private static readonly Regex VersionSaid = LinearRegex.Compile(@"^pytest (?<version>\S+)$");
+
+    /// <summary>
+    /// Which pytest the leg's command starts, as it says it asked with <c>--version</c> through the same start and in the
+    /// same environment as its listing: what decides whether it reads a file of arguments its words name (<see cref="Own"/>).
+    /// </summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="start">How the command starts pytest.</param>
+    /// <param name="environment">What its listing is started with.</param>
+    /// <param name="cancellationToken">Stops the question.</param>
+    /// <exception cref="HarnessException">It did not say which version it is: no test is run.</exception>
+    private static async Task<string> VersionAsync(SplitTests tests, RunnerStart start, IReadOnlyDictionary<string, string> environment, CancellationToken cancellationToken)
+    {
+        var answer = await tests.Ask(start.Giving(tests.Command, ["--version"]) with { Environment = environment }, cancellationToken).ConfigureAwait(false);
+
+        return answer.ExitCode == 0
+            && answer.Output.Split('\n').Select(line => VersionSaid.Match(line.TrimEnd('\r'))).FirstOrDefault(match => match.Success) is { } said
+            ? said.Groups["version"].Value
+            : throw new HarnessException(
+                HarnessExit.CommandFailed,
+                $"pytest did not say which version it is - {answer.Said} - so whether it reads the file of arguments its command names is not known. No test was run.");
     }
 
     /// <summary>

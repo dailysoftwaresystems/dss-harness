@@ -9,6 +9,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Text;
 
@@ -820,6 +821,9 @@ internal sealed partial class MSBuildWitness
     private string? _startedIn;
     private IReadOnlyList<MSBuildResponseFiles.Response>? _read;
 
+    /// <summary>Whether this witness began a build of the project that has not ended yet (<see cref="BeginBuild"/>).</summary>
+    private bool _building;
+
     /// <summary>
     /// What the last build of the project said of each test application it made, by its path, as the harness saved it as that
     /// build ended (<see cref="Saved"/>), read before the first process of the leg's tests started (<see cref="Snapshot"/>):
@@ -836,7 +840,7 @@ internal sealed partial class MSBuildWitness
 
     /// <summary>What MSBuild says of one project or solution built in one build directory.</summary>
     /// <param name="fileSystem">Holds what it says, never through a link: a leg's isolated work writes there too.</param>
-    /// <param name="treeRoot">The tree the build directory is below.</param>
+    /// <param name="treeRoot">The tree the build directory is below, whose own state keeps what its builds said (<see cref="Saved"/>).</param>
     /// <param name="buildDirectory">The build directory.</param>
     /// <param name="project">The file built, whole.</param>
     public MSBuildWitness(IFileSystem fileSystem, string treeRoot, string buildDirectory, string project)
@@ -862,20 +866,68 @@ internal sealed partial class MSBuildWitness
     /// <summary>
     /// The harness's own copy of what the last build of the project that finished here said - each record and list of
     /// <see cref="Made"/>, as it was as that build ended, before any test of it ran (<see cref="EndBuild"/>) - there only
-    /// once a build finished, whole or not at all, and gone as the next one begins. What every reading of the build's words
-    /// as its tests run reads, in a run that builds and in one that does not alike: never <see cref="Made"/>, which the
-    /// tests, the work's own code, can rewrite after it was written, as an earlier run's could.
+    /// once a build finished, whole or not at all, and gone as the next one begins. Kept in the tree's own state, by the
+    /// build directory and the project (<see cref="SavedOf(string, string, string)"/>), which the leg's isolated work cannot write - never in the
+    /// build directory, which it can. What every reading of the build's words as its tests run reads, in a run that builds
+    /// and in one that does not alike, and after its tests: never <see cref="Made"/>, nor anything else in the build
+    /// directory, which the tests, the work's own code, can rewrite after it was written, as an earlier run's could.
     /// </summary>
-    private string Saved => Path.Combine(_directory, Key(_project), SavedName);
-
-    /// <summary>The name of <see cref="Saved"/>, beside <see cref="Made"/>.</summary>
-    private const string SavedName = "saved";
+    private string Saved => SavedOf(_treeRoot, _buildDirectory, _project);
 
     /// <summary>
-    /// The file that says which project each thing there was made of by every earlier build of one, since the directory was
-    /// started: a line for what was made, and one for its project.
+    /// Where the harness keeps what the last build of <paramref name="project"/> that finished in
+    /// <paramref name="buildDirectory"/> said (<see cref="Saved"/>): in the own state of <paramref name="treeRoot"/>, by the
+    /// build directory and the project.
     /// </summary>
-    private string Makers => Path.Combine(_directory, "makers");
+    /// <param name="treeRoot">The tree the build directory is below.</param>
+    /// <param name="buildDirectory">The build directory.</param>
+    /// <param name="project">The file built.</param>
+    internal static string SavedOf(string treeRoot, string buildDirectory, string project)
+        => Path.Combine(SavedOf(treeRoot, buildDirectory), Key(Path.GetFullPath(project)));
+
+    /// <summary>
+    /// Where the harness keeps what each build in <paramref name="buildDirectory"/> said as it ended, project by project: in
+    /// the own state of <paramref name="treeRoot"/> (<see cref="HarnessLayout.BuildsSaidDirectoryRelative"/>), which the
+    /// leg's isolated work cannot write, keyed by the build directory - so it goes as that directory is removed
+    /// (<see cref="Forget"/>), and with the tree or copy it is in.
+    /// </summary>
+    /// <param name="treeRoot">The tree the build directory is below.</param>
+    /// <param name="buildDirectory">The build directory.</param>
+    private static string SavedOf(string treeRoot, string buildDirectory)
+        => Path.Combine(SavesOf(treeRoot), Key(Path.TrimEndingDirectorySeparator(Path.GetFullPath(buildDirectory))));
+
+    /// <summary>The directory of the tree's own state every build directory's saved copies are kept in (<see cref="SavedOf(string, string)"/>).</summary>
+    /// <param name="treeRoot">The tree.</param>
+    private static string SavesOf(string treeRoot) => Path.Combine(treeRoot, HarnessLayout.BuildsSaidDirectoryRelative);
+
+    /// <summary>
+    /// The file that says which project each thing in the build directory was made of, by every build of a file there that
+    /// ended since the directory was started - a line for what was made, and one for its project - or that what one made
+    /// could not be told (<see cref="Untold"/>). Written by the harness alone, as each build begins and as it ends, in the
+    /// tree's own state beside what each build said (<see cref="MakersOf"/>), which the leg's isolated work cannot write -
+    /// never in the build directory, which the tests, the work's own code, can rewrite - and gone with it
+    /// (<see cref="Forget"/>).
+    /// </summary>
+    private string Makers => MakersOf(_treeRoot, _buildDirectory);
+
+    /// <summary>Where the harness keeps which project each thing in <paramref name="buildDirectory"/> was made of (<see cref="Makers"/>).</summary>
+    /// <param name="treeRoot">The tree the build directory is below.</param>
+    /// <param name="buildDirectory">The build directory.</param>
+    internal static string MakersOf(string treeRoot, string buildDirectory) => Path.Combine(SavedOf(treeRoot, buildDirectory), MakersName);
+
+    /// <summary>The name of <see cref="Makers"/>, and of what an earlier version of this tool kept in the build directory in its place.</summary>
+    private const string MakersName = "makers";
+
+    /// <summary>
+    /// The file, beside what the project's builds said (<see cref="Saved"/>), that says a build of it began here and has not
+    /// ended, naming it: there from as the build begins (<see cref="BeginBuild"/>) until it ends, whether it finished
+    /// (<see cref="EndBuild"/>) or not (<see cref="Ended"/>). One that stays is of a build stopped before it ended - with the
+    /// harness that ran it - or building still: what that build made cannot be told (<see cref="Makings"/>).
+    /// </summary>
+    private string Building => Saved + BuildingExtension;
+
+    /// <summary>The extension of <see cref="Building"/>, after the key of its project.</summary>
+    private const string BuildingExtension = ".building";
 
     /// <summary>The argument that has a build of the project say what it made.</summary>
     public string MadeArgument => $"-p:{MadeIn}={MadeBelow(_project)}";
@@ -886,24 +938,54 @@ internal sealed partial class MSBuildWitness
     public static string TestedArgument(string project, string phase) => $"-p:{TestedIn}={TestedBelow(Path.GetFullPath(project), phase)}";
 
     /// <summary>
-    /// Has nothing in <paramref name="buildDirectory"/> say what a build made there, whichever project it was of: for one
-    /// that starts from clean, of which a removal that is stopped can leave only that.
+    /// Has nothing say what a build made in <paramref name="buildDirectory"/>, whichever project it was of - neither what
+    /// MSBuild wrote there nor what the harness kept of it in the tree's own state (<see cref="SavedOf(string, string)"/>): what each build
+    /// that finished said, which project each thing was made of (<see cref="MakersOf"/>), and which builds began and have
+    /// not ended. The one owner of when they go: for a build that starts from clean, of which a removal that is stopped can
+    /// leave only that, and for a directory removed (<see cref="Runs.BuildDirectoryRemoval"/>), whose saved copies would
+    /// else outlive it.
     /// </summary>
     /// <param name="fileSystem">Removes it.</param>
     /// <param name="treeRoot">The tree the build directory is below.</param>
     /// <param name="buildDirectory">The build directory.</param>
     public static void Forget(IFileSystem fileSystem, string treeRoot, string buildDirectory)
-        => UnfollowedFiles.DeleteDirectory(fileSystem, treeRoot, Path.Combine(buildDirectory, DirectoryName));
+    {
+        UnfollowedFiles.DeleteDirectory(fileSystem, treeRoot, Path.Combine(buildDirectory, DirectoryName));
+        UnfollowedFiles.DeleteDirectory(fileSystem, treeRoot, SavedOf(treeRoot, buildDirectory));
+    }
 
     /// <summary>
     /// Readies a build of the project to say what it makes: whatever the build before it said is gone, so one that does not
-    /// finish says nothing, and only which project each thing was made of is kept, as that is still there.
+    /// finish says nothing, and only which project each thing was made of is kept (<see cref="KeepMakers"/>); and the build
+    /// is said to have begun (<see cref="Building"/>) until it ends.
     /// </summary>
     public void BeginBuild()
     {
+        Ignored();
         KeepMakers();
         UnfollowedFiles.DeleteDirectory(_fileSystem, _treeRoot, Saved);
+        UnfollowedFiles.Write(_fileSystem, _treeRoot, Building, stream => stream.Write(Encoding.UTF8.GetBytes(_project)));
+        _building = true;
         Ready(Made);
+    }
+
+    /// <summary>
+    /// Says that the build of the project ended without finishing - it failed, or was stopped - so what it said is what it
+    /// made up to then: which project each thing was made of, as it said it before any test ran, is kept with every earlier
+    /// build's (<see cref="Makers"/>), and nothing else of it is saved. Nothing where this witness began no build, or the one
+    /// it began ended already (<see cref="EndBuild"/>).
+    /// </summary>
+    /// <exception cref="IOException">What it made could not be kept.</exception>
+    public void Ended()
+    {
+        if (!_building)
+        {
+            return;
+        }
+
+        Fold(Made);
+        UnfollowedFiles.Delete(_fileSystem, _treeRoot, Building);
+        _building = false;
     }
 
     /// <summary>
@@ -921,7 +1003,7 @@ internal sealed partial class MSBuildWitness
 
         try
         {
-            said = [.. FilesIn(Made, ".txt").Concat(FilesIn(Made, ".xml")).Select(file => (Path.GetFileName(file), BytesOf(file)))];
+            said = [.. FilesIn(Made, ".txt").Concat(FilesIn(Made, ".xml")).Concat(FilesIn(Made, MakesExtension)).Select(file => (Path.GetFileName(file), BytesOf(file)))];
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -929,6 +1011,7 @@ internal sealed partial class MSBuildWitness
             unread = ex.Message;
         }
 
+        Ignored();
         UnfollowedFiles.DeleteDirectory(_fileSystem, _treeRoot, saving);
         UnfollowedFiles.CreateDirectory(_fileSystem, _treeRoot, saving);
 
@@ -939,7 +1022,29 @@ internal sealed partial class MSBuildWitness
 
         UnfollowedFiles.DeleteDirectory(_fileSystem, _treeRoot, Saved);
         UnfollowedFiles.Move(_fileSystem, _treeRoot, saving, Saved, replace: false);
+
+        // Which project each thing it made was made of, as what was saved says it, kept with every earlier build's.
+        Fold(unread is null ? Saved : null);
+        UnfollowedFiles.Delete(_fileSystem, _treeRoot, Building);
+        _building = false;
     }
+
+    /// <summary>
+    /// Has the tree's own state of what its builds said keep itself out of git, whatever the tree's .gitignore says, as the
+    /// runs' records do.
+    /// </summary>
+    private void Ignored()
+    {
+        var ignore = Path.Combine(SavesOf(_treeRoot), ".gitignore");
+
+        if (!_fileSystem.FileExists(ignore))
+        {
+            UnfollowedFiles.Write(_fileSystem, _treeRoot, ignore, stream => stream.Write(Encoding.UTF8.GetBytes(HarnessLayout.SelfIgnoreRule)));
+        }
+    }
+
+    /// <summary>The extension of what a project says it makes as its build begins, before it makes anything.</summary>
+    private const string MakesExtension = ".makes";
 
     /// <summary>What the build that finished said could not be read as it ended, in what is saved of it (<see cref="Saved"/>): why.</summary>
     private const string UnreadName = "unread";
@@ -1493,13 +1598,29 @@ internal sealed partial class MSBuildWitness
         => said.SelectMany(one => one.Made.Select(place => (place, one)));
 
     /// <summary>
-    /// Which project each thing there was made of: by the last build of this one and of each other, whether it finished or
-    /// not, with the projects that only began in it, and by every build before those.
+    /// Which project each thing in the build directory was made of: by every build of a file there that ended since the
+    /// directory was started, whether it finished or not, with the projects that only began in it - as the harness kept it
+    /// as each ended (<see cref="Makers"/>), never as the build directory holds it, which the tests, the work's own code,
+    /// can rewrite. Where a build of another file there began and has not ended - stopped with the harness that ran it, or
+    /// building still - what it made cannot be told, and that is said.
     /// </summary>
+    /// <exception cref="IOException">What was made there cannot be told, saying why.</exception>
     private IReadOnlyList<(string Place, string Project)> Makings()
-        => _fileSystem.DirectoryExists(_directory)
-            ? [.. _fileSystem.EnumerateDirectories(_directory).SelectMany(project => MadersIn(Path.Combine(project, MadeName))), .. Earlier()]
-            : [];
+    {
+        var saves = SavedOf(_treeRoot, _buildDirectory);
+        var own = Path.GetFileName(Building);
+
+        if (_fileSystem.DirectoryExists(saves)
+            && _fileSystem.EnumerateFiles(saves, recursive: false)
+                .Where(file => Path.GetExtension(file) == BuildingExtension && !string.Equals(Path.GetFileName(file), own, StringComparison.Ordinal))
+                .Order(StringComparer.Ordinal)
+                .FirstOrDefault() is { } building)
+        {
+            throw new IOException($"a build of '{TextOf(building)}' there began and has not ended, so what it made cannot be told");
+        }
+
+        return Earlier();
+    }
 
     /// <summary>
     /// Which project each thing was made of, as what is in <paramref name="directory"/> says: each one as its build ended,
@@ -1508,7 +1629,7 @@ internal sealed partial class MSBuildWitness
     /// </summary>
     private IEnumerable<(string Place, string Project)> MadersIn(string directory)
         => Read(directory)
-            .Concat(FilesIn(directory, ".makes").Select(file => Said.ParseMaking(TextOf(file), _buildDirectory)))
+            .Concat(FilesIn(directory, MakesExtension).Select(file => Said.ParseMaking(TextOf(file), _buildDirectory)))
             .Where(one => !Adapter.MakesWhileItBuilds(one.Project))
             .SelectMany(one => one.Made.Select(place => (place, one.Project)));
 
@@ -1516,14 +1637,19 @@ internal sealed partial class MSBuildWitness
 
     /// <summary>What <see cref="Makers"/> holds.</summary>
     /// <exception cref="IOException">It says that some of it could not be told.</exception>
-    private IReadOnlyList<(string Place, string Project)> Earlier()
+    private IReadOnlyList<(string Place, string Project)> Earlier() => MakersIn(Makers);
+
+    /// <summary>What a file of which project each thing was made of holds, as <see cref="Makers"/> is written; nothing where it is not there.</summary>
+    /// <param name="file">The file.</param>
+    /// <exception cref="IOException">It says that some of it could not be told.</exception>
+    private IReadOnlyList<(string Place, string Project)> MakersIn(string file)
     {
-        if (!_fileSystem.FileExists(Makers))
+        if (!_fileSystem.FileExists(file))
         {
             return [];
         }
 
-        var lines = TextOf(Makers).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var lines = TextOf(file).Split('\n', StringSplitOptions.RemoveEmptyEntries);
 
         return lines is [Untold]
             ? throw new IOException("a build that was stopped did not say all it made")
@@ -1533,26 +1659,62 @@ internal sealed partial class MSBuildWitness
     /// <summary>What <see cref="Makers"/> holds alone where what a build made could not be told, as where one was stopped as it was said.</summary>
     private const string Untold = "untold";
 
-    /// <summary>Adds to <see cref="Makers"/> what the last build of the project made, whether it finished or not.</summary>
+    /// <summary>
+    /// Has <see cref="Makers"/> say, as a build of the project begins, what every build before it made, each as it ended
+    /// (<see cref="Fold"/>): where the last build of the project here began and never ended - stopped with the harness that
+    /// ran it - that what it made cannot be told (<see cref="Untold"/>), until the directory starts from clean; and where
+    /// nothing is kept yet, what an earlier version of this tool kept in the build directory in its place - its own file, and
+    /// what each file's last build there said - read once, as the first build this version keeps it for begins, and nothing
+    /// in a directory none of them built in.
+    /// </summary>
     private void KeepMakers()
     {
-        if (!_fileSystem.DirectoryExists(Made))
+        string makers;
+
+        if (!_fileSystem.FileExists(Makers))
+        {
+            makers = Told(() =>
+            [
+                .. MakersIn(Path.Combine(_directory, MakersName)),
+                .. (_fileSystem.DirectoryExists(_directory) ? _fileSystem.EnumerateDirectories(_directory).SelectMany(project => MadersIn(Path.Combine(project, MadeName))) : []),
+            ]);
+        }
+        else if (_fileSystem.FileExists(Building))
+        {
+            makers = Untold;
+        }
+        else
         {
             return;
         }
 
-        string makers;
+        UnfollowedFiles.Write(_fileSystem, _treeRoot, Makers, stream => stream.Write(Encoding.UTF8.GetBytes(makers)));
+    }
 
+    /// <summary>
+    /// Adds to <see cref="Makers"/> what the build that is ending made, as <paramref name="said"/> holds what it said; that what
+    /// it made cannot be told where nothing of it can be read (<see langword="null"/>).
+    /// </summary>
+    /// <param name="said">What it said, as MSBuild wrote it or as the harness saved it; <see langword="null"/> where it cannot be read.</param>
+    private void Fold(string? said)
+    {
+        var makers = said is { } read ? Told(() => [.. Earlier(), .. MadersIn(read)]) : Untold;
+
+        UnfollowedFiles.Write(_fileSystem, _treeRoot, Makers, stream => stream.Write(Encoding.UTF8.GetBytes(makers)));
+    }
+
+    /// <summary>What <see cref="Makers"/> is to hold of <paramref name="makings"/>, each once; <see cref="Untold"/> where they cannot be read.</summary>
+    /// <param name="makings">Which project each thing was made of, read as they are asked for.</param>
+    private static string Told(Func<IReadOnlyList<(string Place, string Project)>> makings)
+    {
         try
         {
-            makers = string.Concat(Earlier().Concat(MadersIn(Made)).Distinct().Select(one => $"{one.Place}\n{one.Project}\n"));
+            return string.Concat(makings().Distinct().Select(one => $"{one.Place}\n{one.Project}\n"));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            makers = Untold;
+            return Untold;
         }
-
-        UnfollowedFiles.Write(_fileSystem, _treeRoot, Makers, stream => stream.Write(Encoding.UTF8.GetBytes(makers)));
     }
 
     /// <summary>

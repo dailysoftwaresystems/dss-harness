@@ -190,6 +190,11 @@ public static partial class HelpTopics
         ($"{HarnessLayout.MutationRecordDirectoryRelative}/",
             "ignores itself; each leg's verdicts of its mutation arms, with what each was judged on, in the main checkout "
             + "('help mutations')"),
+        ($"{HarnessLayout.BuildsSaidDirectoryRelative}/",
+            "ignores itself; what each .NET build of a leg in the tree said of what it made as it ended, by its build "
+            + "directory and project, which its tests are held to and its own work cannot write - replaced as the next build "
+            + "of that directory begins - and which project each thing the builds of a directory made was made of, added to as "
+            + "each ends; gone with the directory, a build of it from clean, or the tree"),
         (AnchorSettings.DefaultPendingAnchorsPath, "tracked; live anchors (anchors.pendingAnchorsPath)"),
         (AnchorSettings.DefaultDoneAnchorsPath, "tracked; closed anchors (anchors.doneAnchorsPath)"),
     ];

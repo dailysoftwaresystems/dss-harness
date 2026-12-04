@@ -443,8 +443,9 @@ public sealed partial class TestServiceTests
     /// conftest.py it may load for what it is given - one below a directory it is given among them, as the tree's own
     /// listing names it, untracked or ignored alike, but in a directory pytest passes by - binds a hook at its top, and
     /// where its report names as many tests as its output says it collected - one that names fewer leaves it untold - and
-    /// leaves it unread where its output shows no header, no summary and no count; its 2 does not, and a runner no strategy
-    /// serves says nothing.
+    /// leaves it unread where its output shows no header, no summary and no count, or where what it wrote to stderr - kept
+    /// apart as the phase keeps a test run's - holds Python's report of an exception nothing caught, though its summary
+    /// comes last; its 2 does not, and a runner no strategy serves says nothing.
     /// </summary>
     /// <param name="program">The leg's runner.</param>
     /// <param name="given">What it is given to test.</param>
@@ -453,6 +454,7 @@ public sealed partial class TestServiceTests
     /// <param name="exitCode">What it ends with.</param>
     /// <param name="output">What it prints, its root directory the tree's.</param>
     /// <param name="beyond">What the leg's red says of it; empty where its failure is its red tests' alone.</param>
+    /// <param name="errors">What it writes to stderr before it prints, its lines parted by <c>|</c>; empty where nothing.</param>
     [Theory]
     [InlineData("pytest", "tests/test_demo.py::test_broken", "tests/unit/conftest.py", "", 1, Shards.PytestRan, "")]
     [InlineData("pytest", "tests", "", "", 1, Shards.PytestRan, "")]
@@ -462,8 +464,10 @@ public sealed partial class TestServiceTests
     [InlineData("pytest", "tests/test_demo.py::test_broken", "", "", 1, "boom", "its run may have failed beyond the tests its reports name red: pytest ends 1 where a test failed, whatever else its run came to, and its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read; its output does not end with pytest's summary of how its tests came out, so what ended its run after them is not read; how many tests it was to run is not read - its output says no count of what it collected that can be read, as one that met an error collecting says one beside it - so whether its reports hold an outcome of each is not read")]
     [InlineData("pytest", "tests", "", "", 1, Shards.PytestRanOfThree, "its run may have failed beyond the tests its reports name red: pytest ends 1 where a test failed, whatever else its run came to, and its reports do not hold an outcome of each test it was to run, as those of a run that stopped before its last test do not")]
     [InlineData("pytest", "tests", "", "", 2, Shards.PytestRan, "its run may have failed beyond the tests its reports name red: pytest ended 2, which it ends with where its run was interrupted")]
+    [InlineData("pytest", "tests", "", "", 1, Shards.PytestRan, "its run may have failed beyond the tests its reports name red: pytest ends 1 where a test failed, whatever else its run came to, and it wrote 'Traceback (most recent call last):' to stderr, which Python begins its report of an exception nothing caught with - one that ended its run after its tests, or, with its capture off (-s, --capture=no), one a test printed there", "Traceback (most recent call last):|  File \"/tree/tests/conftest.py\", line 3, in pytest_unconfigure|KeyError: 'rate'")]
+    [InlineData("pytest", "tests", "", "", 1, Shards.PytestRan, "", "/tree/tests/test_demo.py:1: DeprecationWarning: rates are cached")]
     [InlineData("tools/run-tests", "tests", "", "", 1, Shards.PytestRan, "its run may have failed beyond the tests its reports name red: " + LegRed.NoStrategy)]
-    public async Task ARedLegOfOneProcess_MayHaveFailedBeyondItsRedTests_UnlessItsRunnerSaysOtherwise(string program, string given, string hooked, string ignored, int exitCode, string output, string beyond)
+    public async Task ARedLegOfOneProcess_MayHaveFailedBeyondItsRedTests_UnlessItsRunnerSaysOtherwise(string program, string given, string hooked, string ignored, int exitCode, string output, string beyond, string errors = "")
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
@@ -487,7 +491,10 @@ public sealed partial class TestServiceTests
         var runner = new ScriptedRunner(
             () => File.WriteAllTextAsync(Path.Combine(ResultsDirectory(temp), "junit.xml"), JUnit("brokenNow", "this run's failure"), TestContext.Current.CancellationToken),
             exitCode,
-            Shards.RootedIn(output, temp.Path).Split('\n'));
+            Shards.RootedIn(output, temp.Path).Split('\n'))
+        {
+            Errors = errors.Length == 0 ? [] : errors.Split('|'),
+        };
         var result = await Service(factory, runner).RunAsync(
             Config(),
             Request(temp, new TestInvocation { Runner = program, Args = [given], SuccessPattern = "tests passed" }, results: ["{resultsDir}/junit.xml"]),
@@ -3189,6 +3196,9 @@ public sealed partial class TestServiceTests
         /// </summary>
         public IReadOnlyDictionary<string, string?>? Inherited { get; init; }
 
+        /// <summary>What it writes to stderr before what it prints, each a line.</summary>
+        public IReadOnlyList<string> Errors { get; init; } = [];
+
         public IReadOnlyDictionary<string, string?> Sees(IReadOnlyDictionary<string, string?> environment)
         {
             var given = new Dictionary<string, string?>(Inherited ?? new Dictionary<string, string?>());
@@ -3215,12 +3225,17 @@ public sealed partial class TestServiceTests
                 await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
             }
 
+            foreach (var line in Errors)
+            {
+                request.OnErrorLine?.Invoke(line);
+            }
+
             foreach (var line in lines)
             {
                 request.OnOutputLine?.Invoke(line);
             }
 
-            return new ProcessResult(exitCode, string.Concat(lines.Select(line => line + "\n")), string.Empty, TimeSpan.FromMilliseconds(5), TimedOut: false);
+            return new ProcessResult(exitCode, string.Concat(lines.Select(line => line + "\n")), string.Concat(Errors.Select(line => line + "\n")), TimeSpan.FromMilliseconds(5), TimedOut: false);
         }
 
         public string? FindExecutable(string command) => command;

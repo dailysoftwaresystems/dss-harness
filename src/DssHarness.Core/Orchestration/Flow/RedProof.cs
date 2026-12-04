@@ -64,9 +64,9 @@ public static class FlowProofOutcomes
     public const string NotRun = "notRun";
 
     /// <summary>
-    /// A leg whose one red test is the leg itself - its step's run's red not wholly the tests it named - failed there by the
-    /// tests its run named alone (<see cref="LegRed.Wholly"/>): another failure than the step's run's, so it tells neither
-    /// that the leg was red there as it was, nor that it passed.
+    /// A leg whose one red test is the leg itself - its step's run's red not named - failed there by the tests its run
+    /// named, its reports read whole (<see cref="LegRed.Named"/>), whether or not it may have failed beyond them: another
+    /// failure than the step's run's, so it tells neither that the leg was red there as it was, nor that it passed.
     /// </summary>
     public const string NamedOnly = "namedOnly";
 }
@@ -609,10 +609,10 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
     /// whose units the run that found it red chose its runner lists - whatever the leg came to, for that is told by the
     /// listing and not by a run; else stopped where the leg has no line, or one that is neither passed nor failed; a leg
     /// whose one red test is its build, red where its build failed and passed where it built; a leg whose one red test is
-    /// its tests, by its verdict, not built where its build failed - and failed by the tests its run named alone, its red
-    /// wholly theirs (<see cref="LegRed.Wholly"/>), neither red nor passed (<see cref="FlowProofOutcomes.NamedOnly"/>), for
-    /// the leg is its one red test only where its step's run's red was not so; a named test, as the run again said it, not
-    /// built where the leg's build failed.
+    /// its tests, by its verdict, not built where its build failed - and failed by the tests its run named, its reports read
+    /// whole (<see cref="LegRed.Named"/>), neither red nor passed (<see cref="FlowProofOutcomes.NamedOnly"/>), whatever it
+    /// says of failing beyond them, a doubt and no evidence, for the leg is its one red test only where its step's run's red
+    /// was not so; a named test, as the run again said it, not built where the leg's build failed.
     /// </summary>
     /// <param name="line">The leg's line in the run; null where it has none.</param>
     /// <param name="test">The test's name; the leg's where the leg itself is its one red test.</param>
@@ -648,7 +648,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         {
             return build ? built ? AgainOutcomes.Passed : AgainOutcomes.Red
                 : line.Verdict == LegVerdict.Passed ? AgainOutcomes.Passed
-                : line.Red is { Wholly: true } ? FlowProofOutcomes.NamedOnly
+                : line.Red is { Named: true } ? FlowProofOutcomes.NamedOnly
                 : built ? AgainOutcomes.Red
                 : FlowProofOutcomes.Unbuilt;
         }
@@ -1388,7 +1388,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         /// </summary>
         public static LegState Of(LedgerLine line, IReadOnlyList<string> filters)
         {
-            var named = line.Red is { Unknown: null, Tests: [_, ..] } red ? red.Tests.DistinctBy(test => test.Name, StringComparer.Ordinal).ToList() : null;
+            var named = line.Red is { Named: true } red ? red.Tests.DistinctBy(test => test.Name, StringComparer.Ordinal).ToList() : null;
             var state = new LegState
             {
                 Leg = line.Leg,

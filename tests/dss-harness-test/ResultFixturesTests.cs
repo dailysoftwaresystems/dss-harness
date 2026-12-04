@@ -172,7 +172,7 @@ public sealed class ResultFixturesTests
     /// One fixture's output digested as the phase that printed it digests it (<c>read</c>), against <paramref name="tree"/>:
     /// a build's log by its project type and the compiler its toolchain declares, a test run's by its runner and a runner
     /// step's - each by the one rule that turns a log into a digest (<see cref="PhaseDigest.Of"/>), the lines read as a
-    /// phase's log hands them on (<see cref="PhaseOutput.Of"/>), never as <c>File.ReadLines</c> splits a file, for a lone
+    /// phase's log hands them on (<see cref="PhaseOutput.Of(string)"/>), never as <c>File.ReadLines</c> splits a file, for a lone
     /// carriage return ends a line for the one and not the other; a results file by the same rule, read by its own shape
     /// as the phase's files are and read whole, what a case's own test printed read by the parsers of the runner that wrote
     /// it where the expectation names one (<c>tests</c>); and a CI job's log as a red check's is digested, for the

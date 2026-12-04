@@ -1295,7 +1295,7 @@ public sealed partial class BuildServiceTests
         var (factory, tracked) = await TrackedTreeAsync(temp, token);
         var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "dotnet", Path = "App.slnx", BuildOutputs = tracked.Project.BuildOutputs } };
         var place = Path.GetFullPath(Path.Combine(request.BuildDirectory, "bin", "T.dll"));
-        var makers = Path.Combine(request.BuildDirectory, MSBuildWitness.DirectoryName, "makers");
+        var makers = MSBuildWitness.MakersOf(request.TreeRoot, request.BuildDirectory);
         var runner = new Seeing(started => MSBuildWords.Say(
             MSBuildWords.In(request.BuildDirectory, started.Arguments.Single(argument => argument.StartsWith("-p:DssHarnessMade=", StringComparison.Ordinal))),
             temp.Combine("a", "T.csproj"),
@@ -1350,6 +1350,34 @@ public sealed partial class BuildServiceTests
         runner.ExitCode = 0;
         Assert.Equal(why, (await BuildAsync()).RebuiltFromClean);
         Assert.Null((await BuildAsync()).RebuiltFromClean);
+    }
+
+    /// <summary>
+    /// A build that failed keeps which project each thing it made was made of as it ends, with every earlier build's, and
+    /// says it ended: the builds after it, of the same project, are told what it made, and none of them starts from clean
+    /// for it.
+    /// </summary>
+    [Fact]
+    public async Task ABuildThatFailed_KeepsWhichProjectEachThingItMadeWasMadeOf_AsItEnds()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "dotnet", Path = "App.slnx", BuildOutputs = tracked.Project.BuildOutputs } };
+        var runner = new Seeing(started => MSBuildWords.Say(
+            MSBuildWords.In(request.BuildDirectory, started.Arguments.Single(argument => argument.StartsWith("-p:DssHarnessMade=", StringComparison.Ordinal))),
+            temp.Combine("a", "T.csproj"),
+            Path.GetFullPath(Path.Combine(request.BuildDirectory, "bin", "T.dll"))));
+
+        Task<BuildResult> BuildAsync() => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: runner));
+
+        foreach (var exitCode in new[] { 0, 2, 0, 0 })
+        {
+            runner.ExitCode = exitCode;
+            Assert.Null((await BuildAsync()).RebuiltFromClean);
+        }
+
+        Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(MSBuildWitness.MakersOf(request.TreeRoot, request.BuildDirectory))!, "*.building"));
     }
 
     /// <summary>
@@ -6014,7 +6042,7 @@ public sealed partial class BuildServiceTests
         temp.WriteFile(Path.Combine("build", "mine", "Rules.cs"), "class Rules { }");
 
         var witness = new MSBuildWitness(factory.FileSystem, temp.Path, request.BuildDirectory, temp.Combine("App.slnx"));
-        var saved = Path.Combine(Path.GetDirectoryName(MSBuildWords.In(request.BuildDirectory, witness.MadeArgument))!, "saved");
+        var saved = MSBuildWitness.SavedOf(temp.Path, request.BuildDirectory, temp.Combine("App.slnx"));
         var runner = new Seeing(started => Assert.False(Directory.Exists(saved), string.Join(' ', started.Arguments)));
 
         foreach (var exitCode in new[] { 0, 0, 2 })

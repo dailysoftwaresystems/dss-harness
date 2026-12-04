@@ -3149,11 +3149,12 @@ each build's digest (`ResultDigest.First`, `RedProof.SameError`) - else `untold`
 may fail for a reason of its own; passed once and red once, `changing`; anything else there - not built, not
 there (absent from its leg's listing, or named by no report of what ran: said not there, never stopped, for
 `RedProof.Came` reads an absent test before its leg's verdict), skipped, stopped - `untold`, never "not mine". A leg
-whose one red test is the leg itself - its run's red not wholly the tests it named - is red in a run only where that
-run's red is not wholly named either: a run whose red is wholly the tests it named (`LegRed.Wholly`, the one reading of
-a red as its named tests' alone) failed otherwise than the step's run did, so the leg came out there as neither red nor
-passed (`namedOnly`) and is `untold`, never `before` - an older red in the units it ran never stands for its own
-unnamed failure. An owner is named only where it is proved: the item, for `own`,
+whose one red test is the leg itself - its run's red not named whole - is red in a run only where that run's red
+holds an unnamed part too - no report, a report not read whole, a failure no test of it names: a run whose reports,
+read whole, name its red tests (`LegRed.Named`, the one reading of a red as named) failed otherwise than the step's run
+did, whatever it says of having failed beyond them - a doubt, never evidence that it failed as the step's run did - so
+the leg came out there as neither red nor passed (`namedOnly`) and is `untold`, never `before` - an older red in the
+units it ran never stands for its own unnamed failure. An owner is named only where it is proved: the item, for `own`,
 where every side taken out is known to be its own (`ItemFileSides.OwnerKnown`); for `before`, each other work item
 whose own entry in `affected-tests.json` selects the test's unit on that leg is evidence (`FlowProofReach`; each item's
 entries read once for every test, `RedProof.Selector`, its results by leg and unit, `FlowAffectedResults`), and each
@@ -10858,8 +10859,17 @@ it. So:
     or is stopped, says nothing as it ends and has left what it made. So it is where a build was
     stopped as that was said. The project WPF has MSBuild make beside its own, to compile what its
     markup names, is that one: it has another name at each build, and each WPF build after the first
-    was measured to be one thing made of two. All of it is forgotten where nothing records a build there, first of
-    all that goes: it is then of things that are gone.
+    was measured to be one thing made of two. The harness keeps it in the tree's own state, beside
+    what the builds said and never in the build directory, which the tests can rewrite: each build
+    adds what it made to it as it ends, finished or not (`MSBuildWitness.EndBuild`, `Ended`) - or,
+    where what it said cannot be read, that what it made cannot be told - and a mark says, while it
+    runs, that it began. A build of another project there that began and never
+    ended - its harness was stopped with it - leaves what it made untold, so the tests of the one
+    that reads it are `unwitnessed` and the next build starts from clean; its own next build, which
+    finds its mark, tells it so too. All of it has the one owner of what the builds said
+    (`MSBuildWitness.Forget`), which forgets it as the directory starts from clean, as it is removed,
+    and where nothing records a build there, first of all that goes: it is then of things that are
+    gone.
   - No build system removes what a step of the project's own copied into its directory, where the
     tests go on reading it: a target that copied their data, and a file of it deleted, was measured
     to pass where a build from clean fails. Nothing says which files such a step copies, so what
@@ -12499,9 +12509,17 @@ Microsoft.Testing.Platform, with the .NET SDKs 10.0.115 and 11.0.100:
   it cannot: what is written, read or removed there goes through no link (`UnfollowedFiles`).
 
 A build that does not finish says nothing of what it made, and its tests are then proved by nothing, which is said. What
-one that finished said is saved by the harness as it ends, with that build, and gone as the next one begins
-(`MSBuildWitness.EndBuild`): its tests are held to that copy wherever they read what it said, in the run that built and in
-a later one that does not alike, and never to MSBuild's own record again, which the tests, the work's own code, can
+one that finished said is saved by the harness as it ends, out of the build directory - in the tree's own state,
+`.harness-config/builds-said/`, which ignores itself and which the leg's isolated work cannot write
+(`HarnessLayout.BuildsSaidDirectoryRelative`, one of the tool's state paths, sealed to that work), by the build directory
+and the project - and replaced as the next build of that directory begins (`MSBuildWitness.EndBuild`, `BeginBuild`); one
+owner says when it goes (`MSBuildWitness.Forget`): with what MSBuild wrote, as a build of the directory starts from clean,
+and as the directory is removed (`BuildDirectoryRemoval`, under the lock a build of it takes, so no build saves anew
+meanwhile), and with the tree or copy whose state it is. Which project each thing a build of the directory made was
+made of is kept beside it, by the build directory alone, with a mark of each build there that began and has not ended,
+and goes with it (below). Its tests are held to that copy wherever they read what it said
+- in the run that built and in a later one that does not alike, as the tests are readied and after they ran - and never
+to MSBuild's own record again, nor to anything else in the build directory, which the tests, the work's own code, can
 rewrite; a build that ended with a record no reader can read saves why, which each reading then says.
 
 What a build makes is its leg's alone only in its leg's directory, and only where one thing makes it. A project that keeps
@@ -13362,6 +13380,10 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   results, last on its line, which pytest reads over any the command, its configuration's `addopts` or `PYTEST_ADDOPTS`
   gives. A configuration's `verbosity_test_cases`, which pytest reads over `--verbosity` as it prints its collection, has
   a listing that ended well and named no node id asked again with `--override-ini=verbosity_test_cases=-1` last.
+  A file of arguments its command names (`@`) is read in its place where the pytest that runs reads one, as its version
+  says (`PytestRules.Expanded`): from 8.2, the version asked of pytest with `--version` once as its tests are listed,
+  before which nothing is read of it - no split is refused for what it gives, and it is what pytest collects by. A pytest
+  before 8.2 is given the word itself, a path, and a version whose rules are not read refuses the split, naming both.
   **unittest** (`UnittestShards`) is listed by its own loader through its `main`, given a runner of this tool's that
   writes their ids to a file and runs none, and is given a shard's ids, the top level of `discover` - its `-t`, else its
   third word, else its start directory - put first on Python's path, as the discovery put it, for their imports
@@ -15210,7 +15232,12 @@ read as what is there, which made a build ninja failed read as one stopped from 
 step's lines as another's. Nothing is decided on what is left of such a log: work a verdict hangs
 on ends `unmeasured`, saying so - a leg's, or an arm's of a sweep, whose worker goes on - and a
 reader that only measures or explains, a test count or ctest having found no test, leaves that
-out and keeps the verdict the phase reached.
+out and keeps the verdict the phase reached. A phase whose reader tells the child's two streams
+apart - a test run, whose strategy reads how it ended on stderr - keeps what the child wrote to
+stderr apart too, beside its log and named for it (`<phase>.stderr`, `PhaseLogs.ErrorsOf`), in the
+one place that captures both (`PhaseRequest.ErrorsApart`), closed by the same exit line and held to
+it alike (`PhaseOutput.Errors`): the log weaves the two as their lines came, an order two pipes read
+apart give no ground to trust.
 
 Every run ends with a per-leg ledger:
 
@@ -15368,8 +15395,13 @@ its text, or Python - by the one rule of its names (`PythonStart.Reads`), bare o
 `-m pytest` where it starts holds no module or package of pytest's name, which Python imports first;
 where its reports hold an outcome of each test it was to run - each a shard was dealt, and of one
 process as many as its line of what it collected says (`PytestShards.Collected`), none read where it
-says an error collecting - its output says nothing between rows of `!` and ends with its summary, and
-no `-x`, `--maxfail` or `--stepwise` is given in any place it reads its options; and where that run
+says an error collecting - its output says nothing between rows of `!` and ends with its summary,
+what it wrote to stderr, kept apart from its stdout by the runner's capture
+(`PhaseRequest.ErrorsApart`), holds no line that begins `Traceback (most recent call last):` -
+Python's report of an exception nothing caught, as one raised once its tests ended writes, after the
+summary pytest wrote to stdout; with `-s` or `--capture=no` a test's own such report goes there too
+and leaves the run untold - and no `-x`, `--maxfail` or `--stepwise` is given in any place it reads
+its options; and where that run
 loads no plugin beyond pytest's own, by any way pytest loads one, each read through its one owner:
 the header that run printed names none it ran with, its `plugins:` line absent or empty - a header
 its output does not show, as `-q` and `--no-header` leave it, is not read; no `-p` loads one - `-p
@@ -15420,11 +15452,12 @@ by an option or a variable, in what the applications read, each through its one 
 start with and those that file sets) and in what each project gives its application, as MSBuild said it
 as the part's process was about to start it, in that process's own record (`MSBuildWitness.Applications`,
 `RedRunEnded.Started`: its options, its variables), each held to what the last build of its project said,
-as the harness saved it as that build ended, with that build (`MSBuildWitness.EndBuild`, gone as the next
-begins), and read once, before the leg's first process of tests started - the tests are the work's own
-code, and can write a record after it was written, as an earlier run's could: a run that does not build
-reads the copy saved, never MSBuild's record again, and every reading of what a build said as its tests
-run reads that copy - a record that says another of what it registers or of its variables, or whose
+as the harness saved it as that build ended, in the tree's own state, which the leg's work cannot write
+(`MSBuildWitness.EndBuild`, gone as the next begins), and read once, before the leg's first process of
+tests started - the tests are the work's own code, and can write a record after it was written, as an
+earlier run's could, and anything else in the build directory: a run that does not build reads the copy
+saved, never MSBuild's record again, and every reading of what a build said as its tests run and after
+them reads that copy - a record that says another of what it registers or of its variables, or whose
 build said nothing of it, or where nothing was saved, leaving the part untold (`BuiltApplication.Differs`), and
 the options the build said read beside the record's; no extension
 registered but those whose code shows they cannot end a session so (`Microsoft.Testing.Platform.MSBuild`,

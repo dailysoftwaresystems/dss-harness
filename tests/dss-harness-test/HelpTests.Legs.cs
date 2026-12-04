@@ -422,7 +422,10 @@ public sealed partial class HelpTests
                 + "found on its search path, as the script an installer writes for pytest's command, or as Python given -m pytest "
                 + "where it starts holds no module or package of pytest's name; its reports hold an outcome of each test it was to "
                 + "run - each a shard was dealt, or as many as it says it collected, with no error collecting - its output says "
-                + "nothing between rows of ! and ends with its summary, and no -x, --maxfail or --stepwise stops it early; and it "
+                + "nothing between rows of ! and ends with its summary, what it wrote to stderr, kept apart from its stdout, holds no "
+                + "line that begins Traceback (most recent call last):, Python's report of an exception nothing caught, as one "
+                + "raised once its tests ended writes - with -s or --capture=no a test's own such report goes there too and leaves "
+                + "the run untold - and no -x, --maxfail or --stepwise stops it early; and it "
                 + "loads no plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its "
                 + "command line, in PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, each file of "
                 + "arguments (@) read in place as its version reads them, PYTEST_PLUGINS is not set, no test module or package's "
@@ -487,7 +490,11 @@ public sealed partial class HelpTests
                 + "of pytest's name, which Python imports first; where its reports hold an outcome of each test it was to run - "
                 + "each a shard was dealt, and of one process as many as its line of what it collected says "
                 + "(`PytestShards.Collected`), none read where it says an error collecting - its output says nothing between rows "
-                + "of `!` and ends with its summary, and no `-x`, `--maxfail` or `--stepwise` is given in any place it reads its "
+                + "of `!` and ends with its summary, what it wrote to stderr, kept apart from its stdout by the runner's capture "
+                + "(`PhaseRequest.ErrorsApart`), holds no line that begins `Traceback (most recent call last):` - Python's report "
+                + "of an exception nothing caught, as one raised once its tests ended writes, after the summary pytest wrote to "
+                + "stdout; with `-s` or `--capture=no` a test's own such report goes there too and leaves the run untold - and no "
+                + "`-x`, `--maxfail` or `--stepwise` is given in any place it reads its "
                 + "options; and where that run loads no plugin beyond pytest's own, by any way pytest loads one, each read through "
                 + "its one owner: the header that run printed names none it ran with, its `plugins:` line absent or empty - a "
                 + "header its output does not show, as `-q` and `--no-header` leave it, is not read; no `-p` loads one - `-p no:` "
@@ -538,13 +545,38 @@ public sealed partial class HelpTests
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
-            "each held to what the last build of its project said, as the harness saved it as that build ended, with that "
-                + "build (`MSBuildWitness.EndBuild`, gone as the next begins), and read once, before the leg's first process of "
-                + "tests started - the tests are the work's own code, and can write a record after it was written, as an earlier "
-                + "run's could: a run that does not build reads the copy saved, never MSBuild's record again, and every reading "
-                + "of what a build said as its tests run reads that copy - a record that says another of what it registers or of "
-                + "its variables, or whose build said nothing of it, or where nothing was saved, leaving the part untold "
+            "each held to what the last build of its project said, as the harness saved it as that build ended, in the tree's "
+                + "own state, which the leg's work cannot write (`MSBuildWitness.EndBuild`, gone as the next begins), and read "
+                + "once, before the leg's first process of tests started - the tests are the work's own code, and can write a "
+                + "record after it was written, as an earlier run's could, and anything else in the build directory: a run that "
+                + "does not build reads the copy saved, never MSBuild's record again, and every reading of what a build said as "
+                + "its tests run and after them reads that copy - a record that says another of what it registers or of its "
+                + "variables, or whose build said nothing of it, or where nothing was saved, leaving the part untold "
                 + "(`BuiltApplication.Differs`), and the options the build said read beside the record's;",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "What one that finished said is saved by the harness as it ends, out of the build directory - in the tree's own "
+                + "state, `.harness-config/builds-said/`, which ignores itself and which the leg's isolated work cannot write "
+                + "(`HarnessLayout.BuildsSaidDirectoryRelative`, one of the tool's state paths, sealed to that work), by the build "
+                + "directory and the project - and replaced as the next build of that directory begins (`MSBuildWitness.EndBuild`, "
+                + "`BeginBuild`); one owner says when it goes (`MSBuildWitness.Forget`): with what MSBuild wrote, as a build of the "
+                + "directory starts from clean, and as the directory is removed (`BuildDirectoryRemoval`, under the lock a build of "
+                + "it takes, so no build saves anew meanwhile), and with the tree or copy whose state it is. Which project each "
+                + "thing a build of the directory made was made of is kept beside it, by the build directory alone, with a mark "
+                + "of each build there that began and has not ended, and goes with it (below).",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "The harness keeps it in the tree's own state, beside what the builds said and never in the build directory, "
+                + "which the tests can rewrite: each build adds what it made to it as it ends, finished or not "
+                + "(`MSBuildWitness.EndBuild`, `Ended`) - or, where what it said cannot be read, that what it made cannot be "
+                + "told - and a mark says, while it runs, that it began. A build of another "
+                + "project there that began and never ended - its harness was stopped with it - leaves what it made untold, so "
+                + "the tests of the one that reads it are `unwitnessed` and the next build starts from clean; its own next "
+                + "build, which finds its mark, tells it so too. All of it has the one owner of what the builds said "
+                + "(`MSBuildWitness.Forget`), which forgets it as the directory starts from clean, as it is removed, and where "
+                + "nothing records a build there, first of all that goes: it is then of things that are gone.",
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(

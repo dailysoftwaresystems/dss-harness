@@ -103,18 +103,33 @@ public sealed class MSBuildWitnessTests
     /// Where a build made a thing of one project that an earlier one there made of another, MSBuild can take what is there
     /// for its own: nothing is proved, both are named, and the next build starts from clean. So it is whether the earlier
     /// build was of the same solution, or of another that is built beside it, though that came to nothing or has made
-    /// something else since. What each makes of one project, for whichever framework, is that project's.
+    /// something else since. What each makes of one project, for whichever framework, is that project's. Each earlier build
+    /// here ends as the harness ends one, whether it finished or not, which keeps what it said - where its end was never
+    /// told, as of a build stopped with the harness that ran it, or one building still, what it made cannot be told: of the
+    /// same solution, until the directory starts from clean; of another, for as long as it has not ended, and then as the
+    /// same, for it was stopped.
     /// </summary>
     [Theory]
-    [InlineData("App.slnx", "b/T", "T.dll", "other", true, true)]
-    [InlineData("Other.slnx", "b/T", "T.dll", "other", true, true)]
-    [InlineData("Other.slnx", "b/T", "U.dll", "obj/a/", true, true)]
-    [InlineData("App.slnx", "b/T", "T.dll", "other", true, false)]
-    [InlineData("Other.slnx", "b/T", "U.dll", "obj/a/", true, false)]
-    [InlineData("App.slnx", "a/T", "T.dll", "obj/a/", false, true)]
-    [InlineData("Other.slnx", "a/T", "T.dll", "obj/a/", false, false)]
-    [InlineData("Other.slnx", "b/T", "U.dll", "other", false, true)]
-    public void WhatAnEarlierBuildMadeOfAnotherProject_LeavesNothingProved_NamingBoth(string earlier, string project, string output, string objects, bool shared, bool ended)
+    [InlineData("App.slnx", "b/T", "T.dll", "other", true, true, true)]
+    [InlineData("Other.slnx", "b/T", "T.dll", "other", true, true, true)]
+    [InlineData("Other.slnx", "b/T", "U.dll", "obj/a/", true, true, true)]
+    [InlineData("App.slnx", "b/T", "T.dll", "other", true, false, true)]
+    [InlineData("Other.slnx", "b/T", "U.dll", "obj/a/", true, false, true)]
+    [InlineData("App.slnx", "a/T", "T.dll", "obj/a/", false, true, true)]
+    [InlineData("Other.slnx", "a/T", "T.dll", "obj/a/", false, false, true)]
+    [InlineData("Other.slnx", "b/T", "U.dll", "other", false, true, true)]
+
+    // The solution's own earlier build, stopped with the harness before it ended: what it made cannot be told, though what
+    // it said makes one thing of two.
+    [InlineData("App.slnx", "b/T", "T.dll", "other", true, true, false)]
+
+    // The same, though what it said shares nothing: its end was never told, so nothing says it said all it made.
+    [InlineData("App.slnx", "a/T", "T.dll", "obj/a/", false, false, false)]
+
+    // Another solution's build here began and has not ended: what it made cannot be told, though what it said so far shares
+    // nothing - and, once it is begun again, it is a build that was stopped.
+    [InlineData("Other.slnx", "b/T", "U.dll", "other", false, true, false)]
+    public void WhatAnEarlierBuildMadeOfAnotherProject_LeavesNothingProved_NamingBoth(string earlier, string project, string output, string objects, bool shared, bool ended, bool told)
     {
         using var leg = new Leg();
         var before = leg.Beside(earlier);
@@ -122,8 +137,20 @@ public sealed class MSBuildWitnessTests
         void Says(MSBuildWitness by, string made, string name, string below, string framework = "net10.0")
             => leg.Says(made, name, MSBuildWords.In(leg.BuildDirectory, by.MadeArgument), framework: framework, objects: Path.Combine(leg.BuildDirectory, below));
 
-        void Expect(bool said)
+        // What is said where what an earlier build made cannot be told: of one stopped, and of another file's not ended.
+        var stopped = told ? null : "a build that was stopped did not say all it made";
+        var begun = told || earlier == "App.slnx" ? stopped : $"a build of '{leg.Project(earlier)}' there began and has not ended, so what it made cannot be told";
+
+        void Expect(bool said, string? untold)
         {
+            if (untold is not null)
+            {
+                var unread = $"what MSBuild said of its build and its tests could not be read: {untold}";
+
+                Assert.Equal((unread, unread, unread), (leg.Witness.MadeOfAnother(), leg.Witness.NotKept(), leg.Unproved()));
+                return;
+            }
+
             var place = objects == "other" ? leg.Output("T.dll") : Path.Combine(leg.BuildDirectory, "obj", "a");
             var why = said
                 ? $"one thing made of more than one project: '{place}' was made of {leg.Project("a/T")}, {leg.Project("b/T")} since "
@@ -152,32 +179,39 @@ public sealed class MSBuildWitnessTests
             leg.Makes(project, output, MSBuildWords.In(leg.BuildDirectory, before.MadeArgument), objects);
         }
 
+        // It came to nothing, as the harness ends a build that did not finish.
+        if (told)
+        {
+            before.Ended();
+        }
+
         leg.Witness.BeginBuild();
         leg.Makes("a/T", "T.dll", leg.MadeIn, "obj/a");
         leg.Lists(("a/T", true));
         Says(leg.Witness, "a/T", "T.dll", "obj/a");
         leg.Witness.EndBuild();
         leg.Tested("T.dll");
-        Expect(shared);
+        Expect(shared, begun);
 
         // Built since, of something else: what it made before is still there.
         before = leg.Beside("Other.slnx");
         before.BeginBuild();
         Says(before, "c/V", "V.dll", "obj/V");
-        before.BeginBuild();
-        Expect(shared);
+        before.EndBuild();
+        Expect(shared, stopped);
 
         leg.Witness.BeginBuild();
         leg.Lists(("a/T", true));
         Says(leg.Witness, "a/T", "T.dll", "obj/a");
         leg.Witness.EndBuild();
         leg.Tested("T.dll");
-        Expect(shared);
+        Expect(shared, stopped);
     }
 
     /// <summary>
     /// What a project that only began in a build makes can be there too, so where another made the same in that build,
-    /// nothing is proved, both are named, and the next build starts from clean.
+    /// nothing is proved, both are named, and the next build starts from clean. So it stays though a test deletes what that
+    /// project said as it began, before a later run that does not build: the harness kept it as the build ended.
     /// </summary>
     [Fact]
     public void WhatAProjectThatOnlyBeganMakes_IsMadeOfItToo()
@@ -196,6 +230,49 @@ public sealed class MSBuildWitnessTests
 
         Assert.Equal(said, leg.Witness.MadeOfAnother());
         Assert.StartsWith(said + "; ", leg.Unproved(), StringComparison.Ordinal);
+
+        foreach (var makes in Directory.EnumerateFiles(leg.BuildDirectory, "*.makes", SearchOption.AllDirectories).ToList())
+        {
+            File.Delete(makes);
+        }
+
+        var again = leg.Beside("App.slnx");
+
+        again.BeginTests("test");
+        leg.Says("T", "T.dll", leg.TestedIn);
+        again.Reading([], leg.Whole("."), Started());
+
+        Assert.StartsWith(said + "; ", again.Unproved("test", [], Started()), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What an earlier version of this tool kept in the build directory of which project each thing there was made of is
+    /// read once, as the first build this version keeps it for begins: what it said stays said though it is gone since,
+    /// and what it could not tell stays untold.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WhatAnEarlierVersionKeptOfWhatWasMade_IsReadOnce_AsTheFirstBuildBegins(bool untold)
+    {
+        using var leg = new Leg();
+        var former = Path.Combine(leg.BuildDirectory, MSBuildWitness.DirectoryName, "makers");
+
+        Directory.CreateDirectory(Path.GetDirectoryName(former)!);
+        File.WriteAllText(former, untold ? "untold\n" : $"{leg.Output("T.dll")}\n{leg.Project("b/T")}\n");
+
+        leg.Witness.BeginBuild();
+        File.Delete(former);
+        leg.Lists(("a/T", true));
+        leg.Built(("a/T", "T.dll", true));
+        leg.Tested("T.dll");
+
+        var said = untold
+            ? "what MSBuild said of its build and its tests could not be read: a build that was stopped did not say all it made"
+            : $"one thing made of more than one project: '{leg.Output("T.dll")}' was made of {leg.Project("a/T")}, {leg.Project("b/T")} "
+                + "since this directory was last started, and MSBuild can take what it made of one for another's";
+
+        Assert.Equal(said, leg.Witness.MadeOfAnother());
     }
 
     /// <summary>
@@ -225,7 +302,9 @@ public sealed class MSBuildWitnessTests
     /// <summary>
     /// What a build made that was stopped as it was said is not known, and no more is what something else than a project
     /// said, as one that says no whole path. So what any build after it made can be what that one left: nothing is proved,
-    /// and the next build starts from clean, whatever is said since, until what was said is forgotten with what was made.
+    /// and the next build starts from clean, whatever is said since, until what was said is forgotten with what was made -
+    /// by the one owner of that (<see cref="MSBuildWitness.Forget"/>), as a build of the directory starts from clean, and
+    /// as the directory is removed.
     /// </summary>
     [Theory]
     [InlineData("cut.txt", "tests true\nframework", false)]
@@ -239,6 +318,7 @@ public sealed class MSBuildWitnessTests
 
         leg.Witness.BeginBuild();
         File.WriteAllText(Path.Combine(leg.MadeIn, said), cut.Replace("{tree}", leg.Whole("."), StringComparison.Ordinal));
+        leg.Witness.Ended();
 
         foreach (var _ in new[] { 1, 2 })
         {
@@ -252,14 +332,13 @@ public sealed class MSBuildWitnessTests
             Assert.Equal((Why, Why, Why), (leg.Witness.MadeOfAnother(), leg.Witness.NotKept(), leg.Unproved()));
         }
 
-        if (forgotten)
-        {
-            MSBuildWitness.Forget(new HarnessFactory().FileSystem, leg.Whole("."), leg.BuildDirectory);
-        }
-        else
+        // Forgotten as a build of the directory starts from clean, what it made left; or with the directory, as it is removed.
+        if (!forgotten)
         {
             Directory.Delete(leg.BuildDirectory, recursive: true);
         }
+
+        MSBuildWitness.Forget(new HarnessFactory().FileSystem, leg.Whole("."), leg.BuildDirectory);
 
         leg.Witness.BeginBuild();
         leg.Lists(("T", true));
@@ -2554,6 +2633,82 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
+    /// What the builds of a tree's legs said is the tree's own state: among the paths sealed to a leg's isolated work, and
+    /// carried by no sync, nor deleted by one - a copy's builds said what they said of its own build directories.
+    /// </summary>
+    [Fact]
+    public void WhatTheBuildsSaid_IsTheTreesOwnState_SealedToIsolatedWork_AndCarriedByNoSync()
+    {
+        const string Said = Core.Repository.HarnessLayout.BuildsSaidDirectoryRelative;
+        var exclusions = new Core.Sync.SyncExclusions(new Core.Configuration.SyncConfig(), ".worktrees");
+
+        Assert.Equal(".harness-config/builds-said", Said);
+        Assert.Contains(Said, Core.Repository.HarnessLayout.StatePaths(".worktrees"));
+
+        foreach (var path in new[] { Said, $"{Said}/.gitignore", $"{Said}/abc/def/a.txt" })
+        {
+            Assert.True(Core.Sync.HarnessDirectorySync.IsRunState(path), path);
+            Assert.True(exclusions.IsWithheldFromTransfer(path), path);
+            Assert.True(exclusions.IsProtectedFromDeletion(path), path);
+        }
+
+        Assert.False(Core.Sync.HarnessDirectorySync.IsRunState($"{Said}-other/a.txt"));
+    }
+
+    /// <summary>
+    /// What a build said is saved where the leg's isolated work cannot write - the tree's own state, which ignores itself, by
+    /// the build directory and the project - never in the build directory: tests that rewrite all the build directory holds
+    /// of what its build said, MSBuild's records and all beside them, before a later run that does not build change nothing
+    /// that run reads, as its processes are readied and after its tests ran; and it goes with what MSBuild wrote as the
+    /// directory is forgotten, as a build of it from clean does, and as the directory is removed.
+    /// </summary>
+    [Fact]
+    public void WhatABuildSaid_IsSavedInTheTreesOwnState_WhichTestsThatRewriteTheBuildDirectoryDoNotReach()
+    {
+        using var leg = new Leg();
+        var files = new HarnessFactory().FileSystem;
+        var saves = leg.Whole(Path.Combine(Core.Repository.HarnessLayout.DirectoryName, Core.Repository.HarnessLayout.BuildsSaidDirectoryName));
+        var started = leg.Whole("s");
+        var environment = Started();
+
+        leg.Lists(("T", true));
+        leg.Built(("T", "T.dll", true));
+
+        Assert.Equal(Core.Repository.HarnessLayout.SelfIgnoreRule, File.ReadAllText(Path.Combine(saves, ".gitignore")));
+        Assert.True(Directory.Exists(MSBuildWitness.SavedOf(leg.Whole("."), leg.BuildDirectory, leg.Project("App.slnx"))));
+
+        // The tests rewrite all the build directory holds of what the build said: its records gone whole, and written again
+        // of another project listed, another file made, started elsewhere.
+        Directory.Delete(Path.Combine(leg.BuildDirectory, MSBuildWitness.DirectoryName), recursive: true);
+        leg.Lists(("Gone", true));
+        leg.Says("T", "Other.dll", start: leg.Whole("q"));
+
+        // A later run that does not build reads what the build said as it ended, as its process is readied and after it ran.
+        var again = leg.Beside("App.slnx");
+
+        again.BeginTests("test");
+        leg.Says("T", "T.dll", leg.TestedIn);
+        again.Reading([], leg.Whole("."), environment);
+
+        Assert.Null(again.Unproved("test", [], environment));
+        Assert.Equal([leg.Output("T.dll")], again.TestApplications());
+        Assert.Equal(started, again.ApplicationsStart(started));
+        Assert.Empty(again.StartedElsewhere(started));
+
+        // Forgotten with what MSBuild wrote, as a build of the directory from clean, or its removal, has it.
+        MSBuildWitness.Forget(files, leg.Whole("."), leg.BuildDirectory);
+
+        var forgotten = leg.Beside("App.slnx");
+
+        forgotten.Reading([], leg.Whole("."), environment);
+
+        Assert.Equal([".gitignore"], Directory.EnumerateFileSystemEntries(saves).Select(Path.GetFileName));
+        Assert.Equal(
+            $"no build of '{leg.Project("App.slnx")}' that finished here says what it made, so nothing says what its tests are of; build the leg",
+            forgotten.Unproved("test", [], environment));
+    }
+
+    /// <summary>
     /// Every reading of what the last build said as its tests run is of what the harness saved as it ended, never of what
     /// MSBuild wrote, which the tests, the work's own code, can rewrite after it: which projects it listed, which test
     /// applications it made, where each starts - and so whether the tests ran what it made, and where each started.
@@ -2737,7 +2892,8 @@ public sealed class MSBuildWitnessTests
     /// <summary>
     /// What MSBuild said is never read through a link, though one leads to just what it said: a build that ends with one in
     /// what it said saves why in place of it, and nothing is proved, in that run or a later one, though what it said is whole
-    /// again, until a build ends without.
+    /// again: nor is which project each thing it made was made of known, so the next build starts from clean, and once that
+    /// one ends without, its tests are proved.
     /// </summary>
     [Fact]
     public void WhatMSBuildSaid_IsNeverReadThroughALink()
@@ -2771,6 +2927,17 @@ public sealed class MSBuildWitnessTests
         }
 
         leg.Witness.EndBuild();
+
+        // Which project each thing the build with the link made was made of cannot be told either, so the next build starts
+        // from clean, which forgets it (MSBuildWitness.Forget).
+        Assert.Equal(
+            "what MSBuild said of its build and its tests could not be read: a build that was stopped did not say all it made",
+            leg.Witness.MadeOfAnother());
+
+        MSBuildWitness.Forget(new HarnessFactory().FileSystem, leg.Whole("."), leg.BuildDirectory);
+        leg.Witness.BeginBuild();
+        leg.Lists(("T", true));
+        leg.Built(("T", "T.dll", true));
 
         // A run after that build, whose tests say what they ran over what the later run's readying left.
         leg.Tested("T.dll");

@@ -76,6 +76,8 @@ public sealed partial class HelpTests
             "Each pytest empties its --basetemp as it starts, so each shard is given one of its own, last, over any its command, addopts or "
                 + "PYTEST_ADDOPTS gives. A configuration's verbosity_test_cases, which pytest reads over --verbosity for its listing, is "
                 + "overridden where it is set.",
+            "A file of arguments its command names (@) is read in its place where the pytest that runs reads one - from 8.2, as it says asked "
+                + "--version once as its tests are listed - and a version whose rules are not read refuses the split.",
             "unittest is given its shard's test ids, of discover too.",
             "Cypress is the one runner whose way rests on its documentation and its source alone: nothing of it was measured. Its spec files "
                 + "are found by the specPattern its configuration's e2e block writes plainly, or by Cypress's default where it writes none, as "
@@ -362,6 +364,10 @@ public sealed partial class HelpTests
                 + "strategies claim one command by an option's name."),
             (architecture, "Each pytest empties its `--basetemp` as it starts, so each shard is given one of its own beside its results, last on "
                 + "its line, which pytest reads over any the command, its configuration's `addopts` or `PYTEST_ADDOPTS` gives."),
+            (architecture, "A file of arguments its command names (`@`) is read in its place where the pytest that runs reads one, as its version "
+                + "says (`PytestRules.Expanded`): from 8.2, the version asked of pytest with `--version` once as its tests are listed, "
+                + "before which nothing is read of it - no split is refused for what it gives, and it is what pytest collects by. A pytest "
+                + "before 8.2 is given the word itself, a path, and a version whose rules are not read refuses the split, naming both."),
             (architecture, "No report says what a test took, so its units are dealt by how many they are."),
             (readme, "A runner started by `npx`, `npm`, `pnpm`, `yarn` or Composer, or by a script of the project's, or `dart run test` or fvm, is known where what a shard is given is sure to reach it."),
             (readme, "a test for ctest, GoogleTest, Catch2 3, doctest, Boost.Test, mocha, jasmine, pytest and unittest; a test class for `dotnet test`, on VSTest or on Microsoft.Testing.Platform, for xUnit v3's own executable and for PHPUnit; a source file for jest, vitest, Playwright, Pest, `node --test`, Cypress, `dart test` and `flutter test` - is dealt to one shard"),

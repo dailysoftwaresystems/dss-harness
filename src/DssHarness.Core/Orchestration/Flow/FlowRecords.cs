@@ -1545,7 +1545,7 @@ public sealed record FlowAffectedRan(
         ArgumentNullException.ThrowIfNull(line);
 
         var proved = proof is { Ended: true } ? proof.Legs.FirstOrDefault(leg => string.Equals(leg.Leg, line.Leg, StringComparison.Ordinal)) : null;
-        var named = line.Red is { Unknown: null, Tests: [_, ..] } red ? red.Tests.DistinctBy(test => test.Name, StringComparer.Ordinal).ToList() : null;
+        var named = line.Red is { Named: true } red ? red.Tests.DistinctBy(test => test.Name, StringComparer.Ordinal).ToList() : null;
         var came = line.Verdict switch
         {
             Execution.LegVerdict.Passed => Testing.Affected.AgainOutcomes.Passed,

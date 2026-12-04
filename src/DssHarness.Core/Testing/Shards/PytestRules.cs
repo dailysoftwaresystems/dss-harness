@@ -49,11 +49,11 @@ internal sealed record PytestRules(string Release, bool CutAtRoot, bool ArgsFile
     ];
 
     /// <summary>
-    /// The rules of the pytest whose version a run's header names <paramref name="version"/>, running on
-    /// <paramref name="platform"/>; or why they are not known: one that is no final release of those read
-    /// (<see cref="Oldest"/>, <see cref="Newest"/>).
+    /// The rules of the pytest whose version is <paramref name="version"/> - as a run's header names it, or as pytest says
+    /// it asked with <c>--version</c> - running on <paramref name="platform"/>; or why they are not known: one that is no final
+    /// release of those read (<see cref="Oldest"/>, <see cref="Newest"/>), named, for what says where it was named so.
     /// </summary>
-    /// <param name="version">The version, as its header names it.</param>
+    /// <param name="version">The version, as pytest names it.</param>
     /// <param name="platform">The operating system it runs on, as a configuration names it.</param>
     public static (PytestRules? Rules, string? Unknown) Of(string version, string platform)
     {
@@ -62,7 +62,7 @@ internal sealed record PytestRules(string Release, bool CutAtRoot, bool ArgsFile
 
         if (!Final.IsMatch(version) || !System.Version.TryParse(version, out var read) || read < Oldest || read >= new System.Version(Newest.Major, Newest.Minor + 1, 0))
         {
-            return (null, $"its header names pytest {version}, a version whose rules are not read here: those of its final releases from {Oldest.ToString(3)} through {Newest.ToString(2)} are");
+            return (null, $"pytest {version}, a version whose rules are not read here: those of its final releases from {Oldest.ToString(3)} through {Newest.ToString(2)} are");
         }
 
         var bin = platform == PlatformNames.Windows ? "Scripts" : "bin";
@@ -76,25 +76,32 @@ internal sealed record PytestRules(string Release, bool CutAtRoot, bool ArgsFile
     /// <c>@</c> in place of the words of the file it names - where <paramref name="argsFiles"/> says the version reads one -
     /// one a line, as Python's <c>argparse</c> reads a file of arguments (<c>fromfile_prefix_chars</c>, its lines parted as
     /// <c>str.splitlines</c> parts them), the file's own such words read so in turn, every word whatever stands before it.
-    /// Where the version is not known (<paramref name="argsFiles"/> null) - a leg's command before it ran - such a word is
-    /// read so where no path of its own name is there, which a pytest before 8.2 would be given; for a pytest from 8.2 reads
-    /// the file it names, and an earlier one refuses a path that is not there. The one reading of them, for what a run is
-    /// told by and for the commands its shards are given alike. Why the words cannot be read is said in their place, a
-    /// clause that names the word.
+    /// Where the version is not one whose rules are read (<paramref name="argsFiles"/> null), such a word is not read at
+    /// all: a pytest from 8.2 reads the file it names, an earlier one a path of its whole name, and nothing says which runs -
+    /// it is said unread, with <paramref name="unknown"/>. The one reading of them, for what a run is told by and for the
+    /// commands its shards are given alike. Why the words cannot be read is said in their place, a clause that names the
+    /// word.
     /// </summary>
     /// <param name="files">The file system the runner's files are on.</param>
     /// <param name="start">Where pytest starts, whole: each file is named from there.</param>
     /// <param name="arguments">The words.</param>
     /// <param name="argsFiles">Whether the version reads files of arguments; <see langword="null"/> where it is not known.</param>
-    public static (IReadOnlyList<string>? Words, string? Unread) Expanded(IFileSystem files, string start, IReadOnlyList<string> arguments, bool? argsFiles)
+    /// <param name="unknown">Why the version is not known, a clause that follows <c>and</c>: read where it is not.</param>
+    public static (IReadOnlyList<string>? Words, string? Unread) Expanded(IFileSystem files, string start, IReadOnlyList<string> arguments, bool? argsFiles, string unknown)
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(start);
         ArgumentNullException.ThrowIfNull(arguments);
+        ArgumentNullException.ThrowIfNull(unknown);
 
-        if (argsFiles == false || !arguments.Any(word => word.StartsWith('@')))
+        if (argsFiles == false || arguments.FirstOrDefault(word => word.StartsWith('@')) is not { } first)
         {
             return (arguments, null);
+        }
+
+        if (argsFiles is null)
+        {
+            return (null, $"'{first}', which a pytest from 8.2 reads as the file of arguments '{first[1..]}' and an earlier one as a path, and {unknown}");
         }
 
         var words = new List<string>();
@@ -114,11 +121,6 @@ internal sealed record PytestRules(string Release, bool CutAtRoot, bool ArgsFile
                 }
 
                 var path = Path.GetFullPath(Path.Combine(start, word[1..]));
-
-                if (argsFiles is null && (files.FileExists(Path.Combine(start, word)) || files.DirectoryExists(Path.Combine(start, word))))
-                {
-                    return $"'{word}', which a pytest from 8.2 reads as the file of arguments '{word[1..]}' and an earlier one as a path, which is there, and which pytest runs is not known here";
-                }
 
                 if (inside.Contains(path))
                 {
