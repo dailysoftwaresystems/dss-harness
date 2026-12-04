@@ -193,7 +193,8 @@ refused at once. Every path's links are followed by one walk (`LinkWalk`), realp
 each link once and no count of links: a chain however long is followed to its end, and only links
 leading back to one still being followed end it, as a cycle, raised as an `IOException` of its own
 type (`LinkCycleException`) for a reader that answers a cycle otherwise. `LinkPaths.Resolve` follows them by
-paths for whoever asks; `HiddenPlaces` walks a path that isolated work wrote the same way, by
+paths for whoever asks, telling each link it follows where asked, and where it leads, as it ends following
+it; `HiddenPlaces` walks a path that isolated work wrote the same way, by
 handles (`HeldLinkWalk`). On Linux and macOS what a link says is taken a name at a time, as the
 system takes it, so a `..` in it goes up from where the walk then is, whatever the link is called;
 Windows takes a `..` out before it follows anything. On Windows
@@ -11154,7 +11155,13 @@ it. So:
     hidden place, nor another machine: a link swapped in is never followed. One walk for each
     question, each name opened once - on Windows once more from the root for each link followed, as
     the system follows a whole one - so what it costs grows as the path does and with the links in
-    it; a link met again in one walk is followed once. A list is walked as a held tree is
+    it; a link met again in one walk is followed once. What a link is of itself where links keep a kind of
+    their own (`IHeldNative.LinksKeepAKind`, on Windows alone) - a file's or a directory's, a junction a
+    directory's - and what anything else is, is the one look at how the entry stands, read by the directory held
+    that it is in (`IsolatedFiles.KindOf(string, bool)`, `HeldReach.Standing`), never by its path again. Whoever asks is told each link it follows, and
+    where that leads, from what the walk itself read, never by reading the link again by its name; and
+    where what is told throws, every directory the walk held is let go before that rises, as where
+    any step of the walk fails. A list is walked as a held tree is
     (`HeldDirectory.Walk`); what a link in it is for is what the system says of the link itself on
     Windows, and on Linux and macOS, where it says nothing, where the link leads, walked - one that
     leads to a hidden place is in no list, so nothing tells whether a file or a directory is there.
@@ -13158,40 +13165,49 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   3.0.3 and picomatch 2.3.1, which its lock file was not read for: the first two the only versions their ranges hold
   in the registry's record this machine's npm cache keeps, and picomatch's range holding 2.3.1 and 2.3.2, both in that
   cache, which read a pattern alike but for an extglob as `*(a)`, refused here as every `(` is: the tests' start taken
-  off a pattern that begins with it, a Windows leg's `\` read as `/`, a directory named read as every file below it,
-  braces expanded, slashes run together read as one, a leading `./` passed over, a pattern without `*` or `?` looked
-  for as a file and any other walked from the directories before its first glob, each pattern written by a deep filter
-  of its own, as globby gives fast-glob a call for each, a directory read at a time (`CypressShards.Glob.Walked`), a
-  link to a directory followed, as fast-glob's `followSymbolicLinks` is by default, as far as its deep filter takes
-  the walk (`CypressShards.Glob.DeepPattern`), and a link to a file listed as the file but one whose stat fails - one
-  that leads nowhere, round to itself, below a file or past what may be looked at - passed over where a walk meets it,
-  as @nodelib/fs.scandir keeps such a link as the link it is (`CypressShards.Glob.Met`), `dot` false - no `*`, `?` or
-  `**` is the first `.` of a name the pattern does not write - `**` with anything else in its part one `*`, an excluding
-  pattern matched as though `dot` were true and, where it ends with `/**` or its last part names one name, leaving out
-  each directory it matches below where a walk starts, asked of the directory's own path once, as fast-glob's deep
-  filter asks it, in work linear in the directories walked (`CypressShards.Glob.Skipped`); `**/node_modules/**` left out
-  unless the start or a pattern holds `node_modules`, and `*.hot-update.js` where the block writes no
-  `excludeSpecPattern`. What that search reads in a way not read here is refused naming why: `[ ] ( ) ! | "` and `\`
-  (but in a Windows leg's pattern), braces that are not each a choice parted by `,`, that stand beside a quote, that
-  stand elsewhere than in its last name after a `*` or `?` there, or that stand in a last name that holds `**`, as
-  written or once they are expanded, which picomatch 2.3.1 reads beside braces as they stand otherwise than in their
-  choices - whether fast-glob expands braces before it parts a pattern's choices into walks and looks for some as files,
-  or walks and matches them as they stand, its `src/managers/tasks.ts` decides, which is not on this machine and was not
-  read (`CypressShards.Glob.BracesUnread`) - a path from the root of the file system, a directory named `.` or `..`; and
-  where Cypress's own search fails - fast-glob's error filter lets a path that is not there alone pass - so is the leg:
-  a walk from a file, a directory walked into that cannot be read, a look at a link that leads round to itself - on
-  Windows where the look ends, as Node's look through one on the way to a name finds nothing there, asked, a cycle told
-  by its own exception (`LinkCycleException`) - a look below a file, through a link or not, but on a Windows leg, where
-  libuv reads what Windows answers there as `ENOENT` (`CypressShards.Glob.Look`), and a link back into a directory the
-  walk is in where the deep filter takes every depth below it, which fast-glob follows round until the system stops it;
-  and where what the search would look at cannot be looked at here - a path this process may not look at is never read
-  as one not there, `IFileSystem.KindOf` the one ask of what is there (`CypressShards.Glob.Followed`) - or is a link it
-  looks for, through or past that cannot be followed here but for leading round to itself - one whose bytes of where it
-  leads are no UTF-8, which Linux follows as they are, too - the leg is refused too (`CypressShards.Glob.Unseen`), what
-  the leg's system answers there not told by this machine's; and where, on a Windows leg, which keeps a link a file's or
-  a directory's, a link the search would list or walk into as either, look for or walk from is a file's link to a
-  directory or a directory's link to a file, what the stat its search takes of one answers there not read
-  (`CypressShards.Glob.Crossed`). Its configuration is the one of `cypress.config.ts`, `.mjs`, `.cjs`, `.js`, `.mts` and
+  off a pattern that begins with it, a Windows leg's `\` read as `/`, a directory named read as every file below it -
+  whether a pattern, of either kind, names one dir-glob asks by a stat of the pattern as it stands, which fails the
+  search where it fails but for nothing there, path-type's, not read: the one look (`CypressShards.Glob.Look`), refused
+  where it fails (`CypressShards.Glob.Alternatives`) - braces expanded, slashes run together read as one, a leading `./`
+  passed over, a pattern without `*` or `?` looked for as a file and any other walked from the directories before its
+  first glob, each pattern written by a deep filter of its own, as globby gives fast-glob a call for each, a directory
+  read at a time (`CypressShards.Glob.Walked`), a link to a directory followed, as fast-glob's `followSymbolicLinks` is
+  by default, as far as its deep filter takes the walk (`CypressShards.Glob.DeepPattern`), and a link to a file listed
+  as the file but one whose stat fails - one that leads nowhere, round to itself, below a file or past what may be
+  looked at - passed over where a walk meets it, as @nodelib/fs.scandir keeps such a link as the link it is, and an
+  entry a directory read gives that the one ask of what is there finds nothing at - a name this machine cannot look at
+  again, as one whose bytes are no UTF-8 is on Linux, or one gone since - refused naming it, as fast-glob lists a file
+  by what the read said of it (`CypressShards.Glob.Met`), `dot` false - no `*`, `?` or `**` is the first `.` of a name
+  the pattern does not write - `**` with anything else in its part one `*`, an excluding pattern matched as though `dot`
+  were true and, where it ends with `/**` or its last part names one name, leaving out each directory it matches below
+  where a walk starts, asked of the directory's own path once, as fast-glob's deep filter asks it, in work linear in the
+  directories walked (`CypressShards.Glob.Skipped`); `**/node_modules/**` left out unless the start or a pattern holds
+  `node_modules`, and `*.hot-update.js` where the block writes no `excludeSpecPattern`. What that search reads in a way
+  not read here is refused naming why: `[ ] ( ) ! | "` and `\` (but in a Windows leg's pattern), braces that are not
+  each a choice parted by `,`, that stand beside a quote, that stand elsewhere than in its last name after a `*` or `?`
+  there, or that stand in a last name that holds `**`, as written or once they are expanded, which picomatch 2.3.1 reads
+  beside braces as they stand otherwise than in their choices - whether fast-glob expands braces before it parts a
+  pattern's choices into walks and looks for some as files, or walks and matches them as they stand, its
+  `src/managers/tasks.ts` decides, which is not on this machine and was not read (`CypressShards.Glob.BracesUnread`) - a
+  path from the root of the file system, a directory named `.` or `..`; and where Cypress's own search fails -
+  fast-glob's error filter lets a path that is not there alone pass - so is the leg: a walk from a file, a directory
+  walked into that cannot be read, a look at a link that leads round to itself - on Windows where the look ends, as
+  Node's look through one on the way to a name finds nothing there, asked, a cycle told by its own exception
+  (`LinkCycleException`) - a look below a file, through a link or not, but on a Windows leg, where libuv reads what
+  Windows answers there as `ENOENT` (`CypressShards.Glob.Look`), and a link back into a directory the walk is in where
+  the deep filter takes every depth below it, which fast-glob follows round until the system stops it; and where what
+  the search would look at cannot be looked at here - a path this process may not look at is never read as one not
+  there, `IFileSystem.KindOf` the one ask of what is there (`CypressShards.Glob.Followed`) - or is a link it looks for,
+  through or past that cannot be followed here but for leading round to itself - one whose bytes of where it leads are
+  no UTF-8, which Linux follows as they are, too - the leg is refused too (`CypressShards.Glob.Unseen`), what the leg's
+  system answers there not told by this machine's; and where, on a Windows leg, which keeps a link a file's or a
+  directory's, a link the search would list or walk into as either, look for or walk from is, or leads through, a file's
+  link to a directory or a directory's link to a file - each link the one walk of links follows on the way told by it
+  (`IFileSystem.ResolveLinks(string, Action<string, string>)`, `LinkWalk`, `HeldLinkWalk`), its own, one it leads
+  through and one on the way of what one says, and the kind each is of itself the one look at it itself
+  (`IFileSystem.KindOf(string, bool)`, where links keep one, `IHeldNative.LinksKeepAKind`), never whether a directory is there, which follows a link under a held isolation,
+  as a leg's work runs - what the stat its search takes of one answers there not read (`CypressShards.Glob.Crossed`).
+  Its configuration is the one of `cypress.config.ts`, `.mjs`, `.cjs`, `.js`, `.mts` and
   `.cts` there, looked for in that order (`CodeTestFrameworks.CypressConfigurations`, the one list of them, which the
   codebase graph looks for too); with more than one there Cypress stops its run (`CONFIG_FILES_LANGUAGE_CONFLICT`), and
   the leg is refused naming them. The block is read from the one object the configuration exports (`export default`,

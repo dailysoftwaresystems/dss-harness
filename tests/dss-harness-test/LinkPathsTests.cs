@@ -1,9 +1,14 @@
 using System.Runtime.Versioning;
+using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.FileSystem;
+using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Tests;
 
-/// <summary>The one walk of links a path's resolution takes: every link followed, each once, ended only by a cycle.</summary>
+/// <summary>
+/// The one walk of links a path's resolution takes: every link followed, each once, ended only by a cycle; and what a link
+/// is of itself.
+/// </summary>
 public sealed class LinkPathsTests
 {
     /// <summary>How many links the long chain is made of: more than Linux's forty, which once bounded the walk.</summary>
@@ -200,5 +205,187 @@ public sealed class LinkPathsTests
         TestLinks.OrSkip(() => Directory.CreateSymbolicLink(temp.Combine("links", "way"), Path.GetDirectoryName(target)![2..]));
 
         Assert.Equal(Path.Combine(real, "held", "f.txt"), LinkPaths.Resolve(temp.Combine("links", "way", "f.txt")));
+    }
+
+    /// <summary>
+    /// The one walk tells whoever asks each link it follows, as it ends following it, and where that leads: a link the
+    /// target of another leads through, and one on the way of what another says, before that other one - by paths, and by
+    /// handles where an isolation is held.
+    /// </summary>
+    [Fact]
+    public void EachLinkTheWalkFollows_IsTold_BeforeOneThatLeadsThroughIt()
+    {
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var files = new HarnessFactory().FileSystem;
+
+        Directory.CreateDirectory(At("target", "sub"));
+        TestLinks.DirectoryLink(At("mid"), At("target"));
+        TestLinks.DirectoryLink(At("outer"), At("mid"));
+        TestLinks.DirectoryLink(At("via"), At("mid", "sub"));
+
+        Walked();
+
+        using (TestIsolation.Hiding(At("secrets")))
+        {
+            Walked();
+        }
+
+        void Walked()
+        {
+            var told = new List<(string Link, string To)>();
+
+            Assert.Equal(At("target", "sub"), files.ResolveLinks(At("outer", "sub"), (link, to) => told.Add((link, to))));
+            Assert.Equal([(At("mid"), At("target")), (At("outer"), At("target"))], told);
+
+            told.Clear();
+
+            Assert.Equal(At("target", "sub"), files.ResolveLinks(At("via"), (link, to) => told.Add((link, to))));
+            Assert.Equal([(At("mid"), At("target")), (At("via"), At("target", "sub"))], told);
+        }
+
+        string At(params string[] names) => Path.Combine([real, .. names]);
+    }
+
+    /// <summary>
+    /// Whoever is told each link the walk by handles follows may throw partway: every directory the walk held is let go
+    /// before what it threw rises, as where any step of the walk fails.
+    /// </summary>
+    [Fact]
+    public void ATellingThatThrowsPartway_LeavesNoDirectoryOfTheWalkHeld()
+    {
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var native = new Handing();
+        var files = new IsolatedFiles(new HeldThrough(new PhysicalFileSystem(new HarnessFactory().FilePermissions), native));
+        var asked = Path.Combine(real, "outer", "sub");
+
+        Directory.CreateDirectory(Path.Combine(real, "target", "sub"));
+        TestLinks.DirectoryLink(Path.Combine(real, "mid"), Path.Combine(real, "target"));
+        TestLinks.DirectoryLink(Path.Combine(real, "outer"), Path.Combine(real, "mid"));
+
+        using var held = TestIsolation.Hiding(Path.Combine(real, "secrets"));
+
+        // Once told through to the end, so what the isolation reads of its places once is read before the walk asked about.
+        Assert.Equal(Path.Combine(real, "target", "sub"), files.ResolveLinks(asked, (_, _) => { }));
+        native.Handed.Clear();
+
+        var thrown = Assert.Throws<InvalidOperationException>(() => files.ResolveLinks(asked, (_, _) => throw new InvalidOperationException("Told.")));
+
+        Assert.Equal("Told.", thrown.Message);
+        Assert.NotEmpty(native.Handed);
+        Assert.All(native.Handed, handle => Assert.True(handle.IsClosed));
+    }
+
+    /// <summary>
+    /// The one look at what is there itself tells a link by the kind it is of itself where asked: on Windows a file's link
+    /// a file and a directory's link or a junction a directory, whatever each leads to; elsewhere, where a link is of no kind
+    /// of its own, a link. What is no link is what it is, and nothing is nothing; asked as itself, with no kind of its own
+    /// asked, a link is a link everywhere. The same with nothing held and under a held isolation, where the directory held
+    /// that the link is in reads it.
+    /// </summary>
+    [Fact]
+    public void ALinksOwnKind_IsReadOfItItself_WithNothingHeldAndUnderAHeldIsolation()
+    {
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var files = new HarnessFactory().FileSystem;
+        string[] names = ["file-to-dir", "dir-to-file", "way", "f.txt", "dir", "none"];
+        PathKind[] own = OperatingSystem.IsWindows()
+            ? [PathKind.File, PathKind.Directory, PathKind.Directory, PathKind.File, PathKind.Directory, PathKind.None]
+            : [PathKind.Link, PathKind.Link, PathKind.Link, PathKind.File, PathKind.Directory, PathKind.None];
+
+        Directory.CreateDirectory(At("dir"));
+        File.WriteAllText(At("f.txt"), "f");
+        TestLinks.DirectoryLink(At("way"), At("dir"));
+        TestLinks.OrSkip(() =>
+        {
+            File.CreateSymbolicLink(At("file-to-dir"), At("dir"));
+            Directory.CreateSymbolicLink(At("dir-to-file"), At("f.txt"));
+        });
+
+        Asked();
+
+        using (TestIsolation.Hiding(At("secrets")))
+        {
+            Asked();
+        }
+
+        void Asked()
+        {
+            Assert.Equal(own, names.Select(name => files.KindOf(At(name), linkKind: true)));
+            Assert.Equal(
+                [PathKind.Link, PathKind.Link, PathKind.Link, PathKind.File, PathKind.Directory, PathKind.None],
+                names.Select(name => files.KindOf(At(name))));
+        }
+
+        string At(string name) => Path.Combine(real, name);
+    }
+
+    /// <summary>
+    /// Under a held isolation a kind of its own is what the one look at how the entry stands says, never what the walk met
+    /// on its way there: a plain file the system says stands as a directory's link is, asked its kind of its own, a
+    /// directory on Windows, where a link keeps a kind of its own, and a link elsewhere; asked as itself, the file it is.
+    /// </summary>
+    [Fact]
+    public void AKindOfItsOwn_IsWhatTheOneLookAtHowItStandsSays()
+    {
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var plain = Path.Combine(real, "plain");
+        var files = new IsolatedFiles(new HeldThrough(new PhysicalFileSystem(new HarnessFactory().FilePermissions), new StandingAsALink("plain")));
+
+        File.WriteAllText(plain, "p");
+
+        using (TestIsolation.Hiding(Path.Combine(real, "secrets")))
+        {
+            Assert.Equal(OperatingSystem.IsWindows() ? PathKind.Directory : PathKind.Link, files.KindOf(plain, linkKind: true));
+            Assert.Equal(PathKind.File, files.KindOf(plain));
+        }
+    }
+
+    /// <summary>This system's way of acting on held directories, saying the entry <paramref name="said"/> stands as a directory's link.</summary>
+    private sealed class StandingAsALink(string said) : PassThroughNative
+    {
+        public override HeldStanding? StandingAt(SafeFileHandle parent, string name, string path)
+        {
+            var standing = base.StandingAt(parent, name, path);
+
+            return standing is not null && string.Equals(name, said, StringComparison.Ordinal) ? standing with { Link = true, Directory = true } : standing;
+        }
+    }
+
+    /// <summary>This system's way of acting on held directories, keeping each handle of a directory it opens.</summary>
+    private sealed class Handing : PassThroughNative
+    {
+        /// <summary>Each handle of a directory opened, in order.</summary>
+        public List<SafeFileHandle> Handed { get; } = [];
+
+        public override SafeFileHandle OpenAnchor(string path) => Kept(base.OpenAnchor(path));
+
+        public override HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path) => Kept(base.OpenDirectory(parent, name, path));
+
+        public override HeldOpen OpenDirectory(SafeFileHandle parent, byte[] name, string path) => Kept(base.OpenDirectory(parent, name, path));
+
+        public override SafeFileHandle OpenAbove(SafeFileHandle child, byte[] identity, string path) => Kept(base.OpenAbove(child, identity, path));
+
+        public override HeldOpen OpenToPass(SafeFileHandle parent, string name, string path) => Kept(base.OpenToPass(parent, name, path));
+
+        private SafeFileHandle Kept(SafeFileHandle handle)
+        {
+            Handed.Add(handle);
+
+            return handle;
+        }
+
+        private HeldOpen Kept(HeldOpen opened)
+        {
+            if (opened.Handle is { } handle)
+            {
+                Handed.Add(handle);
+            }
+
+            return opened;
+        }
     }
 }

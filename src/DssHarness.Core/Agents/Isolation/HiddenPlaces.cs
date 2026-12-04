@@ -90,8 +90,9 @@ public sealed class HiddenPlaces(IFileSystem fileSystem, IReadOnlyList<IsolatedP
     /// </summary>
     /// <param name="path">A path.</param>
     /// <param name="itself">Whether what is at it is asked about, a link as itself, and not what that leads to.</param>
+    /// <param name="telling">Told each link the walk follows, and where it leads (<see cref="HeldLinkWalk.To"/>); none where nobody asks.</param>
     /// <exception cref="IOException">A link on the way could not be read, or they lead round to each other.</exception>
-    internal HeldReach Reach(string path, bool itself) => new Walk(this, fileSystem).To(path, itself);
+    internal HeldReach Reach(string path, bool itself, Action<string, string>? telling = null) => new Walk(this, fileSystem).To(path, itself, telling);
 
     /// <summary>
     /// Where the entry <paramref name="name"/> of <paramref name="directory"/> leads, held - a directory already held and

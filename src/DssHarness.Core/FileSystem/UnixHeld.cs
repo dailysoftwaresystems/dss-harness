@@ -277,6 +277,10 @@ internal sealed class UnixHeld : IHeldNative
     public bool WaitsOnOpens => true;
 
     /// <inheritdoc/>
+    /// <remarks>Never: a link here is of no kind but a link's, whatever it leads to.</remarks>
+    public bool LinksKeepAKind => false;
+
+    /// <inheritdoc/>
     public void Link(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path)
     {
         if (Kept(parent, from => Kept(into, to => LinkEntry(from, name, to, newName, 0))) != 0)

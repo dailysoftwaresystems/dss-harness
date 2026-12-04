@@ -40,11 +40,25 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
     public bool DirectoryExists(string path) => Is(path, whole.DirectoryExists, reach => reach.Kind == PathKind.Directory);
 
     /// <inheritdoc/>
-    public PathKind KindOf(string path) => Asked(path, itself: true, whole.KindOf, reach => reach.Kind);
+    public PathKind KindOf(string path) => KindOf(path, linkKind: false);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Asked of what the one walk holds: what it reached, as itself; where a link's kind of its own is asked, how the entry
+    /// stands itself, read once by the directory held that it is in (<see cref="HeldReach.Standing"/>), never by its path
+    /// again. Where nothing is hidden, the same question of the whole file system.
+    /// </remarks>
+    public PathKind KindOf(string path, bool linkKind)
+        => Asked(path, itself: true, one => linkKind ? whole.KindOf(one, linkKind: true) : whole.KindOf(one), reach => linkKind ? OwnKind(reach) : reach.Kind);
 
     /// <inheritdoc/>
     /// <remarks>Where the walk led, its links followed as far as a hidden place: from there on, as it is spelt.</remarks>
     public string ResolveLinks(string path) => Asked(path, itself: false, whole.ResolveLinks, reach => reach.Path);
+
+    /// <inheritdoc/>
+    /// <remarks>Where the walk led, as <see cref="ResolveLinks(string)"/>; a link whose following ends in a hidden place is not told.</remarks>
+    public string ResolveLinks(string path, Action<string, string> followed)
+        => Asked(path, itself: false, one => whole.ResolveLinks(one, followed), reach => reach.Path, followed);
 
     /// <inheritdoc/>
     public void CreateDirectory(string path) => whole.CreateDirectory(path);
@@ -387,18 +401,33 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
         return new HiddenPlaces(whole, profile.Hidden, [.. profile.Writes.Select(write => write.Path), .. profile.Reads], dosDevice);
     }
 
-    /// <summary>What <paramref name="answer"/> says of where <paramref name="path"/> leads, walked; what <paramref name="unheld"/> says where nothing is hidden.</summary>
-    private T Asked<T>(string path, bool itself, Func<string, T> unheld, Func<HeldReach, T> answer)
+    /// <summary>
+    /// What <paramref name="answer"/> says of where <paramref name="path"/> leads, walked, each link the walk follows told to
+    /// <paramref name="telling"/> where something asks; what <paramref name="unheld"/> says where nothing is hidden.
+    /// </summary>
+    private T Asked<T>(string path, bool itself, Func<string, T> unheld, Func<HeldReach, T> answer, Action<string, string>? telling = null)
     {
         if (Held(path) is not { } places)
         {
             return unheld(path);
         }
 
-        using var reach = places.Reach(path, itself);
+        using var reach = places.Reach(path, itself, telling);
 
         return answer(reach);
     }
+
+    /// <summary>
+    /// The kind what the walk reached as itself is of, told by the one look at how it stands: nothing where nothing is, or
+    /// it is hidden; a link, where links keep a kind of their own (<see cref="IHeldNative.LinksKeepAKind"/>), a directory
+    /// where it stands as one, else a file; anything else as it stands.
+    /// </summary>
+    private static PathKind OwnKind(HeldReach reach) => reach.Standing() switch
+    {
+        null => PathKind.None,
+        { Link: true } link when HeldDirectory.SystemNative.LinksKeepAKind => link.Directory ? PathKind.Directory : PathKind.File,
+        var standing => HeldStanding.KindOf(standing),
+    };
 
     /// <summary>Whether what <paramref name="path"/> leads to is what <paramref name="what"/> asks: nothing is where it cannot be told.</summary>
     private bool Is(string path, Func<string, bool> unheld, Func<HeldReach, bool> what)
