@@ -14340,7 +14340,10 @@ selection ran the leg whole, the tests it reddened, each missed with what the gr
 reached, the seconds both runs' tests took - is said on a line as it is reached, kept as the arm's `proof.json` beside
 its sides, ask and both runs' records under the run's `proof`, and carried on the leg's line of the ledger
 (`LegEntry.Proofs`) and in its `--json`. The leg's verdict is the worst: `failed` (20) where an arm was missed,
-`unwitnessed` (5) where one could not be judged, `passed` otherwise; the command names its records as it starts.
+`unwitnessed` (5) where one could not be judged, `passed` otherwise; the command names its records as it starts. Its
+`--json` is the leg ledger, as every leg-running command's is, on every exit: stopped before a leg has a line - a
+command line the parser refuses, a `--directory` that is not there - the ledger holding no leg (`JsonAnswer.Ledger`,
+`LedgerReport.Stopped`).
 
 **Whose arms.** A repository whose legs `check-mutations` does not sweep keeps its arms as ones the proof alone reads -
 their target, runner, cases and diag left out (`MutationArm.OnlyProved`) - and runs them by this command alone until

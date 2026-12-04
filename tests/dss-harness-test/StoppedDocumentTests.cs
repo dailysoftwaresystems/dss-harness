@@ -75,6 +75,7 @@ public sealed class StoppedDocumentTests
         ["test"] = Ledger,
         ["run"] = Ledger,
         ["check-mutations"] = Ledger,
+        ["prove-affected-tests"] = Ledger,
         ["stop-run"] = ["exitCode", "summary", "run", "runDirectory", "dispatcher", "stopped", "records"],
         ["query-codebase-graph"] = ["exitCode", "summary", "run", "view", "head", "graph", "op", "answer", "page", "pages", "total", "entries"],
         ["clean"] = ["exitCode", "summary", "passed", "cancelled", "unfinished", "complete", "legs"],
