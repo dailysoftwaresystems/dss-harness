@@ -5323,33 +5323,15 @@ public sealed partial class AgentPolicy
     /// <summary>
     /// <paramref name="path"/> without the device prefix at its start, on Windows - <c>\\?\</c>,
     /// <c>\\.\</c> and <c>\??\</c>, in either separator, <c>UNC\</c> after one given as the
-    /// <c>\\</c> of the share it names - and the path itself where it has none, or where the
-    /// platform is another, whose system reads no prefix and where the runtime spells the path as
-    /// that system reaches it.
+    /// <c>\\</c> of the share it names, as <see cref="PlatformPaths.WindowsUndeviced"/> reads it - and the path itself
+    /// where it has none, or where the platform is another, whose system reads no prefix and where the runtime spells the
+    /// path as that system reaches it.
     /// </summary>
     /// <exception cref="NotSupportedException">The prefix names a device that is no drive and no share - a volume by its id, a pipe - whose place this cannot tell, so no decision is made on it.</exception>
     private string Undeviced(string path)
-    {
-        if (!OnWindows
-            || path.Length < 4
-            || !IsSeparator(path[0])
-            || !IsSeparator(path[3])
-            || !((IsSeparator(path[1]) && path[2] is '?' or '.') || (path[1] == '?' && path[2] == '?')))
-        {
-            return path;
-        }
-
-        var rest = path[4..];
-
-        if (rest.Length >= 4 && rest.StartsWith("UNC", StringComparison.OrdinalIgnoreCase) && IsSeparator(rest[3]))
-        {
-            return @"\\" + rest[4..];
-        }
-
-        return rest.Length >= 2 && char.IsAsciiLetter(rest[0]) && rest[1] == ':' && (rest.Length == 2 || IsSeparator(rest[2]))
-            ? rest
-            : throw new NotSupportedException($"'{path}' names a device that is no drive and no share, whose place this cannot tell");
-    }
+        => !OnWindows ? path
+            : PlatformPaths.WindowsUndeviced(path)
+                ?? throw new NotSupportedException($"'{path}' names a device that is no drive and no share, whose place this cannot tell");
 
     /// <summary>
     /// The drive a shell's POSIX spelling of one names - <c>/c/x</c> as Git Bash and MSYS spell

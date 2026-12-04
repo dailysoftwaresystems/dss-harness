@@ -185,15 +185,18 @@ public sealed class UserCredentialsTests
     /// <summary>
     /// agentPolicy.hiddenPlaces is refused given empty - leaving it out adds none - and each entry that names no one place
     /// from the root, a drive or the home, climbs with '..', holds a pattern, or is a root or the home itself - a Windows
-    /// root in every spelling it reads as whole, a share's and by a device's prefix too - by its whole sentence; each whole
-    /// place, under ~/ or from a root or a drive, reads.
+    /// root in every spelling it reads as whole, a share's and by a device's prefix too - or starts from a root its text
+    /// cannot place, by its whole sentence; each whole place, under ~/ or from a root, a drive or a volume, reads.
     /// </summary>
     [Fact]
     public void TheKey_IsRefusedGivenEmpty_AndEachEntryThatNamesNoOnePlace()
     {
         Assert.Empty(UserCredentials.Problems(null));
         Assert.Empty(UserCredentials.Problems(new AgentPolicyConfig()));
-        Assert.Empty(UserCredentials.Problems(new AgentPolicyConfig { HiddenPlaces = ["~/.vault-token", "/etc/secrets/", @"C:\secrets\token"] }));
+        Assert.Empty(UserCredentials.Problems(new AgentPolicyConfig
+        {
+            HiddenPlaces = ["~/.vault-token", "/etc/secrets/", @"C:\secrets\token", @"\\.\C:\secrets\token", @"\\.\Volume{00000000-0000-0000-0000-000000000000}\secrets"],
+        }));
         Assert.Equal(
             ["agentPolicy.hiddenPlaces is given empty: leave the key out to hide no place but the declared ones"],
             UserCredentials.Problems(new AgentPolicyConfig { HiddenPlaces = [] }));
@@ -209,8 +212,13 @@ public sealed class UserCredentialsTests
                 @"agentPolicy.hiddenPlaces[7] 'C:\' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
                 @"agentPolicy.hiddenPlaces[8] '\\.\C:\' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
                 @"agentPolicy.hiddenPlaces[9] '\\machine.invalid\share' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
+                @"agentPolicy.hiddenPlaces[10] '\\.\pipe\secret' starts from a root its text cannot place, no drive's, share's or volume's: name the place from a drive, a share or the root",
+                @"agentPolicy.hiddenPlaces[11] '//./GLOBALROOT/Device/HarddiskVolume3/secret' starts from a root its text cannot place, no drive's, share's or volume's: name the place from a drive, a share or the root",
             ],
-            UserCredentials.Problems(new AgentPolicyConfig { HiddenPlaces = ["secrets/token", string.Empty, "~vault", "~/../other/.netrc", "~/.config/*/token", "~/", "/", @"C:\", @"\\.\C:\", @"\\machine.invalid\share"] }));
+            UserCredentials.Problems(new AgentPolicyConfig
+            {
+                HiddenPlaces = ["secrets/token", string.Empty, "~vault", "~/../other/.netrc", "~/.config/*/token", "~/", "/", @"C:\", @"\\.\C:\", @"\\machine.invalid\share", @"\\.\pipe\secret", "//./GLOBALROOT/Device/HarddiskVolume3/secret"],
+            }));
     }
 
     /// <summary>

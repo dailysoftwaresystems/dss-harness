@@ -143,7 +143,8 @@ public static class UserCredentials
     /// Why <paramref name="policy"/>'s <c>hiddenPlaces</c> does not read, each by its entry: the list given empty - leaving
     /// it out adds none - or an entry that names no one place from the root, a drive or the home, climbs with <c>..</c>,
     /// holds a pattern, or names a root or the home itself, which hold the trees an agent works in - on Windows a root in any
-    /// spelling it reads as whole, a share's or by a device's prefix too (<see cref="PlatformPaths.NamesAWindowsRoot"/>).
+    /// spelling it reads as whole, a share's or by a device's prefix too, and a place from a root its text cannot place,
+    /// which may be one (<see cref="PlatformPaths.MayNameAWindowsRoot"/>).
     /// </summary>
     /// <param name="policy">The configuration's <c>agentPolicy</c>; null where it has none.</param>
     public static IReadOnlyList<string> Problems(AgentPolicyConfig? policy)
@@ -177,9 +178,11 @@ public static class UserCredentials
             {
                 problems.Add($"{named} holds a pattern, which names no one place: name each place whole");
             }
-            else if ((home ? place[2..] : place).TrimEnd('/', '\\').Length == 0 || (!home && PlatformPaths.NamesAWindowsRoot(place)))
+            else if ((home ? place[2..] : place).TrimEnd('/', '\\').Length == 0 || (!home && PlatformPaths.MayNameAWindowsRoot(place)))
             {
-                problems.Add($"{named} is {(home ? "the home" : "a root")} itself, which holds the trees an agent works in: name the places inside it that hold credentials");
+                problems.Add(!home && PlatformPaths.WindowsRoot(place) is null
+                    ? $"{named} starts from a root its text cannot place, no drive's, share's or volume's: name the place from a drive, a share or the root"
+                    : $"{named} is {(home ? "the home" : "a root")} itself, which holds the trees an agent works in: name the places inside it that hold credentials");
             }
         }
 

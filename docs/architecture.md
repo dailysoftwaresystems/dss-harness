@@ -3399,7 +3399,8 @@ launch passes, records such a step `NotStarted` (`AgentNotStartedBecause.Elevate
 `AgentPolicy.RefusedWhileElevated`) before it takes a client. A path is decided as asked and as
 resolved, its home expanded - and on Windows its device prefix (`\\?\`, `\\.\`, `\??\`, in either
 separator) dropped from the text and from what `Path.GetFullPath` makes of it, one naming no drive
-and no share undecided, and a shell's spelling of a drive (`/c/x`, `/cygdrive/c/x`, `/mnt/c/x`)
+and no share undecided (`PlatformPaths.WindowsUndeviced`, the one reading of a path by a device's
+prefix, whose `PlatformPaths.WindowsRoot` reads a root by it), and a shell's spelling of a drive (`/c/x`, `/cygdrive/c/x`, `/mnt/c/x`)
 read both as the drive and as the directory it names on the current drive, each decided and the
 action allowed only where both are (`AgentPolicy.Spelled`, `AgentPolicy.Plain`); where a link
 resolves, where a `cd` moves to and the ground's own directories are spelled the same way, a `cd`
