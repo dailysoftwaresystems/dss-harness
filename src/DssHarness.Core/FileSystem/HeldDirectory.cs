@@ -1,4 +1,6 @@
 using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
+using System.Text;
 using DssHarness.Core.Execution;
 using Microsoft.Win32.SafeHandles;
 
@@ -142,6 +144,32 @@ public sealed class HeldDirectory : IDisposable
 
     /// <summary>How names are compared where a path is told below an anchor: in any letter case where the system takes one for another, as Windows and macOS do.</summary>
     internal static readonly StringComparison NamesCompared = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    /// <summary>
+    /// The same rule as a comparer (<see cref="NamesCompared"/>): what a set or a dictionary of places is keyed by, so one
+    /// place spelt in two cases is one key where the system takes one for the other.
+    /// </summary>
+    internal static readonly StringComparer NamesComparer = StringComparer.FromComparison(NamesCompared);
+
+    /// <summary>
+    /// <paramref name="name"/> spelt one way for every spelling the system takes for it (<see cref="NamesCompared"/>): in
+    /// capitals where it takes any letter case for another, as that comparison compares, else as it is - what a name made of
+    /// a place, a lock's or a mirror's, is made from, so every spelling of the place makes the one name.
+    /// </summary>
+    /// <param name="name">A name or a path.</param>
+    internal static string Folded(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+
+        return NamesCompared == StringComparison.OrdinalIgnoreCase ? name.ToUpperInvariant() : name;
+    }
+
+    /// <summary>
+    /// A name made of the place <paramref name="place"/>, whole: the SHA-256 of its spelling folded as the system compares
+    /// names (<see cref="Folded"/>), in hexadecimal - one name for every spelling of the place, and never one of another.
+    /// </summary>
+    /// <param name="place">The place, whole.</param>
+    internal static string NameOf(string place) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Folded(place))));
 
     /// <summary>
     /// The directory <paramref name="name"/> in this one, held: opened as itself, a link refused, made where it is not there

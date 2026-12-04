@@ -2489,6 +2489,89 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// Where the system takes one letter case for another, one place spelt in two cases is one place to the pins, the mirrors
+    /// and the lock alike (<see cref="HeldDirectory.NamesCompared"/>): a tree another process's live launch pinned as it spells
+    /// it is this process's pin under the other spelling, and once this process pins it too, its own pin is the one met under
+    /// either; a git over it under the second spelling meets the mirror the first made - the same place, never a second one -
+    /// with the stamp it wrote, so nothing is made again (a file left in the place stays); and the place has one lock.
+    /// </summary>
+    [Fact]
+    public async Task OnePlaceSpeltInTwoCases_IsOnePin_OneMirror_OneStamp_AndOneLock_WhereTheSystemTakesOneCaseForAnother()
+    {
+        Assert.SkipUnless(HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, "Only where the system takes one letter case for another is one place spelt in two.");
+
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var turned = new string([.. tree.Select(letter => char.IsUpper(letter) ? char.ToLowerInvariant(letter) : char.ToUpperInvariant(letter))]);
+        var git = Path.Combine(tree, ".git");
+        var file = Path.Combine(temp.Path, "isolation", GitWorkRecords.FileName);
+        var running = new HashSet<int> { 101, 202 };
+        var launching = new GitWorkRecords(harness.FileSystem, new Launching(101, running), file);
+        var pins = new GitDirectoryPins(new GitWorkRecords(harness.FileSystem, new Launching(202, running), file));
+        launching.Record([], [turned], [new GitWorkPin(turned, Path.Combine(turned, ".git"), Path.Combine(turned, ".git"), WritesGit: true, [], [turned])]);
+
+        Assert.NotEqual(tree, turned);
+        Assert.Equal(turned, pins.Of(tree)?.Tree);
+        Assert.True(pins.Covers(Path.Combine(tree, "sub")));
+
+        var runner = new Gated(harness.ProcessRunner, verb: null, entered: null, gate: Task.CompletedTask);
+        var mirrors = new GitMirrors(harness.FileSystem);
+        var client = new GitClient(runner, harness.Output, localVariables: harness.LocalVariables, pins: pins, mirrors: mirrors);
+
+        var first = await client.RunAsync(tree, ["status", "--porcelain"], cancellationToken: token);
+
+        Assert.True(first.Succeeded, first.StandardError);
+
+        // A file of the test's in the place: a mirror made again clears the place, and it with it.
+        var kept = Path.Combine(git, GitMirrors.PlaceName, "kept");
+        File.WriteAllText(kept, "kept");
+        pins.Pin(tree, git, git, writesGitDirectory: true);
+
+        Assert.Equal(tree, pins.Of(turned)?.Tree);
+
+        // Pins of this process's alone, no record among them: the same rule - a tree pinned again under the other spelling one
+        // pin, its git directory the work's as the first said.
+        var own = new GitDirectoryPins();
+        own.Pin(tree, git, git, writesGitDirectory: true);
+
+        Assert.Equal(tree, own.Of(turned)?.Tree);
+
+        own.Pin(turned, Path.Combine(turned, ".git"), Path.Combine(turned, ".git"));
+
+        Assert.True(own.Of(tree) is { GitMirrored: true });
+        Assert.Equal(turned, own.TreeHolding(Path.Combine(tree, ".git", "objects")));
+
+        var second = await client.RunAsync(tree, ["status", "--porcelain"], cancellationToken: token);
+
+        Assert.True(second.Succeeded, second.StandardError);
+        Assert.Equal(first.OutputLines, second.OutputLines);
+        Assert.Equal((runner.Asked[0].Directory, runner.Asked[0].GitDirectory), (runner.Asked[1].Directory, runner.Asked[1].GitDirectory));
+        Assert.True(File.Exists(kept), "the mirror was made again under the second spelling");
+        Assert.Equal(2, mirrors.LetGo(tree));
+        Assert.Equal(MirrorLock.PathOf(pins.Locks, Path.Combine(turned, ".git", GitMirrors.PlaceName)), Assert.Single(Directory.GetFiles(pins.Locks)));
+
+        // Another holder of the place - mirrors of another tool's over the same pins, as another process's are - writes it, and
+        // this process's next git, under either spelling, makes its mirror again: what it knew of the place is no more.
+        var other = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
+        var written = await other.RunAsync(tree, ["status", "--porcelain"], cancellationToken: token);
+
+        Assert.True(written.Succeeded, written.StandardError);
+
+        File.WriteAllText(kept, "kept");
+        var third = await client.RunAsync(turned, ["status", "--porcelain"], cancellationToken: token);
+
+        Assert.True(third.Succeeded, third.StandardError);
+        Assert.False(File.Exists(kept), "the mirror another holder wrote was not made again");
+
+        // A launch's record of this process's names the tree again under the other spelling: one pin, as it later named it.
+        launching.Record([], [tree], [new GitWorkPin(tree, git, git, WritesGit: true, [], [tree])]);
+
+        Assert.Equal(tree, Assert.Single(new GitWorkRecords(harness.FileSystem, new Launching(202, running), file).Pinned()).Tree);
+    }
+
+    /// <summary>
     /// Whether the work writes a pinned git directory is every launch's fact, of every process's: launches in three processes
     /// record what each seals and lets its work write in the one file every process reads. The first's pin is answered with
     /// its git directory mirrored as one the work writes while no live record seals it - the first's own launch recorded
@@ -3218,7 +3301,7 @@ public sealed class GitMirrorTests
 
     /// <summary>The place of the mirror of a repository of its own at <paramref name="tree"/>, in the place of the mirror of the pinned tree whose git directory is <paramref name="gitDirectory"/>.</summary>
     private static string NestedPlace(string gitDirectory, string tree)
-        => Path.Combine(gitDirectory, GitMirrors.PlaceName, "below", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(tree))));
+        => Path.Combine(gitDirectory, GitMirrors.PlaceName, "below", HeldDirectory.NameOf(tree));
 
     /// <summary>A repository of the real git's in <paramref name="temp"/>, its <c>a.txt</c> committed; its tree's root.</summary>
     private static async Task<string> CommittedAsync(HarnessFactory harness, TempDirectory temp, CancellationToken token)

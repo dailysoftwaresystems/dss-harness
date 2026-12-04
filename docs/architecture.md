@@ -4899,7 +4899,9 @@ at each, so one that stands as it stood holds what the last read found - and a m
 configurations once for its whole reading, so the pins a sync answers cost a look at the file each and a lookup per
 include. Each place has
 one lock (`MirrorLock`: a file named by the place itself - whole, as git names its git directory, letter case folded
-where the system folds it, `MirrorLock.PathOf` - in the directory of the mirrors' locks,
+where the system folds it (`HeldDirectory.NameOf`), the one rule the pins, the mirrors and their stamps are keyed by too
+(`HeldDirectory.NamesCompared`), so one place spelt in two cases is one pin, one mirror and one stamp,
+`MirrorLock.PathOf` - in the directory of the mirrors' locks,
 `GitDirectoryPins.Locks`: the isolation's own `mirror-locks`, which every launch hides, or, for pins no records keep, as a
 test makes them, one of the process's own under the system's temporary directory; `flock` on Linux and macOS,
 `LockFileEx` on Windows, each hold an open of the file of its own, so two holds in one process exclude each other as two

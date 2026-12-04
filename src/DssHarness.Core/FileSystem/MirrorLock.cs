@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using DssHarness.Core.Waiting;
 using Microsoft.Win32.SafeHandles;
 
@@ -46,10 +44,7 @@ internal sealed class MirrorLock : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(locks);
         ArgumentException.ThrowIfNullOrWhiteSpace(place);
 
-        var whole = Path.TrimEndingDirectorySeparator(Path.GetFullPath(place));
-        var named = HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase ? whole.ToUpperInvariant() : whole;
-
-        return Path.Join(locks, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(named))));
+        return Path.Join(locks, HeldDirectory.NameOf(Path.TrimEndingDirectorySeparator(Path.GetFullPath(place))));
     }
 
     /// <summary>

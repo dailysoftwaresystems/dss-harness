@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
-using System.Security.Cryptography;
 using System.Text;
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Agents.Policy;
@@ -107,15 +106,16 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
     /// <summary>
     /// The mirrors made, each by its place - in the git directory of the tree it mirrors - with that tree: a git directory
-    /// is one tree's, and a second tree naming the same is asked nothing over the first one's mirror.
+    /// is one tree's, and a second tree naming the same is asked nothing over the first one's mirror. Keyed as the system
+    /// compares names (<see cref="HeldDirectory.NamesComparer"/>), as the place's lock is named: one place, one mirror.
     /// </summary>
-    private readonly ConcurrentDictionary<string, Held> _mirrors = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Held> _mirrors = new(HeldDirectory.NamesComparer);
 
     /// <summary>
     /// The stamp each locked place (<see cref="MirrorLock"/>) was last given by this process, by the place: where its lock
-    /// holds another, another holder wrote the place since.
+    /// holds another, another holder wrote the place since. Keyed as the system compares names, as the lock is named.
     /// </summary>
-    private readonly ConcurrentDictionary<string, Stamped> _stamps = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Stamped> _stamps = new(HeldDirectory.NamesComparer);
 
     /// <summary>
     /// Told the tree each time a git arrives at the mirror of it while another git holds it, after the wait is said and before
@@ -135,7 +135,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// so a test tells a mirror never let go at once, by a count and never by a wait.
     /// </summary>
     /// <param name="tree">The tree's root, as pinned.</param>
-    internal int LetGo(string tree) => _mirrors.Values.Where(held => string.Equals(held.Tree, tree, StringComparison.Ordinal)).Sum(held => held.Released);
+    internal int LetGo(string tree) => _mirrors.Values.Where(held => string.Equals(held.Tree, tree, HeldDirectory.NamesCompared)).Sum(held => held.Released);
 
     /// <summary>
     /// Whether the command <paramref name="arguments"/> ask for is a question: one that reads the work tree and writes
@@ -536,12 +536,12 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         var launchPlace = Path.Join(launch.GitDirectory, PlaceName);
         var nestedOwn = pin is { GitMirrored: true, From: not null };
         var place = nestedOwn
-            ? Path.Join(launchPlace, TreeMirror.Below, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(pin.Tree))))
+            ? Path.Join(launchPlace, TreeMirror.Below, HeldDirectory.NameOf(pin.Tree))
             : Path.Join(pin.GitDirectory, PlaceName);
         var locked = nestedOwn ? launchPlace : place;
         var held = HeldFor(pin, place, locked, pins);
 
-        if (!string.Equals(held.Tree, pin.Tree, StringComparison.Ordinal))
+        if (!string.Equals(held.Tree, pin.Tree, HeldDirectory.NamesCompared))
         {
             return new GitMet(
                 null,
@@ -589,7 +589,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
                 if (!string.Equals(exclusive.Stamp, stamps.Last, StringComparison.Ordinal))
                 {
-                    foreach (var one in _mirrors.Values.Where(one => string.Equals(one.Locked, locked, StringComparison.Ordinal)))
+                    foreach (var one in _mirrors.Values.Where(one => string.Equals(one.Locked, locked, HeldDirectory.NamesCompared)))
                     {
                         one.Drop();
                     }

@@ -258,24 +258,24 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
     /// </summary>
     private static GitWorkRecord United(GitWorkRecord was, GitWorkRecord now)
     {
-        var pins = new Dictionary<string, GitWorkPin>(StringComparer.Ordinal);
+        var pins = new Dictionary<string, GitWorkPin>(HeldDirectory.NamesComparer);
 
         foreach (var pin in (was.Pins ?? []).Concat(now.Pins ?? []))
         {
             pins[pin.Tree] = pins.TryGetValue(pin.Tree, out var pinnedBefore)
-                && string.Equals(pinnedBefore.GitDirectory, pin.GitDirectory, StringComparison.Ordinal) && string.Equals(pinnedBefore.CommonDirectory, pin.CommonDirectory, StringComparison.Ordinal)
+                && string.Equals(pinnedBefore.GitDirectory, pin.GitDirectory, HeldDirectory.NamesCompared) && string.Equals(pinnedBefore.CommonDirectory, pin.CommonDirectory, HeldDirectory.NamesCompared)
                     ? pin with
                     {
                         WritesGit = pin.WritesGit || pinnedBefore.WritesGit,
-                        Written = pinnedBefore.Written is { } earlier && pin.Written is { } later ? [.. earlier.Union(later, StringComparer.Ordinal)] : null,
+                        Written = pinnedBefore.Written is { } earlier && pin.Written is { } later ? [.. earlier.Union(later, HeldDirectory.NamesComparer)] : null,
                     }
                     : pin;
         }
 
         return now with
         {
-            Sealed = [.. was.Sealed.Union(now.Sealed, StringComparer.Ordinal)],
-            Writes = was.Writes is { } before && now.Writes is { } after ? [.. before.Union(after, StringComparer.Ordinal)] : null,
+            Sealed = [.. was.Sealed.Union(now.Sealed, HeldDirectory.NamesComparer)],
+            Writes = was.Writes is { } before && now.Writes is { } after ? [.. before.Union(after, HeldDirectory.NamesComparer)] : null,
             Pins = was.Pins is null && now.Pins is null ? null : [.. pins.Values],
         };
     }
