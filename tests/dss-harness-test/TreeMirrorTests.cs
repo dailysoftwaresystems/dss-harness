@@ -793,6 +793,9 @@ public sealed class TreeMirrorTests
     /// the work put there left out and said, never opened - witnessed, so an open is counted and let through, never waited
     /// on; a line naming the tree's own objects names the mirror's own, and a comment is passed. Where no live launch's work
     /// writes it, the line names the directory itself, as before; and once no alternates name it, its mirror is removed.
+    /// Its own alternates naming itself, its mirror is synced once a sync all the same: the lender's tree, from which it is
+    /// held, is opened once, counted (<see cref="AnchoredOnce"/>) - a second open refused, so a sync that came back to it
+    /// ends, said, and never goes round for ever.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -814,9 +817,10 @@ public sealed class TreeMirrorTests
         var ownObjects = Path.Combine(tree, ".git", "objects");
         Write(temp, ".git/objects/info/alternates", $"{objects}\n# a comment\n{ownObjects}\n");
         var written = true;
+        var native = new AnchoredOnce(main);
 
         using var mirror = TreeMirror.Hold(
-            HeldDirectory.SystemNative,
+            native,
             new HiddenPlaces(new HarnessFactory().FileSystem, []),
             tree,
             Path.Combine(tree, ".git"),
@@ -839,7 +843,7 @@ public sealed class TreeMirrorTests
         }
 
         var borrowed = Path.Combine(place, "borrowed", Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(objects))));
-        Assert.Equal(0, opened);
+        Assert.Equal((0, 1), (opened, native.Opened));
         Assert.Equal($"{borrowed}\n{Path.Combine(place, "git", "objects")}\n", named);
         Assert.Equal(["ab/cdef", "info/alternates"], Files(borrowed));
         Assert.Equal(borrowed + "\n", File.ReadAllText(Path.Combine(borrowed, "info", "alternates")));
@@ -3176,6 +3180,25 @@ public sealed class TreeMirrorTests
 
         private HeldStanding Told(HeldStanding standing, string path)
             => Times.TryGetValue(path, out var times) ? standing with { Written = times.Written, Changed = times.Changed } : standing;
+    }
+
+    /// <summary>
+    /// This system's way of acting on held directories, counting each time <paramref name="anchor"/> is opened as an anchor
+    /// and refusing every open of it after the first: a walk that comes back to it ends, said, and never goes round for ever.
+    /// </summary>
+    private sealed class AnchoredOnce(string anchor) : PassThroughNative
+    {
+        public int Opened { get; private set; }
+
+        public override SafeFileHandle OpenAnchor(string path)
+        {
+            if (string.Equals(path, anchor, StringComparison.Ordinal) && ++Opened > 1)
+            {
+                throw new IOException($"'{path}' was opened as an anchor again");
+            }
+
+            return base.OpenAnchor(path);
+        }
     }
 
     /// <summary>This system's way of acting, but the identity of the file named <paramref name="untold"/> never told, as a volume that gives none.</summary>
