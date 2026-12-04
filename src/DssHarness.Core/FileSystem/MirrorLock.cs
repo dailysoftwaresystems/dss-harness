@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using DssHarness.Core.Waiting;
 using Microsoft.Win32.SafeHandles;
 
@@ -12,13 +13,19 @@ namespace DssHarness.Core.FileSystem;
 /// while anything writes the place - a mirror made and what a crash left finished and cleared, a sync, a writer from its
 /// sync to its sync back - and shared while a git reads it, so no sync writes what a git is reading. The file holds a stamp
 /// (<see cref="Stamp"/>) each exclusive holder writes anew as it takes it (<see cref="Restamp"/>): a holder that finds
-/// another than the one it wrote last knows another wrote the place since, and what it knew of it is no more. A wait for
-/// another's hold is said as it begins and every so often while it lasts (<see cref="Waits.ForAsync"/>).
+/// another than the one it wrote last knows another wrote the place since, and what it knew of it is no more. The stamp
+/// counts the holders that wrote the place otherwise than by bringing it up to date (<see cref="Writes"/>) - a mirror made
+/// again, a git that writes - so a git that reads, between its sync and its read, tells a holder that only synced after
+/// it, whose mirror is as fresh as its own, from one whose writes it would read unsynced. A wait for another's hold is said
+/// as it begins and every so often while it lasts (<see cref="Waits.ForAsync"/>).
 /// </summary>
 internal sealed class MirrorLock : IDisposable
 {
-    /// <summary>How many bytes a stamp is.</summary>
-    private const int StampLength = 16;
+    /// <summary>How many bytes a stamp's own mark is: what tells one holder's stamp from every other's.</summary>
+    private const int MarkLength = 16;
+
+    /// <summary>How many bytes a stamp is: its mark, and the count of the holders that wrote the place (<see cref="Writes"/>), little-endian.</summary>
+    private const int StampLength = MarkLength + sizeof(long);
 
     private readonly SafeFileHandle _file;
     private readonly string _path;
@@ -139,36 +146,51 @@ internal sealed class MirrorLock : IDisposable
 
     /// <summary>The stamp the file holds - the one the last exclusive holder wrote - as hexadecimal; empty where none was written.</summary>
     /// <exception cref="IOException">The file could not be read.</exception>
-    public string Stamp
-    {
-        get
-        {
-            var bytes = new byte[StampLength];
-            var read = 0;
+    public string Stamp => Read() is { } bytes ? Convert.ToHexString(bytes) : string.Empty;
 
-            while (read < bytes.Length && RandomAccess.Read(_file, bytes.AsSpan(read), read) is var count and > 0)
-            {
-                read += count;
-            }
+    /// <summary>
+    /// How many exclusive holders wrote the place otherwise than by bringing it up to date, as the stamp counts them
+    /// (<see cref="Restamp"/>); none where no stamp was written.
+    /// </summary>
+    /// <exception cref="IOException">The file could not be read.</exception>
+    public long Writes => Read() is { } bytes ? BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(MarkLength)) : 0;
 
-            return read == StampLength ? Convert.ToHexString(bytes) : string.Empty;
-        }
-    }
-
-    /// <summary>Writes a stamp of its own in the file, as an exclusive holder takes a place it writes, and answers it.</summary>
+    /// <summary>
+    /// Writes a stamp of its own in the file, as an exclusive holder takes the place, and answers it: a mark no other holder's
+    /// stamp holds, and the count of the holders that wrote the place (<see cref="Writes"/>), one more where this one
+    /// <paramref name="writes"/> it - makes a mirror of it again, or runs a git that writes it - and the same where it only
+    /// brings the mirror up to date.
+    /// </summary>
+    /// <param name="writes">Whether the holder writes the place otherwise than by bringing its mirror up to date.</param>
     /// <exception cref="InvalidOperationException">The hold is shared: a shared holder writes nothing.</exception>
-    /// <exception cref="IOException">The file could not be written.</exception>
-    public string Restamp()
+    /// <exception cref="IOException">The file could not be read or written.</exception>
+    public string Restamp(bool writes)
     {
         if (Shared)
         {
             throw new InvalidOperationException($"'{_path}' is held shared, and only its exclusive holder stamps it");
         }
 
-        var bytes = Guid.NewGuid().ToByteArray();
+        var bytes = new byte[StampLength];
+        Guid.NewGuid().ToByteArray().CopyTo(bytes, 0);
+        BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(MarkLength), Writes + (writes ? 1 : 0));
         RandomAccess.Write(_file, bytes, 0);
 
         return Convert.ToHexString(bytes);
+    }
+
+    /// <summary>The stamp's bytes, whole; null where the file holds none - none written, or one cut short.</summary>
+    private byte[]? Read()
+    {
+        var bytes = new byte[StampLength];
+        var read = 0;
+
+        while (read < bytes.Length && RandomAccess.Read(_file, bytes.AsSpan(read), read) is var count and > 0)
+        {
+            read += count;
+        }
+
+        return read == StampLength ? bytes : null;
     }
 
     /// <summary>Lets the lock go.</summary>

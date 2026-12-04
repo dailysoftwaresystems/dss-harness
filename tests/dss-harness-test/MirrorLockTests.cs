@@ -35,14 +35,14 @@ public sealed class MirrorLockTests
             Assert.Equal(string.Empty, reading.Stamp);
             Assert.Equal(
                 $"'{MirrorLock.PathOf(locks, place)}' is held shared, and only its exclusive holder stamps it",
-                Assert.Throws<InvalidOperationException>(() => reading.Restamp()).Message);
+                Assert.Throws<InvalidOperationException>(() => reading.Restamp(writes: false)).Message);
         }
 
         Assert.Equal([Path.GetFileName(MirrorLock.PathOf(locks, place))], Directory.GetFileSystemEntries(locks).Select(Path.GetFileName));
         Assert.False(Directory.Exists(place));
 
         var writing = await MirrorLock.TakeAsync(native, locks, place, shared: false, told => said.Add(told.Line()), () => waits++, token);
-        var stamp = writing.Restamp();
+        var stamp = writing.Restamp(writes: true);
         var next = MirrorLock.TakeAsync(native, locks, place, shared: true, told => said.Add(told.Line()), () => waits++, token);
 
         // The blocking take is reached, its wait said and told first: one that did not wait would end instead.
@@ -54,8 +54,40 @@ public sealed class MirrorLockTests
         writing.Dispose();
         using var after = await next;
 
-        Assert.Equal(32, stamp.Length);
+        Assert.Equal(48, stamp.Length);
         Assert.Equal(stamp, after.Stamp);
+        Assert.Equal(1L, after.Writes);
+    }
+
+    /// <summary>
+    /// A stamp counts the holders that wrote the place otherwise than by bringing it up to date: each exclusive holder writes
+    /// a stamp no other holds, one more in its count where it writes the place and the same where it only syncs; none is
+    /// counted before any stamp, and a shared holder reads the count the last exclusive one left.
+    /// </summary>
+    [Fact]
+    public async Task AStamp_CountsTheHoldersThatWroteThePlace_NotThoseThatOnlySynced()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var place = temp.Combine("place");
+        var locks = temp.Combine("locks");
+        var native = new LockWaitReached(new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        var stamps = new List<string>();
+        var counts = new List<long>();
+
+        foreach (var writes in new[] { false, true, false, true, true })
+        {
+            using var holder = await MirrorLock.TakeAsync(native, locks, place, shared: false, _ => { }, null, token);
+            counts.Add(holder.Writes);
+            stamps.Add(holder.Restamp(writes));
+        }
+
+        using var reading = await MirrorLock.TakeAsync(native, locks, place, shared: true, _ => { }, null, token);
+
+        Assert.Equal([0L, 0L, 1L, 1L, 2L], counts);
+        Assert.Equal(3L, reading.Writes);
+        Assert.Equal(stamps[^1], reading.Stamp);
+        Assert.Equal(stamps.Count, stamps.Distinct(StringComparer.Ordinal).Count());
     }
 
     /// <summary>One place, one lock: two spellings of a place name one file, and two places two.</summary>

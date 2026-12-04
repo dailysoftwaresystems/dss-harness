@@ -1343,8 +1343,10 @@ public sealed class GitMirrorTests
     /// <summary>
     /// A question's sync and its git are one hold of its place: where another holder - here a tool of its own over the one
     /// place, as another process's is - makes the place anew, clearing it, between the question's exclusive hold and its
-    /// shared one (<see cref="GitMirrors.Between"/>, a counted step, never a time), the question reads a stamp not its own,
-    /// meets the place again and answers as the tree stands - never over the mirror the other cleared.
+    /// shared one (<see cref="GitMirrors.Between"/>, a counted step, never a time), the question reads a stamp that counts a
+    /// write since its own, meets the place again - holding that round's exclusive hold through its git, so no holder comes
+    /// between again: one step between, two holds let go - and answers as the tree stands, never over the mirror the other
+    /// cleared.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -1380,7 +1382,87 @@ public sealed class GitMirrorTests
 
         Assert.True(answered.Succeeded, answered.StandardError);
         Assert.Equal(["?? b.txt"], answered.OutputLines);
-        Assert.Equal(2, between);
+        Assert.Equal(1, between);
+        Assert.Equal(2, mirrors.LetGo(tree));
+    }
+
+    /// <summary>
+    /// Questions asked together over one place sync once each: each lets its sync's exclusive hold go and waits at the step
+    /// between (<see cref="GitMirrors.Between"/>, counted, never a time) until every one has synced, so all but the last find
+    /// a stamp another wrote after their own - a sync alone, which counts no write (<see cref="MirrorLock.Writes"/>) - and
+    /// read, none meeting the place again: as many steps between, and as many holds let go, as questions. A writer of the
+    /// same process's that comes between a question's sync and its read counts a write: the question meets the place again
+    /// once, holding that round's hold through its git - no step between it - and answers what the writer left.
+    /// </summary>
+    [Fact]
+    public async Task QuestionsAskedTogether_SyncOnceEach_AndOneAWriterCameBetween_MeetsThePlaceAgainOnce_OverTheRealGit()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var git = Path.Combine(tree, ".git");
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git, writesGitDirectory: true);
+        const int Questions = 4;
+        var arrived = 0;
+        var all = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Func<Task>? writing = null;
+        var mirrors = new GitMirrors(harness.FileSystem)
+        {
+            Between = async _ =>
+            {
+                if (Interlocked.Exchange(ref writing, null) is { } write)
+                {
+                    await write();
+                    return;
+                }
+
+                // Every question waits here until all have synced - or one has ended, so a question that never comes here
+                // leaves none waiting.
+                if (Interlocked.Increment(ref arrived) == Questions)
+                {
+                    all.TrySetResult();
+                }
+
+                await Task.WhenAny(all.Task, ended.Task);
+            },
+        };
+        var asker = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: pins, mirrors: mirrors);
+        var asked = Enumerable.Range(0, Questions).Select(_ => asker.RunAsync(tree, ["status", "--porcelain"], cancellationToken: token)).ToArray();
+        var ending = EndedAsync();
+
+        foreach (var answered in await Task.WhenAll(asked))
+        {
+            Assert.True(answered.Succeeded, answered.StandardError);
+            Assert.Empty(answered.OutputLines);
+        }
+
+        await ending;
+
+        Assert.Equal(Questions, arrived);
+        Assert.Equal(Questions, mirrors.LetGo(tree));
+
+        // A writer of this process's between a question's sync and its read.
+        File.WriteAllText(Path.Combine(tree, "b.txt"), "2");
+        var writer = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: pins, mirrors: mirrors);
+        writing = async () => Assert.True((await writer.RunAsync(tree, ["add", "b.txt"], cancellationToken: token)).Succeeded);
+
+        var after = await asker.RunAsync(tree, ["status", "--porcelain"], cancellationToken: token);
+
+        Assert.True(after.Succeeded, after.StandardError);
+        Assert.Equal(["A  b.txt"], after.OutputLines);
+        Assert.Null(writing);
+        Assert.Equal(Questions, arrived);
+        Assert.Equal(Questions + 3, mirrors.LetGo(tree));
+
+        // Tells the questions waiting between that one has ended.
+        async Task EndedAsync()
+        {
+            await Task.WhenAny(asked);
+            ended.TrySetResult();
+        }
     }
 
     /// <summary>
@@ -1422,7 +1504,8 @@ public sealed class GitMirrorTests
             },
         };
         var asker = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: pins, mirrors: mirrors);
-        var file = MirrorLock.PathOf(pins.Locks, place);
+        var locked = GitMirrors.LockOf(HeldDirectory.SystemNative, git);
+        var file = MirrorLock.PathOf(pins.Locks, locked);
         Directory.CreateDirectory(pins.Locks);
         File.WriteAllBytes(file, []);
         var said = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -1438,7 +1521,7 @@ public sealed class GitMirrorTests
             }
 
             Assert.Same(blocking.Task, await Task.WhenAny(blocking.Task, asked));
-            Assert.Equal([$"waits for another git of the tool's to let go of the mirror at '{place}'"], said);
+            Assert.Equal([$"waits for another git of the tool's to let go of the mirror at '{locked}'"], said);
         }
 
         var answered = await asked;
@@ -1487,6 +1570,106 @@ public sealed class GitMirrorTests
         // The question met below the main checkout waits for the writer's hold of the worktree's place: one that took the
         // main checkout's lock would not wait, and end.
         var asked = asker.RunAsync(worktree, ["status", "--porcelain"], cancellationToken: token);
+
+        Assert.Same(blocking.Task, await Task.WhenAny(blocking.Task, asked));
+
+        gate.SetResult();
+        var wrote = await write;
+        var after = await asked;
+
+        Assert.True(wrote.Succeeded, wrote.StandardError);
+        Assert.True(after.Succeeded, after.StandardError);
+        Assert.Equal(["A  b.txt"], after.OutputLines);
+    }
+
+    /// <summary>
+    /// One tree, one lock, whatever pin leads there: a repository of its own below a launch's tree, held by a writer of a
+    /// tool that pinned it as a launch's tree of its own, is waited for by a question of another tool - as another process's
+    /// is - that pinned the launch's tree alone and meets the repository below it, its mirror kept in the launch's place
+    /// under that place's lock and held under the repository's own lock beside it: one that took the launch's place's lock
+    /// alone would not wait, and end.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task ARepositoryOfItsOwn_MetBelowALaunchsTree_IsHeldUnderItsOwnTreesLockToo_WhicheverPinLedThere_OverTheRealGit()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var main = await CommittedAsync(harness, temp, token);
+        var own = Path.Combine(main, "trees", "a");
+        Directory.CreateDirectory(own);
+        await harness.InitializeGitRepositoryAsync(own, token);
+        File.WriteAllText(Path.Combine(own, "b.txt"), "2");
+        var ownGit = Path.Combine(own, ".git");
+        var asLaunch = new GitDirectoryPins();
+        asLaunch.Pin(own, ownGit, ownGit, writesGitDirectory: true);
+        var below = new GitDirectoryPins();
+        below.Pin(main, Path.Combine(main, ".git"), Path.Combine(main, ".git"));
+
+        Assert.True(below.Above(own, harness.FileSystem).Pin is { GitMirrored: true, From: not null });
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writer = new GitClient(new Gated(harness.ProcessRunner, "add", entered, gate.Task), harness.Output, localVariables: harness.LocalVariables, pins: asLaunch, mirrors: new GitMirrors(harness.FileSystem));
+        var asker = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: below, mirrors: new GitMirrors(harness.FileSystem) { Native = new LockWaitReached(blocking) });
+
+        var write = writer.RunAsync(own, ["add", "-A"], cancellationToken: token);
+
+        Assert.Same(entered.Task, await Task.WhenAny(entered.Task, write));
+
+        var asked = asker.RunAsync(own, ["status", "--porcelain"], cancellationToken: token);
+
+        Assert.Same(blocking.Task, await Task.WhenAny(blocking.Task, asked));
+
+        gate.SetResult();
+        var wrote = await write;
+        var after = await asked;
+
+        Assert.True(wrote.Succeeded, wrote.StandardError);
+        Assert.True(after.Succeeded, after.StandardError);
+        Assert.Equal(["A  b.txt"], after.OutputLines);
+        Assert.True(Directory.Exists(NestedPlace(Path.Combine(main, ".git"), own)));
+    }
+
+    /// <summary>
+    /// One tree, one lock, however a pin spells it: a question of a tool that pinned a tree through a link to it waits for
+    /// the writer of another that pinned the tree itself - as another process's is - the lock named by the tree's git
+    /// directory as the system names it, the link followed (<see cref="GitMirrors.LockOf"/>): one named by the spelling
+    /// would not wait, and end, its mirror made over the one the writer's git is under way in.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task ATreePinnedThroughALink_IsHeldByTheTreesOwnLock_OverTheRealGit()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        File.WriteAllText(Path.Combine(tree, "b.txt"), "2");
+        var link = Path.Combine(elsewhere.Path, "link");
+        Directory.CreateSymbolicLink(link, tree);
+        var itself = new GitDirectoryPins();
+        itself.Pin(tree, Path.Combine(tree, ".git"), Path.Combine(tree, ".git"));
+        var throughLink = new GitDirectoryPins();
+        throughLink.Pin(link, Path.Combine(link, ".git"), Path.Combine(link, ".git"));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writer = new GitClient(new Gated(harness.ProcessRunner, "add", entered, gate.Task), harness.Output, localVariables: harness.LocalVariables, pins: itself, mirrors: new GitMirrors(harness.FileSystem));
+        var asker = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: throughLink, mirrors: new GitMirrors(harness.FileSystem) { Native = new LockWaitReached(blocking) });
+
+        var write = writer.RunAsync(tree, ["add", "-A"], cancellationToken: token);
+
+        Assert.Same(entered.Task, await Task.WhenAny(entered.Task, write));
+
+        var asked = asker.RunAsync(link, ["status", "--porcelain"], cancellationToken: token);
 
         Assert.Same(blocking.Task, await Task.WhenAny(blocking.Task, asked));
 
@@ -1753,7 +1936,7 @@ public sealed class GitMirrorTests
         Assert.Equal(runner.Verbs.Length, betweens);
         var place = Path.Combine(git, GitMirrors.PlaceName);
 
-        using (var held = File.OpenHandle(MirrorLock.PathOf(pins.Locks, place), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+        using (var held = File.OpenHandle(MirrorLock.PathOf(pins.Locks, GitMirrors.LockOf(HeldDirectory.SystemNative, git)), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
         {
             Assert.True(HeldDirectory.SystemNative.Lock(held, shared: false, wait: false, place));
         }
@@ -2550,7 +2733,7 @@ public sealed class GitMirrorTests
         Assert.Equal((runner.Asked[0].Directory, runner.Asked[0].GitDirectory), (runner.Asked[1].Directory, runner.Asked[1].GitDirectory));
         Assert.True(File.Exists(kept), "the mirror was made again under the second spelling");
         Assert.Equal(2, mirrors.LetGo(tree));
-        Assert.Equal(MirrorLock.PathOf(pins.Locks, Path.Combine(turned, ".git", GitMirrors.PlaceName)), Assert.Single(Directory.GetFiles(pins.Locks)));
+        Assert.Equal(MirrorLock.PathOf(pins.Locks, GitMirrors.LockOf(HeldDirectory.SystemNative, Path.Combine(turned, ".git"))), Assert.Single(Directory.GetFiles(pins.Locks)));
 
         // Another holder of the place - mirrors of another tool's over the same pins, as another process's are - writes it, and
         // this process's next git, under either spelling, makes its mirror again: what it knew of the place is no more.

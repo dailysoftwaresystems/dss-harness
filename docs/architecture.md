@@ -4897,8 +4897,9 @@ runs where it sets or clears a flag alone (`--[no-]skip-worktree`, `--[no-]assum
 records every process keeps (`GitWorkRecords`) are read and parsed once for each change - the file is written anew whole
 at each, so one that stands as it stood holds what the last read found - and a made configuration asks for the sealed
 configurations once for its whole reading, so the pins a sync answers cost a look at the file each and a lookup per
-include. Each place has
-one lock (`MirrorLock`: a file named by the place itself - whole, as git names its git directory, letter case folded
+include. Each tree has
+one lock (`MirrorLock`: a file named by the place a pin of the tree of its own keeps its mirror in - its git directory
+whole as the system names it, every link on the way followed (`GitMirrors.LockOf`), letter case folded
 where the system folds it (`HeldDirectory.NameOf`), the one rule the pins, the mirrors and their stamps are keyed by too
 (`HeldDirectory.NamesCompared`), so one place spelt in two cases is one pin, one mirror and one stamp,
 `MirrorLock.PathOf` - in the directory of the mirrors' locks,
@@ -4906,17 +4907,23 @@ where the system folds it (`HeldDirectory.NameOf`), the one rule the pins, the m
 test makes them, one of the process's own under the system's temporary directory; `flock` on Linux and macOS,
 `LockFileEx` on Windows, each hold an open of the file of its own, so two holds in one process exclude each other as two
 processes' do, and a process that ends lets go of what it held by the system's own hand). A launch's place's lock holds
-every mirror kept in it - the nested mirrors of repositories of their own among them - and a submodule's or a linked
-worktree's place has its own, whichever pin led there: one met below a main checkout and one pinned as a launch's tree
-take the one lock. Whatever writes a mirror holds it alone - its hold (what a crash left finished, the place cleared, the
+every mirror kept in it - the nested mirrors of repositories of their own among them, each held under its own tree's lock
+beside it, the one a pin of that repository as a launch's tree takes, so no two gits carry what they did into one tree
+under two locks - and a submodule's or a linked worktree's place has its own, whichever pin led there: one met below a
+main checkout and one pinned as a launch's tree take the one lock, the place's lock taken first, the tree's after, so no
+two holders wait on each other. Whatever writes a mirror holds it alone - its hold (what a crash left finished, the place cleared, the
 mirror made), its sync, a writer from its sync to its sync back - and a git that reads a mirror holds it beside the
 others that read until it has run (`GitMet.Back` lets it go); so nothing syncs into what git is reading or writing, and
 no process finishes another's live sync back or clears a mirror under another's git. The file holds a stamp each
 exclusive holder writes anew as it takes it (`MirrorLock.Restamp`); a holder that finds another than the one it last
 wrote makes every mirror of the place again (`GitMirrors.Held.Drop`), as another wrote the place since - a whole sync,
-linear in the tree. A git that reads takes its shared hold once its sync's exclusive one is let go, and where the stamp
-it then reads is not the one its own sync wrote, another holder wrote the place between the two, and it meets the place
-again - its sync and its git one hold, as near as two holds of `flock` can be. A wait for another's hold is said as it
+linear in the tree. The stamp counts the holders that wrote the place otherwise than by bringing it up to date
+(`MirrorLock.Writes`): one that made a mirror again, or ran a git that writes. A git that reads takes its shared hold once
+its sync's exclusive one is let go - no system gives a shared hold for an exclusive one with no gap on Linux, macOS and
+Windows alike - and reads where the count stands as its own sync left it: a holder between that only synced, another
+question of the same process's, left a mirror as fresh as its own, so questions asked together sync once each. Where the
+count moved, a holder wrote the place between the two, and it meets the place again, holding that round's exclusive hold
+through its git: no holder comes between, so a git meets its place twice at most, however many holders come and go. A wait for another's hold is said as it
 begins and every five minutes while it lasts, through the running operation's teller (`Waits.ForAsync`, `Waits.Told`),
 and waited on a thread of its own for as long as that hold stands; no launch's work can open the file to hold it. No
 hook ever runs over a mirror: the one git of the tool's that runs the repository's hooks, a run's commit and push, runs inside the isolation
