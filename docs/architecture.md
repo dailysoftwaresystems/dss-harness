@@ -4645,18 +4645,18 @@ starts in, or names, a place a running launch's work writes that no pinned tree 
 first rule `GitClient` meets for every git it starts, hooked or not; `GitDirectoryPins.WrittenHolding`, by what the paths
 say alone, over this process's pins and every live launch's recorded ones). A repository the agent made there - in its
 caches, or in a temporary directory outside every tree it works over - is the agent's own code, as a script it wrote is: its
-configuration and hooks run only when the agent's own commands run git in it, inside the isolation, with the work's
-rights, which the words policy reads (`AgentPolicy`); the tool runs no git in one, and only ever deletes it with the
+configuration and hooks run only when the work's own commands - what the leg tools run of what `config.json` declares -
+run git in it, inside the isolation, with the work's rights; the tool runs no git in one, and only ever deletes it with the
 agent. Its work directory is below the main checkout, which every launch pins, and an agent's tree under a
 `worktrees.root` outside the main checkout is pinned for its launch: a repository made below either is met as below any
 pinned tree. The launch's `safe.bareRepository=explicit` (`AgentIsolation.GitVariablesOver`, counted after the person's
 own pairs) is a cheap default, not a guard: every place git reads that setting from - the system's file, the global
 ones, the variables of its command line - is chosen through the environment of the process that runs git, so no
-isolation makes it one the work cannot undo. Nothing leans on it. Once `run_command` is gone an agent has no general
-command line, in a flow or a side-task: it runs no git and sets no environment of its own, and what it writes runs only
-through the tool's build, measure and runner tools, inside the isolation, with the agent's own rights; until then its
-commands run under the words policy (`AgentPolicy`), and the setting is no more than this default for them. No git of
-the tool's starts in a repository the agent made (`GitMirrors.InTheWorks`).
+isolation makes it one the work cannot undo. Nothing leans on it. An agent has no command line, in a flow or a
+side-task: it runs no git and sets no environment of its own, and what it writes runs only through the tool's build,
+measure and runner tools, inside the isolation, with the work's rights; the setting is no more than this default for the
+gits the launch's own process runs. No git of the tool's starts in a repository the agent made
+(`GitMirrors.InTheWorks`).
 On Linux and macOS, where an open of a file can wait for ever - a pipe the work put where git reads, a `.gitignore`, a
 `.gitattributes`, a `.gitmodules`, a file it compares - a git of the tool's meets a tree an isolated agent works over by
 its verb's class, every verb a git of the tool's runs listed by what it opens by one owner
