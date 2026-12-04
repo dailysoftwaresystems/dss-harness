@@ -142,6 +142,15 @@ public interface ITestShardStrategy
     Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken) => Task.FromResult<string?>(Untold ?? $"{Runner} defines nothing that tells a run that failed by its red tests alone from one that failed beside them too");
 
     /// <summary>
+    /// How many tests a run of its runner that printed <paramref name="output"/> was to run, as its runner said as it
+    /// collected them: how many its reports are to hold an outcome of, where which tests the run was dealt is not listed - a
+    /// leg's whole command run as one process (<see cref="RedRunEnded.Reported"/>); <see langword="null"/> where it said none
+    /// that can be read, or its output cannot be read. Null, unless a strategy says otherwise.
+    /// </summary>
+    /// <param name="output">What the run printed, as its phase keeps it.</param>
+    int? Collected(Execution.PhaseOutput output) => null;
+
+    /// <summary>
     /// Why no two of its runs over one leg may run at once, to follow that they run one at a time: what they share, and
     /// nothing keeps apart. <see langword="null"/> where they may.
     /// </summary>
@@ -376,8 +385,8 @@ public sealed record SplitTests
 }
 
 /// <summary>
-/// What a test application's build said of it that bears on how a session of it can end, beside its tests
-/// (<see cref="Build.MSBuildWitness.Applications"/>).
+/// What a test application's build said of it that bears on how a session of it can end, beside its tests, as it was read
+/// before they started (<see cref="Build.MSBuildWitness.Applications"/>).
 /// </summary>
 /// <param name="Extensions">
 /// What its build registers with Microsoft.Testing.Platform as its session starts - the type of each of its project's
@@ -390,7 +399,16 @@ public sealed record SplitTests
 /// but a file's; <see langword="null"/> where they cannot be told option by option, or they name a file whose arguments or
 /// configuration it reads, which is not read.
 /// </param>
-public sealed record BuiltApplication(IReadOnlyList<string>? Extensions, IReadOnlyList<string> Variables, IReadOnlyList<string>? Options);
+public sealed record BuiltApplication(IReadOnlyList<string>? Extensions, IReadOnlyList<string> Variables, IReadOnlyList<string>? Options)
+{
+    /// <summary>
+    /// Why what the record of the process that started it says of it cannot be stood on, as a clause that follows what it
+    /// is said of: it is not what its build said before its tests started - which the tests, the work's own code, may have
+    /// written - or what its build said was not read then; <see langword="null"/> where it is the same, and the rest of this
+    /// says what its build said.
+    /// </summary>
+    public string? Differs { get; init; }
+}
 
 /// <summary>
 /// How a part of a leg's run that failed, its reports naming red tests, ended, and what it was started as: what the strategy
@@ -403,8 +421,10 @@ public sealed record BuiltApplication(IReadOnlyList<string>? Extensions, IReadOn
 public sealed record RedRunEnded(int? ExitCode, Execution.PhaseOutput Output, TestCommand Command, SplitTests Tests)
 {
     /// <summary>
-    /// Whether each test it was dealt reported an outcome; <see langword="null"/> where which tests it was dealt is not
-    /// listed, as of the leg's whole command run as one process.
+    /// Whether its reports hold an outcome of each test it was to run: of each it was dealt, where which tests it was dealt is
+    /// listed - a shard's, the whole command its shards are held to; of as many as its runner said it collected, of the leg's
+    /// whole command run as one process (<see cref="ITestShardStrategy.Collected"/>), told by how many tests they name.
+    /// <see langword="null"/> where neither is known.
     /// </summary>
     public bool? Reported { get; init; }
 

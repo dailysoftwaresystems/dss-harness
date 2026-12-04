@@ -6014,14 +6014,15 @@ public sealed partial class BuildServiceTests
         temp.WriteFile(Path.Combine("build", "mine", "Rules.cs"), "class Rules { }");
 
         var witness = new MSBuildWitness(factory.FileSystem, temp.Path, request.BuildDirectory, temp.Combine("App.slnx"));
-        var runner = new Seeing(started => Assert.False(File.Exists(MSBuildWords.In(request.BuildDirectory, witness.MadeArgument) + ".whole"), string.Join(' ', started.Arguments)));
+        var saved = Path.Combine(Path.GetDirectoryName(MSBuildWords.In(request.BuildDirectory, witness.MadeArgument))!, "saved");
+        var runner = new Seeing(started => Assert.False(Directory.Exists(saved), string.Join(' ', started.Arguments)));
 
         foreach (var exitCode in new[] { 0, 0, 2 })
         {
             runner.ExitCode = exitCode;
             await Service(factory, exitCode: 0, phases: runner).BuildAsync(config, request, token);
 
-            Assert.Equal(type == "dotnet" && exitCode == 0, File.Exists(MSBuildWords.In(request.BuildDirectory, witness.MadeArgument) + ".whole"));
+            Assert.Equal(type == "dotnet" && exitCode == 0, Directory.Exists(saved));
 
             // What it left, and the record, and nothing of what MSBuild says, whose targets file alone is longer.
             Assert.InRange(BuildRecord.In(factory.FileSystem, request.BuildDirectory)!.Bytes!.Value, "built".Length, MSBuildWitness.Targets.Length - 1);

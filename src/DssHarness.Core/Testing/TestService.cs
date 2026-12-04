@@ -877,8 +877,9 @@ public sealed class TestService(
     /// </param>
     /// <param name="failed">Whether the run failed.</param>
     /// <param name="ended">
-    /// How its one process ended, and what it was started as, which tests it was dealt not listed
-    /// (<see cref="RedRunEnded.Reported"/>).
+    /// How its one process ended, and what it was started as, which tests it was dealt not listed: whether its reports hold an
+    /// outcome of each test it was to run is told by how many tests they name, each once by its name, beside as many as the
+    /// strategy reads that its runner said it collected (<see cref="RedRunEnded.Reported"/>).
     /// </param>
     /// <param name="cancellationToken">Cancels what the strategy reads of the run.</param>
     private async Task<(LegRed Red, IReadOnlyDictionary<string, string> Came)> ReadReportsAsync(
@@ -895,6 +896,7 @@ public sealed class TestService(
         var came = new Dictionary<string, string>(StringComparer.Ordinal);
         var sources = new SourceFiles(_fileSystem, start);
         var named = false;
+        var told = new HashSet<string>(StringComparer.Ordinal);
         string? unknown = null;
         string? unnamedFirst = null;
 
@@ -910,6 +912,14 @@ public sealed class TestService(
                     test =>
                     {
                         names = true;
+
+                        // Each test once, by its name, however many cases its report holds of it: one failed and torn down
+                        // red is two.
+                        if (!test.Loaded)
+                        {
+                            told.Add(test.Full);
+                        }
+
                         AgainOutcomes.Tell(came, asked, test);
 
                         if (!test.Red)
@@ -946,9 +956,18 @@ public sealed class TestService(
         return (
             new LegRed(red, named ? unknown ?? unnamedFirst ?? LegRed.Unexplained(null, failed, red.Count > 0) : LegRed.NoReport)
             {
-                Beyond = await LegRed.BeyondOfAsync(null, failed, red.Count > 0, strategy, ended, cancellationToken).ConfigureAwait(false),
+                Beyond = await LegRed.BeyondOfAsync(null, failed, red.Count > 0, strategy, Ended, cancellationToken).ConfigureAwait(false),
             },
             came);
+
+        // How it ended, its reports holding an outcome of each test it was to run where they name as many as its runner said
+        // it collected.
+        RedRunEnded Ended()
+        {
+            var run = ended();
+
+            return run with { Reported = strategy?.Collected(run.Output) is { } collected ? collected == told.Count : null };
+        }
     }
 
     /// <summary>

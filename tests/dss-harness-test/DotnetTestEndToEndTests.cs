@@ -642,7 +642,8 @@ public sealed class DotnetTestEndToEndTests
     /// or one before it did, and starts none where a response file it does not read moved what the build makes: what the
     /// build before left where it looks is gone, for what this one was given is not what that one was. Where an option has
     /// it start something else, its leg says what. Its build's record says its entry point is its project's own: no package
-    /// of the platform's is there to generate one, whatever the project says it is.
+    /// of the platform's is there to generate one, whatever the project says it is - and the run's record, written as the
+    /// tests started, says of it what the build said.
     /// </summary>
     [Fact]
     public async Task OnMicrosoftTestingPlatform_OnlyWhatTheLegsOwnBuildMade_IsStarted()
@@ -724,10 +725,15 @@ public sealed class DotnetTestEndToEndTests
             var its = Path.Combine(made, "release", "App.dll");
 
             Assert.Equal([its], await StartedAsync());
+
+            // Read as a run reads it: what the build said, as a process of the tests is readied - here one of a phase of its
+            // own, which leaves the run's record as it is - and the run's record saying the same of the application.
+            var witness = new MSBuildWitness(harness.FileSystem, temp.Path, built, temp.Combine("App.csproj"));
+
+            witness.BeginTests("read");
             Assert.Equal(
-                [(its, true)],
-                new MSBuildWitness(harness.FileSystem, temp.Path, built, temp.Combine("App.csproj")).Applications(TestService.DefaultPhaseName)!
-                    .Select(application => (application.Key, application.Value is { Extensions: null })));
+                [(its, true, (string?)null)],
+                witness.Applications(TestService.DefaultPhaseName)!.Select(application => (application.Key, application.Value is { Extensions: null }, application.Value?.Differs)));
             Assert.Equal([its, its], await StartedAsync(args: "--no-build"));
             Assert.Equal([its, its], await StartedAsync("elsewhere", other, "--no-build"));
 

@@ -148,6 +148,7 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
         var back = inCopy.Where(name => name.IsUtf8 && !named.Contains(name.Text)).Select(name => name.Text).ToList();
         var wanted = new List<(string Path, ViewFile? Holds)>();
         var taken = new List<string>();
+        var lookups = new List<(string Path, UpwardLookup Lookup)>();
 
         // The tree's files a side is taken out of are kept here, and each merge, until the view is written: in the run's
         // temp, on the copy's volume.
@@ -184,19 +185,31 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
             if (outcome.Taken)
             {
                 taken.Add(path);
-            }
 
-            // A file a build looks for above what it builds, taken away, is looked for above the copy: in the main checkout,
-            // which holds the copy, where one of its name stands there.
-            if (outcome is { Taken: true, Holds: null } && AboveCopy(main, copy, path) is { } above)
-            {
-                untaken.Add(new RerunUntaken(path, $"it is taken away, and a build looks for it above what it builds, where the main checkout holds '{above}' above the copy: the copy would read the main tree's"));
+                if (UpwardLookups.LookedFor(path) is { } lookup)
+                {
+                    lookups.Add((path, lookup));
+                }
             }
 
             wanted.Add((path, outcome.Holds));
         }
 
         await WriteAsync(copy, commit, wanted, back, untaken, cancellationToken).ConfigureAwait(false);
+
+        // A file a build looks for above what it builds, taken out, is looked for in the copy as the view left it, then above
+        // it: in the main checkout, which holds the copy, where the lookup leaves the copy and one of its name stands there.
+        foreach (var (path, lookup) in lookups)
+        {
+            if (Reached(main, copy, path, lookup) is ({ } above, var imported))
+            {
+                untaken.Add(new RerunUntaken(path, imported
+                    ? $"it is taken out, and the file of its name a build reads above what it builds may import one above itself, where the main checkout holds '{above}' above the copy: the copy would read the main tree's too"
+                    : lookup.Reach == UpwardReach.Nearest
+                    ? $"it is taken away, and a build looks for it above what it builds, where the main checkout holds '{above}' above the copy: the copy would read the main tree's"
+                    : $"it is taken out, and a build reads every file of its name above what it builds, where the main checkout holds '{above}' above the copy: the copy would read the main tree's too"));
+            }
+        }
 
         return new RerunView(
             copy,
@@ -206,36 +219,78 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
     }
 
     /// <summary>
-    /// Where the main checkout <paramref name="main"/> holds a file of the name a build looks for above what it builds that
-    /// <paramref name="path"/> is (<see cref="UpwardLookups.LookedFor"/>), in a directory above the copy
-    /// <paramref name="copy"/> - which stands inside it - up to its root: the nearest, relative to the main checkout's root;
-    /// null where it holds none, or the path is no such name.
+    /// The main checkout's file of the name <paramref name="lookup"/> is that a build in the copy at or below the directory
+    /// <paramref name="path"/> stands in reads, the view written: its lookup walks the copy as the view left it, from that
+    /// directory up to the copy's root, going on past each file of its name as the name's reader does
+    /// (<see cref="UpwardLookup.GoesOn"/>) - where it reads the nearest alone, a file of its name there is the one read, but
+    /// one of MSBuild's that may import one above itself; and where it reads every one above, one there that says the search
+    /// ends at it ends it - and leaving the copy, walks the main checkout <paramref name="main"/>, which holds the copy, from
+    /// the copy's parent up to its root: the nearest file there, relative to the main checkout's root, and whether the walk
+    /// left the copy past a file a reader of the nearest alone may import it from. Above is null where the lookup never
+    /// leaves the copy, or the main checkout holds none above it.
     /// </summary>
-    private string? AboveCopy(string main, string copy, string path)
+    /// <param name="main">The main checkout's root.</param>
+    /// <param name="copy">The copy's root.</param>
+    /// <param name="path">The path taken out, relative to the tree's root with forward separators.</param>
+    /// <param name="lookup">The name it is that a build looks for above what it builds (<see cref="UpwardLookups.LookedFor"/>).</param>
+    private (string? Above, bool Imported) Reached(string main, string copy, string path, UpwardLookup lookup)
     {
-        if (UpwardLookups.LookedFor(path) is not { } name)
-        {
-            return null;
-        }
+        var top = Path.GetFullPath(copy).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var root = Path.GetFullPath(main).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var imported = false;
 
-        var root = Path.GetFullPath(main);
-
-        for (var directory = Path.GetDirectoryName(Path.GetFullPath(copy)); directory is not null; directory = Path.GetDirectoryName(directory))
+        for (var directory = Path.GetFullPath(Path.Combine(top, path[..^lookup.Name.Length])).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); ; directory = Path.GetDirectoryName(directory)!)
         {
-            var file = Path.Combine(directory, name);
+            var file = Path.Combine(directory, lookup.Name);
 
             if (fileSystem.FileExists(file))
             {
-                return Path.GetRelativePath(root, file).Replace('\\', '/');
+                if (!GoesOn(lookup, file))
+                {
+                    return (null, false);
+                }
+
+                imported |= lookup.Reach == UpwardReach.Nearest;
             }
 
-            if (string.Equals(directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), platform.PathComparison))
+            if (string.Equals(directory, top, platform.PathComparison))
             {
                 break;
             }
         }
 
-        return null;
+        for (var directory = Path.GetDirectoryName(top); directory is not null; directory = Path.GetDirectoryName(directory))
+        {
+            var file = Path.Combine(directory, lookup.Name);
+
+            if (fileSystem.FileExists(file))
+            {
+                return (Path.GetRelativePath(root, file).Replace('\\', '/'), imported);
+            }
+
+            if (string.Equals(directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), root, platform.PathComparison))
+            {
+                break;
+            }
+        }
+
+        return (null, imported);
+    }
+
+    /// <summary>
+    /// Whether a search for files of its name goes on past the copy's <paramref name="file"/> (<see cref="UpwardLookup.GoesOn"/>);
+    /// true where it cannot be read, so what the search reaches above is weighed.
+    /// </summary>
+    private bool GoesOn(UpwardLookup lookup, string file)
+    {
+        try
+        {
+            return lookup.GoesOn(() => fileSystem.ReadAllText(file));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
     }
 
     /// <summary>

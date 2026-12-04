@@ -442,7 +442,9 @@ public sealed partial class TestServiceTests
     /// given - that its failure is theirs alone: pytest's 1 says so where the process's own header names no plugin and no
     /// conftest.py it may load for what it is given - one below a directory it is given among them, as the tree's own
     /// listing names it, untracked or ignored alike, but in a directory pytest passes by - binds a hook at its top, and
-    /// leaves it unread where its output shows no header; its 2 does not, and a runner no strategy serves says nothing.
+    /// where its report names as many tests as its output says it collected - one that names fewer leaves it untold - and
+    /// leaves it unread where its output shows no header, no summary and no count; its 2 does not, and a runner no strategy
+    /// serves says nothing.
     /// </summary>
     /// <param name="program">The leg's runner.</param>
     /// <param name="given">What it is given to test.</param>
@@ -454,10 +456,11 @@ public sealed partial class TestServiceTests
     [Theory]
     [InlineData("pytest", "tests/test_demo.py::test_broken", "tests/unit/conftest.py", "", 1, Shards.PytestRan, "")]
     [InlineData("pytest", "tests", "", "", 1, Shards.PytestRan, "")]
-    [InlineData("pytest", "tests", "tests/unit/conftest.py", "", 1, Shards.PytestRan, "its run may have failed beyond the tests its reports name red: pytest ends 1 where a test failed, whatever else a plugin it loads did, and 'tests/unit/conftest.py', which pytest may load for its tests, binds pytest_configure at its top - pytest_plugins loads the plugins it names, and any other name that begins pytest_ is a hook pytest calls of it")]
-    [InlineData("pytest", "tests", "tests/unit/conftest.py", "tests/unit/", 1, Shards.PytestRan, "its run may have failed beyond the tests its reports name red: pytest ends 1 where a test failed, whatever else a plugin it loads did, and 'tests/unit/conftest.py', which pytest may load for its tests, binds pytest_configure at its top - pytest_plugins loads the plugins it names, and any other name that begins pytest_ is a hook pytest calls of it")]
+    [InlineData("pytest", "tests", "tests/unit/conftest.py", "", 1, Shards.PytestRan, "its run may have failed beyond the tests its reports name red: pytest ends 1 where a test failed, whatever else its run came to, and 'tests/unit/conftest.py', which pytest may load for its tests, binds pytest_configure at its top - pytest_plugins loads the plugins it names, and any other name that begins pytest_ is a hook pytest calls of it")]
+    [InlineData("pytest", "tests", "tests/unit/conftest.py", "tests/unit/", 1, Shards.PytestRan, "its run may have failed beyond the tests its reports name red: pytest ends 1 where a test failed, whatever else its run came to, and 'tests/unit/conftest.py', which pytest may load for its tests, binds pytest_configure at its top - pytest_plugins loads the plugins it names, and any other name that begins pytest_ is a hook pytest calls of it")]
     [InlineData("pytest", "tests", "tests/build/conftest.py", "", 1, Shards.PytestRan, "")]
-    [InlineData("pytest", "tests/test_demo.py::test_broken", "", "", 1, "boom", "its run may have failed beyond the tests its reports name red: pytest ends 1 where a test failed, whatever else a plugin it loads did, and its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read")]
+    [InlineData("pytest", "tests/test_demo.py::test_broken", "", "", 1, "boom", "its run may have failed beyond the tests its reports name red: pytest ends 1 where a test failed, whatever else its run came to, and its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read; its output does not end with pytest's summary of how its tests came out, so what ended its run after them is not read; how many tests it was to run is not read - its output says no count of what it collected that can be read, as one that met an error collecting says one beside it - so whether its reports hold an outcome of each is not read")]
+    [InlineData("pytest", "tests", "", "", 1, Shards.PytestRanOfThree, "its run may have failed beyond the tests its reports name red: pytest ends 1 where a test failed, whatever else its run came to, and its reports do not hold an outcome of each test it was to run, as those of a run that stopped before its last test do not")]
     [InlineData("pytest", "tests", "", "", 2, Shards.PytestRan, "its run may have failed beyond the tests its reports name red: pytest ended 2, which it ends with where its run was interrupted")]
     [InlineData("tools/run-tests", "tests", "", "", 1, Shards.PytestRan, "its run may have failed beyond the tests its reports name red: " + LegRed.NoStrategy)]
     public async Task ARedLegOfOneProcess_MayHaveFailedBeyondItsRedTests_UnlessItsRunnerSaysOtherwise(string program, string given, string hooked, string ignored, int exitCode, string output, string beyond)

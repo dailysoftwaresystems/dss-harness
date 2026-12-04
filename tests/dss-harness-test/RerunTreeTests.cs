@@ -163,6 +163,72 @@ public sealed class RerunTreeTests
         Assert.Null(kit.InCopy("Directory.Build.props"));
     }
 
+    /// <summary>
+    /// A file a build looks for above what it builds, that the item changed and the view takes out, is looked for as its
+    /// reader looks (<see cref="Core.Build.UpwardLookups.Lookups"/>): in the copy first, from the path's own directory up - a nested
+    /// Directory.Build.props taken away under the copy's own root one never leaves the copy, so the view is whole - and a
+    /// name read at every level reads the main checkout's file above the copy whatever the view holds at the path, so a
+    /// nuget.config the item changed is untaken, as an .editorconfig is unless the copy's own says root = true, and a tool
+    /// manifest that says it is the root ends the search inside the copy. An MSBuild file read nearest alone that may import
+    /// one of its name above itself - by GetPathOfFileAbove or GetDirectoryNameOfFileAbove, by a path that steps out of its
+    /// directory, is rooted or is escaped, by a property that may name any place, or as text no XML reader reads - makes the
+    /// name every one above for the copy, so the copy's root one restored over the item's reads the main checkout's above
+    /// it; one that imports only within its directory, by its own directory's property in any letter case or by an SDK, or
+    /// a nested one whose import above reaches the copy's own root one, which imports none, leaves the view whole.
+    /// </summary>
+    /// <param name="path">The file the item changed, which the main checkout held before it.</param>
+    /// <param name="before">What it held before the item; null where the item made it.</param>
+    /// <param name="after">What the item made of it.</param>
+    /// <param name="above">The main checkout's file the view is untaken for; null where it is whole.</param>
+    /// <param name="reads">How the copy's lookup reached the main checkout's file: nearest alone, every one above, or past a file that may import one above itself.</param>
+    [Theory]
+    [InlineData("src/lib/Directory.Build.props", null, "<Project />\n", null, "nearest")]
+    [InlineData("nuget.config", "<configuration />\n", "<configuration><config /></configuration>\n", "nuget.config", "every")]
+    [InlineData(".editorconfig", "[*]\nindent_size = 4\n", "[*]\nindent_size = 2\n", ".editorconfig", "every")]
+    [InlineData(".editorconfig", "# the repository's\nROOT = True\n[*]\nindent_size = 4\n", "# the repository's\nROOT = True\n[*]\nindent_size = 2\n", null, "every")]
+    [InlineData("src/.config/dotnet-tools.json", "{ \"isRoot\": true, \"tools\": {} }\n", "{ \"isRoot\": true, \"tools\": { \"t\": {} } }\n", null, "every")]
+    [InlineData("Directory.Build.props", "<Project>\n  <Import Project=\"$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))\" />\n</Project>\n", "<Project />\n", "Directory.Build.props", "imports")]
+    [InlineData("Directory.Packages.props", "<Project>\n  <Import Project=\"$([MSBuild]::GetDirectoryNameOfFileAbove($(MSBuildThisFileDirectory).., Directory.Packages.props))/Directory.Packages.props\" />\n</Project>\n", "<Project />\n", "Directory.Packages.props", "imports")]
+    [InlineData("Directory.Build.targets", "<Project>\n  <Import Project=\"..\\Directory.Build.targets\" Condition=\"Exists('..\\Directory.Build.targets')\" />\n</Project>\n", "<Project />\n", "Directory.Build.targets", "imports")]
+    [InlineData("Directory.Build.props", "<Project>\n  <Import Project=\"$(RepositoryRoot)eng/Common.props\" />\n</Project>\n", "<Project />\n", "Directory.Build.props", "imports")]
+    [InlineData("Directory.Build.props", "<Project>\n  <Import Project=\"eng/%2e%2e/%2e%2e/Common.props\" />\n</Project>\n", "<Project />\n", "Directory.Build.props", "imports")]
+    [InlineData("Directory.Build.props", "<Project>\n  <Import Project=\"/Common.props\" />\n</Project>\n", "<Project />\n", "Directory.Build.props", "imports")]
+    [InlineData("Directory.Build.props", "<Project>\n  <Import Project=\"D:\\eng\\Common.props\" />\n</Project>\n", "<Project />\n", "Directory.Build.props", "imports")]
+    [InlineData("Directory.Build.props", "<Project>\n  <Import\n</Project>\n", "<Project />\n", "Directory.Build.props", "imports")]
+    [InlineData("Directory.Build.props", "<Project>\n  <Import Project=\"eng/Versions.props\" />\n  <Import Project=\"$(MSBuildThisFileDirectory)eng\\Common.props\" />\n  <Import Project=\"$(msbuildthisfiledirectory)/eng/Tools.props\" />\n  <Import Project=\"Sdk.props\" Sdk=\"Microsoft.Build.Traversal\" />\n</Project>\n", "<Project />\n", null, "nearest")]
+    [InlineData("src/lib/Directory.Build.props", "<Project>\n  <Import Project=\"$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))\" />\n</Project>\n", "<Project />\n", null, "nearest")]
+    public async Task AFileABuildLooksForAbove_TakenOut_IsLookedForAsItsReaderLooks(string path, string? before, string after, string? above, string reads)
+    {
+        using var kit = await Kit.MakeAsync();
+        kit.Write("Directory.Build.props", "<Project />\n");
+        kit.Write(".config/dotnet-tools.json", "{ \"tools\": {} }\n");
+
+        if (before is not null)
+        {
+            kit.Write(path, before);
+        }
+
+        await kit.CommitAsync("before the item");
+        kit.Write(path, after);
+        var commit = await kit.CommitAsync("the item");
+
+        var view = await kit.ViewAsync(commit, Kit.Without(kit.Sides(path, before, after)));
+
+        string Why(string file) => reads switch
+        {
+            "nearest" => $"it is taken away, and a build looks for it above what it builds, where the main checkout holds '{file}' above the copy: the copy would read the main tree's",
+            "every" => $"it is taken out, and a build reads every file of its name above what it builds, where the main checkout holds '{file}' above the copy: the copy would read the main tree's too",
+            _ => $"it is taken out, and the file of its name a build reads above what it builds may import one above itself, where the main checkout holds '{file}' above the copy: the copy would read the main tree's too",
+        };
+
+        IReadOnlyList<(string Path, string Why)> untaken = above is null ? [] : [(path, Why(above))];
+
+        Assert.Equal([path], view.TakenOut);
+        Assert.Equal(untaken, view.Untaken.Select(each => (each.Path, each.Why)));
+        Assert.Equal(above is null, view.Whole);
+        Assert.Equal(before, kit.InCopy(path));
+    }
+
     /// <summary>Two folds of one file, kept oldest first, are taken out newest first, each over what the one after it left.</summary>
     [Fact]
     public async Task TwoFoldsOfAFile_AreTakenOutNewestFirst()

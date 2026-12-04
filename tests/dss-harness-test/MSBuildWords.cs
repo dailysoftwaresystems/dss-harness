@@ -55,6 +55,12 @@ internal static class MSBuildWords
     /// entry point registers them, <c>generated</c> or <c>own</c>, and after <c>generated</c> each type it registers, a space
     /// between two; empty where it is not on the platform; <see langword="null"/> for a record that has no such line.
     /// </param>
+    /// <param name="built">
+    /// What its build said as it ended, in the three lines after <paramref name="hooks"/>: what it registers, as
+    /// <paramref name="hooks"/> says it; the names of the variables its project gives it; and the arguments its project gives
+    /// it, as MSBuild says them - a <c>|</c> between two; <see langword="null"/> for a record that has
+    /// no such lines.
+    /// </param>
     public static void Say(
         string directory,
         string project,
@@ -82,7 +88,8 @@ internal static class MSBuildWords
         string? start = "",
         string? calibration = null,
         string? shown = null,
-        string? hooks = null)
+        string? hooks = null,
+        string? built = null)
     {
         Directory.CreateDirectory(directory);
         File.WriteAllText(
@@ -94,7 +101,9 @@ internal static class MSBuildWords
             + (start is null ? string.Empty : $"start {start}\r\n")
             + (calibration is null ? string.Empty : $"calibration {calibration}\r\n")
             + (shown is null ? string.Empty : $"shown {shown}\r\n")
-            + (hooks is null ? string.Empty : $"hooks {hooks}\r\n"));
+            + (hooks is null ? string.Empty : $"hooks {hooks}\r\n")
+            + (built?.Split('|') is not [var builtHooks, var builtVariables, var builtOptions] ? string.Empty
+                : $"built-hooks {builtHooks}\r\nbuilt-variables {builtVariables}\r\nbuilt-options {builtOptions}\r\n"));
     }
 
     /// <summary>Says <c>dotnet test</c> entered the target that runs a project's tests, as the targets file has it say so.</summary>

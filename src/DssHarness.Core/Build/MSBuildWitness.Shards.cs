@@ -56,6 +56,8 @@ internal sealed partial class MSBuildWitness
 
         lock (_gate)
         {
+            Snapshot();
+
             if (!_started.TryGetValue(record, out var begun))
             {
                 Ready(Path.Combine(_directory, record));
@@ -275,12 +277,12 @@ internal sealed partial class MSBuildWitness
 
         try
         {
-            if (!_fileSystem.FileExists(Whole))
+            if (!_fileSystem.DirectoryExists(Saved))
             {
                 return $"no build of '{_project}' that finished here says what it made, so nothing says what its tests are of; build the leg";
             }
 
-            made = Read(Made);
+            made = ReadSaved();
             makings = Makings();
             (asked, unheard) = Asked(made, paths);
             said =

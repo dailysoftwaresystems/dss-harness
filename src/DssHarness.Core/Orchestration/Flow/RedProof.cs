@@ -62,6 +62,13 @@ public static class FlowProofOutcomes
 
     /// <summary>A leg red at its build is not built again in the tree it failed in: a build reads the same inputs there.</summary>
     public const string NotRun = "notRun";
+
+    /// <summary>
+    /// A leg whose one red test is the leg itself - its step's run's red not wholly the tests it named - failed there by the
+    /// tests its run named alone (<see cref="LegRed.Wholly"/>): another failure than the step's run's, so it tells neither
+    /// that the leg was red there as it was, nor that it passed.
+    /// </summary>
+    public const string NamedOnly = "namedOnly";
 }
 
 /// <summary>What another work item was proved to be to a red test it selected (<see cref="FlowProofCandidate.Verdict"/>).</summary>
@@ -242,6 +249,20 @@ public sealed record FlowProofLeg(string Leg, IReadOnlyList<FlowProofTest> Tests
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public string? Beyond { get; init; }
+
+    /// <summary>
+    /// Whether what wrote it was told whether its run failed beyond the tests it named: written by each record this build
+    /// writes, so that one without reads as one that may have (<see cref="Said"/>).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public bool Told { get; init; }
+
+    /// <summary>
+    /// Why its run may have failed beyond the red tests it named, as the record is read: <see cref="Beyond"/>, or, where what
+    /// wrote it does not say it was told, that it was not (<see cref="LegRed.Unsaid"/>). The one reading of it.
+    /// </summary>
+    [JsonIgnore]
+    public string? Said => Told ? Beyond : Beyond ?? LegRed.Unsaid;
 }
 
 /// <summary>A view of the step's tree a proof wrote into its copy: without which work items' changes, and what of them could not be taken out.</summary>
@@ -299,11 +320,11 @@ public sealed record FlowProof(int Schema, string Step, int Attempt, [property: 
     /// Whether every red test of <paramref name="leg"/> is red without the work item's own changes too
     /// (<see cref="FlowProofVerdicts.Before"/>), and its run's failure is known to be theirs alone: the leg does not fail the
     /// step, as a red leg under <c>failOn: never</c> does not, and its red stays said. Never of a proof that did not end, nor
-    /// of a leg whose run may have failed beyond the tests it named (<see cref="FlowProofLeg.Beyond"/>).
+    /// of a leg whose run may have failed beyond the tests it named (<see cref="FlowProofLeg.Said"/>).
     /// </summary>
     /// <param name="leg">The leg, as the configuration names it.</param>
     public bool HeldOnly(string leg)
-        => Ended && Legs.FirstOrDefault(proved => string.Equals(proved.Leg, leg, StringComparison.Ordinal)) is { Tests: [_, ..] tests, Beyond: null }
+        => Ended && Legs.FirstOrDefault(proved => string.Equals(proved.Leg, leg, StringComparison.Ordinal)) is { Tests: [_, ..] tests, Said: null }
             && tests.All(test => test.Verdict == FlowProofVerdicts.Before);
 
     /// <summary>What is wrong with this record; null when nothing is.</summary>
@@ -578,6 +599,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         AgainOutcomes.Unreported => "unreported: no report read whole names it",
         FlowProofOutcomes.Unbuilt => "not built: its leg's build failed",
         FlowProofOutcomes.Stopped => "stopped: its leg's run ended otherwise than by its tests",
+        FlowProofOutcomes.NamedOnly => "red only by tests its run named, where the step's run was not",
         _ => outcome,
     };
 
@@ -587,8 +609,10 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
     /// whose units the run that found it red chose its runner lists - whatever the leg came to, for that is told by the
     /// listing and not by a run; else stopped where the leg has no line, or one that is neither passed nor failed; a leg
     /// whose one red test is its build, red where its build failed and passed where it built; a leg whose one red test is
-    /// its tests, by its verdict, not built where its build failed; a named test, as the run again said it, not built where
-    /// the leg's build failed.
+    /// its tests, by its verdict, not built where its build failed - and failed by the tests its run named alone, its red
+    /// wholly theirs (<see cref="LegRed.Wholly"/>), neither red nor passed (<see cref="FlowProofOutcomes.NamedOnly"/>), for
+    /// the leg is its one red test only where its step's run's red was not so; a named test, as the run again said it, not
+    /// built where the leg's build failed.
     /// </summary>
     /// <param name="line">The leg's line in the run; null where it has none.</param>
     /// <param name="test">The test's name; the leg's where the leg itself is its one red test.</param>
@@ -624,6 +648,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         {
             return build ? built ? AgainOutcomes.Passed : AgainOutcomes.Red
                 : line.Verdict == LegVerdict.Passed ? AgainOutcomes.Passed
+                : line.Red is { Wholly: true } ? FlowProofOutcomes.NamedOnly
                 : built ? AgainOutcomes.Red
                 : FlowProofOutcomes.Unbuilt;
         }
@@ -651,7 +676,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
             var leg = entry["leg"]?.GetValue<string>();
             var proved = proof?.Legs.FirstOrDefault(each => string.Equals(each.Leg, leg, StringComparison.Ordinal));
 
-            entry["beyond"] = proved?.Beyond;
+            entry["beyond"] = proved?.Said;
             entry["tests"] = new JsonArray([.. (proved?.Tests ?? []).Select(test => (JsonNode)new JsonObject
             {
                 ["test"] = test.Test,
@@ -901,7 +926,8 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
 
         /// <summary>
         /// Whether the changes of the items each of <paramref name="needing"/> needs make it red alone: the tree with every
-        /// other item's folded changes taken out - <paramref name="held"/>, the items tried that the tree holds, and every
+        /// other item's folded changes taken out - <paramref name="held"/>, the items tried that the tree may hold, one whose
+        /// own try could not be told among them (<see cref="TryAsync"/>), and every
         /// other item the run's ledger records folds of but <paramref name="tried"/> - and the step's own item's
         /// (<paramref name="own"/>), built and run twice, once for all the tests that need the same items. None is run where
         /// there is no other item's change to take out: the tree without the own item's changes, or the tree itself at a
@@ -1001,7 +1027,9 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         /// <summary>
         /// Tries <paramref name="tests"/> without <paramref name="theirs"/>'s folded changes - the tree's copy without them,
         /// built and run twice - each told whether the item is needed to make it red; answers whether the tree may hold any
-        /// of those changes: not where the view took none out (<see cref="NothingTaken"/>).
+        /// of those changes: every time but where a whole view took none out (<see cref="NothingTaken"/>), which shows the
+        /// tree holds none. A view that could not be made, or not whole, shows nothing of what the tree holds of them, so
+        /// the item is taken out wherever the needed items' changes are weighed alone, and a doubt of it leaves that untold.
         /// </summary>
         private async Task<bool> TryAsync(ItemOwnChanges theirs, IReadOnlyList<TestState> tests, string name, CancellationToken cancellationToken)
         {
@@ -1011,7 +1039,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
             if ((untold ?? NothingTaken(view!, $"{name}'s")) is { } why)
             {
                 Candidate(tests, item, name, FlowProofVerdicts.Untold, why, known: false);
-                return view is null || view.TakenOut.Count > 0;
+                return untold is not null;
             }
 
             var known = Known(theirs, view!);
@@ -1283,8 +1311,9 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         /// for it: what its test steps chose, and the units a step of it kept under the key it filled - the choice first: the
         /// leg whole, the test's unit by what chose it, the unit named for the item, or - where the leg itself is the one red
         /// test - any unit of the leg; with how the test came out in the newest of the item's own test steps that ran it,
-        /// whichever entry keeps it (<see cref="FlowAffectedResults.RanOf"/>). Null where none selected it: one reach for each
-        /// item, however many entries it keeps.
+        /// whichever entry keeps it (<see cref="FlowAffectedResults.RanOf"/>), the newest by the record's own order
+        /// (<see cref="FlowAffectedResult.Order"/>), never by a clock. Null where none selected it: one reach for each item,
+        /// however many entries it keeps.
         /// </summary>
         public FlowProofReach? Reach(TestState test)
         {
@@ -1293,7 +1322,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
                 return null;
             }
 
-            return Entries.Select(entry => entry.Results.RanOf(test.Leg.Leg, test.Unit, test.Name, itself: test.Leg.Whole)).OfType<FlowAffectedResult>().MaxBy(ran => ran.At) is { } own
+            return Entries.Select(entry => entry.Results.RanOf(test.Leg.Leg, test.Unit, test.Name, itself: test.Leg.Whole)).OfType<FlowAffectedResult>().MaxBy(ran => ran.Order) is { } own
                 ? reach with { Came = own.Came, Verdict = own.Verdict, By = own.By }
                 : reach;
         }
@@ -1386,7 +1415,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         }
 
         /// <summary>The leg as the proof keeps it.</summary>
-        public FlowProofLeg Proved(bool ended) => new(Leg, [.. Tests.Select(test => test.Proved(ended))], WholeWhy) { Beyond = Beyond };
+        public FlowProofLeg Proved(bool ended) => new(Leg, [.. Tests.Select(test => test.Proved(ended))], WholeWhy) { Beyond = Beyond, Told = true };
     }
 
     /// <summary>One red test as its proof goes.</summary>

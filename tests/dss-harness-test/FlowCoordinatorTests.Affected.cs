@@ -498,11 +498,12 @@ public sealed partial class FlowCoordinatorTests
     }
 
     /// <summary>
-    /// How each unit a work item's test step ran came out is kept with the engine's keeper and time, as the item's entry is:
-    /// whatever the runner answered of either, never a keeper or a time of its own.
+    /// How each unit a work item's test step ran came out is kept with the engine's keeper and time, as the item's entry is,
+    /// and its place in the record's own order, after every result kept before it: whatever the runner answered of any of
+    /// them, never a keeper, a time or a place of its own.
     /// </summary>
     [Fact]
-    public async Task EachUnitsOwnResultAWorkItemsStepAnswers_IsKeptWithTheEnginesKeeperAndTime()
+    public async Task EachUnitsOwnResultAWorkItemsStepAnswers_IsKeptWithTheEnginesKeeperTimeAndPlace()
     {
         var definition = Parse("""
             name: flow
@@ -516,26 +517,36 @@ public sealed partial class FlowCoordinatorTests
                   - name: verify
                     type: test
                     filterFrom: changes
+                  - name: reverify
+                    type: test
+                    dependsOn: [verify]
+                    filterFrom: changes
             """);
         var records = new Snapshots();
+
+        static FlowStepResult Answered(string unit) => FlowStepResult.Ended(passed: true, HarnessExit.Success) with
+        {
+            Affected = ChosenFor("items[0]", "a", [ChoseOn("native", unit)]) with
+            {
+                Ran = [new FlowAffectedRan("native", unit, AgainOutcomes.Passed, [], "someone.else", default) { Order = 7 }],
+            },
+        };
+
         var runner = new FakeRunner()
             .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"list": ["a"]}""")))
-            .On("verify", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success) with
-            {
-                Affected = ChosenFor("items[0]", "a", [ChoseOn("native", "A.1")]) with
-                {
-                    Ran = [new FlowAffectedRan("native", "A.1", AgainOutcomes.Passed, [], "someone.else", default)],
-                },
-            });
+            .On("verify", _ => Answered("A.1"))
+            .On("reverify", _ => Answered("B.1"));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
 
         Assert.Equal(FlowRunStatus.Done, (await coordinator.RunAsync(TestContext.Current.CancellationToken)).Status);
 
         var entry = records.Affected[^1].Single(kept => kept.Key == "items[0]");
-        var ran = Assert.Single(entry.Ran);
 
-        Assert.Equal(("items[0].verify", entry.At), (ran.By, ran.At));
-        Assert.NotEqual(default, ran.At);
+        Assert.Equal(
+            [("native", (string?)"A.1", "items[0].verify", 1L), ("native", "B.1", "items[0].reverify", 2L)],
+            entry.Ran.Select(ran => (ran.Leg, ran.Unit, ran.By, ran.Order)));
+        Assert.Equal(entry.At, entry.Ran[^1].At);
+        Assert.NotEqual(default, entry.Ran[0].At);
     }
 
     /// <summary>

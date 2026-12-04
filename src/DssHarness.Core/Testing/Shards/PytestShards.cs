@@ -158,7 +158,17 @@ public sealed class PytestShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        return [.. Options.Read(StartOf(tests.Command)!.Own).Options
+        var start = StartOf(tests.Command)!;
+
+        var (words, unread) = Own(tests, start);
+
+        // A file of arguments that cannot be read may give any of them: it is said itself.
+        if (unread is not null)
+        {
+            return [.. start.Own.Where(word => word.StartsWith('@'))];
+        }
+
+        return [.. words.Options
             .Where(option => option.Name is "-c" or "--config-file" or "--rootdir" or "-p"
                 || (Overrides.Contains(option.Name, StringComparer.Ordinal) && option.Values.Any(value => OverriddenKey(value) is "python_files" or "python_classes" or "python_functions")))
             .Select(option => string.Join(' ', option.Arguments))];
@@ -174,16 +184,35 @@ public sealed class PytestShards : ITestShardStrategy
     /// <remarks>
     /// <para>
     /// pytest's own exit codes (its <c>ExitCode</c>): 1 alone says tests it ran failed; 5 was measured (<see cref="NoTests"/>).
-    /// A plugin may end a run beside its tests, so a run is its red tests' alone only where it loads none beyond pytest's
-    /// own, by any way pytest loads one, each read where pytest reads it (<see cref="BeyondAsync"/>): the plugins installed that
+    /// Read only of a version whose rules are read (<see cref="PytestRules"/>), started as pytest itself (<see cref="Started"/>),
+    /// whose reports account for each test it was to run and that nothing stopped early (<see cref="Ending"/>,
+    /// <see cref="StopsEarly"/>). A plugin may end a run beside its tests, so a run is its red tests' alone only where it loads
+    /// none beyond pytest's own, by any way pytest loads one, each read where pytest reads it (<see cref="BeyondAsync"/>): the plugins installed that
     /// it loaded, which its own header names - its line of them, after the line of its platform and versions, absent or
     /// empty (<see cref="Header"/>), one whose header is not in its output - <c>-q</c> and <c>--no-header</c> leave it
     /// out - not read; a plugin <c>-p</c> loads, in each place pytest reads its options (<see cref="Places"/>) - but one
     /// <c>-p no:</c> unloads; those <c>PYTEST_PLUGINS</c> names; and each <c>conftest.py</c> it may load for its tests, a
-    /// plugin of its own, that loads others by its <c>pytest_plugins</c> or is one by a hook (<see cref="ConftestsAsync"/>).
+    /// plugin of its own, that loads others by its <c>pytest_plugins</c> or is one by a hook, and each module it may import for its
+    /// tests, whose <c>pytest_plugins</c> it loads (<see cref="ConftestsAsync"/>).
     /// </para>
     /// </remarks>
-    public string? Tells => "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where its run loads no plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its command line, in PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, PYTEST_PLUGINS is not set, and no conftest.py pytest may load for its tests binds pytest_plugins or any other name that begins pytest_, a hook's, at its top: one in each directory from each path it is given - its testpaths, or where it starts, where it is given none - up to its root directory, or past it up to where --confcutdir or its configuration file's directory stops it, and each below a directory it is given, ignored or not, as its tree's listing lists them, but in a directory pytest passes by - its norecursedirs, a virtual environment, __pycache__";
+    public string? Tells
+        => "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run "
+            + "was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where its header names a final "
+            + $"release from {PytestRules.Oldest.ToString(3)} through {PytestRules.Newest.ToString(2)}, each rule that differs between them read "
+            + "as that version holds it; it was started as pytest found on its search path, as the script an installer writes for pytest's "
+            + "command, or as Python given -m pytest where it starts holds no module or package of pytest's name; its reports hold an outcome "
+            + "of each test it was to run - each a shard was dealt, or as many as it says it collected, with no error collecting - its output "
+            + "says nothing between rows of ! and ends with its summary, and no -x, --maxfail or --stepwise stops it early; and it loads no "
+            + "plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its command line, in "
+            + "PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, each file of arguments (@) read in place as its "
+            + "version reads them, PYTEST_PLUGINS is not set, no test module or package's __init__.py it may import binds pytest_plugins at "
+            + "its top, and no conftest.py pytest may load for its tests binds pytest_plugins or any other name that begins pytest_, a hook's, "
+            + "at its top - none of them binding a name there by code no statement of it says, globals(), exec or its own module through "
+            + "sys.modules - one in each directory from each path it is given - its testpaths, or where it starts, where it is given none - up "
+            + "to its root directory, or past it up to where --confcutdir or its configuration file's directory stops it, a pytest before 8.0 "
+            + "that reads neither not read, and each below a directory it is given, ignored or not, as its tree's listing lists them, but in "
+            + "a directory pytest passes by - its norecursedirs, a virtual environment as its version knows one, __pycache__";
 
     /// <inheritdoc/>
     /// <remarks>
@@ -209,7 +238,15 @@ public sealed class PytestShards : ITestShardStrategy
         }
 
         var why = new List<string>();
+
+        // What started it: pytest's own program, or Python given -m pytest (Started).
+        if (Started(ended) is { } started)
+        {
+            why.Add(started);
+        }
+
         List<string>? header = null;
+        PytestRules? rules = null;
 
         try
         {
@@ -219,10 +256,31 @@ public sealed class PytestShards : ITestShardStrategy
             {
                 why.Add("its output shows no header of pytest's - -q and --no-header leave it out - so which plugins it ran with is not read");
             }
+            else
+            {
+                // The version its header names, whose rules it is read by: one whose rules are not read leaves it untold.
+                (rules, var unknown) = PytestRules.Of(PlatformLine.Match(header[0]).Groups[ReleaseGroup].Value, ended.Tests.Platform);
+
+                if (unknown is not null)
+                {
+                    why.Add(unknown);
+                }
+            }
+
+            // How its run ended, as it printed it: no early stop said, its summary last.
+            why.AddRange(Ending(ended.Output));
         }
         catch (Execution.PhaseOutputUnreadException ex)
         {
             why.Add($"its output could not be read, so which plugins it ran with is not read: {ex.Message.TrimEnd('.')}");
+        }
+
+        // An outcome of each test it was to run in its reports: each it was dealt, or as many as it says it collected.
+        if (ended.Reported is not true)
+        {
+            why.Add(ended.Reported is null
+                ? "how many tests it was to run is not read - its output says no count of what it collected that can be read, as one that met an error collecting says one beside it - so whether its reports hold an outcome of each is not read"
+                : "its reports do not hold an outcome of each test it was to run, as those of a run that stopped before its last test do not");
         }
 
         // The plugins installed that it loaded, by their distributions: what its header's line of them names.
@@ -240,8 +298,9 @@ public sealed class PytestShards : ITestShardStrategy
             why.Add($"its header names no root directory, so neither its configuration file nor which {Conftest} files pytest loads for its tests is read");
         }
 
-        // Each plugin -p loads, in each place pytest reads its options; but one it unloads.
-        var (places, configured) = Places(ended, header, root, why);
+        // Each plugin -p loads, in each place pytest reads its options, but one it unloads; and each option that stops it before
+        // its last test.
+        var (places, configured) = Places(ended, header, root, rules, why);
 
         foreach (var (place, words) in places)
         {
@@ -249,17 +308,60 @@ public sealed class PytestShards : ITestShardStrategy
             {
                 why.Add($"{place} loads {(loaded.Count == 1 ? "the plugin" : "the plugins")} {string.Join(", ", loaded)} with {Loads}");
             }
+
+            if (words.Options.FirstOrDefault(option => StopsEarly.Contains(option.Name)) is { } stops)
+            {
+                why.Add($"{place} gives {stops.Name}, with which pytest stops before its last test");
+            }
         }
 
         // The plugins its environment names, which pytest loads as it starts.
         why.AddRange(Set(ended, PluginsVariable).Select(variable => $"{variable.Name} is set in its environment, and pytest loads each plugin it names"));
 
-        if (root is not null)
+        if (root is not null && rules is not null)
         {
-            await ConftestsAsync(ended, root, places, configured, why, cancellationToken).ConfigureAwait(false);
+            await ConftestsAsync(ended, root, places, configured, rules, why, cancellationToken).ConfigureAwait(false);
         }
 
-        return why.Count == 0 ? null : $"pytest ends 1 where a test failed, whatever else a plugin it loads did, and {string.Join("; ", why)}";
+        return why.Count == 0 ? null : $"pytest ends 1 where a test failed, whatever else its run came to, and {string.Join("; ", why)}";
+    }
+
+    /// <summary>
+    /// The options that stop pytest before its last test: at the first failure or the count <c>--maxfail</c> gives, and at the
+    /// first failure of a step through its tests (<c>--stepwise</c>, in each of its spellings).
+    /// </summary>
+    private static readonly IReadOnlySet<string> StopsEarly = RunnerOptions.Set("-x --exitfirst --maxfail --sw --stepwise --sw-skip --stepwise-skip --sw-reset --stepwise-reset");
+
+    /// <summary>
+    /// A line pytest writes between rows of <c>!</c> where its run stops before its last test or is interrupted - <c>stopping
+    /// after 1 failures</c>, <c>Interrupted: ...</c>, an exit a test asked for (<c>_pytest.outcomes.Exit: ...</c>) - with what it says.
+    /// </summary>
+    private static readonly Regex StoppedLine = LinearRegex.Compile(@"^!{3,} (.+) !{3,}$");
+
+    /// <summary>The line pytest ends its run with: how its tests came out and how long it ran, between rows of <c>=</c>.</summary>
+    private static readonly Regex SummaryLine = LinearRegex.Compile(@"^=+ .+ in [0-9]+(\.[0-9]+)?s( \([0-9:]+\))? =+$");
+
+    /// <summary>
+    /// Why the run that printed <paramref name="output"/> may have ended by more than its tests, as pytest printed it: each line
+    /// between rows of <c>!</c> it wrote where it stopped early or was interrupted (<see cref="StoppedLine"/>), the first; and an
+    /// output whose last line is not its summary (<see cref="SummaryLine"/>) - what Python printed after it, an error that ended
+    /// it once its session was over.
+    /// </summary>
+    /// <param name="output">What it printed.</param>
+    /// <exception cref="Execution.PhaseOutputUnreadException">The output could not be read.</exception>
+    private static IEnumerable<string> Ending(Execution.PhaseOutput output)
+    {
+        var lines = output.Lines().Select(line => line.TrimEnd()).ToList();
+
+        if (lines.Select(line => StoppedLine.Match(line)).FirstOrDefault(match => match.Success) is { } stopped)
+        {
+            yield return $"its output says '{stopped.Groups[1].Value}' between rows of !, as pytest says where its run stops before its last test or is interrupted";
+        }
+
+        if (lines.LastOrDefault(line => line.Length > 0) is not { } last || !SummaryLine.IsMatch(last))
+        {
+            yield return "its output does not end with pytest's summary of how its tests came out, so what ended its run after them is not read";
+        }
     }
 
     /// <summary>The option that loads a plugin by its module's name, or unloads one (<see cref="Unloads"/>).</summary>
@@ -292,6 +394,15 @@ public sealed class PytestShards : ITestShardStrategy
     /// <summary>The file pytest loads as a plugin of its own from each directory of its tests, down from where it stops.</summary>
     private const string Conftest = "conftest.py";
 
+    /// <summary>The file a package's module is: pytest imports it as it collects in the package, as it imports a test module.</summary>
+    private const string Package = "__init__.py";
+
+    /// <summary>What a module pytest imports as its tests' ends with.</summary>
+    private const string PythonModule = ".py";
+
+    /// <summary>The name whose plugins pytest loads with the module that binds it at its top: a conftest.py, a test module, a package's.</summary>
+    private const string Plugins = "pytest_plugins";
+
     /// <summary>
     /// What each name a module binds begins with that pytest reads of a plugin of its own: <c>pytest_plugins</c>, the plugins
     /// it loads with it, and each hook it calls.
@@ -316,9 +427,6 @@ public sealed class PytestShards : ITestShardStrategy
     /// <summary>The directory pytest passes by wherever it is, as it collects: Python's cache of what it compiled.</summary>
     private const string Caches = "__pycache__";
 
-    /// <summary>The files a virtual environment is known by in its directory, which pytest passes by as it collects (its <c>_in_venv</c>).</summary>
-    private static readonly string[] Environments = ["pyvenv.cfg", "conda-meta/history"];
-
     /// <summary>The option that has pytest collect in a virtual environment too.</summary>
     private const string InEnvironments = "--collect-in-virtualenv";
 
@@ -342,7 +450,12 @@ public sealed class PytestShards : ITestShardStrategy
     /// What its <see cref="NoRecursion"/> holds, as pytest reads it; none where it could not be read, or something in it never
     /// closes, so pytest may pass no directory by; <see langword="null"/> where it sets none, and pytest's own are read.
     /// </param>
-    private sealed record Configured(string Named, string Whole, List<string>? Testpaths, List<string>? Unrecursing);
+    /// <param name="Modules">
+    /// The patterns of its <c>python_files</c>, the modules pytest imports as its tests' as it collects, as pytest reads them -
+    /// pytest's own where it sets none; <see langword="null"/> where it could not be read, or something in it never closes, so
+    /// any module may be one.
+    /// </param>
+    private sealed record Configured(string Named, string Whole, List<string>? Testpaths, List<string>? Unrecursing, IReadOnlyList<string>? Modules);
 
     /// <summary>
     /// The key of pytest's configuration a value given one of <see cref="Overrides"/> sets: what stands before its first
@@ -376,16 +489,20 @@ public sealed class PytestShards : ITestShardStrategy
     /// those gives with <see cref="Overrides"/>, which pytest reads in place of its configuration file's; and its
     /// configuration file's - the file its header names from its root directory (<paramref name="root"/>), read by the one
     /// owner of pytest's configuration (<see cref="Codebase.Languages.PyprojectExtractor.PytestArgs"/>) - with what else of
-    /// that file is read. Why one cannot be read is added to <paramref name="why"/>.
+    /// that file is read; each with the words of each file of arguments it names in their place, as the version its header
+    /// names reads them (<see cref="PytestRules.Expanded"/>). Why one cannot be read is added to <paramref name="why"/>.
     /// </summary>
     /// <param name="ended">How the run ended.</param>
     /// <param name="header">The lines of the header it printed; none where it printed none, or it cannot be read.</param>
     /// <param name="root">Its root directory, whole, as its header names it; none where it names none.</param>
+    /// <param name="rules">The rules of the version its header names; none where they are not known.</param>
     /// <param name="why">Why its failure may be beyond its red tests.</param>
-    private static (List<(string Place, RunnerWords Words)> Places, Configured? Config) Places(RedRunEnded ended, List<string>? header, string? root, List<string> why)
+    private static (List<(string Place, RunnerWords Words)> Places, Configured? Config) Places(RedRunEnded ended, List<string>? header, string? root, PytestRules? rules, List<string> why)
     {
         var tests = ended.Tests;
-        var places = new List<(string Place, RunnerWords Words)> { ("its command line", Options.Read(StartOf(ended.Command)!.Own)) };
+        var places = new List<(string Place, RunnerWords Words)>();
+
+        Add("its command line", [.. StartOf(ended.Command)!.Own]);
 
         foreach (var (name, value) in Set(ended, OptionsVariable))
         {
@@ -416,7 +533,7 @@ public sealed class PytestShards : ITestShardStrategy
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             why.Add($"its configuration file, '{file}', could not be read, so which plugins its {ConfiguredOptions} load is not read: {ex.Message.TrimEnd('.')}");
-            return (places, new Configured(file, whole, [], []));
+            return (places, new Configured(file, whole, [], [], null));
         }
 
         using var code = Codebase.CodeText.Of(text);
@@ -424,18 +541,27 @@ public sealed class PytestShards : ITestShardStrategy
         var called = Path.GetFileName(whole);
         var unrecursing = Codebase.Languages.PyprojectExtractor.PytestArgs(called, code.Lines, NoRecursion, out var unrecurses);
 
-        Add($"the {ConfiguredOptions} of '{file}', its configuration file,", Codebase.Languages.PyprojectExtractor.PytestArgs(called, code.Lines, ConfiguredOptions, out _));
-        return (places, new Configured(file, whole, Codebase.Languages.PyprojectExtractor.PytestArgs(called, code.Lines, TestPaths, out _), unrecurses ? unrecursing ?? [] : null));
+        var named = Codebase.Languages.PyprojectExtractor.PytestArgs(called, code.Lines, Codebase.Languages.PytestNaming.Files, out var names);
 
+        Add($"the {ConfiguredOptions} of '{file}', its configuration file,", Codebase.Languages.PyprojectExtractor.PytestArgs(called, code.Lines, ConfiguredOptions, out _));
+        return (places, new Configured(file, whole, Codebase.Languages.PyprojectExtractor.PytestArgs(called, code.Lines, TestPaths, out _), unrecurses ? unrecursing ?? [] : null, names ? named : Codebase.Languages.PytestNaming.DefaultFiles));
+
+        // The words of a place, each file of arguments they name read in place, as the version reads them.
         void Add(string place, List<string>? words)
         {
+            var (expanded, unread) = words is null ? (null, null) : PytestRules.Expanded(tests.Files, tests.Start, words, rules?.ArgsFiles);
+
             if (words is null)
             {
                 why.Add($"{place} cannot be read as pytest reads it - something in it never closes - so which plugins it loads is not read");
             }
+            else if (unread is not null)
+            {
+                why.Add($"{place} gives {unread}, so which plugins it loads is not read");
+            }
             else
             {
-                places.Add((place, Options.Read(words)));
+                places.Add((place, Options.Read(expanded!)));
             }
         }
     }
@@ -449,21 +575,28 @@ public sealed class PytestShards : ITestShardStrategy
     /// reads its options (<paramref name="places"/>), a node id by its file - or, where it is given none, from each of its
     /// <see cref="TestPaths"/> where it starts in its root directory, and from where it starts where it does not, or none of
     /// them may be there; up to the first directory above its root directory, its configuration file's and each that
-    /// <see cref="ConftestCut"/> names - where pytest stops at one of them; and each below a directory it is given, ignored or
-    /// not, as the tree's own listing lists them (<see cref="SplitTests.Listed"/>), but in a directory pytest passes by as it
-    /// collects - <see cref="Caches"/>, a virtual environment (<see cref="Environments"/>) unless <see cref="InEnvironments"/>
-    /// is given, and one each <see cref="NoRecursion"/> it may read names by a pattern of its name, as fnmatch matches it on
-    /// every system (<see cref="Codebase.Languages.PytestNaming.FnmatchEverywhere"/>), pytest's own (<see cref="Unrecursed"/>)
-    /// where its configuration file sets none - never one it is given or above one it is given, in any case, nor
-    /// below the plain part of a pattern, and its own <see cref="Conftest"/> read where it is right below one it is given and
-    /// its name begins <see cref="LoadedFirst"/>. One that cannot be read, a path the tree's listing cannot place, what the
-    /// listing names as one entry that may be a directory pytest collects in, and what pytest finds as a module
-    /// (<see cref="Modules"/>) are not read.
+    /// <see cref="ConftestCut"/> names - where pytest stops at one of them, and a pytest before 8.0 that reads no configuration
+    /// file and is given no <see cref="ConftestCut"/> at none, up to its file system's root, which is not read
+    /// (<see cref="PytestRules.CutAtRoot"/>); and each below a directory it is given, ignored or not, as the tree's own listing
+    /// lists them (<see cref="SplitTests.Listed"/>), but in a directory pytest passes by as it collects - <see cref="Caches"/>,
+    /// a virtual environment as its version knows one (<see cref="PytestRules.Environments"/>) unless
+    /// <see cref="InEnvironments"/> is given, and one each <see cref="NoRecursion"/> it may read names by a pattern of its name,
+    /// as fnmatch matches it on every system (<see cref="Codebase.Languages.PytestNaming.FnmatchEverywhere"/>), pytest's own
+    /// (<see cref="Unrecursed"/>) where its configuration file sets none - never one it is given or above one it is given, in
+    /// any case, nor below the plain part of a pattern, and its own <see cref="Conftest"/> read where it is right below one it
+    /// is given and its name begins <see cref="LoadedFirst"/>. And each module it may import as its tests', or as a package's
+    /// (<see cref="Package"/>), that binds <see cref="Plugins"/> at its top, whose plugins pytest loads with it: each file it is
+    /// given, the <see cref="Package"/> of each directory a <see cref="Conftest"/> it may load may be in, and below a directory it is given each
+    /// <see cref="Package"/> and each module a pattern of the <c>python_files</c> it may read names - its configuration file's,
+    /// pytest's own where it reads none, and each <see cref="Overrides"/> sets - or each module where one of them cannot be read
+    /// or matched. One that cannot be read, a path the tree's listing cannot place, what the listing names as one entry that
+    /// may be a directory pytest collects in, and what pytest finds as a module (<see cref="Modules"/>) are not read.
     /// </summary>
     /// <param name="ended">How the run ended.</param>
     /// <param name="root">Its root directory, whole, as its header names it.</param>
     /// <param name="places">Its options, in each place pytest reads them (<see cref="Places"/>).</param>
     /// <param name="configured">The configuration file it read; none where it read none.</param>
+    /// <param name="rules">The rules of the version its header names.</param>
     /// <param name="why">Why its failure may be beyond its red tests.</param>
     /// <param name="cancellationToken">Cancels the listing of its tree.</param>
     private static async Task ConftestsAsync(
@@ -471,6 +604,7 @@ public sealed class PytestShards : ITestShardStrategy
         string root,
         List<(string Place, RunnerWords Words)> places,
         Configured? configured,
+        PytestRules rules,
         List<string> why,
         CancellationToken cancellationToken)
     {
@@ -531,6 +665,14 @@ public sealed class PytestShards : ITestShardStrategy
             }
         }
 
+        // A pytest before 8.0 that reads no configuration file and is given no --confcutdir loads each conftest.py up to its
+        // file system's root, above its tree too.
+        if (!rules.CutAtRoot && configured is null && cuts.Count == 1)
+        {
+            why.Add($"pytest {rules.Release}, before 8.0, loads each {Conftest} up to its file system's root where it reads no configuration file and is given no {ConftestCut}, and those above its tree are not read");
+            return;
+        }
+
         // What it is given, a node id by its file; and where it is given none, what it collects then: each whole, but the plain
         // part of a pattern, below which pytest collects from what the pattern matches.
         List<(string Path, bool Node, bool Whole, string Said)> given =
@@ -560,6 +702,19 @@ public sealed class PytestShards : ITestShardStrategy
         var below = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var held = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        // Each module pytest may import as a test module, or as a package's __init__.py, for what it is given - whose
+        // pytest_plugins it loads: each file it is given; the __init__.py of each directory from them up to where it may stop;
+        // and below a directory it is given, where it collects, each __init__.py and each module the patterns of each
+        // python_files it may read name - its configuration file's, pytest's own where it reads none, and each -o sets - or
+        // any module where one of them cannot be read or matched.
+        var imported = new SortedSet<string>(StringComparer.Ordinal);
+        List<IReadOnlyList<string>?> naming =
+        [
+            configured is null ? Codebase.Languages.PytestNaming.DefaultFiles : configured.Modules,
+            .. places.SelectMany(place => Overridden(place.Words, Codebase.Languages.PytestNaming.Files)).Select(value => (IReadOnlyList<string>?)Codebase.Languages.PyprojectExtractor.ShellWords(value)),
+        ];
+        var patterns = naming.Any(named => named is null || named.Any(Codebase.Languages.PytestNaming.Unmatchable)) ? null : naming.SelectMany(named => named!).ToList();
+
         foreach (var (path, node, whole, said) in given)
         {
             if (Placed(tests, path) is not { } placed)
@@ -574,6 +729,10 @@ public sealed class PytestShards : ITestShardStrategy
             if (!file)
             {
                 below[placed] = whole && below.GetValueOrDefault(placed, true);
+            }
+            else if (placed.EndsWith(PythonModule, StringComparison.Ordinal))
+            {
+                imported.Add(placed);
             }
 
             for (var directory = file ? Codebase.CodeGraphIds.DirectoryOf(placed) : placed;
@@ -627,6 +786,13 @@ public sealed class PytestShards : ITestShardStrategy
                     continue;
                 }
 
+                if (!repository && entry.IsUtf8 && (reach is Reach.Collected or Reach.Unpruned)
+                    && (Codebase.CodeGraphIds.FileName(path) == Package
+                        || (patterns is null ? path.EndsWith(PythonModule, StringComparison.Ordinal) : Codebase.Languages.PytestNaming.CollectsFile(path, patterns))))
+                {
+                    imported.Add(path);
+                }
+
                 if (!repository && Codebase.CodeGraphIds.FileName(path) == Conftest)
                 {
                     if (entry.IsUtf8)
@@ -661,11 +827,52 @@ public sealed class PytestShards : ITestShardStrategy
         foreach (var directory in directories.Order(StringComparer.Ordinal))
         {
             var conftest = Codebase.CodeGraphIds.In(directory, Conftest);
-            var at = Path.Combine(tests.Tree, conftest);
+
+            imported.Add(Codebase.CodeGraphIds.In(directory, Package));
+
+            if (TopOf(conftest, "which pytest may load for its tests", "whether it loads a plugin or is one") is not { } top)
+            {
+                continue;
+            }
+
+            if (top.Unread is { } unread)
+            {
+                why.Add($"'{conftest}', which pytest may load for its tests, is not read whole - {unread} - so whether it loads a plugin or is one is not read");
+            }
+            else if (top.Names.Where(name => name.StartsWith(PluginNames, StringComparison.Ordinal)).ToList() is { Count: > 0 } plugin)
+            {
+                why.Add($"'{conftest}', which pytest may load for its tests, binds {string.Join(", ", plugin)} at its top - pytest_plugins loads the plugins it names, and any other name that begins {PluginNames} is a hook pytest calls of it");
+            }
+        }
+
+        // Each module once, a conftest.py read as one above: of a module pytest imports for its tests it reads its
+        // pytest_plugins alone, and calls no hook of it.
+        foreach (var module in imported.Where(module => Codebase.CodeGraphIds.FileName(module) != Conftest))
+        {
+            if (TopOf(module, "a module pytest may import for its tests", "whether it loads a plugin") is not { } top)
+            {
+                continue;
+            }
+
+            if (top.Unread is { } unread)
+            {
+                why.Add($"'{module}', a module pytest may import for its tests, is not read whole - {unread} - so whether it loads a plugin is not read");
+            }
+            else if (top.Names.Contains(Plugins, StringComparer.Ordinal))
+            {
+                why.Add($"'{module}', a module pytest may import for its tests, binds {Plugins} at its top, and pytest loads the plugins it names");
+            }
+        }
+
+        // What the top of the file at path binds, as the graph reads Python; none where it is not there, or could not be read,
+        // which is said, as what it is and what of it is not read then.
+        (IReadOnlyList<string> Names, string? Unread)? TopOf(string path, string what, string whether)
+        {
+            var at = Path.Combine(tests.Tree, path);
 
             if (!tests.Files.FileExists(at))
             {
-                continue;
+                return null;
             }
 
             string text;
@@ -676,21 +883,12 @@ public sealed class PytestShards : ITestShardStrategy
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                why.Add($"'{conftest}', which pytest may load for its tests, could not be read, so whether it loads a plugin or is one is not read: {ex.Message.TrimEnd('.')}");
-                continue;
+                why.Add($"'{path}', {what}, could not be read, so {whether} is not read: {ex.Message.TrimEnd('.')}");
+                return null;
             }
 
             using var code = Codebase.CodeText.Of(text);
-            var (names, unread) = Python.TopNames(new Codebase.CodeFileInput(conftest, code));
-
-            if (unread is not null)
-            {
-                why.Add($"'{conftest}', which pytest may load for its tests, is not read whole - {unread} - so whether it loads a plugin or is one is not read");
-            }
-            else if (names.Where(name => name.StartsWith(PluginNames, StringComparison.Ordinal)).ToList() is { Count: > 0 } plugin)
-            {
-                why.Add($"'{conftest}', which pytest may load for its tests, binds {string.Join(", ", plugin)} at its top - pytest_plugins loads the plugins it names, and any other name that begins {PluginNames} is a hook pytest calls of it");
-            }
+            return Python.TopNames(new Codebase.CodeFileInput(path, code));
         }
 
         // How far pytest may collect in a directory, by the nearest one it is given at or above it, once each.
@@ -727,7 +925,7 @@ public sealed class PytestShards : ITestShardStrategy
             var name = Codebase.CodeGraphIds.FileName(directory);
 
             return name == Caches
-                || (!inEnvironments && Environments.Any(marker => files.Contains(Codebase.CodeGraphIds.In(directory, marker))))
+                || (!inEnvironments && rules.Environments.Any(marker => files.Contains(Codebase.CodeGraphIds.In(directory, marker))))
                 || passing.All(patterns => patterns.Any(pattern => pattern.IndexOfAny(Separators) < 0 && Codebase.Languages.PytestNaming.FnmatchEverywhere(name, pattern)));
         }
     }
@@ -851,8 +1049,14 @@ public sealed class PytestShards : ITestShardStrategy
     /// <summary>The line pytest begins the header of its session with.</summary>
     private static readonly Regex SessionStarts = LinearRegex.Compile(@"^=+ test session starts =+$");
 
-    /// <summary>The line of its header that says its platform and its versions, which <c>--no-header</c> leaves out, and its first.</summary>
-    private static readonly Regex PlatformLine = LinearRegex.Compile(@"^platform \S+ -- Python \S+, pytest-");
+    /// <summary>
+    /// The line of its header that says its platform and its versions, which <c>--no-header</c> leaves out, and its first: pytest's
+    /// own version its <see cref="ReleaseGroup"/>.
+    /// </summary>
+    private static readonly Regex PlatformLine = LinearRegex.Compile(@"^platform \S+ -- Python \S+, pytest-(?<release>[^,\s]+)");
+
+    /// <summary>The group of <see cref="PlatformLine"/> that holds pytest's version.</summary>
+    private const string ReleaseGroup = "release";
 
     /// <summary>What the line of its header that names the plugins it ran with begins with.</summary>
     private const string PluginsLine = "plugins:";
@@ -904,6 +1108,71 @@ public sealed class PytestShards : ITestShardStrategy
         return header is [var first, ..] && PlatformLine.IsMatch(first) ? header : null;
     }
 
+    /// <summary>
+    /// The line pytest says what it collected with, once it has (its terminal reporter's <c>report_collect</c>, read in 9.2.0's
+    /// source): how many tests, then each count of what else came of it - its errors, those it deselected, the modules it
+    /// skipped, and how many it selected where it did not keep them all.
+    /// </summary>
+    private static readonly Regex CollectedLine = LinearRegex.Compile(@"^(?:collecting \.\.\. )?collected (?<count>[0-9]{1,9}) items?(?<rest>(?: / [0-9]{1,9} (?:errors?|deselected|skipped|selected))*)$");
+
+    /// <summary>One count of what else came of a collection, after <see cref="CollectedLine"/>'s count of tests.</summary>
+    private static readonly Regex CollectedPart = LinearRegex.Compile(@" / (?<count>[0-9]{1,9}) (?<what>errors?|deselected|skipped|selected)");
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Its first line that says what it collected (<see cref="CollectedLine"/>): the tests it kept - those it selected, or all
+    /// those it collected less those it deselected - and a test case for each module it skipped as it collected, which its
+    /// JUnit report names too. None where the line says an error collecting, after which its report names what it could not
+    /// collect, or where it says none - <c>-q</c> leaves it out.
+    /// </remarks>
+    public int? Collected(Execution.PhaseOutput output)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+
+        Match line;
+
+        try
+        {
+            line = output.Lines().Select(said => CollectedLine.Match(said.TrimEnd())).FirstOrDefault(match => match.Success) ?? Match.Empty;
+        }
+        catch (Execution.PhaseOutputUnreadException)
+        {
+            return null;
+        }
+
+        if (!line.Success)
+        {
+            return null;
+        }
+
+        var collected = Count(line);
+        int? selected = null;
+        var deselected = 0;
+        var skipped = 0;
+
+        foreach (Match part in CollectedPart.Matches(line.Groups["rest"].Value))
+        {
+            switch (part.Groups["what"].Value)
+            {
+                case "error" or "errors":
+                    return null;
+                case "deselected":
+                    deselected = Count(part);
+                    break;
+                case "skipped":
+                    skipped = Count(part);
+                    break;
+                default:
+                    selected = Count(part);
+                    break;
+            }
+        }
+
+        return (selected ?? collected - deselected) + skipped;
+
+        static int Count(Match said) => int.Parse(said.Groups["count"].Value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
@@ -922,9 +1191,10 @@ public sealed class PytestShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(tests);
 
         var start = StartOf(tests.Command)!;
-        var words = Options.Read(start.Own);
+        var (words, unread) = Own(tests, start);
 
         return start.Problem
+            ?? (unread is null ? null : $"its args give {unread}")
             ?? words.UnclearProblem
             ?? words.Refused(Refused)
             ?? (words.Targets.FirstOrDefault(target => target.Contains(Separator, StringComparison.Ordinal)) is { } node
@@ -981,7 +1251,7 @@ public sealed class PytestShards : ITestShardStrategy
         // The collection asked with what is given last, and the node ids it printed before its first blank line.
         async Task<(ShardAnswer Answer, List<string> Ids)> ListedAsync(IReadOnlyList<string> last)
         {
-            var listing = start.Giving(tests.Command, Options.Read(start.Own).With(["--collect-only", "--verbosity=-1", .. last], null, Report, Alternative)) with { Environment = environment };
+            var listing = start.Giving(tests.Command, Own(tests, start).Words.With(["--collect-only", "--verbosity=-1", .. last], null, Report, Alternative)) with { Environment = environment };
             var said = await tests.Ask(listing, cancellationToken).ConfigureAwait(false);
 
             return (said, [.. said.Output.Split('\n').Select(line => line.TrimEnd('\r')).TakeWhile(line => line.Length > 0).Where(line => line.Contains(Separator, StringComparison.Ordinal))]);
@@ -1029,7 +1299,7 @@ public sealed class PytestShards : ITestShardStrategy
 
                 return run with
                 {
-                    Command = start.Giving(run.Command, Options.Read(start.Own).With([$"{Report}={report}", $"{BaseTemp}={run.Results}{BaseTempEnding}"], [.. ids], Report, Alternative, BaseTemp)),
+                    Command = start.Giving(run.Command, Own(tests, start).Words.With([$"{Report}={report}", $"{BaseTemp}={run.Results}{BaseTempEnding}"], [.. ids], Report, Alternative, BaseTemp)),
                     Report = ShardReports.At(tests, report, tests.Start),
                 };
             });
@@ -1104,6 +1374,177 @@ public sealed class PytestShards : ITestShardStrategy
 
             return rest.IndexOf('[', StringComparison.Ordinal) is var bracket and >= 0 ? rest[..bracket] : rest;
         }
+    }
+
+    /// <summary>
+    /// The words pytest is given of its own by <paramref name="start"/>, read as its command line is (<see cref="Options"/>),
+    /// each file of arguments they name read in its place as pytest would read it, the version that runs not known before it
+    /// runs (<see cref="PytestRules.Expanded"/>): the one reading of them for what refuses a split, the listing and each shard's
+    /// command - which reads them where they are, so that each shard is given them, read - as a run's are read where it is told
+    /// by (<see cref="Places"/>). Why they cannot be read where they cannot; its words as they stand then, for nothing is
+    /// split.
+    /// </summary>
+    /// <param name="tests">The leg's tests: where they start, and the file system they are on.</param>
+    /// <param name="start">How the command starts pytest.</param>
+    private static (RunnerWords Words, string? Unread) Own(SplitTests tests, RunnerStart start)
+    {
+        var (expanded, unread) = PytestRules.Expanded(tests.Files, tests.Start, start.Own, argsFiles: null);
+
+        return (Options.Read(expanded ?? start.Own), unread);
+    }
+
+    /// <summary>
+    /// Why what started the run that ended as <paramref name="ended"/> may not have been pytest itself, as a clause;
+    /// <see langword="null"/> where it was. Python given <c>-m pytest</c> - Python by the one rule of its programs' names
+    /// (<see cref="PythonStart.Reads"/>), bare or by a path - is pytest unless where it starts holds a module or a package of
+    /// pytest's name, which Python imports first, before its own installed one (<see cref="Shadows"/>); pytest's own program
+    /// named bare is the one its search path finds; one named by a path is pytest only where its file is the console script
+    /// an installer writes for pytest's command (<see cref="ConsoleScript"/>) - not a program of its own, such as Windows'
+    /// launcher, whose script cannot be read.
+    /// </summary>
+    /// <param name="ended">How the run ended, and what it was started as.</param>
+    private static string? Started(RedRunEnded ended)
+    {
+        var tests = ended.Tests;
+        var program = ended.Command.Program;
+
+        if (PythonStart.Reads(program))
+        {
+            return Shadows(tests.Files, tests.Start);
+        }
+
+        if (program.IndexOfAny(Separators) < 0)
+        {
+            return null;
+        }
+
+        string text;
+
+        try
+        {
+            text = tests.Files.ReadAllText(Path.Combine(tests.Start, program));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"'{program}', which started it, could not be read, so whether it is the script an installer writes for pytest's command is not read: {ex.Message.TrimEnd('.')}";
+        }
+
+        return ConsoleScript(text)
+            ? null
+            : $"'{program}', which started it, is not the script an installer writes for pytest's command - a program of its own, as Windows' launcher is, is not read - so what it ran is not read";
+    }
+
+    /// <summary>
+    /// Why Python given <c>-m pytest</c> in <paramref name="start"/>, which puts where it starts first on its path, may import
+    /// another <c>pytest</c> there before the one it installed, as a clause - the first it finds; <see langword="null"/> where
+    /// nothing there is one. Each name its importer finds a module or a package by (its <c>FileFinder</c>): a directory of
+    /// pytest's name that holds a package's <c>__init__</c> - one without is part of a namespace, which an installed package
+    /// goes before - then a module of its name, its source, its compiled code or an extension of Python's built for any version
+    /// or system. Matched in any case, as <c>PYTHONCASEOK</c> has it matched, and whatever options Python is given: more than
+    /// Python imports, never fewer. Where what is there cannot be listed, any of them may be.
+    /// </summary>
+    /// <param name="files">The file system where it starts is on.</param>
+    /// <param name="start">Where it starts, whole.</param>
+    private static string? Shadows(IFileSystem files, string start)
+    {
+        try
+        {
+            var package = Path.Combine(start, Program);
+
+            var shadow = files.DirectoryExists(package) && files.EnumerateFiles(package, recursive: false).Select(Path.GetFileName).OfType<string>().FirstOrDefault(name => Imported(name, "__init__")) is { } init
+                ? $"{Program}/{init}"
+                : files.EnumerateFiles(start, recursive: false).Select(Path.GetFileName).OfType<string>().FirstOrDefault(name => Imported(name));
+
+            return shadow is null ? null : $"where it starts holds '{shadow}', which Python given {Module} {Program} imports before the pytest it installed, so what it ran is not read";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"where it starts could not be listed, so whether it holds a module of pytest's name, which Python given {Module} {Program} imports before the pytest it installed, is not read: {ex.Message.TrimEnd('.')}";
+        }
+
+        // A name the importer finds the module by: its source, compiled code or an extension, for any version or system.
+        static bool Imported(string name, string module = Program)
+        {
+            if (!name.StartsWith(module + ".", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var suffix = name[module.Length..].ToLowerInvariant();
+
+            return suffix is ".py" or ".pyw" or ".pyc" || suffix.EndsWith(".so", StringComparison.Ordinal) || suffix.EndsWith(".pyd", StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// The scripts installers write for a command of pytest's (its entry point, <c>pytest:console_main</c>), each line after
+    /// its comments, blank lines and how it starts Python, a <c>'</c> for each <c>"</c>: pip's and pypa's installer's
+    /// (distlib's <c>SCRIPT_TEMPLATE</c>, <c>installer.scripts</c>), and uv's.
+    /// </summary>
+    private static readonly string[][] ConsoleScripts =
+    [
+        [
+            "import re",
+            "import sys",
+            "from pytest import console_main",
+            "if __name__ == '__main__':",
+            @"    sys.argv[0] = re.sub(r'(-script\.pyw|\.exe)?$', '', sys.argv[0])",
+            "    sys.exit(console_main())",
+        ],
+        [
+            "import sys",
+            "from pytest import console_main",
+            "if __name__ == '__main__':",
+            "    if sys.argv[0].endswith('-script.pyw'):",
+            "        sys.argv[0] = sys.argv[0][:-11]",
+            "    elif sys.argv[0].endswith('.exe'):",
+            "        sys.argv[0] = sys.argv[0][:-4]",
+            "    sys.exit(console_main())",
+        ],
+    ];
+
+    /// <summary>
+    /// How an installer's script starts Python where the path of its program cannot stand in its first line - it holds a
+    /// blank, or is too long: by the shell, which runs Python with the script, the path quoted (distlib's
+    /// <c>_build_shebang</c>); followed by a line that closes the string Python reads those lines as.
+    /// </summary>
+    private static readonly Regex ShellStart = LinearRegex.Compile(@"^'''exec' (""[^""]+""|\S+) ""\$0"" ""\$@""$");
+
+    /// <summary>
+    /// Whether <paramref name="text"/> is the console script an installer writes for pytest's command: a first line that
+    /// starts Python - by its path, through <c>env</c>, or through the shell (<see cref="ShellStart"/>) - then one of
+    /// <see cref="ConsoleScripts"/>.
+    /// </summary>
+    /// <param name="text">The file's text.</param>
+    private static bool ConsoleScript(string text)
+    {
+        var lines = text.Split('\n').Select(line => line.TrimEnd()).Where(line => line.Length > 0).ToList();
+
+        if (lines is not [var first, ..] || !first.StartsWith("#!", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var shebang = first[2..].Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var at = 1;
+
+        if (shebang is ["/bin/sh"])
+        {
+            if (lines.Count < 3 || ShellStart.Match(lines[1]) is not { Success: true } shell || lines[2] != "' '''" || !PythonStart.Reads(shell.Groups[1].Value.Trim('"')))
+            {
+                return false;
+            }
+
+            at = 3;
+        }
+        else if (shebang is not ([var python] or ["/usr/bin/env", var python]) || !PythonStart.Reads(python))
+        {
+            return false;
+        }
+
+        var script = lines.Skip(at).Where(line => !line.StartsWith('#')).Select(line => line.Replace('"', '\'')).ToList();
+
+        return ConsoleScripts.Any(written => script.SequenceEqual(written, StringComparer.Ordinal));
     }
 
     /// <summary>Whether <paramref name="command"/> starts pytest: by its own program, or by Python given <c>-m pytest</c>.</summary>

@@ -402,7 +402,9 @@ public sealed partial class HelpTests
         Assert.Contains("dotnet test on VSTest", untold);
         Assert.Contains(
             "A process, a shard or the whole command that failed and whose reports name red tests may have failed beyond them, "
-                + "and --json carries that on the leg as red: beyond - the part, and why - as its line says it. The one strategy that "
+                + "and --json carries that on the leg as red: beyond - the part, and why - as its line says it, beside told, which every "
+                + "line this release writes holds: a red read back without it that names red tests, an earlier release's, is read as one "
+                + "whose run may have failed beyond them. The one strategy that "
                 + "serves its runner says whether that failure is theirs alone, by what the runner itself defines - its exit codes, "
                 + "its report's own fields - read of that run where the runner reads it, and nothing else; anything it leaves unread "
                 + "leaves it untold, naming what: dotnet test on Microsoft.Testing.Platform by its exit code 2, which dotnet test "
@@ -412,16 +414,26 @@ public sealed partial class HelpTests
                 + "count of tests, coverage or a deadline, and their builds register no extension but "
                 + "Microsoft.Testing.Platform.MSBuild, Microsoft.Testing.Extensions.Telemetry, Microsoft.Testing.Extensions.TrxReport "
                 + "- what one registers read only of the entry point its build generates, where the platform's MSBuild package is "
-                + "there to generate it, never of its project's own; pytest by its exit code 1, which pytest ends with where tests "
-                + "it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal "
-                + "error, 4 at a usage error, 5 where it collected no test - where its run loads no plugin beyond pytest's own: its "
-                + "header names none, -p names none but one it unloads (no:) on its command line, in PYTEST_ADDOPTS, in an addopts "
-                + "-o gives or in its configuration file's addopts, PYTEST_PLUGINS is not set, and no conftest.py pytest may load "
-                + "for its tests binds pytest_plugins or any other name that begins pytest_, a hook's, at its top: one in each "
-                + "directory from each path it is given - its testpaths, or where it starts, where it is given none - up to its "
-                + "root directory, or past it up to where --confcutdir or its configuration file's directory stops it, and each "
-                + "below a directory it is given, ignored or not, as its tree's listing lists them, but in a directory pytest passes "
-                + "by - its norecursedirs, a virtual environment, __pycache__. Every other leaves it untold, naming why: "
+                + "there to generate it, never of its project's own - each as its build said it before the tests started, which the "
+                + "record MSBuild wrote as they started must say the same of; pytest by its exit code 1, which pytest ends with where "
+                + "tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an "
+                + "internal error, 4 at a usage error, 5 where it collected no test - where its header names a final release from "
+                + "7.0.0 through 9.2, each rule that differs between them read as that version holds it; it was started as pytest "
+                + "found on its search path, as the script an installer writes for pytest's command, or as Python given -m pytest "
+                + "where it starts holds no module or package of pytest's name; its reports hold an outcome of each test it was to "
+                + "run - each a shard was dealt, or as many as it says it collected, with no error collecting - its output says "
+                + "nothing between rows of ! and ends with its summary, and no -x, --maxfail or --stepwise stops it early; and it "
+                + "loads no plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its "
+                + "command line, in PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, each file of "
+                + "arguments (@) read in place as its version reads them, PYTEST_PLUGINS is not set, no test module or package's "
+                + "__init__.py it may import binds pytest_plugins at its top, and no conftest.py pytest may load for its tests binds "
+                + "pytest_plugins or any other name that begins pytest_, a hook's, at its top - none of them binding a name there by "
+                + "code no statement of it says, globals(), exec or its own module through sys.modules - one in each directory from "
+                + "each path it is given - its testpaths, or where it starts, where it is given none - up to its root directory, or "
+                + "past it up to where --confcutdir or its configuration file's directory stops it, a pytest before 8.0 that reads "
+                + "neither not read, and each below a directory it is given, ignored or not, as its tree's listing lists them, but in "
+                + "a directory pytest passes by - its norecursedirs, a virtual environment as its version knows one, __pycache__. "
+                + "Every other leaves it untold, naming why: "
                 + string.Join(", ", untold)
                 + "; and where no one strategy serves a runner, nothing it defines is read. A leg whose run may have failed beyond the "
                 + "tests it named is never held as red before a work item's changes ('help workflows').",
@@ -431,16 +443,22 @@ public sealed partial class HelpTests
             "Where a process, a shard or the whole command failed and its reports name red tests, `red` carries `beyond` - the "
                 + "part, and why - where its run may have failed beyond them. Only the runner's own strategy says that failure is "
                 + "theirs alone, by what the runner itself defines, read of that run where the runner reads it, and anything unread "
-                + "leaves it untold, naming what: pytest, by its exit code 1 where its run loads no plugin beyond pytest's own - its "
-                + "header names none, no `-p` loads one on its command line, in `PYTEST_ADDOPTS` or in its configuration file's "
-                + "`addopts`, `PYTEST_PLUGINS` is not set, and no `conftest.py` it may load for its tests - one in each directory up "
-                + "to its root directory from each path it is given, and each below a directory it is given, ignored or not, but "
-                + "in a directory pytest passes by - binds `pytest_plugins` or a hook at its top; Microsoft.Testing.Platform, by `dotnet test` ending 2, which it ends with only where each "
+                + "leaves it untold, naming what: pytest, by its exit code 1 where its header names a final release from 7.0.0 "
+                + "through 9.2, read by that version's rules, it was started as pytest itself, its reports hold an outcome of each "
+                + "test it collected and nothing stopped it early, and its run loads no plugin beyond pytest's own - its header names "
+                + "none, no `-p` loads one on its command line, in `PYTEST_ADDOPTS` or in its configuration file's `addopts`, a file "
+                + "of arguments (`@`) among them, `PYTEST_PLUGINS` is not set, no test module or package's `__init__.py` it may "
+                + "import binds `pytest_plugins`, and no `conftest.py` it may load for its tests - one in each directory up to its "
+                + "root directory from each path it is given, and each below a directory it is given, ignored or not, but in a "
+                + "directory pytest passes by - binds `pytest_plugins` or a hook at its top, by a statement that says it; "
+                + "Microsoft.Testing.Platform, by `dotnet test` ending 2, which it ends with only where each "
                 + "application that failed ended 2, where each test it was dealt reported an outcome - a leg run as one process "
                 + "lists none - nothing its applications read - their command line, their configuration file, their variables, "
                 + "their project's own - asks for a least count of tests, coverage or a deadline, and their builds register no "
                 + "extension but those shown unable to end a session, read of the entry point a build generates and never of a "
-                + "project's own - a test failed ends it 2 before it asks of any of those. Every other runner leaves it "
+                + "project's own, as the build said it before the tests started - a test failed ends it 2 before it asks of any of "
+                + "those. A red read back that names red tests and not `told`, which every line this release writes holds, is read "
+                + "as one whose run may have failed beyond them. Every other runner leaves it "
                 + "untold, naming why - VSTest ends 1 wherever its run failed, and jest's and vitest's reports say one success, "
                 + "false wherever a test failed - and `dssharness help legs` lists which runners say it and how. A leg whose run may "
                 + "have failed beyond its named tests is never held as red before a work item's changes.",
@@ -456,16 +474,40 @@ public sealed partial class HelpTests
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
-            "where that run loads no plugin beyond pytest's own, by any way pytest loads one, each read through its one owner: "
-                + "the header that run printed names none it ran with, its `plugins:` line absent or empty - a header its output "
-                + "does not show, as `-q` and `--no-header` leave it, is not read; no `-p` loads one - `-p no:` unloads one - on "
-                + "its command line, in `PYTEST_ADDOPTS` of its environment, in an `addopts` either of those sets with `-o`, or in "
-                + "the `addopts` of the configuration file its header names from its root directory, read by the owner that reads "
-                + "its `python_files` and the rest (`PyprojectExtractor.PytestArgs`); `PYTEST_PLUGINS` is not set; and no "
-                + "`conftest.py` pytest may load for its tests binds a name at its top that begins `pytest_`, its `pytest_plugins` "
-                + "or a hook, declared, assigned or imported alike, as the graph's reading of Python reads it "
-                + "(`PythonExtractor.TopNames`): one that holds fixtures alone leaves it told, and one that cannot be read whole, "
-                + "or whose `*` import may bind any name, is not read. Those it may load are read as more than it loads, never "
+            "pytest says it by its exit code 1, which it ends with only where tests it ran failed - 2 where its run was "
+                + "interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - read by the rules of the "
+                + "version its header names: one table keyed by version, each rule that differs between its final releases 7.0.0 "
+                + "through 9.2 cited from pytest's changelog (`PytestRules`: `conftest.py` files loaded up to its file system's "
+                + "root before 8.0 where no configuration file or `--confcutdir` stops it, files of arguments from 8.2, a virtual "
+                + "environment known by an activate script before 8.3, by its `pyvenv.cfg` from 8.3 and by a conda environment's "
+                + "history from 8.3.2), any other - a pre-release, a development build, an older or a newer one - leaving it "
+                + "untold; where what started it was pytest (`PytestShards.Started`): its own program, bare, the console script "
+                + "an installer writes for its command, named by a path and read from its text, or Python - by the one rule of its "
+                + "names (`PythonStart.Reads`), bare or by a path - given `-m pytest` where it starts holds no module or package "
+                + "of pytest's name, which Python imports first; where its reports hold an outcome of each test it was to run - "
+                + "each a shard was dealt, and of one process as many as its line of what it collected says "
+                + "(`PytestShards.Collected`), none read where it says an error collecting - its output says nothing between rows "
+                + "of `!` and ends with its summary, and no `-x`, `--maxfail` or `--stepwise` is given in any place it reads its "
+                + "options; and where that run loads no plugin beyond pytest's own, by any way pytest loads one, each read through "
+                + "its one owner: the header that run printed names none it ran with, its `plugins:` line absent or empty - a "
+                + "header its output does not show, as `-q` and `--no-header` leave it, is not read; no `-p` loads one - `-p no:` "
+                + "unloads one - on its command line, in `PYTEST_ADDOPTS` of its environment, in an `addopts` either of those sets "
+                + "with `-o`, or in the `addopts` of the configuration file its header names from its root directory, read by the "
+                + "owner that reads its `python_files` and the rest (`PyprojectExtractor.PytestArgs`), each file of arguments (`@`) "
+                + "read in its place as its version reads them (`PytestRules.Expanded`, the one reader of them for what tells a "
+                + "run and for each shard's command alike); `PYTEST_PLUGINS` is not set; no test module or package's `__init__.py` "
+                + "pytest may import for its tests binds `pytest_plugins` at its top; and no `conftest.py` pytest may load for its "
+                + "tests binds a name at its top that begins `pytest_`, its `pytest_plugins` or a hook, declared, assigned or "
+                + "imported alike, as the graph's reading of Python reads it (`PythonExtractor.TopNames`): one that holds fixtures "
+                + "alone leaves it told, and one that cannot be read whole, or whose `*` import may bind any name, is not read, nor "
+                + "one whose code may bind a name at its top that no statement of it says - a write through `globals()`, or "
+                + "`vars()` or `locals()` given nothing, a function's or a frame's globals, `exec` or `eval`, its own module "
+                + "through `sys.modules` or imported by its name, a `__getattr__` or `__dir__` of its own - while each name a "
+                + "`global` statement declares is one it binds. The modules it may import are each file it is given, the "
+                + "`__init__.py` of each directory a `conftest.py` it may load may be in, and below a directory it is given each "
+                + "`__init__.py` and each module the patterns of its `python_files` name - its configuration file's, pytest's own "
+                + "where it reads none, and each `-o` sets - or each module where one of them cannot be matched. Those it may load "
+                + "are read as more than it loads, never "
                 + "fewer (`PytestShards.ConftestsAsync`): one in each directory from each path it is given - a node id by its "
                 + "file; where it is given none, each of its `testpaths` where it starts in its root directory, and where it "
                 + "starts where it does not, or where none of them may be there - up to the highest of its root directory, its "
@@ -495,6 +537,19 @@ public sealed partial class HelpTests
                 + "(`FlowProof.HeldOnly`), whatever those tests were proved.",
             architecture,
             StringComparison.Ordinal);
+        Assert.Contains(
+            "each held to what the last build of its project said, as it was read before the leg's first process of tests "
+                + "started - the tests are the work's own code, and can write a record after it was written - a record that says "
+                + "another of what it registers or of its variables, or whose build said nothing of it, leaving the part untold "
+                + "(`BuiltApplication.Differs`), and the options the build said read beside the record's;",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Every line this release writes says `told`, that what wrote it was told whether the leg's run failed beyond its "
+                + "red tests: one read back without it that names red tests, an earlier release's, reads as one whose run may "
+                + "have (`LegRed.Unsaid`), as a proof's leg read back without it does (`FlowProofLeg.Said`).",
+            architecture,
+            StringComparison.Ordinal);
 
         foreach (var owner in new[]
         {
@@ -514,6 +569,14 @@ public sealed partial class HelpTests
             $"{nameof(DssHarness.Core.Git.GitTreeFiles)}.{nameof(DssHarness.Core.Git.GitTreeFiles.ListTreeFilesAsync)}",
             $"{nameof(DssHarness.Core.Testing.Shards.TestsRan)}.{nameof(DssHarness.Core.Testing.Shards.TestsRan.RedBeyond)}",
             $"{nameof(DssHarness.Core.Orchestration.Flow.FlowProof)}.{nameof(DssHarness.Core.Orchestration.Flow.FlowProof.HeldOnly)}",
+            $"{nameof(DssHarness.Core.Orchestration.Flow.FlowProofLeg)}.{nameof(DssHarness.Core.Orchestration.Flow.FlowProofLeg.Said)}",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.Unsaid)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy)}.{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy.Collected)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.PytestShards)}.{nameof(DssHarness.Core.Testing.Shards.PytestShards.Collected)}",
+            nameof(DssHarness.Core.Testing.Shards.PytestRules),
+            $"{nameof(DssHarness.Core.Testing.Shards.PytestRules)}.{nameof(DssHarness.Core.Testing.Shards.PytestRules.Expanded)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.PythonStart)}.{nameof(DssHarness.Core.Testing.Shards.PythonStart.Reads)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.BuiltApplication)}.{nameof(DssHarness.Core.Testing.Shards.BuiltApplication.Differs)}",
             $"{nameof(DssHarness.Core.Orchestration.Flow.FlowProofLeg)}.{nameof(DssHarness.Core.Orchestration.Flow.FlowProofLeg.Beyond)}",
         })
         {

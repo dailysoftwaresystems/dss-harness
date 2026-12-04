@@ -227,17 +227,26 @@ public sealed class AgainAskTests
     }
 
     /// <summary>
-    /// A choice that says red tests absent, or units holding red tests run again, and is no run again cannot be: read from
-    /// another machine's ledger, it is said so.
+    /// A choice that says red tests absent, or units holding red tests run again, and is no run again cannot be, nor one
+    /// that ran again as the red run ran it and is no run again, or was given what the run's work items kept, nor one that
+    /// says units kept on it are listed no more and was given none kept: read from another machine's ledger, or a record
+    /// edited by hand, it is said so - while each as the harness makes it reads back as it is.
     /// </summary>
     [Fact]
     public void AChoiceOfRedTestsThatIsNoRunAgain_CannotBe()
     {
         var absent = new AffectedLeg("linux", 1, [], [], false, []) { Absent = ["a"] };
         var held = new AffectedLeg("linux", 1, [new AffectedUnit("U", AffectedSources.Again, ["a"], [], [])], [], false, []);
+        var asRan = new AffectedLeg("linux", 1, [], [], false, []) { Again = true, AsRan = true, Gone = ["U"] };
+        var kept = new AffectedLeg("linux", 1, [], [], false, []) { ByItems = true, Gone = ["U"] };
 
         Assert.Equal("leg 'linux' says red tests absent from its listing, and is no run of them again", absent.Problem());
         Assert.Equal("leg 'linux' says a unit holds red tests it runs again, and is no run of them again, or the reverse", held.Problem());
+        Assert.Equal("leg 'linux' says it ran again as the run that found it red ran it, and is no run again", (asRan with { Again = false }).Problem());
+        Assert.Equal("leg 'linux' says it ran again as the run that found it red ran it, and that it was given what the run's work items kept", (asRan with { ByItems = true }).Problem());
+        Assert.Equal("leg 'linux' says units kept on it are listed no more, and was given none kept: it chose for its work item's changes", (kept with { ByItems = false }).Problem());
+        Assert.Null(asRan.Problem());
+        Assert.Null(kept.Problem());
     }
 
     /// <summary>

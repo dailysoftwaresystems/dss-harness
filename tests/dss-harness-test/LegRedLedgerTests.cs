@@ -9,7 +9,8 @@ namespace DssHarness.Tests;
 /// Every test a red leg's run reported red, in its records: the block below the ledger's table names each, however many,
 /// with the unit that holds it and the shard that ran it; the document holds them whole, and what reads it back - as the
 /// machine that placed the leg reads its host's - gives them; a line an earlier release wrote, which names none, reads as
-/// one that named none.
+/// one that named none, and one that names red tests and does not say it was told whether its run failed beyond them reads
+/// as one that may have.
 /// </summary>
 public sealed class LegRedLedgerTests
 {
@@ -71,7 +72,7 @@ public sealed class LegRedLedgerTests
         using (var json = JsonDocument.Parse(document))
         {
             Assert.Equal(
-                """{"tests":[{"name":"Shop.CartTests.Adds","unit":"Shop.CartTests","shard":1},{"name":"Shop.Gone","shard":2},{"name":"Shop.BoxTests.Fills","unit":"Shop.BoxTests"},{"name":"whole.test"}],"unknown":"s2of2 did not report 1 unit(s) it was given whole: Shop.SlowTests"}""",
+                """{"tests":[{"name":"Shop.CartTests.Adds","unit":"Shop.CartTests","shard":1},{"name":"Shop.Gone","shard":2},{"name":"Shop.BoxTests.Fills","unit":"Shop.BoxTests"},{"name":"whole.test"}],"unknown":"s2of2 did not report 1 unit(s) it was given whole: Shop.SlowTests","told":true}""",
                 JsonSerializer.Serialize(json.RootElement.GetProperty("legs")[0].GetProperty("red"), Plain));
         }
 
@@ -79,6 +80,7 @@ public sealed class LegRedLedgerTests
 
         Assert.Equal(Red.Tests, read.Entry(text => text).Red!.Tests);
         Assert.Equal(Unknown, read.Entry(text => text).Red!.Unknown);
+        Assert.Null(read.Entry(text => text).Red!.Beyond);
         Assert.Equal("SAID", read.Entry(_ => "SAID").Red!.Unknown);
     }
 
@@ -125,7 +127,7 @@ public sealed class LegRedLedgerTests
 
         Assert.Null(await LegRed.BeyondOfAsync("s1of2", failed: false, namesRed: true, pytest, () => Shards.Ended(2, Shards.PytestRan), cancellationToken));
         Assert.Null(await LegRed.BeyondOfAsync("s1of2", failed: true, namesRed: false, pytest, () => Shards.Ended(2, Shards.PytestRan), cancellationToken));
-        Assert.Null(await LegRed.BeyondOfAsync("s1of2", failed: true, namesRed: true, pytest, () => Shards.Ended(1, Shards.RootedIn(Shards.PytestRan, temp.Path), given), cancellationToken));
+        Assert.Null(await LegRed.BeyondOfAsync("s1of2", failed: true, namesRed: true, pytest, () => Shards.Ended(1, Shards.RootedIn(Shards.PytestRan, temp.Path), given) with { Reported = true }, cancellationToken));
         Assert.Equal(new LegRedBeyond("s1of2", Interrupted), await LegRed.BeyondOfAsync("s1of2", failed: true, namesRed: true, pytest, () => Shards.Ended(2, Shards.PytestRan), cancellationToken));
         Assert.Equal(new LegRedBeyond(null, LegRed.NoStrategy), await LegRed.BeyondOfAsync(null, failed: true, namesRed: true, strategy: null, () => Shards.Ended(1, Shards.PytestRan), cancellationToken));
         Assert.Equal(
@@ -152,7 +154,7 @@ public sealed class LegRedLedgerTests
         using (var json = JsonDocument.Parse(document))
         {
             Assert.Equal(
-                """{"tests":[{"name":"Shop.CartTests.Adds"}],"beyond":{"part":"s1of2","why":"it was given more"}}""",
+                """{"tests":[{"name":"Shop.CartTests.Adds"}],"beyond":{"part":"s1of2","why":"it was given more"},"told":true}""",
                 JsonSerializer.Serialize(json.RootElement.GetProperty("legs")[0].GetProperty("red"), Plain));
         }
 
@@ -161,6 +163,32 @@ public sealed class LegRedLedgerTests
         Assert.Equal(red.Beyond, read.Entry(text => text).Red!.Beyond);
         Assert.Equal(new LegRedBeyond("s1of2", "SAID"), read.Entry(_ => "SAID").Red!.Beyond);
         Assert.Contains("linux: 1 test(s) reported red; s1of2 may have failed beyond the tests its reports name red: it was dealt more", Report(Entry(red)).Render());
+    }
+
+    /// <summary>
+    /// Every line this build writes of a red leg says it was told whether its run failed beyond its red tests, so a line that
+    /// names red tests and does not say so - an earlier release's, which never asked - reads back as one whose run may have,
+    /// saying why; one that names none reads as one that named none, as it did.
+    /// </summary>
+    [Fact]
+    public void ALineThatNamesRedTests_AndDoesNotSayItWasTold_ReadsAsOneWhoseRunMayHaveFailedBeyondThem()
+    {
+        var earlier = JsonNode.Parse(Report(Entry(Red)).ToJson(cancelled: false, unfinished: []))!.AsObject();
+
+        Assert.True(earlier["legs"]![0]!["red"]!.AsObject().Remove("told"), "the line said it was told before that was taken out");
+
+        var read = LedgerDocument.Read(earlier.ToJsonString())!.Legs!.Single().Entry(text => text).Red!;
+
+        Assert.Equal(Red.Tests, read.Tests);
+        Assert.Equal(new LegRedBeyond(null, LegRed.Unsaid), read.Beyond);
+        Assert.Equal(
+            "4 test(s) reported red; s2of2 did not report 1 unit(s) it was dealt whole: Shop.SlowTests; its run may have failed beyond the tests its reports name red: what wrote its red, an earlier release, did not say whether its run's failure is those tests' alone",
+            read.Describe());
+
+        var none = JsonNode.Parse(Report(Entry(new LegRed([], Unknown))).ToJson(cancelled: false, unfinished: []))!.AsObject();
+
+        Assert.True(none["legs"]![0]!["red"]!.AsObject().Remove("told"), "the line said it was told before that was taken out");
+        Assert.Null(LedgerDocument.Read(none.ToJsonString())!.Legs!.Single().Entry(text => text).Red!.Beyond);
     }
 
     private static LegEntry Entry(LegRed? red) => new()

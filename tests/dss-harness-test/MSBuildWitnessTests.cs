@@ -2335,6 +2335,7 @@ public sealed class MSBuildWitnessTests
             Assert.Null(leg.Unproved());
 
             leg.Lists(("T", true), ("Silent", true), ("B/B.vbproj", true));
+            leg.Witness.EndBuild();
 
             Assert.Equal($"the build of {leg.Project("B/B.vbproj")}, {leg.Project("Silent")}{Why}", leg.Unproved());
         }
@@ -2395,41 +2396,65 @@ public sealed class MSBuildWitnessTests
 
     /// <summary>
     /// What a process of the tests said of each test application it ran that bears on how a session of it can end beside its
-    /// tests is what its record of the application's project said, by its path: each type its build registers with
-    /// Microsoft.Testing.Platform where the entry point the build generates registers them - none read where its project's
-    /// own does, or the platform's MSBuild package is not there to generate one, as its own hook is not among them - the names of the variables its project gives it, and the options its project gives it on its command line,
-    /// by their names: none read where they cannot be told option by option, or name a file whose arguments or
-    /// configuration it reads. One whose record does not say what it registers - an older harness's, one not on the
-    /// platform - is there saying nothing of it, a project that is no test project is not there, and nothing is of a phase
-    /// no process said.
+    /// tests is what the last build of the application's project said, by its path, as it was read before the tests started,
+    /// which that process's record must say the same of: each type its build registers with Microsoft.Testing.Platform where
+    /// the entry point the build generates registers them - none read where its project's own does, or the platform's
+    /// MSBuild package is not there to generate one, as its own hook is not among them - the names of the variables its
+    /// project gives it, and the options its project gives it on its command line, by their names, the build's and the
+    /// process's alike: none read where they cannot be told option by option, or name a file whose arguments or
+    /// configuration it reads. One whose record says another than its build said of what it registers or of its variables -
+    /// its tests may have written it - one its build said nothing of, and one whose build's record is an older harness's,
+    /// which says none of them, are held to nothing, saying why; one whose record does not say what it registers - an older
+    /// harness's, one not on the platform - is there saying nothing of it, a project that is no test project is not there,
+    /// and nothing is of a phase no process said.
     /// </summary>
     [Fact]
-    public void WhatEachTestApplicationRegistersAndIsGiven_IsWhatItsProjectsRecordSaid()
+    public void WhatEachTestApplicationRegistersAndIsGiven_IsWhatItsBuildSaid_AsItsTestsRecordSaysTheSame()
     {
+        const string Hook = "generated Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook";
+        const string Differs = "is not what its build said of it before its tests started, and its tests may have written it";
         using var leg = new Leg();
 
-        leg.Says(
-            "A",
-            "A.dll",
-            variables: "TESTINGPLATFORM_DEADLINE RETRIES",
-            options: "--timeout 5m",
-            runs: "--report-trx",
-            calibration: string.Empty,
-            shown: string.Empty,
-            hooks: "generated Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook X.TestingPlatformBuilderHook",
-            directory: leg.TestedIn);
+        // What each build said as it ended.
+        foreach (var (name, built) in new[]
+        {
+            ("A", $"{Hook} X.TestingPlatformBuilderHook|TESTINGPLATFORM_DEADLINE RETRIES|--timeout 5m"),
+            ("B", "own||"),
+            ("C", "generated||"),
+            ("D", $"{Hook}||"),
+            ("E", $"{Hook}||!"),
+            ("F", $"{Hook}||"),
+            ("G", $"{Hook}||"),
+            ("H", "generated||"),
+            ("I", "||"),
+            ("K", "generated microsoft.testing.platform.msbuild.testingplatformbuilderhook||"),
+            ("L", $"{Hook}||"),
+            ("M", $"{Hook}||"),
+            ("J", "generated||"),
+        })
+        {
+            leg.Says(name, $"{name}.dll", tests: name != "H", calibration: string.Empty, shown: string.Empty, hooks: string.Empty, built: built);
+        }
+
+        leg.Says("O", "O.dll", calibration: string.Empty, shown: string.Empty, hooks: string.Empty);
+        leg.Witness.EndBuild();
+        leg.Witness.BeginTests("test");
+
+        // What the process of the tests said as it was about to start each.
+        leg.Says("A", "A.dll", variables: "TESTINGPLATFORM_DEADLINE RETRIES", runs: "--report-trx", calibration: string.Empty, shown: string.Empty, hooks: $"{Hook} X.TestingPlatformBuilderHook", directory: leg.TestedIn);
         leg.Says("B", "B.dll", calibration: string.Empty, shown: string.Empty, hooks: "own", directory: leg.TestedIn);
         leg.Says("C", "C.dll", calibration: string.Empty, shown: string.Empty, hooks: "generated", directory: leg.TestedIn);
         leg.Says("D", "D.dll", calibration: string.Empty, shown: string.Empty, directory: leg.TestedIn);
-        leg.Says("E", "E.dll", options: "!", calibration: string.Empty, shown: string.Empty, hooks: "generated Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook", directory: leg.TestedIn);
-        leg.Says("F", "F.dll", starts: "--report-trx @args.rsp", calibration: string.Empty, shown: string.Empty, hooks: "generated Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook", directory: leg.TestedIn);
-        leg.Says("G", "G.dll", runs: "--config-file x.json", calibration: string.Empty, shown: string.Empty, hooks: "generated Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook", directory: leg.TestedIn);
+        leg.Says("E", "E.dll", calibration: string.Empty, shown: string.Empty, hooks: Hook, directory: leg.TestedIn);
+        leg.Says("F", "F.dll", starts: "--report-trx @args.rsp", calibration: string.Empty, shown: string.Empty, hooks: Hook, directory: leg.TestedIn);
+        leg.Says("G", "G.dll", runs: "--config-file x.json", calibration: string.Empty, shown: string.Empty, hooks: Hook, directory: leg.TestedIn);
         leg.Says("H", "H.dll", tests: false, calibration: string.Empty, shown: string.Empty, hooks: "generated", directory: leg.TestedIn);
         leg.Says("I", "I.dll", calibration: string.Empty, shown: string.Empty, hooks: string.Empty, directory: leg.TestedIn);
         leg.Says("K", "K.dll", calibration: string.Empty, shown: string.Empty, hooks: "generated microsoft.testing.platform.msbuild.testingplatformbuilderhook", directory: leg.TestedIn);
-
-        // What the build said of them is no process's.
-        leg.Says("J", "J.dll", calibration: string.Empty, shown: string.Empty, hooks: "generated");
+        leg.Says("L", "L.dll", calibration: string.Empty, shown: string.Empty, hooks: $"{Hook} X.TestingPlatformBuilderHook", directory: leg.TestedIn);
+        leg.Says("M", "M.dll", variables: "TESTINGPLATFORM_DEADLINE", calibration: string.Empty, shown: string.Empty, hooks: Hook, directory: leg.TestedIn);
+        leg.Says("N", "N.dll", calibration: string.Empty, shown: string.Empty, hooks: Hook, directory: leg.TestedIn);
+        leg.Says("O", "O.dll", calibration: string.Empty, shown: string.Empty, hooks: Hook, directory: leg.TestedIn);
 
         Assert.Equal(
             [
@@ -2442,16 +2467,120 @@ public sealed class MSBuildWitnessTests
                 "G.dll: Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook |  | -",
                 "I.dll: unsaid",
                 "K.dll: - |  | ",
+                $"L.dll: {Differs}",
+                $"M.dll: {Differs}",
+                "N.dll: cannot be held to what its build said, for its build said nothing of it",
+                $"O.dll: {Differs}",
             ],
             leg.Witness.Applications("test")!
                 .OrderBy(application => application.Key, StringComparer.Ordinal)
-                .Select(application => application.Value is { } said
-                    ? $"{Path.GetFileName(application.Key)}: {Words(said.Extensions)} | {string.Join(' ', said.Variables)} | {Words(said.Options)}"
-                    : $"{Path.GetFileName(application.Key)}: unsaid"));
+                .Select(application => application.Value switch
+                {
+                    { Differs: { } differs } => $"{Path.GetFileName(application.Key)}: {differs}",
+                    { } said => $"{Path.GetFileName(application.Key)}: {Words(said.Extensions)} | {string.Join(' ', said.Variables)} | {Words(said.Options)}",
+                    null => $"{Path.GetFileName(application.Key)}: unsaid",
+                }));
         Assert.Equal(leg.Output("A.dll"), leg.Witness.Applications("test")!.Keys.Order(StringComparer.Ordinal).First());
         Assert.Null(leg.Witness.Applications("test.s1of2"));
 
         static string Words(IReadOnlyList<string>? words) => words is null ? "-" : string.Join(' ', words);
+    }
+
+    /// <summary>
+    /// What the builds said is read once, as the first process of the leg's tests is readied, of what the harness saved as
+    /// the build ended - the tests are the work's own code, and can rewrite a record after it was written - so a build's
+    /// record written after that is not read, by a later process of the leg's either; a later run that does not build, its
+    /// processes readied as a leg's shards' are, reads what was saved, never what an earlier run's tests rewrote; and where
+    /// it was not read, as before any process was readied, or nothing was saved, as where no build finished, each
+    /// application is held to nothing, saying why.
+    /// </summary>
+    [Fact]
+    public void WhatTheBuildsSaid_IsReadOnce_AsTheFirstProcessOfTheTestsIsReadied()
+    {
+        const string Hook = "generated Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook";
+        const string Differs = "is not what its build said of it before its tests started, and its tests may have written it";
+        using var leg = new Leg();
+        using var unfinished = new Leg();
+
+        leg.Says("A", "A.dll", calibration: string.Empty, shown: string.Empty, hooks: Hook, directory: leg.TestedIn);
+
+        Assert.Equal("was not read of its build before its tests started", Assert.Single(leg.Witness.Applications("test")!).Value!.Differs);
+
+        leg.Says("A", "A.dll", calibration: string.Empty, shown: string.Empty, hooks: string.Empty, built: $"{Hook}||");
+        leg.Witness.EndBuild();
+        leg.Witness.BeginTests("test");
+
+        // The tests rewrite what MSBuild said.
+        foreach (var record in Directory.EnumerateFiles(leg.MadeIn, "*.txt"))
+        {
+            File.Delete(record);
+        }
+
+        leg.Says("A", "A.dll", calibration: string.Empty, shown: string.Empty, hooks: string.Empty, built: $"{Hook} X.TestingPlatformBuilderHook||");
+
+        // A later run that does not build, its process readied by the record its args name: held to what the build said as it
+        // ended, which its record says the same of, and not to what the tests rewrote, which it does not.
+        foreach (var (hooks, differs) in new[] { (Hook, (string?)null), ($"{Hook} X.TestingPlatformBuilderHook", Differs) })
+        {
+            var again = leg.Beside("App.slnx");
+
+            again.BeginTests([MSBuildWitness.TestedArgument(leg.Project("App.slnx"), "test")], null, null);
+            leg.Says("A", "A.dll", calibration: string.Empty, shown: string.Empty, hooks: hooks, directory: leg.TestedIn);
+
+            Assert.Equal(differs, Assert.Single(again.Applications("test")!).Value!.Differs);
+        }
+
+        // What is saved is written again after the leg's first process was readied, and a later process of the leg's is readied.
+        leg.Witness.EndBuild();
+        leg.Witness.BeginTests("test");
+        leg.Says("A", "A.dll", calibration: string.Empty, shown: string.Empty, hooks: $"{Hook} X.TestingPlatformBuilderHook", directory: leg.TestedIn);
+
+        Assert.Equal(Differs, Assert.Single(leg.Witness.Applications("test")!).Value!.Differs);
+
+        unfinished.Says("A", "A.dll", calibration: string.Empty, shown: string.Empty, hooks: string.Empty, built: $"{Hook}||");
+        unfinished.Witness.BeginTests("test");
+        unfinished.Says("A", "A.dll", calibration: string.Empty, shown: string.Empty, hooks: Hook, directory: unfinished.TestedIn);
+
+        Assert.Equal(
+            "cannot be held to what its build said, for no build of its project that finished here had what it said saved as it ended",
+            Assert.Single(unfinished.Witness.Applications("test")!).Value!.Differs);
+    }
+
+    /// <summary>
+    /// Every reading of what the last build said as its tests run is of what the harness saved as it ended, never of what
+    /// MSBuild wrote, which the tests, the work's own code, can rewrite after it: which projects it listed, which test
+    /// applications it made, where each starts - and so whether the tests ran what it made, and where each started.
+    /// </summary>
+    [Fact]
+    public void WhatTheTestsAreHeldTo_IsWhatTheBuildSaidAsItEnded_ThoughTheTestsRewriteIt()
+    {
+        using var leg = new Leg();
+        var started = leg.Whole("s");
+
+        leg.Lists(("T", true));
+        leg.Built(("T", "T.dll", true));
+
+        // The tests rewrite what MSBuild said: another project listed, another file made, started elsewhere.
+        foreach (var record in Directory.EnumerateFiles(leg.MadeIn, "*.txt"))
+        {
+            File.Delete(record);
+        }
+
+        leg.Lists(("Gone", true));
+        leg.Says("T", "Other.dll", start: leg.Whole("q"));
+        leg.Tested("T.dll");
+
+        Assert.Null(leg.Unproved());
+        Assert.Equal([leg.Output("T.dll")], leg.Witness.TestApplications());
+        Assert.Equal(started, leg.Witness.ApplicationsStart(started));
+        Assert.Equal((IReadOnlyDictionary<string, string>)new Dictionary<string, string> { [leg.Output("T.dll")] = started }, leg.Witness.ApplicationStarts(started));
+
+        leg.Witness.BeginTests("test");
+        leg.Says("T", "T.dll", leg.TestedIn, start: leg.Whole("r"));
+
+        IReadOnlyList<(string, string?)> elsewhere = [(leg.Output("T.dll"), leg.Whole("r"))];
+
+        Assert.Equal(elsewhere, leg.Witness.StartedElsewhere(started));
     }
 
     /// <summary>
@@ -2555,9 +2684,9 @@ public sealed class MSBuildWitnessTests
         using var leg = new Leg();
 
         leg.Lists(("T", true));
+        File.WriteAllText(Path.Combine(leg.MadeIn, file), text);
         leg.Built(("T", "T.dll", true));
         leg.Tested("T.dll");
-        File.WriteAllText(Path.Combine(leg.MadeIn, file), text);
 
         Assert.StartsWith($"what MSBuild said of its build and its tests could not be read: {why}", leg.Unproved(), StringComparison.Ordinal);
     }
@@ -2589,6 +2718,7 @@ public sealed class MSBuildWitnessTests
         }
 
         MSBuildWords.Say(leg.MadeIn, leg.Project("U"), Elsewhere + @"\U.dll");
+        leg.Witness.EndBuild();
         Assert.StartsWith($@"its build makes {Elsewhere}\U.dll outside the leg's build directory, ", leg.Unproved("test", "--no-launch-profile"), StringComparison.Ordinal);
 
         using (TestIsolation.Hiding(leg.Whole("secrets")))
@@ -2597,27 +2727,42 @@ public sealed class MSBuildWitnessTests
         }
     }
 
-    /// <summary>What MSBuild said is never read through a link, though one leads to just what it said: nothing is proved.</summary>
+    /// <summary>
+    /// What MSBuild said is never read through a link, though one leads to just what it said: a build that ends with one in
+    /// what it said saves why in place of it, and nothing is proved, in that run or a later one, until a build ends without.
+    /// </summary>
     [Fact]
     public void WhatMSBuildSaid_IsNeverReadThroughALink()
     {
         using var leg = new Leg();
 
+        leg.Lists(("T", true));
         leg.Built(("T", "T.dll", true));
 
         var said = Directory.EnumerateFiles(leg.MadeIn, "*.txt").Single();
 
-        leg.Lists(("T", true));
         leg.Tested("T.dll");
         Assert.Null(leg.Unproved());
 
         File.Move(said, leg.Whole("aside.txt"));
         TestLinks.OrSkip(() => File.CreateSymbolicLink(said, leg.Whole("aside.txt")));
+        leg.Witness.EndBuild();
 
-        var why = leg.Unproved();
+        foreach (var witness in new[] { leg.Witness, leg.Beside("App.slnx") })
+        {
+            witness.Reading([], leg.Whole("."), Started());
 
-        Assert.StartsWith("what MSBuild said of its build and its tests could not be read: '", why, StringComparison.Ordinal);
-        Assert.EndsWith(", which the tool never follows in a place an isolated process writes", why, StringComparison.Ordinal);
+            var why = witness.Unproved("test", [], Started());
+
+            Assert.StartsWith("what MSBuild said of its build and its tests could not be read: '", why, StringComparison.Ordinal);
+            Assert.EndsWith(", which the tool never follows in a place an isolated process writes", why, StringComparison.Ordinal);
+        }
+
+        File.Delete(said);
+        File.Move(leg.Whole("aside.txt"), said);
+        leg.Witness.EndBuild();
+
+        Assert.Null(leg.Unproved());
     }
 
     /// <summary>
@@ -3274,7 +3419,8 @@ public sealed class MSBuildWitnessTests
             string? start = "",
             string? calibration = null,
             string? shown = null,
-            string? hooks = null)
+            string? hooks = null,
+            string? built = null)
             => MSBuildWords.Say(
                 directory ?? MadeIn,
                 Project(project),
@@ -3302,7 +3448,8 @@ public sealed class MSBuildWitnessTests
                 start,
                 calibration,
                 shown,
-                hooks);
+                hooks,
+                built);
 
         /// <summary>Has dotnet test say it entered the target that runs a project's tests, for <paramref name="framework"/>.</summary>
         public void Enters(string project, string framework) => MSBuildWords.Enter(TestedIn, Project(project), framework);

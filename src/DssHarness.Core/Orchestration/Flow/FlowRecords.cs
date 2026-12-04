@@ -1503,6 +1503,14 @@ public sealed record FlowAffectedRan(
         [Testing.Affected.AgainOutcomes.Passed, Testing.Affected.AgainOutcomes.Red, FlowProofOutcomes.Unbuilt, Testing.Affected.AgainOutcomes.Unreported, FlowProofOutcomes.Stopped];
 
     /// <summary>
+    /// Its place in the run's record's own order, from 1: one more than every result the record held when the engine kept it,
+    /// every result one step kept at once sharing it. So the newest of a work item's own results, whichever entry keeps
+    /// them, is the one of the greatest place, whatever any clock said (<see cref="FlowAffectedResult.Order"/>); when it was
+    /// kept (<see cref="At"/>) is for a reader alone.
+    /// </summary>
+    public long Order { get; init; }
+
+    /// <summary>
     /// What <paramref name="line"/> - the line of a leg a work item's test step <paramref name="by"/> ran - ran of what the
     /// leg chose, each unit or the leg whole, and how each came out (<see cref="Of(Execution.LedgerLine, IReadOnlyList{string}, FlowProof, string)"/>);
     /// nothing where the leg chose nothing.
@@ -1604,6 +1612,7 @@ public sealed record FlowAffectedRan(
             : Red is null || Red.Any(red => red is null || string.IsNullOrWhiteSpace(red.Test)) ? $"the result of {Said(Leg, Unit)} names a red test it says nothing of"
             : Red.FirstOrDefault(red => red.Verdict is { } verdict && !FlowProofVerdicts.All.Contains(verdict, StringComparer.Ordinal)) is { } unproved ? $"the result of {Said(Leg, Unit)} says its test '{unproved.Test}' was proved '{unproved.Verdict}', which is none of {string.Join(", ", FlowProofVerdicts.All)}"
             : !FlowInstanceId.IsWellFormed(By) ? $"the result of {Said(Leg, Unit)} names '{By}', which is not an instance id"
+            : Order < 1 ? $"the result of {Said(Leg, Unit)} holds no place in the record's order: {Order}"
             : null;
 }
 
@@ -1611,8 +1620,11 @@ public sealed record FlowAffectedRan(
 /// <param name="Came">How it came out (<see cref="FlowAffectedRan.Outcomes"/>).</param>
 /// <param name="Verdict">What that step's proof made of it, where it was red there and the proof ended; null otherwise.</param>
 /// <param name="By">That step.</param>
-/// <param name="At">When the engine kept that result.</param>
-public sealed record FlowAffectedResult(string Came, string? Verdict, string By, DateTimeOffset At);
+/// <param name="Order">
+/// That result's place in the run's record's own order (<see cref="FlowAffectedRan.Order"/>): the newest of an item's results
+/// kept in more than one entry is the one of the greatest, never the one a clock calls latest.
+/// </param>
+public sealed record FlowAffectedResult(string Came, string? Verdict, string By, long Order);
 
 /// <summary>
 /// The results one entry of the run's record of affected tests keeps (<see cref="FlowAffectedTests.Ran"/>), read once, each
@@ -1674,7 +1686,7 @@ public sealed class FlowAffectedResults
             }
 
             var (came, verdict) = kept.Of(test);
-            return new FlowAffectedResult(came, verdict, kept.By, kept.At);
+            return new FlowAffectedResult(came, verdict, kept.By, kept.Order);
         }
 
         if (!_ofLeg.TryGetValue(leg, out var results))
@@ -1688,16 +1700,16 @@ public sealed class FlowAffectedResults
         {
             if (ran.Red.FirstOrDefault(red => string.Equals(red.Test, test, StringComparison.Ordinal)) is { } red)
             {
-                return new FlowAffectedResult(Testing.Affected.AgainOutcomes.Red, red.Verdict, newest.By, newest.At);
+                return new FlowAffectedResult(Testing.Affected.AgainOutcomes.Red, red.Verdict, newest.By, newest.Order);
             }
 
             if (ran.Came != Testing.Affected.AgainOutcomes.Passed)
             {
-                return new FlowAffectedResult(ran.Came, null, newest.By, newest.At);
+                return new FlowAffectedResult(ran.Came, null, newest.By, newest.Order);
             }
         }
 
-        return new FlowAffectedResult(Testing.Affected.AgainOutcomes.Passed, null, newest.By, newest.At);
+        return new FlowAffectedResult(Testing.Affected.AgainOutcomes.Passed, null, newest.By, newest.Order);
     }
 }
 

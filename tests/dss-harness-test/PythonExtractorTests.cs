@@ -1502,6 +1502,41 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
     }
 
     /// <summary>
+    /// The names a module's top binds are what its statements say - what it declares, assigns and imports, then each name a
+    /// <c>global</c> statement declares, once - and are not read where its code may bind one there that no statement of it
+    /// says, the first place it may said: a write through <c>globals()</c>, or <c>vars()</c> or <c>locals()</c> given nothing -
+    /// <c>vars</c> given another's names reads them; a function's or a frame's globals; code a string holds, as <c>exec</c>
+    /// and <c>eval</c> run it; its own module reached through <c>sys.modules</c> or imported by its name, whose attributes are
+    /// its names; and a <c>__getattr__</c> or a <c>__dir__</c> of its own, by which it answers for names it binds nowhere.
+    /// </summary>
+    /// <param name="code">The module.</param>
+    /// <param name="names">The names its top binds, in order, parted by <c>|</c>; empty where none, or they are not read.</param>
+    /// <param name="unread">Why they are not read; none where they are.</param>
+    [Theory]
+    [InlineData("import pytest\n\n\ndef pytest_configure(config):\n    pass\n", "pytest|pytest_configure", null)]
+    [InlineData("def setup():\n    global pytest_plugins, cart\n    pytest_plugins = []\n\n\ncart = []\n", "setup|cart|pytest_plugins", null)]
+    [InlineData("import types\n\nnames = vars(types)\n", "types|names", null)]
+    [InlineData("globals()['pytest_configure'] = print\n", "", "its line 1 holds a call of globals, whose names are the module's, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("x = 1\nexec('pytest_plugins = []')\n", "", "its line 2 holds a call of exec, whose code a string holds, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("eval('1')\n", "", "its line 1 holds a call of eval, whose code a string holds, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("vars()['pytest_plugins'] = []\n", "", "its line 1 holds a call of vars with nothing given, whose names are those of where it is called, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("locals()['pytest_plugins'] = []\n", "", "its line 1 holds a call of locals, whose names are those of where it is called, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("import sys\n\nsys.modules[__name__].pytest_plugins = []\n", "", "its line 3 holds its own module reached through sys.modules, whose attributes are its names, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("import importlib\n\nimportlib.import_module(__name__).x = 1\n", "", "its line 3 holds its own module imported by its name, whose attributes are its names, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("def f():\n    pass\n\n\nf.__globals__['x'] = 1\n", "", "its line 5 holds __globals__, which holds the names of a module's top, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("import sys\n\nsys._getframe().f_globals['x'] = 1\n", "", "its line 3 holds f_globals, which holds the names of a module's top, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("def later():\n    exec('x = 1')\n\n\nglobals()['y'] = 2\n", "", "its line 2 holds a call of exec, whose code a string holds, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("def __getattr__(name):\n    return None\n", "", "its top binds __getattr__, by which its module answers for names no statement of it binds")]
+    [InlineData("def __dir__():\n    return []\n", "", "its top binds __dir__, by which its module answers for names no statement of it binds")]
+    public void AModulesTopNames_AreNotRead_WhereItsCodeMayBindOneThatNoStatementSays(string code, string names, string? unread)
+    {
+        var (bound, why) = new PythonExtractor().TopNames(new CodeFileInput("conftest.py", code));
+
+        Assert.Equal(unread, why);
+        Assert.Equal(names.Length == 0 ? [] : names.Split('|'), bound);
+    }
+
+    /// <summary>
     /// A name a file neither declares nor imports binds nothing, though another module of the repository declares it: a Python name is
     /// looked up in the module's own names and its imports, and in no other module's, so the repository's declarations are not looked
     /// through for it - as they are for a language whose files share one scope.

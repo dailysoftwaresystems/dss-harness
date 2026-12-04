@@ -53,8 +53,9 @@ public sealed class DotnetShardsTests : IDisposable
     /// that could have ended a session of it beside its tests is read and holds: nothing its applications read - their
     /// command line, their configuration file, the variables they start with, what their project gives them - asks for a
     /// least count of tests, coverage or a deadline, their builds register no extension but those shown harmless, by the
-    /// entry point the build generates, as MSBuild said as it was about to start each, and each test they were dealt
-    /// reported an outcome. Anything unread or set leaves it untold, naming which.
+    /// entry point the build generates, as their builds said before their tests started and MSBuild said the same as it was
+    /// about to start each, and each test they were dealt reported an outcome. Anything unread or set leaves it untold,
+    /// naming which.
     /// </summary>
     /// <param name="condition">What differs from a run of which all holds.</param>
     /// <param name="beyond">
@@ -79,6 +80,7 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("no start", Session + "where its test applications start is not known, so what they read of a file is not read")]
     [InlineData("not built", Session + "MSBuild did not say, as it was about to start '{app}', what it registers and is given by its project")]
     [InlineData("own entry point", Session + "the entry point of '{app}' is its project's own, which registers what its code says")]
+    [InlineData("differs", Session + "what MSBuild said, as it was about to start '{app}', of what it registers and is given by its project is not what its build said of it before its tests started, and its tests may have written it")]
     [InlineData("hang dump", Session + "'{app}' registers Microsoft.Testing.Extensions.HangDump.TestingPlatformBuilderHook, which nothing here shows cannot end its session beside its tests")]
     [InlineData("project options untold", Session + "what the project of '{app}' gives it on its command line cannot be told option by option, or names a file that is not read")]
     [InlineData("project timeout", Session + "a deadline is given by '--timeout', which the project of '{app}' gives it")]
@@ -125,7 +127,7 @@ public sealed class DotnetShardsTests : IDisposable
                 "project options untold" => null,
                 "project timeout" => ["--report-trx", "--timeout"],
                 _ => ["--report-trx"],
-            });
+            }) { Differs = condition == "differs" ? "is not what its build said of it before its tests started, and its tests may have written it" : null };
         var tests = PlatformTests(
             Unasked,
             condition switch

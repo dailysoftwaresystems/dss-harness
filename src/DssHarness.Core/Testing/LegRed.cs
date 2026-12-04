@@ -93,6 +93,12 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
     /// </summary>
     public const string NoReport = "its tests write no report of each test that the harness reads, so which of them are red is not known";
 
+    /// <summary>
+    /// What a red read back says of why its run may have failed beyond its named tests where what wrote it does not say it was
+    /// told - an earlier release, which never asked: whether its failure is theirs alone is not known.
+    /// </summary>
+    public const string Unsaid = "what wrote its red, an earlier release, did not say whether its run's failure is those tests' alone";
+
     /// <summary>What a part says whose runner no one strategy of this build serves: nothing it defines is read.</summary>
     public const string NoStrategy = "no one strategy of this build serves its runner, so nothing it defines is read to say its failure is those tests' alone";
 
@@ -103,6 +109,14 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
     /// may be more than they stand for.
     /// </summary>
     public LegRedBeyond? Beyond { get; init; }
+
+    /// <summary>
+    /// Whether the leg's red is wholly the tests its run named: it named some, which are red is known whole
+    /// (<see cref="Unknown"/>), and its run's failure is known to be theirs alone (<see cref="Beyond"/>). The one reading of
+    /// a red as its named tests' alone: a proof holds a leg red before a work item's changes only where it is so, and a leg
+    /// red otherwise is never stood for by a run whose red is so.
+    /// </summary>
+    public bool Wholly => Tests.Count > 0 && Unknown is null && Beyond is null;
 
     /// <summary>
     /// Why a part of a leg's run - one process, a shard, the whole command its shards are held to - says what of its red is

@@ -31,7 +31,10 @@ internal sealed class PytestNaming
     public const string Functions = "python_functions";
 
     // pytest's defaults of each, set before Default, which is made of them.
-    private static readonly string[] DefaultFiles = ["test_*.py", "*_test.py"];
+
+    /// <summary>pytest's own <c>python_files</c>, where its configuration sets none.</summary>
+    public static IReadOnlyList<string> DefaultFiles { get; } = ["test_*.py", "*_test.py"];
+
     private static readonly string[] DefaultClasses = ["Test"];
     private static readonly string[] DefaultFunctions = ["test"];
 
@@ -223,9 +226,24 @@ internal sealed class PytestNaming
         /// a package's <c>__init__.py</c> as any other module: pytest 7 matched one only to make its package's collector, whose
         /// module it collected where <c>python_files</c> names it, and 8 and 9 collect it so alone.
         /// </summary>
-        public bool CollectsFile(string path)
-            => path.EndsWith(".py", StringComparison.Ordinal)
-                && Files.Any(pattern => !Unmatchable(pattern) && (pattern.Contains('/', StringComparison.Ordinal) ? Fnmatch("/" + path, "*/" + pattern) : Fnmatch(CodeGraphIds.FileName(path), pattern)));
+        public bool CollectsFile(string path) => PytestNaming.CollectsFile(path, Files);
+    }
+
+    /// <summary>
+    /// Whether the <c>python_files</c> <paramref name="patterns"/> name the module at <paramref name="path"/>: a pattern with no
+    /// <c>/</c> matched to the file's name, one with a <c>/</c> to the end of its path that begins a directory, either way as
+    /// fnmatch matches it on any system (<see cref="Fnmatch"/>); one the reader cannot match (<see cref="Unmatchable"/>) none.
+    /// The one reading of a module's name by them.
+    /// </summary>
+    /// <param name="path">The module's path, relative to the tree with forward separators.</param>
+    /// <param name="patterns">The patterns.</param>
+    public static bool CollectsFile(string path, IReadOnlyList<string> patterns)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(patterns);
+
+        return path.EndsWith(".py", StringComparison.Ordinal)
+            && patterns.Any(pattern => !Unmatchable(pattern) && (pattern.Contains('/', StringComparison.Ordinal) ? Fnmatch("/" + path, "*/" + pattern) : Fnmatch(CodeGraphIds.FileName(path), pattern)));
     }
 
     /// <summary>

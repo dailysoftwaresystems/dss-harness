@@ -2359,7 +2359,7 @@ public sealed partial class FlowCoordinatorTests
                 type: test
             """);
         static FlowProofTest Test(string name, string verdict) => new(name, null, verdict, null, "why", new FlowProofRuns("red", "red", null, null));
-        var proof = new FlowProof(FlowProof.CurrentSchema, "suite", 1, "i", [new FlowProofLeg("here", [Test("A", FlowProofVerdicts.Before), Test("B", beside)], null)]) { Ended = ended };
+        var proof = new FlowProof(FlowProof.CurrentSchema, "suite", 1, "i", [new FlowProofLeg("here", [Test("A", FlowProofVerdicts.Before), Test("B", beside)], null) { Told = true }]) { Ended = ended };
         var runner = new FakeRunner().On("suite", Legs(("here", LegVerdict.Failed)) with { Proof = proof });
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 

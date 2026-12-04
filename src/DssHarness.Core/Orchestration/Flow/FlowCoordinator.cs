@@ -17273,7 +17273,8 @@ public sealed class FlowCoordinator
     /// (<see cref="Keep"/>) - or how the units it was given by its filter came out, joined to the entry it kept them in under
     /// the key it filled as it started (<see cref="KeepUnits"/>), and kept nowhere where it kept none there: one whose
     /// filterWhen read false ran every test, and kept no units. Its keeper and time are the engine's, and so are those of
-    /// each result it kept of a unit (<see cref="FlowAffectedTests.Ran"/>).
+    /// each result it kept of a unit (<see cref="FlowAffectedTests.Ran"/>), with each one's place in the record's own order,
+    /// after every result the record keeps (<see cref="FlowAffectedRan.Order"/>).
     /// </summary>
     /// <param name="by">The step that chose.</param>
     /// <param name="chosen">What it chose, under its item; or how what it was given came out, under the key it filled.</param>
@@ -17286,7 +17287,10 @@ public sealed class FlowCoordinator
 
         var now = _clock.GetUtcNow();
 
-        Keep(chosen with { By = by.Id, At = now, Ran = [.. chosen.Ran.Select(ran => ran with { By = by.Id, At = now })] });
+        // Its results' place in the record's own order: after every result the record keeps, whatever the clock says.
+        var order = _affected.SelectMany(entry => entry.Ran).Select(ran => ran.Order).DefaultIfEmpty().Max() + 1;
+
+        Keep(chosen with { By = by.Id, At = now, Ran = [.. chosen.Ran.Select(ran => ran with { By = by.Id, At = now, Order = order })] });
     }
 
     /// <summary>

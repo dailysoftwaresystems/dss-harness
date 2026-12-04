@@ -342,6 +342,18 @@ internal sealed class PythonReading
     /// <summary>Whether <see cref="_top"/> holds a name already, so each is kept once.</summary>
     private readonly HashSet<string> _bound = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// The names a <c>global</c> statement declares, anywhere in the file, in the order it declares them: each one the function
+    /// it stands in binds at the module's top where it is called (<see cref="TopNames"/>).
+    /// </summary>
+    private readonly List<string> _declaredGlobal = [];
+
+    /// <summary>
+    /// The first place the file's code may bind a name at the module's top that no statement of it says, and what it holds there
+    /// (<see cref="Unsaid"/>); <see langword="null"/> where none.
+    /// </summary>
+    private (int Line, string Why)? _unsaid;
+
     /// <summary>The entries of the module's <c>__all__</c>, where it is a list of string literals alone.</summary>
     private readonly List<string> _all = [];
 
@@ -619,10 +631,48 @@ internal sealed class PythonReading
 
     /// <summary>
     /// The names the module's top binds, once <see cref="Read"/> has read it - what it declares and what it imports alike, in the
-    /// order the file first binds them: the names its module holds of its own as it is loaded; <see langword="null"/> where a
+    /// order the file first binds them, then each a <c>global</c> statement declares, which the function it stands in binds there
+    /// where it is called: the names its module holds of its own as it is loaded, or may; <see langword="null"/> where a
     /// <c>*</c> import at its top may bind a name the file does not say.
     /// </summary>
-    public IReadOnlyList<string>? TopNames => _starred ? null : _top;
+    public IReadOnlyList<string>? TopNames => _starred ? null : [.. _top, .. _declaredGlobal.Where(name => !_bound.Contains(name)).Distinct(StringComparer.Ordinal)];
+
+    /// <summary>
+    /// Once <see cref="Read"/> has read it, the first place the file's code may bind a name at the module's top that no statement
+    /// of it says, by its line and what it holds there, as a clause; <see langword="null"/> where none: a write through what holds
+    /// the module's names - a call of <c>globals</c>, of <c>vars</c> or <c>locals</c> with nothing given, a function's or a
+    /// frame's globals - code a string holds (<c>exec</c>, <c>eval</c>), and the module itself, reached through
+    /// <c>sys.modules</c> or imported by its own name, whose attributes are its names. What a statement says - a declaration,
+    /// an assignment, an import, a <c>global</c> - is in <see cref="TopNames"/>.
+    /// </summary>
+    public (int Line, string Why)? Unsaid => _unsaid;
+
+    /// <summary>Keeps <paramref name="line"/> and <paramref name="why"/> as where the code may bind a name no statement says, the first (<see cref="Unsaid"/>).</summary>
+    private void Unsays(int line, string why)
+    {
+        if (_unsaid is not { } kept || line < kept.Line)
+        {
+            _unsaid = (line, why);
+        }
+    }
+
+    /// <summary>The calls that write, or may, the names at the module's top whatever they are given, by what they are.</summary>
+    private static readonly Dictionary<string, string> TopWriters = new(StringComparer.Ordinal)
+    {
+        ["builtins.globals"] = "a call of globals, whose names are the module's",
+        ["builtins.exec"] = "a call of exec, whose code a string holds",
+        ["builtins.eval"] = "a call of eval, whose code a string holds",
+    };
+
+    /// <summary>The calls that give the names at the module's top where they are given nothing, at its top: those of where they are called.</summary>
+    private static readonly Dictionary<string, string> NamesHere = new(StringComparer.Ordinal)
+    {
+        ["builtins.vars"] = "a call of vars with nothing given, whose names are those of where it is called",
+        ["builtins.locals"] = "a call of locals, whose names are those of where it is called",
+    };
+
+    /// <summary>The members by which a function or a frame gives the names of its module's top, which a write through them binds.</summary>
+    private static readonly HashSet<string> GlobalsMembers = new(StringComparer.Ordinal) { "__globals__", "f_globals", "f_locals" };
 
     /// <summary>The file's extract.</summary>
     public FileExtract Read()
@@ -1314,6 +1364,18 @@ internal sealed class PythonReading
 
         if (Is(at, "global") || Is(at, "nonlocal"))
         {
+            // Each name a global statement declares is one the function binds at the module's top where it is called.
+            if (Is(at, "global"))
+            {
+                for (var index = _scan.Next(at); index < to && index < _scan.Count && (_scan.IsName(index) || _scan.Is(index, ",")); index = _scan.Next(index))
+                {
+                    if (_scan.IsName(index))
+                    {
+                        _declaredGlobal.Add(Text(index));
+                    }
+                }
+            }
+
             Keep(at, to);
             return;
         }
@@ -4108,6 +4170,12 @@ internal sealed class PythonReading
             _extract.Dynamic(line, "declarations found by __subclasses__: the classes built on one", FoundDeclarations, reflects: true);
         }
 
+        // A function's or a frame's globals - f.__globals__, sys._getframe().f_globals - hold the names of its module's top.
+        if (chain.Select(index => scan.Text(index)).FirstOrDefault(GlobalsMembers.Contains) is { } globals)
+        {
+            Unsays(line, $"{globals}, which holds the names of a module's top");
+        }
+
         if (!reaches && (called || scan.Is(after, "[")) && Named([.. chain.Select(index => scan.Text(index))], run) is { } named)
         {
             Asks(run, named, after, line);
@@ -4321,14 +4389,31 @@ internal sealed class PythonReading
 
         if (!scan.Is(open, "("))
         {
-            // sys.modules["shop.cart"]: a module by its name - sys.modules[__name__] is the file's own.
-            if (name == "sys.modules" && scan.Match(open) is var close && close > open
-                && !IsOwnName(scan, (scan.Next(open), close)) && !Asked(Constant(scan, (scan.Next(open), close)), beside: false, line))
+            // sys.modules["shop.cart"]: a module by its name - sys.modules[__name__] is the file's own, whose attributes are its
+            // names.
+            if (name == "sys.modules" && scan.Match(open) is var close && close > open)
             {
-                _extract.Dynamic(line, ComputedModule, DynamicImport, reflects: true);
+                if (IsOwnName(scan, (scan.Next(open), close)))
+                {
+                    Unsays(line, "its own module reached through sys.modules, whose attributes are its names");
+                }
+                else if (!Asked(Constant(scan, (scan.Next(open), close)), beside: false, line))
+                {
+                    _extract.Dynamic(line, ComputedModule, DynamicImport, reflects: true);
+                }
             }
 
             return;
+        }
+
+        if (TopWriters.TryGetValue(name, out var writes))
+        {
+            Unsays(line, writes);
+        }
+
+        if (NamesHere.TryGetValue(name, out var here) && scan.Next(open) == scan.CloseOf(open))
+        {
+            Unsays(line, here);
         }
 
         if (Finders.TryGetValue(name, out var found))
@@ -4373,6 +4458,12 @@ internal sealed class PythonReading
         }
         else if (ModuleCalls.Contains(name))
         {
+            // Its own module, by its name, whose attributes are its names.
+            if (arguments.Exists(argument => IsOwnName(scan, argument)))
+            {
+                Unsays(line, "its own module imported by its name, whose attributes are its names");
+            }
+
             if (!Asked(first, arguments.Exists(argument => IsOwnName(scan, argument)), line))
             {
                 _extract.Dynamic(line, ComputedModule, DynamicImport, reflects: true);

@@ -1146,13 +1146,14 @@ public sealed class LedgerReport
                 // Only where the leg's tests failed and that is its verdict: every test its run reported red, by its name,
                 // however many, each with the listed unit that holds it and the shard that ran it, and why which are red is
                 // not known, or not all of it, where it is not, and why its run may have failed beyond them, where it may -
-                // shown as every other text is.
+                // shown as every other text is - and that it was told, which a line without says it was not (LedgerDocumentRed).
                 Red = line.Red is { } red
                     ? new
                     {
                         red.Tests,
                         Unknown = red.Unknown is { } unknown ? show(unknown) : null,
                         Beyond = red.Beyond is { } beyond ? new { beyond.Part, Why = show(beyond.Why) } : null,
+                        Told = true,
                     }
                     : null,
 

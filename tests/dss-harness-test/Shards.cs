@@ -93,13 +93,23 @@ internal static class Shards
         ];
 
     /// <summary>
-    /// What a pytest run prints that failed by a test, its header naming no plugin it ran with, and its root directory as
-    /// <c>{root}</c> (<see cref="RootedIn"/>).
+    /// What a pytest run prints that failed by one of the two tests it collected, its header naming no plugin it ran with,
+    /// its root directory as <c>{root}</c> (<see cref="RootedIn"/>), and ending with its summary.
     /// </summary>
-    public const string PytestRan =
+    public const string PytestRan = PytestHeader + "collected 2 items\n\n" + PytestTests;
+
+    /// <summary>What a pytest run prints as <see cref="PytestRan"/> does, saying it collected three tests.</summary>
+    public const string PytestRanOfThree = PytestHeader + "collected 3 items\n\n" + PytestTests;
+
+    /// <summary>The header of a pytest run's output, its root directory as <c>{root}</c>.</summary>
+    private const string PytestHeader =
         "============================= test session starts ==============================\n"
-        + "platform linux -- Python 3.14.3, pytest-9.2.0, pluggy-1.6.0\nrootdir: {root}\ncollected 2 items\n\n"
-        + "tests/test_cart.py .F                                                    [100%]\n";
+        + "platform linux -- Python 3.14.3, pytest-9.2.0, pluggy-1.6.0\nrootdir: {root}\n";
+
+    /// <summary>How a pytest run's tests came out, as it prints them: one failed, one passed, and its summary last.</summary>
+    private const string PytestTests =
+        "tests/test_cart.py .F                                                    [100%]\n\n"
+        + "========================= 1 failed, 1 passed in 0.05s ==========================\n";
 
     /// <summary>What <paramref name="output"/> prints with its root directory, <c>{root}</c> in it, as <paramref name="root"/>.</summary>
     /// <param name="output">What a pytest run prints (<see cref="PytestRan"/>).</param>

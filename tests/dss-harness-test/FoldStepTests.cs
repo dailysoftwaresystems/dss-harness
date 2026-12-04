@@ -891,6 +891,52 @@ public sealed class FoldStepTests
     }
 
     /// <summary>
+    /// A deletion that deleted its agent waits for the main tree's lock to take away the copy its red tests were run again
+    /// in, and that wait ends with the step's stop: stopped while a side-task holds the lock, the step ends stopped and the
+    /// copy is left, nothing taken away, for the run's deletion. Red where the taking away is given no stop: it is then seen
+    /// to wait, the lock is let go, and the copy is taken away.
+    /// </summary>
+    [Fact]
+    public async Task ADeletionsTakingAwayOfTheCopy_WaitingForTheTreesLock_EndsWithTheStepsStop()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync(Agent);
+        var commit = (await kit.Harness.GitClient.ResolveCommitAsync(worktree, "HEAD", Token))!;
+        var view = await kit.Harness.RerunTree.ViewAsync(kit.Layout, kit.Main, worktree, Agent, commit, new ItemOwnChanges("item", [], [], [], [], []), AnchorIdRules.From(new AnchorSettings()), Token);
+        var tree = MainTreeWriteLock.NameFor(kit.Main);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        MachineWideHold? sideTask = null;
+        var sound = Answer(HarnessExit.Success, "would delete", RequestStanding.Sound, [], []);
+        var gone = Answer(HarnessExit.Success, "deleted", RequestStanding.Sound, [], []);
+        var agents = Substitute.For<IAgentService>();
+        agents.DeleteAsync(Arg.Any<DeleteAgentRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            if (!call.Arg<DeleteAgentRequest>().Apply)
+            {
+                return Task.FromResult(sound);
+            }
+
+            // The apply deleted its agent; then a side-task takes the main tree's lock, and the step is stopped.
+            sideTask = MachineWideMutex.TryHold(tree, "a test as a side-task");
+            stop.Cancel();
+            return Task.FromResult(gone);
+        });
+        var runner = new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges, kit.Harness.RerunTree);
+
+        // A take whose stop ends its wait never begins to wait; one that does is let go of, so nothing waits for ever.
+        var waits = MachineWideHold.WaitBegins(tree);
+        var deleting = Task.Run(() => runner.RunAsync(Run(kit, Delete() with { DiscardUncommitted = true }), stop.Token), Token);
+
+        await Task.WhenAny(deleting, waits);
+        Assert.NotNull(sideTask);
+        sideTask.Dispose();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => deleting);
+        Assert.True(Directory.Exists(view.Copy));
+    }
+
+    /// <summary>
     /// A fold's within is matched by the case rule it is given, the one paths are compared by where the tree is: a path
     /// written in another case is within it where names ignore case, and outside it where they do not; with no within,
     /// nothing is outside.

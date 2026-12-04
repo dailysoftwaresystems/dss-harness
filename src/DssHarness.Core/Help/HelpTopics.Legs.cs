@@ -440,7 +440,9 @@ public static partial class HelpTopics
         AppendWrapped(
             builder,
             "A process, a shard or the whole command that failed and whose reports name red tests may have failed beyond them, "
-            + "and --json carries that on the leg as red: beyond - the part, and why - as its line says it. The one strategy that "
+            + "and --json carries that on the leg as red: beyond - the part, and why - as its line says it, beside told, which every "
+            + "line this release writes holds: a red read back without it that names red tests, an earlier release's, is read as one "
+            + "whose run may have failed beyond them. The one strategy that "
             + "serves its runner says whether that failure is theirs alone, by what the runner itself defines - its exit codes, "
             + "its report's own fields - read of that run where the runner reads it, and nothing else; anything it leaves unread "
             + "leaves it untold, naming what: "

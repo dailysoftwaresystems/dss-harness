@@ -196,8 +196,9 @@ public sealed class AnchorRegistryDocument
     /// took it away - and one it holds as it was before, or holds not where none was, was never in, or is out already. Every
     /// other row stays as it is, another's rows filed beside the change's among them. A row of the change it holds otherwise
     /// than either - changed by another since - cannot be taken out without theirs, and neither can a registry that is not
-    /// read whole, or that holds one of the change's ids twice: nothing is then taken out, and why is said. Each file is read
-    /// once, and each row of the three looked up once: the one owner of taking a change of a registry's rows out of one.
+    /// read whole, or that holds one of the change's ids twice: nothing is then taken out, and why is said. An id held twice
+    /// is weighed by all its rows, so a change of one of them is never read as none and left in. Each file is read once, and
+    /// each row of the three looked up once: the one owner of taking a change of a registry's rows out of one.
     /// </summary>
     /// <param name="held">What the registry holds now.</param>
     /// <param name="before">The registry as the change's rows were weighed.</param>
@@ -226,19 +227,20 @@ public sealed class AnchorRegistryDocument
 
         foreach (var id in wasRows.Keys.Concat(madeRows.Keys).Distinct(AnchorIdMatch.Comparer))
         {
-            var (wasLine, madeLine) = (LineOf(wasRows, id), LineOf(madeRows, id));
+            var (wasLines, madeLines) = (LinesOf(wasRows, id), LinesOf(madeRows, id));
 
-            if (string.Equals(wasLine, madeLine, StringComparison.Ordinal))
+            if (wasLines.SequenceEqual(madeLines, StringComparer.Ordinal))
             {
                 continue;
             }
 
-            if (new[] { nowRows, wasRows, madeRows }.Any(rows => rows.TryGetValue(id, out var row) && row is null))
+            if (new[] { nowRows, wasRows, madeRows }.Any(rows => rows.TryGetValue(id, out var ofId) && ofId.Count > 1))
             {
                 return new AnchorRowsTakenOut(null, $"a registry holds the row of '{id}' twice, so which is the change's is not known");
             }
 
-            var holds = nowRows.GetValueOrDefault(id);
+            var (wasLine, madeLine) = (wasLines.SingleOrDefault(), madeLines.SingleOrDefault());
+            var holds = nowRows.TryGetValue(id, out var nowHeld) ? nowHeld[0] : null;
             var heldLine = holds is null ? null : Unended(holds.RawLine);
 
             if (string.Equals(heldLine, wasLine, StringComparison.Ordinal))
@@ -271,24 +273,31 @@ public sealed class AnchorRegistryDocument
         return new AnchorRowsTakenOut(held.Length > 0 && held[0] == '\uFEFF' ? '\uFEFF' + text : text, null);
     }
 
-    /// <summary>Each row of <paramref name="document"/> by its id; null for an id it holds twice or more.</summary>
-    private static Dictionary<string, AnchorRow?> ById(AnchorRegistryDocument document)
+    /// <summary>The rows of <paramref name="document"/> by their id, every row an id is held by, in file order.</summary>
+    private static Dictionary<string, List<AnchorRow>> ById(AnchorRegistryDocument document)
     {
-        var rows = new Dictionary<string, AnchorRow?>(AnchorIdMatch.Comparer);
+        var rows = new Dictionary<string, List<AnchorRow>>(AnchorIdMatch.Comparer);
 
         foreach (var row in document.Rows)
         {
-            if (!rows.TryAdd(row.Id, row))
+            if (rows.TryGetValue(row.Id, out var held))
             {
-                rows[row.Id] = null;
+                held.Add(row);
+            }
+            else
+            {
+                rows[row.Id] = [row];
             }
         }
 
         return rows;
     }
 
-    /// <summary>The line of the row of <paramref name="id"/> without its ending; null where there is none.</summary>
-    private static string? LineOf(Dictionary<string, AnchorRow?> rows, string id) => rows.GetValueOrDefault(id) is { } row ? Unended(row.RawLine) : null;
+    /// <summary>
+    /// The line of every row of <paramref name="id"/>, without its ending, in file order; none where there is none. An id
+    /// held twice is weighed by all its rows, so a change of one of them is never read as no change.
+    /// </summary>
+    private static List<string> LinesOf(Dictionary<string, List<AnchorRow>> rows, string id) => rows.TryGetValue(id, out var held) ? held.ConvertAll(row => Unended(row.RawLine)) : [];
 
     /// <summary>A line without the carriage return a CRLF file leaves at its end.</summary>
     private static string Unended(string line) => line.EndsWith('\r') ? line[..^1] : line;

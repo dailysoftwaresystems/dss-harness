@@ -3095,7 +3095,12 @@ that failed there too only where it failed with the same first error as in the s
 each build's digest (`ResultDigest.First`, `RedProof.SameError`) - else `untold`, both errors named, for the copy's build
 may fail for a reason of its own; passed once and red once, `changing`; anything else there - not built, not
 there (absent from its leg's listing, or named by no report of what ran: said not there, never stopped, for
-`RedProof.Came` reads an absent test before its leg's verdict), skipped, stopped - `untold`, never "not mine". An owner is named only where it is proved: the item, for `own`,
+`RedProof.Came` reads an absent test before its leg's verdict), skipped, stopped - `untold`, never "not mine". A leg
+whose one red test is the leg itself - its run's red not wholly the tests it named - is red in a run only where that
+run's red is not wholly named either: a run whose red is wholly the tests it named (`LegRed.Wholly`, the one reading of
+a red as its named tests' alone) failed otherwise than the step's run did, so the leg came out there as neither red nor
+passed (`namedOnly`) and is `untold`, never `before` - an older red in the units it ran never stands for its own
+unnamed failure. An owner is named only where it is proved: the item, for `own`,
 where every side taken out is known to be its own (`ItemFileSides.OwnerKnown`); for `before`, each other work item
 whose own entry in `affected-tests.json` selects the test's unit on that leg is evidence (`FlowProofReach`; each item's
 entries read once for every test, `RedProof.Selector`, its results by leg and unit, `FlowAffectedResults`), and each
@@ -3110,7 +3115,10 @@ the own item's changes is red already. Where the test passed there too, each oth
 may hold is tried once for all such tests, and every item it needs is named with them. An item is named only where it
 is the one that is needed, its sides known its own, and its changes alone make the test red (`RedProof.OwnerOf`): two
 or more needed and none is named, for the test is red only with their changes together, and one whose changes alone do
-not make it red is never named alone. A red test whose run named no unit takes the unit the proof's runs' listings give
+not make it red is never named alone. Only a whole view that took nothing out shows the tree holds none of an item's
+changes: an item whose own try could not be told - its view not made, or not whole - may hold changes the tree keeps,
+so it is taken out with every other where the needed items' changes are weighed alone (`RedProof.TryAsync`), and a
+doubt of it leaves that untold, naming nobody. A red test whose run named no unit takes the unit the proof's runs' listings give
 it (`LegAgainTest.Unit`); where none does, it says whose choices of its leg's units could not be matched to it, never
 that no work item selected it. Every run
 goes through the step's own legs (`LegStepRunner.RunAgainAsync`: the step's isolation, process scope and the machine's
@@ -3139,8 +3147,10 @@ itself is the one red test (its build), any unit of the leg (`RedProof.UnitsSour
 that item's own run (`FlowAffectedTests.RanOf`): each item's test step keeps under its entry how each unit each leg ran
 came out (`FlowAffectedTests.Ran`, `FlowAffectedRan.Of` from the leg's line and the step's proof, its keeper and time the
 engine's in `KeepChosen`), merged by leg and unit with the newest kept, so the gate reads the newest of the item's own
-results, a red test with its verdict - the newest by when it was kept (`FlowAffectedResult.At`) where the item keeps
-results in more than one entry. A step of the item given its filter's units (`filterFrom: named`) keeps how each
+results, a red test with its verdict - the newest by the record's own order where the item keeps results in more than
+one entry: each result holds its place in it, one more than every result the record held when the engine kept it
+(`FlowAffectedRan.Order`, `FlowAffectedResult.Order`), as an entry's own results stand in the order kept - never by a
+clock, which a tie in the second or a clock set back would make pick the older. A step of the item given its filter's units (`filterFrom: named`) keeps how each
 came out in the entry it kept them in, under the key it filled (`TestStepRunner.KeptUnder`), and nowhere where it kept
 none; a unit given by name, its runner's filter's language, passed only where every red test its run named is held in
 one of the units given, else it is unreported. The item is named as its steps filled their `affected`
@@ -6307,7 +6317,8 @@ file with them applied, and another item's rows filed beside them would touch th
 item's rows are taken out by row, each by its id, through the registry's owner (`AnchorRegistryDocument.TakeOut`, read by
 the repository's id rules) - a row the item added taken away, one it changed put back as it was, one it took away put
 back at the table's end, every other row left as it is, nothing taken where none of the item's rows is in, and a row
-another changed since, or one held twice, untaken with why. It is written where the copy holds other content or
+another changed since, or one held twice, untaken with why - an id is weighed by all the rows it is held by, so a
+change of one of two rows of an id is never read as no change and left in the copy. It is written where the copy holds other content or
 another bit and nowhere else, so a path the last view left alike keeps its time (`VerifiedFileCopy.CopyUnfollowedAsync`
 from the tree, `RewriteUnfollowedAsync` from the run's own files, each read back before it is put in place); each path
 the copy holds apart from its commit that the view does not name goes back to the commit (`IGitClient.CheckOutAtAsync`,
@@ -6315,8 +6326,19 @@ or removed where the commit holds no file there); and what is to hold no file go
 leaves empty. A path that cannot be taken out without what others made of the file is left as the tree holds it, never
 half taken out, and is untaken with why (`RerunView.Untaken`) - as is a doubt of the item at a path, a link the tree
 holds, a name that is not UTF-8, a path that could not be read or written, and a file a build looks for above what it
-builds (`UpwardLookups`, the one owner of those names, which the codebase graph reads too) that the view takes away where
-the main checkout holds one of its name above the copy, which stands inside it: the copy would read the main tree's; a doubt of no path is untold
+builds that the view takes out, where its lookup, walking the copy as the view left it from the path's own directory up,
+leaves the copy and the main checkout holds one of its name above it, the copy standing inside it: the copy would read
+the main tree's. How each name is looked for is its reader's, as its documentation says, in one table
+(`UpwardLookups.Lookups`, the one owner of those names, which the codebase graph reads too): the nearest alone -
+`Directory.Build.props`, `global.json` and the like, where the copy's own nearer file is the one read, so a file taken
+away under another of its name never leaves the copy, and one the view holds is read in place of any above, but one of
+MSBuild's (`UpwardLookup.Imports`) that may import one above itself, which makes the name every one above for the copy:
+an `Import` of a project made of a property or a function - `GetPathOfFileAbove`, `GetDirectoryNameOfFileAbove` - of an
+item or of anything escaped, one that steps out of its directory or is rooted, and a file no XML reader reads; one read
+from its own directory (`$(MSBuildThisFileDirectory)`) or below is no such import - or every one above, merged -
+`nuget.config`, the tools' manifest and `.editorconfig` - where the main checkout's is read whatever the view holds,
+unless one in the copy says the search ends at it (an `.editorconfig`'s `root = true`, a manifest's `isRoot`). Where a
+search goes on past a file is the one reading of `UpwardLookup.GoesOn`. A doubt of no path is untold
 (`RerunView.Untold`). A view with either is not the tree without the item (`RerunView.Whole`).
 
 Where the main tree moved on a path too, what of the agent's change is its own is proved, never taken as read, by one
@@ -12476,7 +12498,11 @@ Microsoft.Testing.Platform, with the .NET SDKs 10.0.115 and 11.0.100:
 - It is said in the build directory, which the leg's isolated work can write, and never among the run's records, which
   it cannot: what is written, read or removed there goes through no link (`UnfollowedFiles`).
 
-A build that does not finish says nothing of what it made, and its tests are then proved by nothing, which is said.
+A build that does not finish says nothing of what it made, and its tests are then proved by nothing, which is said. What
+one that finished said is saved by the harness as it ends, with that build, and gone as the next one begins
+(`MSBuildWitness.EndBuild`): its tests are held to that copy wherever they read what it said, in the run that built and in
+a later one that does not alike, and never to MSBuild's own record again, which the tests, the work's own code, can
+rewrite; a build that ended with a record no reader can read saves why, which each reading then says.
 
 What a build makes is its leg's alone only in its leg's directory, and only where one thing makes it. A project that keeps
 its output or its compiler's files elsewhere, whatever `ArtifactsPath` says, leaves them where a build from clean does not
@@ -13660,7 +13686,10 @@ job's does - the units listed and chosen, the listing's fingerprint, no shard ru
 jobs are held to one listing. The choice is kept as it is made, before any test runs - in the leg's
 records (`affected.json`, `LegRecords.Affected`) and for its line (`LegLedger.Chose`), which says it however that line is
 made - so a leg stopped, or ended by an exception, still shows it. It is on the leg's line, in the ledger and `--json`
-(`LegEntry.Affected`); a ledger line whose choice cannot be (`AffectedLeg.Problem`) is read as a leg the harness failed,
+(`LegEntry.Affected`); a ledger line whose choice cannot be (`AffectedLeg.Problem`) - a list missing, or what it says not
+holding together: red tests absent or a unit of red tests where it is no run again, a run again as the red run ran it
+that is no run again or was given what the run's work items kept, units kept on it listed no more where it was given
+none kept - is read as a leg the harness failed,
 `poisoned`, saying what and what the line said - a host's, and one of a step's own ledger alike - never a skip, never
 dropped, and never the verdict the line gave, standing on a choice that cannot be.
 
@@ -15247,23 +15276,49 @@ why where it may (`LegRedBeyond`, the part and why, carried in `--json` as `red.
 entry of the leg's red, never text in its digest. Only the strategy that serves its runner says that
 failure is theirs alone, by what the runner itself defines (`ITestShardStrategy.Tells`, and its
 `BeyondAsync` given how the part ended, `RedRunEnded`: the code its program ended with, its output, what it
-was started as, whether each test it was dealt reported an outcome - not listed of a leg's one
-process - the variables its applications start with, and each application it started with what MSBuild
-said of it as it was about to start it), read of that run where the
+was started as, whether its reports hold an outcome of each test it was to run - each a shard was
+dealt, or as many as the strategy reads that a leg's one process collected
+(`ITestShardStrategy.Collected`), none read of one that reads none - the variables its applications
+start with, and each application it started with what its build said of it before the tests started,
+which MSBuild said the same of as it was about to start it), read of that run where the
 runner reads it, anything unread leaving it untold, naming what. pytest says it by its exit code 1,
 which it ends with only where tests it ran failed - 2 where its run was interrupted, 3 at an internal
-error, 4 at a usage error, 5 where it collected no test - where that run loads no plugin beyond
-pytest's own, by any way pytest loads one, each read through its one owner: the header that run
-printed names none it ran with, its `plugins:` line absent or empty - a header its output does not
-show, as `-q` and `--no-header` leave it, is not read; no `-p` loads one - `-p no:` unloads one - on
-its command line, in `PYTEST_ADDOPTS` of its environment, in an `addopts` either of those sets with
-`-o`, or in the `addopts` of the configuration file its header names from its root directory, read
-by the owner that reads its `python_files` and the rest (`PyprojectExtractor.PytestArgs`);
-`PYTEST_PLUGINS` is not set; and no `conftest.py` pytest may load for its tests binds a name at its
-top that begins `pytest_`, its `pytest_plugins` or a hook, declared, assigned or imported alike, as
-the graph's reading of Python reads it (`PythonExtractor.TopNames`): one that holds fixtures alone
-leaves it told, and one that cannot be read whole, or whose `*` import may bind any name, is not
-read. Those it may load are read as more than it loads, never fewer (`PytestShards.ConftestsAsync`):
+error, 4 at a usage error, 5 where it collected no test - read by the rules of the version its header
+names: one table keyed by version, each rule that differs between its final releases 7.0.0 through
+9.2 cited from pytest's changelog (`PytestRules`: `conftest.py` files loaded up to its file system's
+root before 8.0 where no configuration file or `--confcutdir` stops it, files of arguments from 8.2,
+a virtual environment known by an activate script before 8.3, by its `pyvenv.cfg` from 8.3 and by a
+conda environment's history from 8.3.2), any other - a pre-release, a development build, an older or
+a newer one - leaving it untold; where what started it was pytest (`PytestShards.Started`): its own
+program, bare, the console script an installer writes for its command, named by a path and read from
+its text, or Python - by the one rule of its names (`PythonStart.Reads`), bare or by a path - given
+`-m pytest` where it starts holds no module or package of pytest's name, which Python imports first;
+where its reports hold an outcome of each test it was to run - each a shard was dealt, and of one
+process as many as its line of what it collected says (`PytestShards.Collected`), none read where it
+says an error collecting - its output says nothing between rows of `!` and ends with its summary, and
+no `-x`, `--maxfail` or `--stepwise` is given in any place it reads its options; and where that run
+loads no plugin beyond pytest's own, by any way pytest loads one, each read through its one owner:
+the header that run printed names none it ran with, its `plugins:` line absent or empty - a header
+its output does not show, as `-q` and `--no-header` leave it, is not read; no `-p` loads one - `-p
+no:` unloads one - on its command line, in `PYTEST_ADDOPTS` of its environment, in an `addopts`
+either of those sets with `-o`, or in the `addopts` of the configuration file its header names from
+its root directory, read by the owner that reads its `python_files` and the rest
+(`PyprojectExtractor.PytestArgs`), each file of arguments (`@`) read in its place as its version reads
+them (`PytestRules.Expanded`, the one reader of them for what tells a run and for each shard's command
+alike); `PYTEST_PLUGINS` is not set; no test module or package's `__init__.py` pytest may import for
+its tests binds `pytest_plugins` at its top; and no `conftest.py` pytest may load for its tests binds
+a name at its top that begins `pytest_`, its `pytest_plugins` or a hook, declared, assigned or
+imported alike, as the graph's reading of Python reads it (`PythonExtractor.TopNames`): one that holds
+fixtures alone leaves it told, and one that cannot be read whole, or whose `*` import may bind any
+name, is not read, nor one whose code may bind a name at its top that no statement of it says - a
+write through `globals()`, or `vars()` or `locals()` given nothing, a function's or a frame's globals,
+`exec` or `eval`, its own module through `sys.modules` or imported by its name, a `__getattr__` or
+`__dir__` of its own - while each name a `global` statement declares is one it binds. The modules it
+may import are each file it is given, the `__init__.py` of each directory a `conftest.py` it may load
+may be in, and below a directory it is given each `__init__.py` and each module the patterns of its
+`python_files` name - its configuration file's, pytest's own where it reads none, and each `-o` sets -
+or each module where one of them cannot be matched.
+Those it may load are read as more than it loads, never fewer (`PytestShards.ConftestsAsync`):
 one in each directory from each path it is given - a node id by its file; where it is given none,
 each of its `testpaths` where it starts in its root directory, and where it starts where it does
 not, or where none of them may be there - up to the highest of its root directory, its configuration
@@ -15291,7 +15346,14 @@ by an option or a variable, in what the applications read, each through its one 
 (`DotnetTest.Reading`: the command line, a response file, the configuration file, the variables they
 start with and those that file sets) and in what each project gives its application, as MSBuild said it
 as the part's process was about to start it, in that process's own record (`MSBuildWitness.Applications`,
-`RedRunEnded.Started`: its options, its variables); no extension
+`RedRunEnded.Started`: its options, its variables), each held to what the last build of its project said,
+as the harness saved it as that build ended, with that build (`MSBuildWitness.EndBuild`, gone as the next
+begins), and read once, before the leg's first process of tests started - the tests are the work's own
+code, and can write a record after it was written, as an earlier run's could: a run that does not build
+reads the copy saved, never MSBuild's record again, and every reading of what a build said as its tests
+run reads that copy - a record that says another of what it registers or of its variables, or whose
+build said nothing of it, or where nothing was saved, leaving the part untold (`BuiltApplication.Differs`), and
+the options the build said read beside the record's; no extension
 registered but those whose code shows they cannot end a session so (`Microsoft.Testing.Platform.MSBuild`,
 `Microsoft.Testing.Extensions.Telemetry`, `Microsoft.Testing.Extensions.TrxReport`), as that record
 says what the entry point the build generates registers - each `TestingPlatformBuilderHook` item's type,
@@ -15315,6 +15377,10 @@ carries them as `red`: `tests`, each one's `name`, `class`, `source` and `projec
 it - its source named as its runner names it from where the leg's tests start, so a copy of the tree
 elsewhere names it alike - its `unit` and its `shard`, and `unknown`; a host's line carries them back as
 it carries the rest, and a line an earlier release wrote, which names none, reads as one that named none.
+Every line this release writes says `told`, that what wrote it was told whether the leg's run failed
+beyond its red tests: one read back without it that names red tests, an earlier release's, reads as
+one whose run may have (`LegRed.Unsaid`), as a proof's leg read back without it does
+(`FlowProofLeg.Said`).
 
 **A leg's red tests run again** (`TestRequest.Again`, an `AgainAsk`; `TestLegsRequest.Again` by the
 leg's name, carried to a host as the hidden `--again` and the bytes it is kept as) are the second

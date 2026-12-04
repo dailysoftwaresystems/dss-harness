@@ -70,7 +70,8 @@ public sealed class TestingPlatformShards : ITestShardStrategy
             + "dealt - and nothing its applications read - their command line, their configuration file, their variables, their "
             + "project's own - asks for a least count of tests, coverage or a deadline, and their builds register no extension but "
             + $"{string.Join(", ", Harmless.Select(HookName))} - what one registers read only of the entry point its build generates, "
-            + "where the platform's MSBuild package is there to generate it, never of its project's own";
+            + "where the platform's MSBuild package is there to generate it, never of its project's own - each as its build said it before "
+            + "the tests started, which the record MSBuild wrote as they started must say the same of";
 
     /// <inheritdoc/>
     /// <remarks>All it reads is read of the run as it ended (<see cref="Beyond"/>).</remarks>
@@ -131,6 +132,12 @@ public sealed class TestingPlatformShards : ITestShardStrategy
             if (ended.Started![application] is not { } built)
             {
                 why.Add($"MSBuild did not say, as it was about to start '{application}', what it registers and is given by its project");
+                continue;
+            }
+
+            if (built.Differs is { } differs)
+            {
+                why.Add($"what MSBuild said, as it was about to start '{application}', of what it registers and is given by its project {differs}");
                 continue;
             }
 

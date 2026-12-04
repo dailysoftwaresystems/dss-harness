@@ -77,9 +77,11 @@ public sealed class PythonExtractor : ICodeGraphExtractor
 
     /// <summary>
     /// The names the top of the module <paramref name="input"/> binds, as its reading reads it (<see cref="PythonReading.TopNames"/>) -
-    /// what it declares and what it imports alike, the names its module holds of its own as it is loaded - or why they are not
-    /// read: a part of it the reading cannot read (<see cref="ExtractDynamic.Unread"/>) - a head, a bracket or a string that
-    /// never closes - which may bind any, or a <c>*</c> import at its top, which may bind a name the file does not say.
+    /// what it declares and what it imports alike, the names its module holds of its own as it is loaded, and each a <c>global</c>
+    /// statement declares - or why they are not read: a part of it the reading cannot read (<see cref="ExtractDynamic.Unread"/>) - a
+    /// head, a bracket or a string that never closes - which may bind any; code that may bind a name at its top no statement of it
+    /// says (<see cref="PythonReading.Unsaid"/>); a <c>*</c> import at its top, which may bind a name the file does not say; and a
+    /// <c>__getattr__</c> or a <c>__dir__</c> of the module's own, by which it answers for or lists names it binds nowhere.
     /// </summary>
     /// <param name="input">The module.</param>
     internal (IReadOnlyList<string> Names, string? Unread) TopNames(CodeFileInput input)
@@ -94,6 +96,18 @@ public sealed class PythonExtractor : ICodeGraphExtractor
             return ([], $"its line {unread.Line} holds {unread.Why}");
         }
 
-        return reading.TopNames is { } names ? (names, null) : ([], "a * import at its top binds names it does not say");
+        if (reading.Unsaid is { } unsaid)
+        {
+            return ([], $"its line {unsaid.Line} holds {unsaid.Why}, by which its code may bind a name at its top that no statement of it says");
+        }
+
+        if (reading.TopNames is not { } names)
+        {
+            return ([], "a * import at its top binds names it does not say");
+        }
+
+        return names.FirstOrDefault(name => name is "__getattr__" or "__dir__") is { } answers
+            ? ([], $"its top binds {answers}, by which its module answers for names no statement of it binds")
+            : (names, null);
     }
 }

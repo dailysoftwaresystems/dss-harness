@@ -713,7 +713,8 @@ public sealed record FlowStepResult
     /// <summary>
     /// What a work item's test step chose of its tests, leg by leg, for the run's record of affected tests: kept under the
     /// item whatever the step then ends with, merged into what the item kept before and never smaller
-    /// (<see cref="FlowAffectedTests.With"/>). Its keeper and time are the engine's to say. <see langword="null"/> for every
+    /// (<see cref="FlowAffectedTests.With"/>). Its keeper and time, and each result's place in the record's own order
+    /// (<see cref="FlowAffectedRan.Order"/>), are the engine's to say. <see langword="null"/> for every
     /// other result.
     /// </summary>
     public FlowAffectedTests? Affected { get; init; }

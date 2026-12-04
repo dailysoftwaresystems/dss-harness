@@ -61,6 +61,16 @@ public sealed record LedgerDocumentSetUpLeft(
     [property: JsonPropertyName("inputs")] IReadOnlyDictionary<string, string>? Inputs = null,
     [property: JsonPropertyName("detail")] string? Detail = null);
 
+/// <summary>A red leg's tests, as its line writes them (<see cref="Testing.LegRed"/>).</summary>
+/// <param name="Tests">Each test its run reported red.</param>
+/// <param name="Unknown">Why which tests are red is not known, or not all of it, where it is not.</param>
+/// <param name="Beyond">Why its run may have failed beyond them, where it may.</param>
+/// <param name="Told">
+/// Whether what wrote it was told whether its run failed beyond them: written by each line this build writes, so that one
+/// without - an earlier release's, which never asked - reads as one that may have, never as one known not to.
+/// </param>
+public sealed record LedgerDocumentRed(IReadOnlyList<Testing.LegRedTest>? Tests = null, string? Unknown = null, Testing.LegRedBeyond? Beyond = null, bool Told = false);
+
 /// <summary>One phase of a leg's line, and its time, as the ledger writes it.</summary>
 /// <param name="Phase">The phase.</param>
 /// <param name="DurationSeconds">Its time, to the millisecond.</param>
@@ -105,7 +115,7 @@ public sealed record LedgerDocumentLeg(
     string? LogBroughtBack = null,
     Testing.Shards.LegShards? Shards = null,
     Testing.Affected.AffectedLeg? Affected = null,
-    Testing.LegRed? Red = null,
+    LedgerDocumentRed? Red = null,
     IReadOnlyList<Testing.Affected.LegAgainTest>? Again = null)
 {
     /// <summary>
@@ -180,13 +190,14 @@ public sealed record LedgerDocumentLeg(
                 : null,
             Affected = impossible is null ? Affected?.Through(said) : null,
 
-            // A line an earlier release wrote names no red tests, and reads as one that named none, as it did.
+            // A line an earlier release wrote names no red tests, and reads as one that named none, as it did; one that names red
+            // tests and does not say it was told whether its run failed beyond them reads as one that may have (LegRed.Unsaid).
             Red = Red is { } red
-                ? red with
+                ? new Testing.LegRed([.. red.Tests ?? []], red.Unknown is { } unknown ? said(unknown) : null)
                 {
-                    Tests = [.. red.Tests ?? []],
-                    Unknown = red.Unknown is { } unknown ? said(unknown) : null,
-                    Beyond = red.Beyond is { } beyond ? beyond with { Why = said(beyond.Why) } : null,
+                    Beyond = red.Beyond is { } beyond ? beyond with { Why = said(beyond.Why) }
+                        : red.Told || red.Tests is not [_, ..] ? null
+                        : new Testing.LegRedBeyond(null, Testing.LegRed.Unsaid),
                 }
                 : null,
 

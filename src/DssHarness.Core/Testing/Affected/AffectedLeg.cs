@@ -207,8 +207,10 @@ public sealed record AffectedLeg(
     }
 
     /// <summary>
-    /// What is wrong with it, read as it may be from another machine's ledger, where a list it is made of may be missing;
-    /// <see langword="null"/> where nothing is.
+    /// What is wrong with it, read as it may be from another machine's ledger, where a list it is made of may be missing, or
+    /// where what it says cannot hold together - a run again as the red run ran it that is no run again, or that was given
+    /// what the run's work items kept, units kept on it listed no more where it was given none kept - so a record read back
+    /// never says a run that never was; <see langword="null"/> where nothing is.
     /// </summary>
     public string? Problem()
         => string.IsNullOrWhiteSpace(Leg) ? "a leg's selection names no leg"
@@ -226,6 +228,9 @@ public sealed record AffectedLeg(
             : Unlisted.Concat(Untold.Select(untold => untold.Unit)).Any(string.IsNullOrWhiteSpace) ? $"leg '{Leg}' says of a name named for its item that is empty"
             : Unlisted.Intersect(Untold.Select(untold => untold.Unit), StringComparer.Ordinal).FirstOrDefault() is { } both ? $"leg '{Leg}' says both that its runner lists nothing for '{both}' and that it is not known"
             : Absent.Count > 0 && !Again ? $"leg '{Leg}' says red tests absent from its listing, and is no run of them again"
+            : AsRan && !Again ? $"leg '{Leg}' says it ran again as the run that found it red ran it, and is no run again"
+            : AsRan && ByItems ? $"leg '{Leg}' says it ran again as the run that found it red ran it, and that it was given what the run's work items kept"
+            : Gone.Count > 0 && !AsRan && !ByItems ? $"leg '{Leg}' says units kept on it are listed no more, and was given none kept: it chose for its work item's changes"
             : Units.Any(unit => unit.Source == AffectedSources.Again) != (Again && !AsRan && Units.Count > 0) ? $"leg '{Leg}' says a unit holds red tests it runs again, and is no run of them again, or the reverse"
             : null;
 

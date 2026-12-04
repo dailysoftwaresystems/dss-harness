@@ -412,8 +412,9 @@ public sealed class FlowAffectedRecordTests
     }
 
     /// <summary>
-    /// An entry's own results are refused where one says it came out in a way none is, where two are of the same unit, and
-    /// in a record of schema 1, which release 0.7.2 wrote and which keeps none; a record of schema 2 reads them back as kept.
+    /// An entry's own results are refused where one says it came out in a way none is, where two are of the same unit, where
+    /// one holds no place in the record's own order, and in a record of schema 1, which release 0.7.2 wrote and which keeps
+    /// none; a record of schema 2 reads them back as kept.
     /// </summary>
     [Fact]
     public void AnEntrysOwnResults_AreRefusedWhereTheyCannotBe_AndReadBackAsKept()
@@ -426,6 +427,9 @@ public sealed class FlowAffectedRecordTests
         Assert.Equal(
             "the entry 'items[0]' holds the result of unit 'A.1' on leg 'native' twice",
             (entry with { Ran = [Ran("native", "A.1", AgainOutcomes.Passed, "items[0].verify"), Ran("native", "A.1", AgainOutcomes.Red, "items[0].verify")] }).Problem());
+        Assert.Equal(
+            "the entry 'items[0]': the result of unit 'A.1' on leg 'native' holds no place in the record's order: 0",
+            (entry with { Ran = [Ran("native", "A.1", AgainOutcomes.Passed, "items[0].verify") with { Order = 0 }] }).Problem());
 
         // A leg run whole names no unit, and a red test whose proof did not end has no verdict: both read back as kept.
         var kept = entry with { Ran = [Ran("native", "A.1", AgainOutcomes.Red, "items[0].verify", ("A.1.Holds", FlowProofVerdicts.Own), ("A.1.Cut", null)), Ran("wsl", null, AgainOutcomes.Passed, "items[0].verify")] };
@@ -438,11 +442,12 @@ public sealed class FlowAffectedRecordTests
 
         Assert.Null(read.Problem());
         Assert.Equal(Said(kept.Ran), Said(read.Entries[0].Ran));
+        Assert.Equal([1L, 1L], read.Entries[0].Ran.Select(ran => ran.Order));
     }
 
     /// <summary>A result of <paramref name="unit"/> on <paramref name="leg"/> as <paramref name="by"/> kept it, each of <paramref name="red"/> red.</summary>
     private static FlowAffectedRan Ran(string leg, string? unit, string came, string by, params (string Test, string? Verdict)[] red)
-        => new(leg, unit, came, [.. red.Select(test => new FlowAffectedRanTest(test.Test, test.Verdict))], by, At);
+        => new(leg, unit, came, [.. red.Select(test => new FlowAffectedRanTest(test.Test, test.Verdict))], by, At) { Order = 1 };
 
     /// <summary>A test's own result as text: how it came out, its verdict and the step; none where none is kept.</summary>
     private static string Said(FlowAffectedResult? ran) => ran is { } kept ? $"{kept.Came}:{kept.Verdict}:{kept.By}" : "none";

@@ -141,7 +141,8 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
 
         // The architecture names each owner of what a red test is put on: needing is not sufficiency, a take-out of nothing,
-        // a build's first error, the order several items' changes are taken out in, and the newest of an item's own results.
+        // a build's first error, an item whose own try could not be told, a red wholly its named tests', the order several
+        // items' changes are taken out in, and the newest of an item's own results.
         foreach (var owner in new[]
         {
             nameof(FlowProofAlone),
@@ -149,6 +150,8 @@ public sealed partial class HelpTests
             $"{nameof(ItemFileSides)}.{nameof(ItemFileSides.Place)}",
             $"{nameof(RedProof)}.NothingTaken",
             $"{nameof(RedProof)}.SameError",
+            $"{nameof(RedProof)}.TryAsync",
+            $"{nameof(Core.Testing.LegRed)}.{nameof(Core.Testing.LegRed.Wholly)}",
             $"{nameof(FlowAffectedResult)}.{nameof(FlowAffectedResult.At)}",
         })
         {
