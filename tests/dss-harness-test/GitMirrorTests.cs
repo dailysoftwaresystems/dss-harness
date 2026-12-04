@@ -2870,9 +2870,14 @@ public sealed class GitMirrorTests
     /// it is this process's pin under the other spelling, and once this process pins it too, its own pin is the one met under
     /// either; a git over it under the second spelling meets the mirror the first made - the same place, never a second one -
     /// with the stamp it wrote, so nothing is made again (a file left in the place stays); and the place has one lock.
+    /// Held so where the final path of a held directory names the spelling the disk keeps, as Windows' does, which makes
+    /// one place one name before any rule of the tool's is met - and where it keeps the spelling the directory was reached
+    /// by (<see cref="SpellingKept"/>), which brings the place to the mirrors in both spellings: the rule alone holds it.
     /// </summary>
-    [Fact]
-    public async Task OnePlaceSpeltInTwoCases_IsOnePin_OneMirror_OneStamp_AndOneLock_WhereTheSystemTakesOneCaseForAnother()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnePlaceSpeltInTwoCases_IsOnePin_OneMirror_OneStamp_AndOneLock_WhereTheSystemTakesOneCaseForAnother(bool spellingKept)
     {
         Assert.SkipUnless(HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, "Only where the system takes one letter case for another is one place spelt in two.");
 
@@ -2893,7 +2898,8 @@ public sealed class GitMirrorTests
         Assert.True(pins.Covers(Path.Combine(tree, "sub")));
 
         var runner = new Gated(harness.ProcessRunner, verb: null, entered: null, gate: Task.CompletedTask);
-        var mirrors = new GitMirrors(harness.FileSystem);
+        IHeldNative native = spellingKept ? new SpellingKept() : HeldDirectory.SystemNative;
+        var mirrors = new GitMirrors(harness.FileSystem) { Native = native };
         var client = new GitClient(runner, harness.Output, localVariables: harness.LocalVariables, pins: pins, mirrors: mirrors);
 
         var first = await client.RunAsync(tree, ["status", "--porcelain"], cancellationToken: token);
@@ -2930,7 +2936,7 @@ public sealed class GitMirrorTests
 
         // Another holder of the place - mirrors of another tool's over the same pins, as another process's are - writes it, and
         // this process's next git, under either spelling, makes its mirror again: what it knew of the place is no more.
-        var other = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
+        var other = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem) { Native = native });
         var written = await other.RunAsync(tree, ["status", "--porcelain"], cancellationToken: token);
 
         Assert.True(written.Succeeded, written.StandardError);
@@ -3772,6 +3778,16 @@ public sealed class GitMirrorTests
         await harness.RunGitAsync(tree, ["commit", "-q", "-m", "a"], token);
 
         return tree;
+    }
+
+    /// <summary>
+    /// This system's way of acting on held directories, but the final path of one held the spelling it was reached by, as a
+    /// system answers that keeps the spelling a lookup used where Windows' names the one the disk keeps: a place spelt in
+    /// two cases is brought to the mirrors in both.
+    /// </summary>
+    private sealed class SpellingKept : PassThroughNative
+    {
+        public override string FinalPathOf(Microsoft.Win32.SafeHandles.SafeFileHandle handle, string path) => path;
     }
 
     /// <summary>
