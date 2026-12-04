@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Lexing;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
@@ -9,7 +10,7 @@ using DssHarness.Core.Text;
 namespace DssHarness.Core.Testing.Shards;
 
 /// <summary>
-/// Cypress's tests in shards, from its official documentation alone - <b>nothing of this was measured: Cypress is not
+/// Cypress's tests in shards, from its official documentation and its source alone - <b>nothing of this was measured: Cypress is not
 /// downloaded</b>: each spec file a unit, found by its name as the configuration's <c>e2e</c> testing type's
 /// <c>specPattern</c> says (its default where that names none), given one run a file through <c>--spec</c>, and read back
 /// from the JUnit report of the <c>junit</c> reporter Cypress bundles.
@@ -19,8 +20,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// Documented, not measured. <c>cypress run</c> runs the end-to-end testing type unless told <c>--component</c>, which is
 /// refused here, and takes <c>--spec</c> as a comma-separated list of spec files, each of which must also match the type's
 /// <c>specPattern</c> to run; the default is <c>cypress/e2e/**/*.cy.{js,jsx,ts,tsx}</c>, and a run reads its project from a
-/// configuration file, <c>cypress.config.js</c>, <c>.mjs</c>, <c>.cjs</c> or <c>.ts</c>, without which it runs none. Cypress
-/// has no way to list its specs without running them, so they are found here by name: from the <c>specPattern</c> and the
+/// configuration file (<see cref="Configurations"/>), without which it runs none, and with more than one of which it stops.
+/// Cypress has no way to list its specs without running them, so they are found here by name, as its own search finds them
+/// (<see cref="Glob"/>): from the <c>specPattern</c> and the
 /// <c>excludeSpecPattern</c> the configuration's <c>e2e</c> block writes as a literal - a string or an array of strings - and
 /// from the default where that block writes no <c>specPattern</c>, or the configuration no block; never from its component
 /// block, nor from a comment. Its file is read by JavaScript's and TypeScript's rules (<see cref="JsLexer"/>): the <c>e2e</c>
@@ -28,9 +30,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// <c>defineConfig</c>. Where that object is not written out whole - the configuration exports a name, a call of anything
 /// else, another file's <c>require</c>, or none, or the object spreads another into itself or computes a key - its block may
 /// give a pattern no reading here sees, so the default is never taken for it: the leg is refused, naming why, as it is where
-/// the block or a pattern is computed - a name, a call, a template with a hole, a spread - and where a pattern holds what is
-/// read here as nothing but itself and Cypress's patterns read otherwise (<c>[ ] ( ) !</c>). So a configuration that cannot
-/// be read refuses its leg before it is built, as a command this strategy cannot read does, and is never read as the default.
+/// the block or a pattern is computed - a name, a call, a template with a hole, a spread - and where a pattern holds what
+/// Cypress's search reads in a way not read here (<see cref="Glob"/>). So a configuration that cannot be read refuses its
+/// leg before it is built, as a command this strategy cannot read does, and is never read as the default.
 /// </para>
 /// <para>
 /// Two more things give Cypress its configuration over what the block writes, and each refuses the leg where it may: the
@@ -72,16 +74,23 @@ public sealed class CypressShards : ITestShardStrategy
     /// <summary>What follows a reason the spec files cannot be found from the configuration's text: what splits such a leg.</summary>
     private const string SplitIt = $"give its test settings a {ConfiguredShardStrategy.Key} form of their own, which says how its tests are split";
 
-    /// <summary>The default pattern of the documented end-to-end testing type.</summary>
+    /// <summary>The default pattern of the end-to-end testing type (Cypress 16.5.0's <c>packages/config/src/options.ts</c>, read).</summary>
     private const string DefaultPattern = "cypress/e2e/**/*.cy.{js,jsx,ts,tsx}";
 
-    /// <summary>What a pattern holds that Cypress reads as more than itself, and is read here as nothing but itself.</summary>
-    private const string Unread = "[]()!";
+    /// <summary>
+    /// The default pattern the end-to-end testing type leaves out where its block writes no <c>excludeSpecPattern</c>
+    /// (Cypress 16.5.0's <c>packages/config/src/options.ts</c>, read).
+    /// </summary>
+    private const string DefaultLeftOut = "*.hot-update.js";
 
     private static readonly string[] Modules = ["node_modules/cypress/bin/cypress"];
 
-    /// <summary>The configuration files Cypress reads, in the order it reads them.</summary>
-    private static readonly string[] Configurations = ["cypress.config.js", "cypress.config.mjs", "cypress.config.cjs", "cypress.config.ts"];
+    /// <summary>
+    /// The configuration files Cypress looks for where its project is, in the order it looks: Cypress 16.5.0's
+    /// <c>packages/data-context/src/data/ProjectLifecycleManager.ts</c>, read - it takes the one it finds, and stops a run that
+    /// finds more than one with its <c>CONFIG_FILES_LANGUAGE_CONFLICT</c> error.
+    /// </summary>
+    private static readonly string[] Configurations = ["cypress.config.ts", "cypress.config.mjs", "cypress.config.cjs", "cypress.config.js", "cypress.config.mts", "cypress.config.cts"];
 
     /// <summary>Each option by its whole name, of the letters its documentation gives some.</summary>
     private static readonly Dictionary<string, string> Whole = new(StringComparer.Ordinal)
@@ -175,22 +184,14 @@ public sealed class CypressShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        var (patterns, leftOut, unread) = PatternsOf(tests);
+        var (specs, unread) = PatternsOf(tests);
 
         if (unread is not null)
         {
             throw new HarnessException(HarnessExit.CommandFailed, $"Cypress's spec files could not be found: {unread}. No test was run.");
         }
 
-        var pattern = patterns.Select(one => LinearRegex.Compile(Glob.Of(one))).ToList();
-        var exclude = leftOut.Select(one => LinearRegex.Compile(Glob.Of(one))).ToList();
-        var files = tests.Files.EnumerateFiles(tests.Start, recursive: true)
-            .Select(file => Path.GetRelativePath(tests.Start, file).Replace('\\', '/'))
-            .Where(file => !file.Split('/').Any(part => part == "node_modules"))
-            .Where(file => pattern.Any(one => one.IsMatch(file)) && !exclude.Any(one => one.IsMatch(file)))
-            .Order(StringComparer.Ordinal);
-
-        return Task.FromResult(new TestListing(new SourceFiles(tests.Files, tests.Start).Units(files)));
+        return Task.FromResult(new TestListing(new SourceFiles(tests.Files, tests.Start).Units(Glob.Files(tests, specs!))));
     }
 
     /// <inheritdoc/>
@@ -238,36 +239,34 @@ public sealed class CypressShards : ITestShardStrategy
     private static RunnerStart? StartOf(SplitTests tests, TestCommand command) => RunnerStart.OfNode(tests, command, Program, Modules);
 
     /// <summary>
-    /// The patterns the spec files are found by, and those that leave some out, as the configuration Cypress reads below where
-    /// the tests start says; or why they cannot be known, to end a sentence that names the leg's tests.
+    /// The patterns the spec files are found by, and those that leave some out, as the configuration Cypress reads where the
+    /// tests start says and its search reads them; or why they cannot be known, to end a sentence that names the leg's tests.
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
-    private static (IReadOnlyList<string> Patterns, IReadOnlyList<string> LeftOut, string? Unread) PatternsOf(SplitTests tests)
+    private static (Glob.Specs? Specs, string? Unread) PatternsOf(SplitTests tests)
     {
-        if (Configurations.FirstOrDefault(name => tests.Files.FileExists(Path.Combine(tests.Start, name))) is not { } file)
+        var found = Configurations.Where(name => tests.Files.FileExists(Path.Combine(tests.Start, name))).ToList();
+
+        if (found.Count != 1)
         {
-            return ([], [], $"no configuration file of Cypress's ({string.Join(", ", Configurations)}) is where its tests start, and Cypress runs none without one");
+            return (null, found.Count == 0
+                ? $"no configuration file of Cypress's ({string.Join(", ", Configurations)}) is where its tests start, and Cypress runs none without one"
+                : $"more than one configuration file of Cypress's is where its tests start ({string.Join(", ", found)}), and Cypress stops a run that finds more than one: keep one");
         }
+
+        var file = found[0];
 
         if (Overriding(tests) is { } set)
         {
-            return ([], [], set);
+            return (null, set);
         }
 
         using var text = CodeText.Of(tests.Files.ReadAllText(Path.Combine(tests.Start, file)));
         var read = E2e.Read(JsLexer.Scan(text, markup: false).Scan);
 
-        if (read.Unread is { } why)
-        {
-            return ([], [], $"'{file}' {why}");
-        }
-
-        IReadOnlyList<string> patterns = read.Patterns ?? [DefaultPattern];
-        IReadOnlyList<string> leftOut = read.LeftOut ?? [];
-
-        return patterns.Concat(leftOut).FirstOrDefault(pattern => pattern.AsSpan().IndexOfAny(Unread) >= 0) is { } unread
-            ? ([], [], $"'{file}' writes the pattern '{unread}', whose {string.Join(", ", Unread.Where(character => unread.Contains(character, StringComparison.Ordinal)).Select(character => $"'{character}'"))} Cypress reads as more than a character, and the spec files are found here by '*', '**', '?' and '{{a,b}}' alone: write it with those")
-            : (patterns, leftOut, null);
+        return read.Unread is { } why
+            ? (null, $"'{file}' {why}")
+            : Glob.Read(tests, file, read.Patterns ?? [DefaultPattern], read.LeftOut ?? [DefaultLeftOut]);
     }
 
     /// <summary>
@@ -634,12 +633,16 @@ public sealed class CypressShards : ITestShardStrategy
         /// </summary>
         /// <remarks>
         /// Cypress's documentation of its configuration API says it takes an object the hook returns, or a promise's, as its
-        /// configuration, diffed against the one it gave the hook, and changes nothing where the hook returns nothing. So the hook
+        /// configuration, diffed against the one it gave the hook, and its Usage says: "If you don't return an object, then
+        /// Cypress doesn't modify the configuration." (docs.cypress.io, <c>api/node-events/configuration-api</c>). So the hook
         /// is read where it is written out in the block - a method, a function or an arrow function with a body, its parameters
         /// plain names - and gives none where it returns no value of its own, and reads its config, its second parameter, by its
         /// members alone: it assigns, deletes, updates or calls none of them, hands the config itself to nothing, and names
-        /// neither <c>arguments</c> nor <c>eval</c>, which reach it by no name. Anything else is refused, never read as a hook
-        /// that gives no pattern: a hook given by a name, a call or a <c>require</c>, which is not read here, too.
+        /// neither <c>arguments</c> nor <c>eval</c>, which reach it by no name. A member it hands on - to
+        /// <c>Object.assign(config.env, x)</c>, to <c>plugin(config.env)</c> - is read as a member read (<see cref="MembersRead"/>):
+        /// by that line it changes nothing where the hook returns nothing, and the rule on what it returns carries the reading.
+        /// Anything else is refused, never read as a hook that gives no pattern: a hook given by a name, a call or a
+        /// <c>require</c>, which is not read here, too.
         /// </remarks>
         private static string? Hook(ScannedText scan, EntryKind kind, int at, int end)
         {
@@ -1100,67 +1103,451 @@ public sealed class CypressShards : ITestShardStrategy
     }
 
     /// <summary>
-    /// A pattern as Cypress's documentation writes one, as the regular expression that reads the same paths: <c>**</c> any
-    /// depth of directories, <c>*</c> within a name, <c>?</c> one character of a name, <c>{a,b}</c> one of the two, and every
-    /// other character itself - one Cypress reads otherwise is refused first (<see cref="PatternsOf"/>). Documented shapes
-    /// alone; nothing here was measured.
+    /// Cypress's search for its spec files, as its source reads - nothing of it was measured. Cypress 16.5.0's
+    /// <c>getFilesByGlob</c> (<c>packages/data-context/src/sources/FileDataSource.ts</c>) takes the tests' start, and a
+    /// separator, off a pattern that begins with them, reads a pattern's <c>\</c> as <c>/</c> on Windows, and gives globby
+    /// 11.1.0 the patterns with the start as their <c>cwd</c>, <c>onlyFiles</c>, <c>absolute</c>, and as <c>ignore</c> the
+    /// excluding patterns as written - <c>*.hot-update.js</c> where the e2e block writes none - and
+    /// <c>**/node_modules/**</c>, unless the start or a pattern holds <c>node_modules</c>. globby reads a pattern, of either
+    /// kind, that names a directory as every file below it (dir-glob 3.0.1), and fast-glob 3.3.3 does the rest by its
+    /// defaults, <c>dot</c> false among them: it expands braces first, reads slashes run together as one past the first
+    /// character, looks for a pattern without <c>*</c> or <c>?</c> as a file where it names, and walks for any other from the
+    /// directory its parts before the first glob name (glob-parent 5.1.2) - all of a pattern's choices from the start where
+    /// one of them is walked from there - matching what it walks by picomatch 2.3.1 past a leading <c>./</c>: <c>*</c>,
+    /// <c>?</c> and <c>**</c> are never the first <c>.</c> of a name the pattern does not write, <c>**</c> alone in its part
+    /// is any depth of names, and with anything else there one <c>*</c>. An excluding pattern leaves out the files it
+    /// matches as though <c>dot</c> were true, and, where it ends with <c>/**</c> or its last part names one name, each
+    /// directory it matches below where a walk starts, read with <c>dot</c> false, is not walked into.
     /// </summary>
+    /// <remarks>
+    /// What that search reads in a way not read here is refused, naming why: <c>[ ] ( ) ! | "</c> and <c>\</c> - but in a
+    /// Windows leg's pattern, which Cypress reads as <c>/</c> - braces that are not each a choice parted by <c>,</c> (one
+    /// with none, a range among them, one not closed or not opened) or that stand beside a quote, whose text their expansion
+    /// reads; a path from the root of the file system; and a directory named <c>.</c> or <c>..</c> past a leading
+    /// <c>./</c>, which a walk reads where it stands before its first glob and an excluding pattern never does.
+    /// </remarks>
     private static class Glob
     {
-        /// <summary><paramref name="pattern"/> as a regular expression, anchored at both ends.</summary>
-        /// <param name="pattern">The documented pattern.</param>
-        public static string Of(string pattern)
+        /// <summary>A part of a pattern that is any depth of names.</summary>
+        private const string Globstar = "**";
+
+        /// <summary>What a pattern or the tests' start holds where Cypress leaves <see cref="NodeModulesLeftOut"/> out.</summary>
+        private const string NodeModules = "node_modules";
+
+        /// <summary>What Cypress leaves out of every search but one whose start or pattern holds <see cref="NodeModules"/>.</summary>
+        private const string NodeModulesLeftOut = "**/node_modules/**";
+
+        /// <summary>What a pattern holds that Cypress's search reads in a way not read here.</summary>
+        private const string Unread = "[]()!|\"\\";
+
+        /// <summary>What follows a reason a pattern is not read: what is.</summary>
+        private const string WriteWithThose = ", and the spec files are found here by '*', '**', '?' and '{a,b}' alone: write it with those";
+
+        /// <summary>The patterns of a configuration as fast-glob is given them.</summary>
+        /// <param name="Walked">Each pattern with a <c>*</c> or a <c>?</c>, and the directory below the tests' start its walk starts in; empty for the start.</param>
+        /// <param name="Named">Each pattern without, a file's path from the start.</param>
+        /// <param name="LeftOut">Each excluding pattern.</param>
+        public sealed record Specs(IReadOnlyList<(string Root, string Pattern)> Walked, IReadOnlyList<string> Named, IReadOnlyList<string> LeftOut);
+
+        /// <summary>
+        /// The search <paramref name="patterns"/> and <paramref name="leftOut"/>, as <paramref name="file"/> writes them or as
+        /// their defaults are, give Cypress; or why it is not read here, to end a sentence that names the leg's tests.
+        /// </summary>
+        /// <param name="tests">The leg's tests.</param>
+        /// <param name="file">The configuration's file.</param>
+        /// <param name="patterns">The patterns the spec files are found by.</param>
+        /// <param name="leftOut">The patterns that leave some of them out.</param>
+        public static (Specs? Specs, string? Unread) Read(SplitTests tests, string file, IReadOnlyList<string> patterns, IReadOnlyList<string> leftOut)
         {
-            ArgumentNullException.ThrowIfNull(pattern);
+            var windows = tests.Platform == PlatformNames.Windows;
+            var separator = windows ? '\\' : '/';
+            var start = tests.Start.TrimEnd(separator) + separator;
+            var walked = new List<(string Root, string Pattern)>();
+            var named = new List<string>();
+            var excluded = new List<string>();
 
-            var text = new System.Text.StringBuilder("^");
-            var open = 0;
+            foreach (var written in patterns)
+            {
+                var pattern = written.StartsWith(start, StringComparison.Ordinal) ? written[start.Length..] : written;
+                var (alternatives, why) = Alternatives(tests, file, written, windows ? pattern.Replace('\\', '/') : pattern, windows);
 
-            for (var at = 0; at < pattern.Length; at++)
+                if (alternatives is null)
+                {
+                    return (null, why);
+                }
+
+                var globs = alternatives.Where(IsDynamic).ToList();
+                var whole = globs.Exists(alternative => Base(alternative).Length == 0);
+
+                named.AddRange(alternatives.Where(alternative => !IsDynamic(alternative)));
+                walked.AddRange(globs.Select(alternative => (whole ? string.Empty : Base(alternative), alternative)));
+            }
+
+            IReadOnlyList<string> ignored = tests.Start.Contains(NodeModules, StringComparison.Ordinal) || patterns.Any(pattern => pattern.Contains(NodeModules, StringComparison.Ordinal))
+                ? leftOut
+                : [.. leftOut, NodeModulesLeftOut];
+
+            foreach (var written in ignored)
+            {
+                var (alternatives, why) = Alternatives(tests, file, written, written, windows);
+
+                if (alternatives is null)
+                {
+                    return (null, why);
+                }
+
+                excluded.AddRange(alternatives);
+            }
+
+            return (new Specs(walked, named, excluded), null);
+        }
+
+        /// <summary>The spec files <paramref name="specs"/> finds, each by its path from where the tests start, once, in order.</summary>
+        /// <param name="tests">The leg's tests.</param>
+        /// <param name="specs">What finds them.</param>
+        public static IEnumerable<string> Files(SplitTests tests, Specs specs)
+        {
+            var leftOut = specs.LeftOut.Select(pattern => LinearRegex.Compile(Expression(pattern, dot: true))).ToList();
+            var notWalked = specs.LeftOut.Where(Deep).Select(pattern => LinearRegex.Compile(Expression(pattern, dot: false))).ToList();
+            var found = new SortedSet<string>(StringComparer.Ordinal);
+
+            foreach (var path in specs.Named)
+            {
+                if (tests.Files.FileExists(Path.Combine(tests.Start, path)) && !leftOut.Exists(pattern => pattern.IsMatch(path)))
+                {
+                    found.Add(path);
+                }
+            }
+
+            foreach (var walk in specs.Walked.GroupBy(one => one.Root, StringComparer.Ordinal))
+            {
+                var root = Path.Combine(tests.Start, walk.Key);
+
+                if (!tests.Files.DirectoryExists(root))
+                {
+                    continue;
+                }
+
+                var patterns = walk.Select(one => LinearRegex.Compile(Expression(one.Pattern, dot: false))).ToList();
+
+                foreach (var file in tests.Files.EnumerateFiles(root, recursive: true))
+                {
+                    var below = Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/');
+                    var path = walk.Key.Length == 0 ? below : $"{walk.Key}/{below}";
+
+                    if (patterns.Exists(pattern => pattern.IsMatch(path)) && !leftOut.Exists(pattern => pattern.IsMatch(path)) && !Skipped(path, walk.Key.Length, notWalked))
+                    {
+                        found.Add(path);
+                    }
+                }
+            }
+
+            return found;
+        }
+
+        /// <summary>
+        /// The choices <paramref name="pattern"/>, as Cypress gives it, comes to as fast-glob reads them - a directory's every
+        /// file below it, its braces expanded, empty choices dropped, slashes run together read as one, a leading <c>./</c>
+        /// passed over - or why it is not read here, naming it as <paramref name="written"/>.
+        /// </summary>
+        private static (IReadOnlyList<string>? Alternatives, string? Unread) Alternatives(SplitTests tests, string file, string written, string pattern, bool windows)
+        {
+            var writes = $"'{file}' writes the pattern '{written}', ";
+
+            if (pattern.AsSpan().IndexOfAny(Unread) >= 0)
+            {
+                return (null, $"{writes}whose {string.Join(", ", Unread.Where(character => pattern.Contains(character, StringComparison.Ordinal)).Select(character => $"'{character}'"))} Cypress reads as more than a character{WriteWithThose}");
+            }
+
+            // dir-glob: a pattern that names a directory below the start is Node's path.posix.join of it and '**'.
+            if (tests.Files.DirectoryExists(Path.Combine(tests.Start, pattern)))
+            {
+                pattern = Joined(pattern);
+            }
+
+            if (Expanded(pattern) is not { } expanded)
+            {
+                return (null, $"{writes}whose braces are not each a choice parted by ',' that holds no quote{WriteWithThose}");
+            }
+
+            var alternatives = new List<string>();
+
+            foreach (var one in expanded)
+            {
+                var alternative = OneSlash(one);
+
+                alternative = alternative.StartsWith("./", StringComparison.Ordinal) ? alternative[2..] : alternative;
+
+                if (alternative.StartsWith('/') || (windows && alternative.Length > 1 && char.IsAsciiLetter(alternative[0]) && alternative[1] == ':'))
+                {
+                    return (null, $"{writes}whose path begins at the root of the file system, and the spec files are found here by their paths from where the tests start: write it so");
+                }
+
+                if (alternative.Split('/').FirstOrDefault(part => part is "." or "..") is { } place)
+                {
+                    return (null, $"{writes}whose '{place}' names a directory by where it stands, and the spec files are found here by their paths from where the tests start: write it without");
+                }
+
+                if (alternative.Length > 0)
+                {
+                    alternatives.Add(alternative);
+                }
+            }
+
+            return (alternatives, null);
+        }
+
+        /// <summary>
+        /// Node's <c>path.posix.join</c> of <paramref name="directory"/> and <c>**</c>, as dir-glob makes it of a pattern that
+        /// names a directory: its empty parts and <c>.</c> taken out, and each <c>..</c> with the part before it.
+        /// </summary>
+        private static string Joined(string directory)
+        {
+            var rooted = directory.StartsWith('/');
+            var parts = new List<string>();
+
+            foreach (var part in $"{directory}/{Globstar}".Split('/'))
+            {
+                if (part.Length == 0 || part == ".")
+                {
+                    continue;
+                }
+
+                if (part == ".." && parts.Count > 0 && parts[^1] != "..")
+                {
+                    parts.RemoveAt(parts.Count - 1);
+                }
+                else if (part != ".." || !rooted)
+                {
+                    parts.Add(part);
+                }
+            }
+
+            return (rooted ? "/" : string.Empty) + string.Join('/', parts);
+        }
+
+        /// <summary>
+        /// What fast-glob's brace expansion, micromatch's, makes of <paramref name="pattern"/>: each choice of each pair of
+        /// braces in turn, those inside them too; null where a brace is not one of a pair that holds a ',' at its own depth -
+        /// whose text, a range's too, the expansion reads otherwise - or a quote stands beside one, whose text it reads.
+        /// </summary>
+        private static List<string>? Expanded(string pattern)
+        {
+            var open = pattern.IndexOf('{', StringComparison.Ordinal);
+            var close = pattern.IndexOf('}', StringComparison.Ordinal);
+
+            if (open < 0 && close < 0)
+            {
+                return [pattern];
+            }
+
+            if (open < 0 || close < open || pattern.AsSpan().IndexOfAny('\'', '`') >= 0)
+            {
+                return null;
+            }
+
+            var items = new List<string>();
+            var depth = 0;
+            var from = open + 1;
+            var end = -1;
+
+            for (var at = open; at < pattern.Length && end < 0; at++)
             {
                 switch (pattern[at])
                 {
                     case '{':
-                        open++;
-                        text.Append("(?:");
+                        depth++;
                         break;
-                    case ',' when open > 0:
-                        text.Append('|');
-                        break;
-                    case '}' when open > 0:
-                        open--;
-                        text.Append(')');
-                        break;
-                    case '*':
-                        if (at + 1 < pattern.Length && pattern[at + 1] == '*')
+                    case '}':
+                        depth--;
+
+                        if (depth == 0)
                         {
-                            if (at + 2 < pattern.Length && pattern[at + 2] == '/')
-                            {
-                                // "**/" is any depth of directories, and none.
-                                text.Append("(?:.*/)?");
-                                at += 2;
-                            }
-                            else
-                            {
-                                text.Append(".*");
-                                at++;
-                            }
+                            items.Add(pattern[from..at]);
+                            end = at;
                         }
-                        else
-                        {
-                            text.Append("[^/]*");
-                        }
+
                         break;
-                    case '?':
-                        text.Append("[^/]");
-                        break;
-                    default:
-                        text.Append(Regex.Escape(pattern[at].ToString()));
+                    case ',' when depth == 1:
+                        items.Add(pattern[from..at]);
+                        from = at + 1;
                         break;
                 }
             }
 
+            if (end < 0 || items.Count < 2 || Expanded(pattern[(end + 1)..]) is not { } after)
+            {
+                return null;
+            }
+
+            var expanded = new List<string>();
+
+            foreach (var item in items)
+            {
+                if (Expanded(item) is not { } choices)
+                {
+                    return null;
+                }
+
+                expanded.AddRange(choices.SelectMany(choice => after.Select(rest => pattern[..open] + choice + rest)));
+            }
+
+            return expanded;
+        }
+
+        /// <summary><paramref name="pattern"/> with each run of slashes read as one, past its first character, as fast-glob reads it.</summary>
+        private static string OneSlash(string pattern)
+        {
+            var text = new System.Text.StringBuilder(pattern.Length);
+
+            foreach (var character in pattern)
+            {
+                if (character != '/' || text.Length < 2 || text[^1] != '/')
+                {
+                    text.Append(character);
+                }
+            }
+
+            return text.ToString();
+        }
+
+        /// <summary>Whether fast-glob reads <paramref name="pattern"/> as a glob, and walks for it, and not as a file's path.</summary>
+        private static bool IsDynamic(string pattern) => pattern.AsSpan().IndexOfAny('*', '?') >= 0;
+
+        /// <summary>
+        /// Where fast-glob walks from for <paramref name="pattern"/>: glob-parent's parent of it - its parts before its last,
+        /// up to the first that holds a <c>*</c>, or a <c>?</c> after <c>.</c> or <c>+</c>, the only one is-glob 4.0.3 reads as a
+        /// glob there - joined; empty for where the tests start.
+        /// </summary>
+        private static string Base(string pattern)
+        {
+            var parts = pattern.Split('/');
+            var kept = 0;
+
+            while (kept < parts.Length - 1 && !parts[kept].Contains('*', StringComparison.Ordinal) && !parts[kept].Contains(".?", StringComparison.Ordinal) && !parts[kept].Contains("+?", StringComparison.Ordinal))
+            {
+                kept++;
+            }
+
+            return string.Join('/', parts[..kept]);
+        }
+
+        /// <summary>Whether fast-glob's deep filter reads <paramref name="pattern"/>, an excluding one: one that ends with <c>/**</c>, or whose last part is no glob.</summary>
+        private static bool Deep(string pattern)
+            => pattern.EndsWith("/" + Globstar, StringComparison.Ordinal) || !IsDynamic(pattern[(pattern.LastIndexOf('/') + 1)..]);
+
+        /// <summary>
+        /// Whether a directory of <paramref name="path"/> below its first <paramref name="from"/> characters, where its walk
+        /// starts, matches one of <paramref name="notWalked"/>, which fast-glob does not walk into.
+        /// </summary>
+        private static bool Skipped(string path, int from, List<Regex> notWalked)
+        {
+            for (var slash = notWalked.Count == 0 ? -1 : path.IndexOf('/', from + 1); slash > 0; slash = path.IndexOf('/', slash + 1))
+            {
+                if (notWalked.Exists(pattern => pattern.IsMatch(path[..slash])))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// <paramref name="pattern"/>, one choice of its braces, as the regular expression picomatch 2.3.1 matches a path by,
+        /// anchored at both ends: with <paramref name="dot"/> false, no <c>*</c>, <c>?</c> or <c>**</c> is the first <c>.</c>
+        /// of a name (as its <c>test/dotfiles.js</c> holds it); <c>**</c> alone in its part any depth of names, the one it ends
+        /// a pattern with the directory before it too; globstars one after another one.
+        /// </summary>
+        private static string Expression(string pattern, bool dot)
+        {
+            var name = dot ? "[^/]+" : "[^/.][^/]*";
+            var parts = new List<string>();
+
+            foreach (var part in pattern.Split('/'))
+            {
+                if (part != Globstar || parts.Count == 0 || parts[^1] != Globstar)
+                {
+                    parts.Add(part);
+                }
+            }
+
+            var text = new System.Text.StringBuilder("^");
+
+            for (var at = 0; at < parts.Count; at++)
+            {
+                var last = at == parts.Count - 1;
+
+                if (parts[at] != Globstar)
+                {
+                    text.Append(Part(parts[at], dot)).Append(last ? string.Empty : "/");
+                }
+                else if (parts.Count == 1)
+                {
+                    text.Append(name + "(?:/" + name + ")*");
+                }
+                else if (last)
+                {
+                    text.Length--;
+                    text.Append("(?:/" + name + ")*");
+                }
+                else
+                {
+                    text.Append("(?:" + name + "/)*");
+                }
+            }
+
             return text.Append('$').ToString();
+        }
+
+        /// <summary>
+        /// A part of a pattern between its slashes, not <c>**</c> alone, as picomatch reads it: each run of <c>*</c> one, and with
+        /// <paramref name="dot"/> false a <c>*</c> or a <c>?</c> it begins with never a <c>.</c>.
+        /// </summary>
+        private static string Part(string part, bool dot)
+        {
+            var after = part.TrimStart('*');
+            var rest = Characters(after);
+
+            if (after.Length == part.Length)
+            {
+                return !dot && after.StartsWith('?') ? "[^/.]" + Characters(after[1..]) : rest;
+            }
+
+            if (dot)
+            {
+                return after.Length == 0 ? "[^/]+" : "[^/]*" + rest;
+            }
+
+            // The '*' it begins with takes a first character that is no '.', or none, and what follows begins with no '.'.
+            return after.Length == 0 ? "[^/.][^/]*"
+                : after[0] == '.' ? "[^/.][^/]*" + rest
+                : "(?:[^/.][^/]*" + rest + "|" + (after[0] == '?' ? "[^/.]" + Characters(after[1..]) : rest) + ")";
+        }
+
+        /// <summary>The characters of a part: each run of <c>*</c> any run of characters but <c>/</c>, <c>?</c> one, every other itself.</summary>
+        private static string Characters(string part)
+        {
+            var text = new System.Text.StringBuilder();
+
+            for (var at = 0; at < part.Length; at++)
+            {
+                if (part[at] == '*')
+                {
+                    text.Append("[^/]*");
+
+                    while (at + 1 < part.Length && part[at + 1] == '*')
+                    {
+                        at++;
+                    }
+                }
+                else
+                {
+                    text.Append(part[at] == '?' ? "[^/]" : Regex.Escape(part[at].ToString()));
+                }
+            }
+
+            return text.ToString();
         }
     }
 }

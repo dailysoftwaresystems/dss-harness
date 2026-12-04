@@ -12792,13 +12792,29 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   and from 23.6.0 on (`NodeTestShards.Typed`). **Cypress** (`CypressShards`) lists nothing either: its spec files are found by the
   `specPattern` its configuration's `e2e` block writes plainly - read by JavaScript's rules, never from a comment or the
   component block - or Cypress's default where it writes none, each a run of its own, whose JUnit report is read as of
-  the spec it was given (`ShardRun.Source`) - written from its documentation alone, as it says. The block is read from
-  the one object the configuration exports (`export default`, `module.exports =`), itself or given alone to
+  the spec it was given (`ShardRun.Source`) - written from its documentation and its source alone, as it says. Its spec
+  files are found as Cypress 16.5.0's own search finds them (`CypressShards.Glob`), read from its source and its
+  libraries' - globby 11.1.0, dir-glob 3.0.1, fast-glob 3.3.3, glob-parent 5.1.2, picomatch 2.3.1: the tests' start
+  taken off a pattern that begins with it, a Windows leg's `\` read as `/`, a directory named read as every file below
+  it, braces expanded, slashes run together read as one, a leading `./` passed over, a pattern without `*` or `?` looked
+  for as a file and any other walked from the directories before its first glob (all of a pattern's choices from the
+  start where one is walked from there), `dot` false - no `*`, `?` or `**` is the first `.` of a name the pattern does
+  not write - `**` with anything else in its part one `*`, an excluding pattern matched as though `dot` were true and,
+  where it ends with `/**` or its last part names one name, leaving out each directory it matches below where a walk
+  starts; `**/node_modules/**` left out unless the start or a pattern holds `node_modules`, and `*.hot-update.js` where
+  the block writes no `excludeSpecPattern`. What that search reads in a way not read here is refused naming why:
+  `[ ] ( ) ! | "` and `\` (but in a Windows leg's pattern), braces that are not each a choice parted by `,` or that
+  stand beside a quote, a path from the root of the file system, a directory named `.` or `..`. Its configuration is the
+  one of `cypress.config.ts`, `.mjs`, `.cjs`, `.js`, `.mts` and `.cts` there, looked for in that order; with more than
+  one there Cypress stops its run (`CONFIG_FILES_LANGUAGE_CONFLICT`), and the leg is refused naming them. The block is
+  read from the one object the configuration exports (`export default`, `module.exports =`), itself or given alone to
   `defineConfig`, written out whole; one that exports a name, a call, another file's `require` or nothing, or whose object
   spreads another or computes a key, is refused naming why, never read as one that names no pattern. Cypress takes the
-  object the block's `setupNodeEvents` returns as its configuration (its configuration API's documentation), so the hook
-  is read where the block writes it out (`CypressShards.E2e.Hook`) - a method, a function or an arrow function with a
-  body, its parameters plain names - and passes where it returns no value of its own (a function, an arrow function or a
+  object the block's `setupNodeEvents` returns as its configuration (its configuration API's documentation, whose Usage
+  says that where the hook returns no object Cypress does not modify the configuration; so a member of its config the
+  hook hands on is read as a member read), so the hook is read where the block writes it out (`CypressShards.E2e.Hook`) -
+  a method, a function or an arrow function with a body, its parameters plain names - and passes where it returns no
+  value of its own (a function, an arrow function or a
   method written inside it returns its own) and reads its config, its second parameter, by its members alone: one that
   returns a value, assigns, deletes, updates or calls a member of its config, hands the config on or names `arguments` or
   `eval` is refused, as is one the block gives by a name, a call or a `require`. So is a variable of the leg's environment

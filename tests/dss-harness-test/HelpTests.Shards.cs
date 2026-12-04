@@ -77,15 +77,19 @@ public sealed partial class HelpTests
                 + "PYTEST_ADDOPTS gives. A configuration's verbosity_test_cases, which pytest reads over --verbosity for its listing, is "
                 + "overridden where it is set.",
             "unittest is given its shard's test ids, of discover too.",
-            "Cypress is the one runner whose way rests on its documentation alone: nothing of it was measured. Its spec files are found by the "
-                + "specPattern its configuration's e2e block writes plainly, or by Cypress's default where it writes none, and each is a run of "
-                + "its own, read back from the report of the junit reporter as of the one spec it was given. The block is read from the one object "
-                + "the configuration exports, itself or given to defineConfig, written out whole: a configuration that exports anything else, or "
-                + "spreads another object into it, is refused, as is a pattern computed, or holding [ ] ( ) or !, and as are --component and "
-                + "--project. Cypress takes what the block's setupNodeEvents returns as its configuration, so one is read where the block "
-                + "writes it out: one that returns a value, changes its config or hands it on is refused, as is one the block gives by a name "
-                + "or a call, and so is a variable of the leg's environment that Cypress reads as its specPattern or excludeSpecPattern, as "
-                + "CYPRESS_SPEC_PATTERN: such a leg is split by a shard form of its own (below).",
+            "Cypress is the one runner whose way rests on its documentation and its source alone: nothing of it was measured. Its spec files "
+                + "are found by the specPattern its configuration's e2e block writes plainly, or by Cypress's default where it writes none, as "
+                + "Cypress's own search finds them: no '*', '?' or '**' is the first '.' of a name the pattern does not write, '**' with anything "
+                + "else in its part is one '*', a directory named is every file below it, and node_modules and *.hot-update.js are left out where "
+                + "Cypress leaves them out. Each is a run of its own, read back from the report of the junit reporter as of the one spec it was "
+                + "given. The block is read from the one object the configuration exports, itself or given to defineConfig, written out whole: a "
+                + "configuration that exports anything else, or spreads another object into it, is refused, as is one beside another of Cypress's "
+                + "configuration files, a pattern computed, or holding [ ] ( ) ! | \" or \\ (but on a Windows leg), braces that are not a choice "
+                + "parted by ',', a path from the root or a directory named '.' or '..', and as are --component and --project. Cypress takes what "
+                + "the block's setupNodeEvents returns as its configuration, so one is read where the block writes it out: one that returns a "
+                + "value, changes its config or hands it on is refused, as is one the block gives by a name or a call, and so is a variable of the "
+                + "leg's environment that Cypress reads as its specPattern or excludeSpecPattern, as CYPRESS_SPEC_PATTERN: such a leg is split by a"
+                + " shard form of its own (below).",
             "doctest's filter is a wildcard matched byte by byte, the case of ASCII letters aside,",
             "A name with a '*' or '?' that another name could match is given by its place among the tests listed, by --first and --last beside "
                 + "the command's own filters; every other by its name. On Windows, whose programs read their command line in the system's code "
