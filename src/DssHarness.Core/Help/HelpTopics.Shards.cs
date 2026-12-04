@@ -270,8 +270,9 @@ public static partial class HelpTopics
         builder.AppendLine("it, walks a file or reads a directory that cannot be read, looks at a link that leads");
         builder.AppendLine("round to itself (on a Windows leg, only where its look ends), or, but on a Windows");
         builder.AppendLine("leg, looks below a file, through a link or not; and where what it would look at");
-        builder.AppendLine("cannot be looked at or followed here, or on a Windows leg is, or leads through, a");
-        builder.AppendLine("file's link to a directory or a directory's link to a file.");
+        builder.AppendLine("cannot be looked at or followed here, a place an isolation hides among them, or on a");
+        builder.AppendLine("Windows leg is, or leads through, a file's link to a directory or a directory's link");
+        builder.AppendLine("to a file.");
         builder.AppendLine();
         builder.AppendLine("What else a command writes, as coverage, each shard writes where its args say. Under");
         builder.AppendLine("{resultsDir} each has its own; anywhere else, one shard's takes the place of another's.");

@@ -1177,6 +1177,9 @@ public sealed class ImplementationFlowTests
         public IEnumerable<string> EnumerateFiles(string path, bool recursive) => inner.EnumerateFiles(path, recursive);
 
         /// <inheritdoc/>
+        public IEnumerable<string> EnumerateFiles(string path, bool recursive, Action<string> hidden) => inner.EnumerateFiles(path, recursive, hidden);
+
+        /// <inheritdoc/>
         public IEnumerable<string> EnumerateReachableFiles(string path, Action<string, Exception> unread) => inner.EnumerateReachableFiles(path, unread);
 
         /// <inheritdoc/>
