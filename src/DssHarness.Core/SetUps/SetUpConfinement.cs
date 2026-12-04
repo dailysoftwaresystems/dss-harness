@@ -17,7 +17,7 @@ namespace DssHarness.Core.SetUps;
 /// the agents', and a path a line names relatively is read there.
 /// </para>
 /// <para>
-/// Each line is read before any set-up of the leg is held or comes up, as the policy's own reader reads a command
+/// Each line is read before any set-up of the leg is held or comes up, by the one reader of a command
 /// (<see cref="CommandAnalysis"/>): its words as its program is handed them, every command it runs - a shell's script
 /// gone into, its wrappers stripped - and every path each word names (<see cref="CommandAnalysis.PathsNamed"/>, each
 /// part of a <c>source:target</c> or a search path among them), a home at its start expanded, read against the directory
@@ -69,7 +69,16 @@ public sealed class SetUpConfinement(IReadOnlyList<string> trees, string directo
 
         try
         {
-            commands = CommandAnalysis.Commands([line.FileName, .. line.Arguments], splitByItsProgram: platform.Current == PlatformId.Windows, inputGiven: false);
+            // A program named by a Windows short name is read as its long name where the line runs, by the one owner of it.
+            var windows = platform.Current == PlatformId.Windows;
+            var path = environment.FirstOrDefault(pair => pair.Key.Equals("PATH", windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)).Value
+                ?? Environment.GetEnvironmentVariable("PATH");
+
+            commands = CommandAnalysis.Commands(
+                [line.FileName, .. line.Arguments],
+                splitByItsProgram: windows,
+                inputGiven: false,
+                word => ProgramFiles.LongName(word, Directory, Directory, fileSystem, path, windows));
         }
         catch (NotSupportedException ex)
         {
@@ -207,7 +216,7 @@ public sealed class SetUpConfinement(IReadOnlyList<string> trees, string directo
     }
 
     /// <summary>
-    /// Where a move among <paramref name="words"/> (<see cref="AgentPolicy.Movers"/>) takes the commands after it - each
+    /// Where a move among <paramref name="words"/> (<see cref="CommandAnalysis.Movers"/>) takes the commands after it - each
     /// whole directory it names, the home where it names none - or why it cannot be told: a directory that is no whole
     /// path, read against where the shell stands or a <c>CDPATH</c> the line cannot be seen to set, or the place the shell
     /// stood before. Null where the words are no move.
@@ -216,7 +225,7 @@ public sealed class SetUpConfinement(IReadOnlyList<string> trees, string directo
     {
         var environment = CommandAnalysis.EnvironmentOf(words);
 
-        if (environment == words.Count || !AgentPolicy.Movers.Contains(CommandAnalysis.Name(words[environment]), StringComparer.OrdinalIgnoreCase))
+        if (environment == words.Count || !CommandAnalysis.Movers.Contains(CommandAnalysis.Name(words[environment]), StringComparer.OrdinalIgnoreCase))
         {
             return null;
         }

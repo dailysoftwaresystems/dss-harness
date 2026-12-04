@@ -353,7 +353,7 @@ public sealed partial class AgentToolRuntime : IDisposable
         Tally.Called();
         Answer answer;
 
-        // A side-task's write or command - a file tool that writes, a command, the graph's edit - holds the main tree's
+        // A side-task's write - a file tool that writes, the graph's edit - holds the main tree's
         // lock for its duration (Locks): the engine's folds and commits wait it out, as it waits out theirs, and its chat
         // says when it waited - the engine's step records say the same of theirs. A read, the graph's among them, takes
         // none, and a leg tool's legs take it themselves. A lock that cannot be taken refuses the call in its own words,
@@ -495,14 +495,16 @@ public sealed partial class AgentToolRuntime : IDisposable
     private async Task<Answer> AnswerAsync(AgentToolCallRequest call, CancellationToken cancellationToken)
     {
         // A tool an earlier release gave - a conversation it began may call one, its stored tools declaring it - is refused
-        // saying why it is gone and what does its work now (AgentTools.RetiredTools).
+        // saying why it is gone and which of the step's own tools does its work now (AgentTools.RetiredTools).
         if (!_tools.TryGetValue(call.Name, out var tool))
         {
+            var given = Tools.Select(given => given.Name).ToList();
+
             return Answer.Refused(call.Name, new AgentPolicyAnswer.Denied(
                 ToolsRule,
                 AgentPolicySource.Builtin,
-                AgentTools.Retired(call.Name)?.Refusal
-                    ?? $"'{call.Name}' is no tool this step is given: it is given {string.Join(", ", Tools.Select(given => given.Name))}"));
+                AgentTools.Retired(call.Name)?.Refusal(given)
+                    ?? $"'{call.Name}' is no tool this step is given: {AgentTools.GivenSaid(given)}"));
         }
 
         JsonObject input;
@@ -698,9 +700,9 @@ public sealed partial class AgentToolRuntime : IDisposable
     private Decided ReadPlace(string path) => Decide(_paths.Read(path), full => _policy.Read(full));
 
     /// <summary>
-    /// A directory a search reaches, decided: held to the roots, then asked of the policy as a read of it - never as a
-    /// search (<see cref="AgentPolicy.Search"/>), which refuses one that holds a place no action reaches: these tools
-    /// decide each file beneath it as its own read (<c>MayRead</c>), so such a place is left out and counted, never read,
+    /// A directory a search reaches, decided: held to the roots, then asked of the policy as a read of it, never refused
+    /// for a place no action reaches that it holds: these tools decide each file beneath it as its own read
+    /// (<c>MayRead</c>), so such a place is left out and counted, never read,
     /// and the main checkout, which holds the tool's own credential slots and which an agent that only reads reads beside
     /// its own tree, is searched for the rest.
     /// </summary>

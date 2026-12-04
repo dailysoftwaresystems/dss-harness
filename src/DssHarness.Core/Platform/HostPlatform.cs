@@ -9,8 +9,18 @@ public sealed class HostPlatform : IHostPlatform
     public const int WindowsMaxPath = 260;
 
     public HostPlatform()
+        : this(ReadAccountHome)
     {
+    }
+
+    /// <summary>This machine, the home the system keeps for its account read by <paramref name="readAccountHome"/>: the system's own call, or a test's in its place.</summary>
+    /// <param name="readAccountHome">Reads the account's home, once, when it is first asked for.</param>
+    internal HostPlatform(Func<string?> readAccountHome)
+    {
+        ArgumentNullException.ThrowIfNull(readAccountHome);
+
         Current = ResolveCurrent();
+        _accountHome = new(() => AccountHomeOf(readAccountHome));
     }
 
     public PlatformId Current { get; }
@@ -30,14 +40,13 @@ public sealed class HostPlatform : IHostPlatform
     /// <inheritdoc />
     public string? AccountHome => _accountHome.Value;
 
-    private readonly Lazy<string?> _accountHome = new(ReadAccountHome);
+    private readonly Lazy<string?> _accountHome;
 
     /// <inheritdoc />
     public bool IsPrivilegedProcess => Environment.IsPrivilegedProcess;
 
-    public StringComparison PathComparison => Current == PlatformId.Windows
-        ? StringComparison.OrdinalIgnoreCase
-        : StringComparison.Ordinal;
+    /// <inheritdoc />
+    public StringComparison PathComparison => FileSystem.HeldDirectory.NamesCompared;
 
     public int? MaxPathLength => Current == PlatformId.Windows ? WindowsMaxPath : null;
 
@@ -110,26 +119,54 @@ public sealed class HostPlatform : IHostPlatform
         return new(Environment.MachineName, byName);
     }
 
+    /// <summary>
+    /// The account's home <paramref name="read"/> gives; none where the system's call cannot be made - a native library or
+    /// an entry point the runtime does not carry, as <see cref="ReadMachineId"/> beside it takes them - for such a machine
+    /// is one the system keeps no home for here: an isolation alone answers it, refusing under "required"
+    /// (<c>AgentIsolation.AccountUnnamed</c>), and no other command that builds the records fails on it, nor on a failure
+    /// kept and thrown again at every ask.
+    /// </summary>
+    /// <param name="read">The system's own read of the account's home.</param>
+    internal static string? AccountHomeOf(Func<string?> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>ERANGE, the same number on Linux and macOS: the buffer is too short for the entry.</summary>
     private const int EntryTooLong = 34;
 
     /// <summary>
     /// The home the system keeps for the account this process runs as: on Windows the profile folder, which .NET asks
-    /// <c>SHGetKnownFolderPath</c> for by <c>FOLDERID_Profile</c> - the account's, whatever <c>USERPROFILE</c> the process
-    /// was given; elsewhere the passwd entry's of the process's effective user (<see cref="PasswdHomeOf"/>), where .NET's
-    /// own home reads <c>HOME</c> first.
+    /// <c>SHGetKnownFolderPath</c> for by <c>FOLDERID_Profile</c> - the very call <see cref="HomeDirectory"/> makes, so on
+    /// Windows the account's home and the process's are one; elsewhere the passwd entry's of the process's effective user
+    /// (<see cref="PasswdHomeOf"/>), where .NET's own home reads <c>HOME</c> first - and only where it stands
+    /// (<see cref="Standing"/>).
     /// </summary>
     private static string? ReadAccountHome()
     {
         if (OperatingSystem.IsWindows())
         {
-            return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify) is { Length: > 0 } profile
-                ? profile
-                : null;
+            return Standing(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify));
         }
 
-        return PasswdHomeOf(GetEffectiveUserId());
+        return Standing(PasswdHomeOf(GetEffectiveUserId()));
     }
+
+    /// <summary>
+    /// The home <paramref name="named"/>, where it is a directory that stands; <see langword="null"/> where none is named, or
+    /// the one named is not there - an account made with no home, one whose home was removed or is not mounted - so nothing
+    /// is kept below a home that is not there, nor the home made by the tool: such an account is one the system keeps no
+    /// home for.
+    /// </summary>
+    /// <param name="named">The home the system names; null or empty where it names none.</param>
+    internal static string? Standing(string? named) => named is { Length: > 0 } && Directory.Exists(named) ? named : null;
 
     /// <summary>
     /// The home the passwd entry of the account <paramref name="account"/> names, as <c>getpwuid_r</c> reads it from the

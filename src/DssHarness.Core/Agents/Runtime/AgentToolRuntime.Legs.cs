@@ -42,8 +42,8 @@ public sealed partial class AgentToolRuntime
     /// <c>run_runner</c>: the runner the call names run by what the run was given (<see cref="AgentLegs.RunRunner"/>), as
     /// a run step runs it, on the legs it names - the runner's own where it names none - with the values it gives its
     /// action's inputs; answered with what they came to (<see cref="AgentLegCalls.Said"/>) - done where every leg passed,
-    /// failed otherwise - and kept, masked, in the call's own records. A runner that may have written the tree is followed
-    /// as every write is, the run's graph synced by what the tree holds now.
+    /// failed otherwise - and kept, masked, in the call's own records. A runner that writes the tree is followed as every
+    /// write is, inside what its legs hold of the tree (<see cref="RunnerWroteAsync"/>).
     /// </summary>
     /// <param name="callId">The call's id, as the run's stored stream records it.</param>
     /// <param name="input">The call's input, held to the schema.</param>
@@ -68,7 +68,7 @@ public sealed partial class AgentToolRuntime
         }
 
         var records = AgentLegCalls.RecordsOf(_run.StepDirectory, AgentLegCalls.RunRunnerToolName, callId);
-        var call = new AgentRunnerCall(callId, Text(input, "runner")!, Texts(input, "legs"), inputs, records) { Reads = Readable, HoldTree = LegTreeHold };
+        var call = new AgentRunnerCall(callId, Text(input, "runner")!, Texts(input, "legs"), inputs, records) { Reads = Readable, HoldTree = LegTreeHold, TreeWritten = RunnerWroteAsync };
         var asked = new JsonObject
         {
             ["runner"] = call.Runner,
@@ -77,14 +77,17 @@ public sealed partial class AgentToolRuntime
         };
         var ran = await _run.Legs!.RunRunner!(call, cancellationToken).ConfigureAwait(false);
 
-        // A runner that writes the tree ran in it, however it ended: followed as every write is.
-        if (ran.Wrote)
-        {
-            await FollowedAsync(AgentGraphWrite.Command(AgentLegCalls.RunRunnerToolName)).ConfigureAwait(false);
-        }
-
         return LegAnswer(AgentLegCalls.Said(asked, ran, records), records);
     }
+
+    /// <summary>
+    /// What follows a runner's writes of the tree, as every write is followed (<see cref="FollowedAsync"/>): the run's graph
+    /// synced by what the tree holds now, by no path, for the runner may have written anything. Run by the call's legs as
+    /// the last that worked in the tree leaves it, however it ended, still inside what they hold of it - a side-task's hold
+    /// of the main tree's write lock - so the sync reads the tree as the runner left it, never once a fold that waited for
+    /// the lock has begun to write it (<see cref="Runs.LegRunRequest.TreeWritten"/>).
+    /// </summary>
+    private Task RunnerWroteAsync() => FollowedAsync(AgentGraphWrite.Command(AgentLegCalls.RunRunnerToolName));
 
     /// <summary>
     /// What a leg tool call's legs hold of the main tree: for a side-task, the main tree's write lock - taken by the one

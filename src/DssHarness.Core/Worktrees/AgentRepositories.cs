@@ -2,7 +2,6 @@ using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Output;
-using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -43,12 +42,10 @@ internal sealed record AgentRepositoryFound(WorktreeAddress Address, string Path
 /// </remarks>
 /// <param name="gitClient">Asks the main checkout and makes the repository.</param>
 /// <param name="fileSystem">Writes the repository's files and takes back one that could not be made.</param>
-/// <param name="platform">How paths compare.</param>
-internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSystem, IHostPlatform platform)
+internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSystem)
 {
     private readonly IGitClient _gitClient = gitClient;
     private readonly IFileSystem _fileSystem = fileSystem;
-    private readonly IHostPlatform _platform = platform;
 
     /// <summary>
     /// Whether the directory at <paramref name="path"/>, which sits at <paramref name="address"/> under the worktrees root, is
@@ -75,7 +72,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
                 mainCheckoutRoot,
                 address,
                 path,
-                () => AgentRepositoryMark.ObjectsOfAsync(_gitClient, _fileSystem, _platform, mainCheckoutRoot, cancellationToken),
+                () => AgentRepositoryMark.ObjectsOfAsync(_gitClient, _fileSystem, mainCheckoutRoot, cancellationToken),
                 cancellationToken).ConfigureAwait(false);
     }
 
@@ -115,7 +112,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             return [];
         }
 
-        var objects = await AgentRepositoryMark.ObjectsOfAsync(_gitClient, _fileSystem, _platform, mainCheckoutRoot, cancellationToken).ConfigureAwait(false);
+        var objects = await AgentRepositoryMark.ObjectsOfAsync(_gitClient, _fileSystem, mainCheckoutRoot, cancellationToken).ConfigureAwait(false);
         var found = new List<AgentRepositoryFound>();
 
         foreach (var candidate in candidates)
@@ -155,15 +152,16 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         // deleting of trees, which drops what the session knew of it (SessionTrees.Forget): a mark the session kept is the
         // directory's still, which the session serves only while the directory holds its .git - one taken away meanwhile
         // is none, as it is below.
-        var known = SessionTrees.OfSession(_platform.PathComparison);
+        var known = SessionTrees.OfSession();
 
         if (known?.LentMarkOf(path, _fileSystem) is { } kept)
         {
             return Names(kept, mainCheckoutRoot, address);
         }
 
-        // Read by the tool itself through the directory's .git held: one taken away meanwhile holds no mark.
-        if (AgentRepositoryMark.Read(_fileSystem, path) is not { } mark || !Names(mark, mainCheckoutRoot, address))
+        // Read by the tool itself through the directory's .git held: one taken away meanwhile holds no mark. An agent's tree is
+        // the work's, so a .git that is a link there is refused, never followed.
+        if (AgentRepositoryMark.Read(_fileSystem, path, workWrites: _ => true) is not { } mark || !Names(mark, mainCheckoutRoot, address))
         {
             return false;
         }
@@ -172,7 +170,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         // became of the directory.
         var borrowed = await objects().ConfigureAwait(false);
 
-        if (!await UnlessTakenAwayAsync(path, () => AgentRepositoryMark.BorrowsAsync(_gitClient, _platform, path, borrowed, cancellationToken)).ConfigureAwait(false))
+        if (!await UnlessTakenAwayAsync(path, () => AgentRepositoryMark.BorrowsAsync(_gitClient, path, borrowed, cancellationToken)).ConfigureAwait(false))
         {
             return false;
         }
@@ -209,7 +207,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     private bool Names(AgentRepositoryMark mark, string mainCheckoutRoot, WorktreeAddress address)
         => string.Equals(mark.Agent, address.Name, StringComparison.Ordinal)
             && mark.MainCheckout.Length > 0
-            && PathContainment.AreSame(mark.MainCheckout, mainCheckoutRoot, _platform.PathComparison);
+            && PathContainment.AreSame(mark.MainCheckout, mainCheckoutRoot, HeldDirectory.NamesCompared);
 
     /// <summary>
     /// Makes the repository the agent at <paramref name="address"/> works in at <paramref name="path"/>, checked out at the main
@@ -247,7 +245,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         }
 
         // Where the main checkout keeps its objects is what an engine's session asks once of it (AgentRepositoryMark.ObjectsOfAsync).
-        SessionTrees.OfSession(_platform.PathComparison)?.KeepObjects(mainCheckoutRoot, common + "/objects");
+        SessionTrees.OfSession()?.KeepObjects(mainCheckoutRoot, common + "/objects");
 
         var settings = await _gitClient
             .RunAsync(mainCheckoutRoot, ["config", "--null", "--get-regexp", @"^(extensions\.partialclone|core\.worktree|lfs\.storage)$"], cancellationToken: cancellationToken)
@@ -399,7 +397,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             return $"it was checked out at {ReportText.Commit(head)}, and its HEAD reads {(at is null ? "no commit" : ReportText.Commit(at))}";
         }
 
-        return await AgentRepositoryMark.BorrowsAsync(_gitClient, _platform, path, objects, cancellationToken).ConfigureAwait(false)
+        return await AgentRepositoryMark.BorrowsAsync(_gitClient, path, objects, cancellationToken).ConfigureAwait(false)
             ? null
             : $"git does not read the main checkout's objects, '{ReportText.Printable(objects)}', from it";
     }
@@ -505,9 +503,13 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
     private static AgentRepositoryMade Refused(string message) => new(null, CommandOutcome.Refused(message));
 
-    /// <summary>Whether <paramref name="path"/> is strictly inside the main checkout at <paramref name="mainCheckoutRoot"/>.</summary>
-    private bool Inside(string mainCheckoutRoot, string path)
-        => PathContainment.IsStrictlyInside(Path.GetFullPath(mainCheckoutRoot), Path.GetFullPath(path), _platform.PathComparison);
+    /// <summary>
+    /// Whether <paramref name="path"/> is strictly inside the main checkout at <paramref name="mainCheckoutRoot"/>, by the one
+    /// rule of whether two paths are one place (<see cref="HeldDirectory.NamesCompared"/>): a path spelt in another letter case
+    /// where the system takes one for another is inside, so the way to it is walked and made by handles all the same.
+    /// </summary>
+    private static bool Inside(string mainCheckoutRoot, string path)
+        => PathContainment.IsStrictlyInside(Path.GetFullPath(mainCheckoutRoot), Path.GetFullPath(path), HeldDirectory.NamesCompared);
 
     private static AgentRepositoryMade Failed(WorktreeAddress address, string path, string message)
         => new(null, CommandOutcome.Failed(HarnessExit.CommandFailed, $"The repository '{address.Name}' works in could not be made at '{ReportText.Printable(path)}': {message}"));

@@ -110,7 +110,10 @@ and every member of its input.
   - `read-orchestrator-report`: `orchestrator` (required), `steps` (a list of step instance ids), `by`, `top`;
   - `read-anchor`: `ids` (required), `pending`, `done`;
   - `read-anchors`: `pending`, `done`, `band`, `open`, `closed`, `lint`;
-  - `check-anchor-balance`: `base`;
+  - `check-anchor-balance`: `base`, a commit's name - a hash, a branch, a tag or HEAD, each with ~N or ^N to step to
+    an ancestor - and refused, before anything starts, where it asks more of git's revision grammar: a search of the
+    commits' messages, which git matches in time no bound holds, a reflog's entry, a range or a path, as git_history
+    refuses a commit's name, by the one check of every name a tool hands git;
   - `check-anchor-arms`: `legs`;
   - `check-anchor-citations`: `current_commit`, `current_tree`;
   - `validate-workflow`: `workflow`;
@@ -319,9 +322,29 @@ and every member of its input.
 - **Input:** `runner` (required); `legs` (among the runner's own where its declaration names them; the runner's own
   where it is left out); `inputs` (a list of `name` and `value`, one for each of the runner's action inputs given; the
   rest take what the runner's `.env` supplies, else their defaults). An agent's value never stands in for one the
-  runner's `.env` or its secrets supply, and never begins with `-` - which the program it reaches would read as an
-  option - unless the input's declared `pattern` takes it; a person's own `run --input` is held to neither. A
-  refusal of an input with no value, or of a name no step reads, speaks of the call's `inputs`, never `--input`.
+  runner's `.env` or its secrets supply; never stands where a shell reads it as commands, an interpreter runs it as
+  code or it chooses what runs - spliced by a step's line into the script it hands a shell (`sh -c`'s and the words
+  after it, which the script may run, `cmd /c`'s, `pwsh -Command`'s, the command line `ssh` hands the remote shell:
+  each script the reader of heavy commands reads; `fish -c`'s and `csh -c`'s, whose grammar it does not read), or into
+  the code it hands an interpreter on its command line (`python -c`'s, `node -e`'s, `perl -e`'s, `ruby -e`'s,
+  `php -r`'s, `Rscript -e`'s, `deno eval`'s, `bun -e`'s), or standing where the line names what runs: the program a
+  command runs, a shell's script file (`bash x.sh`, `setsid bash x.sh`, `fish x.fish`), a variable's name and the value
+  of each variable that chooses what runs - by the shell's own table and a cited table of them, in any case
+  (`LD_LIBRARY_PATH`, `PYTHONPATH`, `NODE_OPTIONS`, `GOFLAGS`), one of a family a program reads as its own the table
+  does not name (`NODE_FOO`) refused as unread - and the script, module, package or loaded file an interpreter or a
+  package runner is given (`node x.js`, `python -m x`, `node -r x`, `deno run x`, `npx x`, `npm run x`), each package
+  an install takes (`npm install x`, `pip install x`, `cargo install x`, `go install x`, `dotnet tool install x`), each
+  file a test runner runs (`deno test x`, `node --test x`, `bun test x`) and where it takes the code it runs from
+  (`php -c x`, `php -d x`, `node --env-file=x`, `deno --config x`, `python -W x`), each place the one table of
+  interpreters and package runners holds, which `help runners` lists, and what a program a package runner runs by its
+  name runs in turn (`npx env FOO=x node y`); or after a program another input's value names, which reads it by a
+  grammar of its own; or named anywhere in a line that reader cannot read whole, an option of a wrapper's, a runner's
+  or an interpreter's that it does not name, or a command it does not name of one whose commands it reads whole, among
+  what leaves one unread - unless the input declares a `pattern`, the
+  person's own word on what its value may be; and never begins with `-` - which the program it reaches would read as
+  an option - unless the input's declared `pattern` takes it. Each is refused naming the input, and a line that
+  splices it with its step; a person's own `run --input` is held to none of these. A refusal of an input with no
+  value, or of a name no step reads, speaks of the call's `inputs`, never `--input`.
 - **Answers:** JSON: `runner`, `legs` and `inputs` said back, then what a run step answers, as `build_leg` gives it; or
   `passed` false and `refused` with why nothing ran.
 - **Reaches:** what a person's `run` of the runner reaches: the runner's own `.env` values and its secrets on the
@@ -329,7 +352,10 @@ and every member of its input.
   the isolation leaves it: the isolation holds where the runner's work writes, not where it connects.
 - **Touches:** the agent's tree, as a run does; a runner that writes the tree (`writesTree`, its own or a run check's, as
   the configuration the legs run with declares it - the one reading the runner service decides by) runs in the tree
-  itself, and the codebase graph is synced after it. Its records in `runner-runs/<call id>/` of the step's directory,
+  itself, and the codebase graph is synced by what it wrote as its last leg in the tree ends, however it ended, still
+  inside what the legs hold of the tree - a side-task's call the main tree's write lock - so the sync reads the tree as
+  the runner left it, never once a fold that waited for the lock has begun to write it. Its records in
+  `runner-runs/<call id>/` of the step's directory,
   `call.json` holding the answer.
 - **How:** as `measure`, a side-task's call's legs holding the main tree's write lock as every leg tool's do.
 - **Refuses:** a runner not declared; a leg not declared, one outside the runner's own where its declaration names
@@ -355,9 +381,10 @@ continuation record's account.
 ### `run_command`
 
 - **Was:** a program run with its arguments (`program`, `args`, `cwd`, `stdin`, `timeout_seconds`), under `run`.
-- **Refused with:** run_command is retired: no agent runs a command; build with build_leg, test with measure, run a
-  runner config.json declares with run_runner, read history with git_history and this tool's own reads with
-  harness_read
+- **Refused with:** run_command is retired: no agent runs a command; then each part of its work whose tool the step is
+  given - build with build_leg, test with measure, run a runner config.json declares with run_runner, read history with
+  git_history, read this tool's own state with harness_read - and where the step is given none of them, the tools it is
+  given. A tool it is not given is never named, for a call of it would only be refused again.
 
 ## How tools are decided
 

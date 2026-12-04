@@ -13,16 +13,19 @@ using DssHarness.Core.Waiting;
 namespace DssHarness.Core.Agents.Isolation;
 
 /// <summary>
-/// <c>agentPolicy.isolation</c>: whether an agent may start where this machine has no operating-system isolation of its
-/// commands. <see cref="Required"/> where nothing is said - no agent that may run a command starts without it - and
-/// <see cref="Preferred"/> runs one on the words policy alone, said at every launch and in its records.
+/// <c>agentPolicy.isolation</c>: whether each of the tool's own executions of the agents' work - what builds, tests and
+/// runs it, and the repository's hooks over it - may run where this machine has no operating-system isolation.
+/// <see cref="Required"/> where nothing is said - nothing the agents wrote is built, tested or run, nor a hook run over
+/// it - and <see cref="Preferred"/> runs each with none, said at every execution and in its records. An agent's launch
+/// starts under either: a launch that starts a process of the agent's - Claude Code's - runs it inside the mechanism
+/// where there is one, and with none where there is none, said at its start and in its records.
 /// </summary>
 public static class AgentIsolationMode
 {
-    /// <summary>No agent that may run a command starts without the isolation.</summary>
+    /// <summary>None of the tool's executions of the agents' work runs without the isolation: each is refused, saying why.</summary>
     public const string Required = "required";
 
-    /// <summary>An agent starts without the isolation where there is none, said at every launch and in its records.</summary>
+    /// <summary>Each of the tool's executions of the agents' work runs without the isolation where there is none, said every time and in its records.</summary>
     public const string Preferred = "preferred";
 
     /// <summary>Every value the key takes, in the order help names them.</summary>
@@ -49,7 +52,7 @@ public static class AgentIsolationMode
 /// <param name="Mode">The configuration's mode (<see cref="AgentIsolationMode"/>).</param>
 public sealed record AgentIsolationRecord(string Mode)
 {
-    /// <summary>The mechanism its commands ran inside; null where none.</summary>
+    /// <summary>The mechanism it ran inside; null where none.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Mechanism { get; init; }
 
@@ -57,15 +60,15 @@ public sealed record AgentIsolationRecord(string Mode)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Version { get; init; }
 
-    /// <summary>What that mechanism left its commands reaching outside on this machine; null where nothing, or where there was none.</summary>
+    /// <summary>What that mechanism left reached outside on this machine; null where nothing, or where there was none.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Leaves { get; init; }
 
-    /// <summary>What holding the directories above its guarded places cost its commands under that mechanism; null where nothing, or where there was none.</summary>
+    /// <summary>What holding the directories above its guarded places cost what ran under that mechanism; null where nothing, or where there was none.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? AnchorCost { get; init; }
 
-    /// <summary>Why its commands ran inside none; null where they ran inside one.</summary>
+    /// <summary>Why it ran inside none; null where it ran inside one.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? None { get; init; }
 
@@ -89,9 +92,10 @@ public sealed record AgentIsolationRecord(string Mode)
 /// <summary>
 /// The decision of the operating system's isolation for one thing that runs what an agent may have written - a launch of
 /// an agent, or one of the tool's own executions of an agent's work: the configuration's mode, the mechanism proved on
-/// this machine, or why there is none and what would give one. The one place either is refused, said and recorded, so the
-/// two never answer the same mode two ways; and, once it has run, the one question of whether anything goes on over what
-/// it ran over (<see cref="AfterwardAsync(CancellationToken)"/>). Disposed once it has run, it takes its temporary directory away.
+/// this machine, or why there is none and what would give one. The one place either is said and recorded - and an
+/// execution refused - so the two never answer the same mode two ways; and, once it has run, the one question of whether
+/// anything goes on over what it ran over (<see cref="AfterwardAsync(CancellationToken)"/>). Disposed once it has run, it
+/// takes its temporary directory away.
 /// </summary>
 /// <param name="Mode">The configuration's mode (<see cref="AgentIsolationMode"/>).</param>
 /// <param name="Mechanism">The mechanism, proved on this machine; null where there is none.</param>
@@ -111,11 +115,8 @@ public abstract record IsolationDecision(string Mode, IIsolationMechanism? Mecha
     /// </summary>
     public Func<Action<WaitTold>?, CancellationToken, Task<string?>>? After { init => _after = value; }
 
-    /// <summary>
-    /// Whether it may not run: it needs the isolation, there is no mechanism to hold it, and the mode is anything but
-    /// <see cref="AgentIsolationMode.Preferred"/> - the one word that lets it.
-    /// </summary>
-    public bool Refused => Mechanism is null && Remedy is not null && Mode != AgentIsolationMode.Preferred;
+    /// <summary>Whether it runs under no mechanism though it needs one: there is none to hold it, and what would give one is said.</summary>
+    protected bool Unheld => Mechanism is null && Remedy is not null;
 
     /// <summary>What its records say of it.</summary>
     public AgentIsolationRecord Record => new(Mode)
@@ -155,69 +156,57 @@ public abstract record IsolationDecision(string Mode, IIsolationMechanism? Mecha
     }
 
     /// <summary>
-    /// What is said where it runs with no mechanism though it needs one, under <see cref="AgentIsolationMode.Preferred"/>:
-    /// why there is none, <paramref name="so"/>, and what would give one - never the configuration's own way past, which is
-    /// the mode it runs under already (<see cref="Platform.IsolationPlatform.UnderPreferred"/>); and where it runs under a mechanism that leaves
-    /// something reached (<see cref="IIsolationMechanism.Leaves"/>) - bubblewrap on a kernel with no Landlock scope -
-    /// that <paramref name="runs"/> inside it and what it leaves. Null where it runs under one that leaves nothing, or needs
-    /// none.
+    /// What is said where it runs with no mechanism though it needs one, and <paramref name="runsWithout"/>: the mode, why
+    /// there is none, <paramref name="so"/>, and what would give one - under <see cref="AgentIsolationMode.Preferred"/> never
+    /// the configuration's own way past, which is the mode it runs under already
+    /// (<see cref="Platform.IsolationPlatform.UnderPreferred"/>); and where it runs under a mechanism that leaves something
+    /// reached (<see cref="IIsolationMechanism.Leaves"/>) - bubblewrap on a kernel with no Landlock scope - that
+    /// <paramref name="runs"/> inside it and what it leaves. Null where it runs under one that leaves nothing, needs none, or
+    /// does not run.
     /// </summary>
+    /// <param name="runsWithout">Whether it runs where it needs a mechanism and has none.</param>
     /// <param name="so">What follows for it with no mechanism, as the sentence's middle says it.</param>
     /// <param name="runs">What runs inside a mechanism, as the sentence's opening says it.</param>
-    protected string? NoticeSaying(string so, string runs)
-        => Mechanism is null && Remedy is not null && !Refused
-            ? $"agentPolicy.isolation is \"{AgentIsolationMode.Preferred}\" and {Without}, so {so}{(Platform.IsolationPlatform.UnderPreferred(Remedy) is { } way ? $"; {way}" : string.Empty)}"
+    protected string? NoticeSaying(bool runsWithout, string so, string runs)
+        => Unheld && runsWithout
+            ? $"agentPolicy.isolation is \"{Mode}\" and {Without}, so {so}{((Mode == AgentIsolationMode.Preferred ? Platform.IsolationPlatform.UnderPreferred(Remedy!) : Remedy) is { } way ? $"; {way}" : string.Empty)}"
             : Mechanism is { Leaves: { } leaves }
                 ? $"{runs} inside {Mechanism.Name}, which leaves {leaves} reached"
                 : null;
-
-    /// <summary>
-    /// The refusal of <paramref name="what"/> where it may not run (<see cref="Refused"/>), as a sentence: what is refused,
-    /// why, <paramref name="so"/>, and what would let it run; null where it may.
-    /// </summary>
-    /// <param name="what">What is refused, as the refusal names it.</param>
-    /// <param name="so">What the mode keeps from running here, as the sentence's middle says it.</param>
-    protected string? RefusalSaying(string what, string so)
-        => Refused
-            ? $"{what} is refused: agentPolicy.isolation is \"{AgentIsolationMode.Required}\" and {Without}, so {so}; {Remedy}"
-            : null;
 }
 
 /// <summary>
-/// The isolation one launch of an agent runs under: the mechanism and the profile its commands are started with, or why it
-/// runs under none, and, under anything but <see cref="AgentIsolationMode.Preferred"/>, the refusal that keeps it from
-/// starting. Disposed with the launch, it takes the launch's temporary directory away.
+/// The isolation one launch of an agent runs under: for a launch that starts a process of the agent's - Claude Code's -
+/// the mechanism and the profile its whole process is started with, or why it runs under none, which it says as it starts
+/// under either mode and is never refused for; for one that starts none - an API client's, which reaches the model from
+/// the tool's own process - none needed and none probed (<see cref="Unneeded"/>). No agent runs a command, so nothing else
+/// of a launch is started inside it.
 /// </summary>
 /// <param name="Mode">The configuration's mode.</param>
 /// <param name="Mechanism">The mechanism, proved on this machine; null where there is none.</param>
-/// <param name="Commands">What a command of the launch is denied; null where there is no mechanism.</param>
 /// <param name="Without">Why the launch runs under no mechanism, as the opening of a sentence; null where it runs under one.</param>
 /// <param name="Remedy">What would give it one, where it has none and needs it; null otherwise.</param>
 public sealed record LaunchIsolation(
     string Mode,
     IIsolationMechanism? Mechanism,
-    IsolationProfile? Commands,
     string? Without,
     string? Remedy) : IsolationDecision(Mode, Mechanism, Without, Remedy)
 {
-    /// <summary>Why a launch whose agent may run no command needs no isolation, as its record says it.</summary>
-    public const string NoCommands = "the agent may run no command";
+    /// <summary>Why a launch that starts no process of the agent's needs no isolation, as its record says it.</summary>
+    public const string StartsNoProcess = "the launch starts no process of the agent's: its client reaches the model from the tool's own";
 
     /// <summary>
-    /// The isolation a Claude Code launch's whole process is started with: the outer layer that holds its process alone
-    /// where the mechanism starts one inside a layer of its own (<see cref="IsolationProfile.Outer"/>), with a temporary
-    /// directory of its own beside the launch's commands' in the run's temp; else the commands' profile with the Claude
-    /// Code directories read alone, where the mechanism takes no command of the launch's one by one. Null where there is
-    /// no mechanism, or Claude Code's own process runs outside every layer.
+    /// The one profile a Claude Code launch's whole process is started with, on every mechanism: the launch's own, with
+    /// Claude Code's own places and a temporary directory of its own in the run's temp written. Given wherever there is a
+    /// mechanism and null where there is none, so the launch's record names a mechanism only for a process that ran inside
+    /// it.
     /// </summary>
     public IsolationProfile? ClaudeCode { get; init; }
 
-    /// <summary>The isolation a command of the launch is started with; null where there is none.</summary>
-    public ProcessIsolation? ForCommands => Mechanism is not null && Commands is not null ? new ProcessIsolation(Mechanism, Commands) : null;
-
     /// <summary>
-    /// The isolation a Claude Code launch's whole process is started with - whole inside, or in the outer layer it hands each
-    /// command in from; null where there is none, or the launch hands its commands over from outside every layer.
+    /// The isolation a Claude Code launch's whole process is started with, which its client is handed in its run
+    /// (<see cref="AgentRun.Isolation"/>): the decision stays with the one who asked it, who releases it once the launch has
+    /// run, so a client is handed nothing it could end. Null where there is none.
     /// </summary>
     public ProcessIsolation? ForClaudeCode => Mechanism is not null && ClaudeCode is not null ? new ProcessIsolation(Mechanism, ClaudeCode) : null;
 
@@ -229,38 +218,26 @@ public sealed record LaunchIsolation(
     /// </summary>
     public IReadOnlyList<string> LegacyWorktrees { get; init; } = [];
 
-    /// <summary>What the launch's client runs its processes under, handed it in its run: <see cref="ForCommands"/> and <see cref="ForClaudeCode"/>.</summary>
-    public LaunchProcesses Processes => new(ForCommands, ForClaudeCode);
+    /// <summary>
+    /// What every launch that starts a process of the agent's says where it starts with no isolation of the operating
+    /// system's, under either mode: why there is no mechanism, and what would give one - under
+    /// <see cref="AgentIsolationMode.Required"/> that nothing the agent writes is built, tested or run here then; or, under a
+    /// mechanism that leaves something reached, what. Null where it runs under one that leaves nothing, or needs none.
+    /// </summary>
+    public string? Notice => NoticeSaying(
+        runsWithout: true,
+        Mode == AgentIsolationMode.Preferred
+            ? "the agent runs with no isolation of the operating system's"
+            : "the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here",
+        "the agent runs");
 
     /// <summary>
-    /// What every launch says where it starts on the words policy alone, its agent able to run a command: why there is no
-    /// mechanism, and what would give one; or, under a mechanism that leaves something reached, what. Null where it runs
-    /// under one that leaves nothing, or needs none.
+    /// A launch that starts no process of the agent's - an API client's, which reaches the model from the tool's own
+    /// process: no isolation is needed, none is probed, and its record names no mechanism.
     /// </summary>
-    public string? Notice => NoticeSaying("the agent's commands run on the words policy alone, with no isolation of the operating system's", "the agent's commands run");
-
-    /// <summary>
-    /// The refusal of <paramref name="what"/> where the launch may not start (<see cref="IsolationDecision.Refused"/>), as a
-    /// sentence: what is refused, why, and what would let it start; null where it may.
-    /// </summary>
-    /// <param name="what">What is refused, as the refusal names it: <c>'step'</c>, <c>'run-side-task'</c>.</param>
-    public string? Refusal(string what) => RefusalSaying(what, "no agent that may run a command starts here");
-
-    /// <summary>A launch whose agent may run no command: no isolation is needed, and none is asked.</summary>
     /// <param name="mode">The configuration's mode.</param>
-    public static LaunchIsolation Unneeded(string mode) => new(mode, null, null, NoCommands, null);
+    public static LaunchIsolation Unneeded(string mode) => new(mode, null, StartsNoProcess, null);
 }
-
-/// <summary>
-/// What a client runs a launch's processes under, handed it in its run (<see cref="AgentRun.Isolation"/>): the isolation
-/// each command it starts is started with, and the one a Claude Code launch's whole process is started with where it runs
-/// inside one - whole, or in an outer layer; null where it runs outside, as the client sees. The decision it comes from
-/// (<see cref="LaunchIsolation"/>) stays with the one who asked it, who releases it once the launch has run, so a client
-/// is handed nothing it could end.
-/// </summary>
-/// <param name="Commands">The isolation each command of the launch is started with; null where there is none.</param>
-/// <param name="ClaudeCode">The isolation a Claude Code launch's whole process is started with; null where there is none, or it runs outside.</param>
-public sealed record LaunchProcesses(ProcessIsolation? Commands, ProcessIsolation? ClaudeCode);
 
 /// <summary>
 /// Which of the tool's own executions of an agent's work an <see cref="ExecutionGround"/> is of: what decides the
@@ -278,7 +255,7 @@ public enum IsolatedExecution
 /// <summary>
 /// The ground of one of the tool's own executions of an agent's work - a leg's phases, or a commit's or a push's git with
 /// the repository's hooks: the trees whose git's code-running files nothing it runs writes, the places it writes, and the
-/// slots and the tool's state it neither reads nor writes, and writes, as an agent's own commands do not. Built by
+/// slots and the tool's state it neither reads nor writes, and writes, as an agent's launch does not. Built by
 /// <see cref="ExecutionGrounds"/>, never by hand.
 /// </summary>
 /// <param name="Kind">Which execution it is.</param>
@@ -354,8 +331,8 @@ public static class ExecutionGrounds
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckout);
 
         var worktreesRoot = config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot;
-        IReadOnlyList<string> over = [.. trees.Prepend(mainCheckout).Distinct(StringComparer.OrdinalIgnoreCase)];
-        IReadOnlyList<string> written = [.. writable.Distinct(StringComparer.OrdinalIgnoreCase)];
+        IReadOnlyList<string> over = [.. trees.Prepend(mainCheckout).Distinct(HeldDirectory.NamesComparer)];
+        IReadOnlyList<string> written = [.. writable.Distinct(HeldDirectory.NamesComparer)];
 
         // A place of the tool's state the execution writes as a whole - the slot a sweep keeps its workers in - is its own,
         // and is not sealed: the profile keeps a place both sealed and written sealed.
@@ -365,8 +342,8 @@ public static class ExecutionGrounds
             written,
             HarnessLayout.SecretSlotDirectoriesUnder(mainCheckout),
             [.. over.SelectMany(each => HarnessLayout.StatePathsUnder(each, worktreesRoot))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Where(state => !written.Contains(state, StringComparer.OrdinalIgnoreCase))]);
+                .Distinct(HeldDirectory.NamesComparer)
+                .Where(state => !written.Contains(state, HeldDirectory.NamesComparer))]);
     }
 }
 
@@ -411,19 +388,29 @@ public sealed record ExecutionIsolation(
     public IReadOnlyList<string> LegacyWorktrees { get; init; } = [];
 
     /// <summary>
+    /// Whether it may not run: it needs the isolation, there is no mechanism to hold it, and the mode is anything but
+    /// <see cref="AgentIsolationMode.Preferred"/> - the one word that lets it.
+    /// </summary>
+    public bool Refused => Unheld && Mode != AgentIsolationMode.Preferred;
+
+    /// <summary>
     /// What is said wherever it runs with no mechanism under <see cref="AgentIsolationMode.Preferred"/>: why there is none,
     /// what then runs outside, and what would give one; or, under a mechanism that leaves something reached, what. Null
-    /// where it runs under one that leaves nothing.
+    /// where it runs under one that leaves nothing, or does not run.
     /// </summary>
     public string? Notice => Kind == IsolatedExecution.Legs
-        ? NoticeSaying("what the agents wrote is built, tested and run here with no isolation of the operating system's", "what the agents wrote is built, tested and run")
-        : NoticeSaying("the repository's hooks run over the agents' work with no isolation of the operating system's", "the repository's hooks run");
+        ? NoticeSaying(!Refused, "what the agents wrote is built, tested and run here with no isolation of the operating system's", "what the agents wrote is built, tested and run")
+        : NoticeSaying(!Refused, "the repository's hooks run over the agents' work with no isolation of the operating system's", "the repository's hooks run");
 
-    /// <summary>The refusal of <paramref name="what"/> where it may not run, as a sentence; null where it may.</summary>
+    /// <summary>
+    /// The refusal of <paramref name="what"/> where it may not run (<see cref="Refused"/>), as a sentence: what is refused,
+    /// why, what the mode keeps from running here, and what would let it run; null where it may.
+    /// </summary>
     /// <param name="what">What is refused, as the refusal names it: <c>'step'</c>.</param>
-    public string? Refusal(string what) => RefusalSaying(what, Kind == IsolatedExecution.Legs
-        ? "nothing the agents wrote is built, tested or run here"
-        : "no hook of the repository's runs over the agents' work here");
+    public string? Refusal(string what)
+        => Refused
+            ? $"{what} is refused: agentPolicy.isolation is \"{AgentIsolationMode.Required}\" and {Without}, so {(Kind == IsolatedExecution.Legs ? "nothing the agents wrote is built, tested or run here" : "no hook of the repository's runs over the agents' work here")}; {Remedy}"
+            : null;
 
     /// <summary>
     /// The isolation of the work of a leg placed in the WSL distribution <paramref name="distribution"/> under
@@ -464,12 +451,12 @@ public sealed record ExecutionIsolation(
 /// <param name="WritableRoots">The places written - and, for a tree among them, its git directories but their code-running files.</param>
 /// <param name="ReadRoots">The places read as they stand, wherever the mechanism gives the child a place of its own in their stead.</param>
 /// <param name="SlotDirectories">The credential slots, neither read nor written.</param>
-/// <param name="ClaudeCodeDirectories">The Claude Code directories, neither read nor written - but each one's shell snapshots, read.</param>
+/// <param name="ClaudeCodeDirectories">The Claude Code directories, neither read nor written.</param>
 /// <param name="CredentialPlaces">The places the user keeps credentials in, neither read nor written - but the files each leaves read.</param>
 /// <param name="StateDirectories">The tool's own state under each tree, written by nobody but where a writable root stands in it.</param>
 /// <param name="LaunchDirectory">The launch's own directory, which holds its settings and records; null for an execution with none.</param>
-/// <param name="RunDirectory">The run's directory the launch works for, whose temp keeps every temporary directory of the run's launches, held for the run's life; null for a launch outside every run and for an execution.</param>
-/// <param name="AgentSocket">The user's SSH agent's socket, which the child reaches outside alone and is named at its real spelling; null for an agent's own commands, and for an execution that signs and pushes through none.</param>
+/// <param name="RunDirectory">The run's directory the launch works for, whose temp keeps the temporary directory of each of the run's Claude Code launches, held for the run's life; null for a launch outside every run and for an execution.</param>
+/// <param name="AgentSocket">The user's SSH agent's socket, which the child reaches outside alone and is named at its real spelling; null for an agent's launch, and for an execution that signs and pushes through none.</param>
 internal sealed record IsolationGround(
     IReadOnlyList<string> Trees,
     IReadOnlyList<string> WritableRoots,
@@ -536,8 +523,10 @@ internal sealed record IsolationGround(
 public interface IAgentIsolation
 {
     /// <summary>
-    /// The isolation a launch over <paramref name="ground"/> runs under: none needed where its agent may run no command;
-    /// else the mechanism and its profile, or why there is none - which the mode turns into a refusal or a notice.
+    /// The isolation a launch over <paramref name="ground"/> that starts a process of the agent's - Claude Code's - runs
+    /// under, whatever the agent is given: the mechanism and the profile its whole process is started with, or why there is
+    /// none, which the launch says as it starts under either mode. A launch that starts none is never asked
+    /// (<see cref="LaunchIsolation.Unneeded"/>).
     /// </summary>
     /// <param name="config">The configuration, whose <c>agentPolicy.isolation</c> is the mode.</param>
     /// <param name="ground">The agent's ground.</param>
@@ -558,7 +547,7 @@ public interface IAgentIsolation
     Task<ExecutionIsolation> ForExecutionAsync(HarnessConfig config, ExecutionGround ground, string mainCheckout, CancellationToken cancellationToken);
 
     /// <summary>
-    /// The places the isolation hides from every isolated command over the repository whose main checkout is
+    /// The places the isolation hides from every isolated child over the repository whose main checkout is
     /// <paramref name="mainCheckout"/> (<see cref="IsolationHidden.Places"/>): its credential slots, every Claude Code
     /// directory there is for <paramref name="config"/>, and the file Claude Code keeps beside one - what a read of the
     /// tool's that follows a link never reaches.
@@ -569,12 +558,12 @@ public interface IAgentIsolation
 }
 
 /// <summary>
-/// The owner of the operating system's isolation of what an agent runs, and of what the tool runs of an agent's work: the
+/// The owner of the operating system's isolation of an agent's launch, and of what the tool runs of an agent's work: the
 /// configuration's mode, this machine's mechanism as its platform proved it once, and each profile built from its ground -
 /// the machine read-only; written only the ground's writable roots, what git writes of a tree that is itself written -
-/// its own git directory (<see cref="GitWritten"/>) - the launch's own temporary directory, kept in the run's temp for
-/// the run's life where the launch belongs to a run and under the isolation's own, taken away at the launch's end, else,
-/// and the declared tool caches of its write scope's own (<see cref="IsolationCaches"/>), which no child of another reach shares; neither read nor written the
+/// its own git directory (<see cref="GitWritten"/>) - an execution's own temporary directory under the isolation's own,
+/// taken away at its end, a Claude Code launch's own in the run's temp (<see cref="ClaudeCodeTempDirectory"/>), and the
+/// declared tool caches of its write scope's own (<see cref="IsolationCaches"/>), which no child of another reach shares; neither read nor written the
 /// credential slots, every Claude Code directory (<see cref="ClaudeCodeDirectories"/>) and every place the user keeps
 /// credentials in (<see cref="UserCredentials"/>), but the files each leaves read; reached outside no Unix socket but the
 /// one the ground names - the user's SSH
@@ -591,7 +580,8 @@ public interface IAgentIsolation
 /// rule holds - an operation's state, a replacement - is looked at once it has run (<see cref="IsolationDecision.AfterwardAsync(CancellationToken)"/>).
 /// </summary>
 /// <remarks>
-/// A launch or an execution is given no isolation - which the mode turns into a refusal or a notice - where its places
+/// A launch or an execution is given no isolation - which a launch says as it starts and the mode turns into an
+/// execution's refusal or notice - where its places
 /// cannot be held: git cannot say where a tree keeps its files or what replacements its repository holds, a main
 /// checkout's git directory holds a <c>commondir</c> leading to another repository's own, or one at all - or none, where
 /// the mechanism holds no path that is not there - in a repository that keeps its refs in a reftable, in which any
@@ -624,21 +614,21 @@ public sealed class AgentIsolation(
     /// <summary>The variable the user's SSH agent's socket is named by.</summary>
     public const string SshAgentSocketVariable = "SSH_AUTH_SOCK";
 
-    /// <summary>Why no work is isolated where the system keeps no home for the account this process runs as.</summary>
+    /// <summary>
+    /// Why no work is isolated where the system keeps no home for the account this process runs as - names none, or names
+    /// one that is not there (<see cref="IHostPlatform.AccountHome"/>): the tool makes no home, nor anything above one.
+    /// </summary>
     public const string AccountUnnamed =
-        "the lock every git of the tool's over a place holds has nowhere to be kept: the system keeps no home for the account this process runs as, and no variable names it";
+        "the lock every git of the tool's over a place holds has nowhere to be kept: the system keeps no home that is there for the account this process runs as, and the tool takes it from the system alone";
 
     /// <summary>What puts <see cref="AccountUnnamed"/> right.</summary>
-    public const string AccountUnnamedRemedy = "run the tool as an account the system keeps a home for (its passwd entry's on Linux and macOS, its profile on Windows)";
-
-    /// <summary>The directory under a Claude Code directory that holds the shell snapshots its commands source, which stays read.</summary>
-    public const string ShellSnapshots = "shell-snapshots";
+    public const string AccountUnnamedRemedy = "run the tool as an account the system keeps a home for that is there (its passwd entry's on Linux and macOS, its profile on Windows)";
 
     /// <summary>
-    /// The directory that is Claude Code's own temporary directory inside its outer layer: beside the launch's commands'
-    /// in the run's temp where the launch belongs to a run, in the launch's own records else - written there alone, handed
-    /// it as its <c>/tmp</c> and named to it by <c>CLAUDE_CODE_TMPDIR</c>, so its temp is put away with the run and never
-    /// shared with a command's layer.
+    /// The directory that is Claude Code's own temporary directory inside its profile: in the run's temp, named for the
+    /// launch, where the launch belongs to a run, in the launch's own records else - written there alone, named to it by
+    /// <c>TMPDIR</c> and <c>CLAUDE_CODE_TMPDIR</c>, and its <c>/tmp</c> under bubblewrap, so its temp is put away with the
+    /// run.
     /// </summary>
     public const string ClaudeCodeTempDirectory = "claude-tmp";
 
@@ -687,14 +677,9 @@ public sealed class AgentIsolation(
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(ground);
 
-        if (!ground.Given.Contains(AgentCapability.Run))
-        {
-            return LaunchIsolation.Unneeded(AgentIsolationMode.Of(config));
-        }
-
         var held = await HeldAsync(config, IsolationGround.Of(ground, launchDirectory), mainCheckout, "make sure git 2.31 or newer answers in the agent's trees", cancellationToken).ConfigureAwait(false);
 
-        return new LaunchIsolation(held.Mode, held.Mechanism, held.Profile, held.Without, held.Remedy)
+        return new LaunchIsolation(held.Mode, held.Mechanism, held.Without, held.Remedy)
         {
             ClaudeCode = held.ClaudeCode,
             Release = held.Release,
@@ -705,7 +690,7 @@ public sealed class AgentIsolation(
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Its profile is built as an agent's command's is, from the same places: the slots, every Claude Code directory and
+    /// Its profile is built as an agent's launch's is, from the same places: the slots, every Claude Code directory and
     /// every place the user keeps credentials in hidden, git's code-running files of each tree, every configuration file
     /// git reads and the tool's state written by nobody, the ground's own places written again inside them, the private
     /// temporary directory and the declared caches
@@ -752,14 +737,15 @@ public sealed class AgentIsolation(
     /// <summary>
     /// The decision over <paramref name="ground"/>, whoever asks: the mode; the mechanism and the profile built from the
     /// ground, with what takes its temporary directory away; or why there is none and the remedy. Work that starts without
-    /// the isolation where the mode lets it writes every place, and is recorded so for every process (<see cref="GitWorkRecords"/>)
-    /// before it starts: no git directory is sealed while it may run.
+    /// the isolation - a launch's under either mode, an execution's where the mode lets it - writes every place, and is
+    /// recorded so for every process (<see cref="GitWorkRecords"/>) before it starts: no git directory is sealed while it
+    /// may run.
     /// </summary>
     private async Task<Held> HeldAsync(HarnessConfig config, IsolationGround ground, string mainCheckout, string unreadRemedy, CancellationToken cancellationToken)
     {
         var held = await DecidedAsync(config, ground, mainCheckout, unreadRemedy, cancellationToken).ConfigureAwait(false);
 
-        if (held.Mechanism is null && string.Equals(held.Mode, AgentIsolationMode.Preferred, StringComparison.Ordinal))
+        if (held.Mechanism is null && (ground.LaunchDirectory is not null || string.Equals(held.Mode, AgentIsolationMode.Preferred, StringComparison.Ordinal)))
         {
             pins?.Records?.Record([], writes: null);
         }
@@ -819,7 +805,7 @@ public sealed class AgentIsolation(
         }
 
         var cachesRoot = Path.Combine(root, IsolationCaches.Directory);
-        var comparer = StringComparer.FromComparison(host.PathComparison);
+        var comparer = HeldDirectory.NamesComparer;
 
         // A tree the ground writes that is one of git's linked worktrees - an agent an earlier version of this tool made -
         // is said at the launch: the work writes its own git directory alone there, so git add and git fetch fail inside the
@@ -845,17 +831,13 @@ public sealed class AgentIsolation(
         MirrorLock.Sweep(HeldDirectory.SystemNative, locks);
         var caches = IsolationCaches.Prepared(fileSystem, cachesRoot, written, ground.AgentSocket is { } reached ? [Real(reached)] : []);
 
-        // A mechanism that gives the child a temporary directory of its own is named none. A launch of a run's keeps
-        // its temporary directory in the run's own - one directory for each launch, beside every other launch's of the
-        // same run, held for the run's life and taken away with the run's directory - so everything the run's children
-        // leave as temp is put away with the run and none of it in the user's own places; a launch outside every run
-        // (a side-task's) keeps it under the isolation's own, taken away when the launch ends.
-        var temp = mechanism.OwnTemp
+        // An execution's temporary directory is its own, under the isolation's own, taken away when it ends; a mechanism
+        // that gives the child one of its own is named none. A launch keeps none: no agent runs a command, and Claude
+        // Code's own process, the one thing of a launch started inside, is given a temporary directory of its own
+        // (ClaudeCodeOf).
+        var temp = mechanism.OwnTemp || ground.LaunchDirectory is not null
             ? null
-            : ground.RunDirectory is { } run
-                ? Orchestration.OrchestratorLayout.LaunchTemp(run, TempName(ground.LaunchDirectory))
-                : Path.Combine(root, IsolationCaches.TempDirectory, TempName(ground.LaunchDirectory));
-        var shared = temp is not null && fileSystem.DirectoryExists(temp);
+            : Path.Combine(root, IsolationCaches.TempDirectory, Guid.NewGuid().ToString("N")[..12]);
 
         if (temp is not null)
         {
@@ -866,8 +848,7 @@ public sealed class AgentIsolation(
 
         if (built.Unheld is { } unheld)
         {
-            // Taken away where this launch made it; one an earlier launch of the same directory still works in is left.
-            if (temp is not null && !shared)
+            if (temp is not null)
             {
                 Removed(temp);
             }
@@ -902,7 +883,7 @@ public sealed class AgentIsolation(
         }
         catch (HarnessException)
         {
-            if (temp is not null && !shared)
+            if (temp is not null)
             {
                 Removed(temp);
             }
@@ -915,7 +896,7 @@ public sealed class AgentIsolation(
             pins?.Pin(directory.Tree, directory.GitDirectory, directory.CommonDirectory, built.Profile.Hidden, writes, writesGit);
         }
 
-        return new Held(mode, mechanism, built.Profile, built.ClaudeCode, null, null, legacy, temp is null || ground.RunDirectory is not null ? null : () => Removed(temp), async (told, token) => LeftSince(before, await LeftAsync(writtenTrees, told, token).ConfigureAwait(false)));
+        return new Held(mode, mechanism, built.Profile, built.ClaudeCode, null, null, legacy, temp is null ? null : () => Removed(temp), async (told, token) => LeftSince(before, await LeftAsync(writtenTrees, told, token).ConfigureAwait(false)));
     }
 
     /// <summary>A decision as the builder makes it, before it is a launch's or an execution's.</summary>
@@ -940,7 +921,7 @@ public sealed class AgentIsolation(
     /// </summary>
     private IReadOnlyList<(string Tree, string GitDirectory, string CommonDirectory, bool Reftable)> Written(IsolationGround ground, GitPlaces gitPlaces)
     {
-        var comparer = StringComparer.FromComparison(host.PathComparison);
+        var comparer = HeldDirectory.NamesComparer;
 
         return [.. gitPlaces.Directories.Where(directory => ground.WritableRoots.Any(root => comparer.Equals(Real(root), Real(directory.Tree))))];
     }
@@ -955,7 +936,7 @@ public sealed class AgentIsolation(
     /// </summary>
     private async Task<Left> LeftAsync(IReadOnlyList<(string Tree, string GitDirectory, string CommonDirectory, bool Reftable)> written, Action<WaitTold>? told, CancellationToken cancellationToken)
     {
-        var comparer = StringComparer.FromComparison(host.PathComparison);
+        var comparer = HeldDirectory.NamesComparer;
         var operations = new Dictionary<string, string>(comparer);
         var replacements = new HashSet<(string Common, string Ref, string Object)>();
 
@@ -1111,7 +1092,7 @@ public sealed class AgentIsolation(
     {
         ArgumentNullException.ThrowIfNull(trees);
 
-        var comparer = StringComparer.FromComparison(host.PathComparison);
+        var comparer = HeldDirectory.NamesComparer;
         var places = new List<IsolatedPath>();
         var directories = new List<(string Tree, string GitDirectory, string CommonDirectory, bool Reftable)>();
         var listed = new HashSet<string>(comparer);
@@ -1297,7 +1278,7 @@ public sealed class AgentIsolation(
             var named = reader.ReadToEnd().TrimEnd('\r', '\n');
 
             return named.Length > 0
-                && StringComparer.FromComparison(host.PathComparison).Equals(Real(Path.GetFullPath(named, gitDirectory)), Real(gitDirectory));
+                && HeldDirectory.NamesComparer.Equals(Real(Path.GetFullPath(named, gitDirectory)), Real(gitDirectory));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -1521,13 +1502,13 @@ public sealed class AgentIsolation(
     }
 
     /// <summary>
-    /// The profile of <paramref name="ground"/> as this machine's mechanism holds it - a command's, and a Claude Code
+    /// The profile of <paramref name="ground"/> as this machine's mechanism holds it - an execution's, and a Claude Code
     /// launch's whole process's where the mechanism holds one (<see cref="ClaudeCodeOf"/>) - or why it cannot be held:
     /// <paramref name="written"/> written, its write scope's <paramref name="caches"/> among them.
     /// </summary>
     private (IsolationProfile Profile, IsolationProfile? ClaudeCode, (string Why, string Remedy)? Unheld) Built(IsolationGround ground, GitPlaces gitPlaces, IReadOnlyList<string> written, string caches, string? temp, IIsolationMechanism mechanism, string locks)
     {
-        var comparer = StringComparer.FromComparison(host.PathComparison);
+        var comparer = HeldDirectory.NamesComparer;
         var open = new IsolationProfile([], [.. written.Select(root => new IsolatedWrite(root, Directory: true, Writable: true))]) { Temp = temp is null ? null : Real(temp) };
 
         // A git directory the work writes whole - a main checkout's, an agent repository's own - that keeps its refs in a
@@ -1678,7 +1659,7 @@ public sealed class AgentIsolation(
         ];
 
         // What every git of the launch reads as set on its own command line, after the person's own: a count git would refuse
-        // refuses the launch, as no git of it would run.
+        // leaves the launch with no isolation, as no git of it would run.
         var (gitVariables, gitRefused) = ground.LaunchDirectory is null ? (Array.Empty<KeyValuePair<string, string>>(), (string?)null) : GitVariablesOver(_environment);
 
         if (gitRefused is not null)
@@ -1692,50 +1673,38 @@ public sealed class AgentIsolation(
             IsolationProfiles.Ordered(keptSealed, written, comparer))
         {
             Reads = [.. ground.Trees.Concat(ground.ReadRoots).Select(Real).Distinct(comparer)],
-            Reopened = [.. ground.ClaudeCodeDirectories.Select(directory => Path.Combine(Real(directory), ShellSnapshots)).Distinct(comparer), .. readable],
+            Reopened = readable,
             Temp = open.Temp,
             Environment = [.. TempVariable(open.Temp), .. IsolationCaches.Environment(Real(caches)), .. gitVariables, .. IsolationCaches.Installed(host.HomeDirectory, host.Current, _environment, fileSystem.DirectoryExists), .. AgentSocketVariable(socket)],
             Sockets = socket is null ? [] : [socket],
         };
 
-        return (profile, ClaudeCodeOf(profile, ground, hidden, readable, mechanism, comparer), null);
+        return (profile, ClaudeCodeOf(profile, ground, hidden, comparer), null);
     }
 
     /// <summary>
-    /// What a Claude Code launch's whole process is denied, from its commands' <paramref name="profile"/>, as the mechanism
-    /// takes the launch: where it takes no command handed to it (MXC's container), the commands' profile with the Claude
-    /// Code directories and <c>~/.claude.json</c> read alone - written, they would let a command plant what Claude Code runs
-    /// outside later, its settings' hooks, its own file's servers, but the files a program reads by itself inside a hidden
-    /// directory of the user's credentials still read (<paramref name="readable"/>); where it takes handed commands and
-    /// holds a program inside a layer of its own (bubblewrap), an outer layer: the commands' profile with Claude Code's
-    /// own places written - those directories and that file, without which Claude Code does not
-    /// start - and a temporary directory of its own beside the launch's commands' in the run's temp, handed it as its
-    /// <c>/tmp</c> and named to it by <c>CLAUDE_CODE_TMPDIR</c>, so its temp is put away with the run and shared with no
-    /// command's layer; every
-    /// other place as the commands' profile holds it: the slots hidden, the machine read-only, git's code-running files and
-    /// the tool's state sealed; null where it takes handed commands and holds no layer around a program of its own
-    /// (macOS's sandbox), and Claude Code's own process runs outside, or for an execution, which has no launch.
+    /// The one profile a Claude Code launch's whole process is started with, on every mechanism - bubblewrap's layer,
+    /// macOS's sandbox, MXC's container: the launch's <paramref name="profile"/> with Claude Code's own places written -
+    /// its directories and <c>~/.claude.json</c>, without which it does not start; nothing of the agent's runs inside, so
+    /// nothing there plants what Claude Code runs later - and a temporary directory of its own in the run's temp, named to
+    /// it by <c>TMPDIR</c> and <c>CLAUDE_CODE_TMPDIR</c>, so its temp is put away with the run; every other place as the
+    /// launch's profile holds it: the slots hidden, the machine read-only, git's code-running files and the tool's state
+    /// sealed, the files a program reads by itself inside a hidden directory of the user's credentials still read. Null for
+    /// an execution, which has no launch.
     /// </summary>
-    private IsolationProfile? ClaudeCodeOf(IsolationProfile profile, IsolationGround ground, IReadOnlyList<(string place, bool directory)> hidden, IReadOnlyList<string> readable, IIsolationMechanism mechanism, IEqualityComparer<string> comparer)
+    private IsolationProfile? ClaudeCodeOf(IsolationProfile profile, IsolationGround ground, IReadOnlyList<(string place, bool directory)> hidden, IEqualityComparer<string> comparer)
     {
-        var own = hidden.Where(entry => ground.ClaudeCodeDirectories.Contains(entry.place, comparer) || IsolationHidden.IsClaudeFile(entry.place)).ToList();
-        var slots = hidden.Except(own).Select(entry => Real(entry.place)).ToHashSet(comparer);
-        var apart = profile with { Hidden = [.. profile.Hidden.Where(place => slots.Contains(place.Path))], Reopened = [.. readable] };
-
-        if (!mechanism.TakesHandedCommands)
-        {
-            return apart;
-        }
-
-        if (mechanism.Unnested is not null || ground.LaunchDirectory is null)
+        if (ground.LaunchDirectory is null)
         {
             return null;
         }
 
-        // The outer layer's temporary directory is Claude Code's own, beside the launch's commands' in the run's temp
-        // where the launch belongs to a run - in the launch's own records else: nothing else runs inside it, and what it
-        // leaves there is put away with the run. Made by the launch's client, as its settings are - the directory is the
-        // run's to make.
+        var own = hidden.Where(entry => ground.ClaudeCodeDirectories.Contains(entry.place, comparer) || IsolationHidden.IsClaudeFile(entry.place)).ToList();
+        var slots = hidden.Except(own).Select(entry => Real(entry.place)).ToHashSet(comparer);
+
+        // Claude Code's temporary directory is its own, in the run's temp, named for the launch, where the launch belongs
+        // to a run - in the launch's own records else: nothing else runs inside it, and what it leaves there is put away
+        // with the run. Made by the launch's client, as its settings are - the directory is the run's to make.
         var temp = Real(ground.RunDirectory is { } run
             ? Orchestration.OrchestratorLayout.LaunchTemp(run, TempName(ground.LaunchDirectory) + "-" + ClaudeCodeTempDirectory)
             : Path.Combine(ground.LaunchDirectory, ClaudeCodeTempDirectory));
@@ -1747,12 +1716,12 @@ public sealed class AgentIsolation(
             .. own.DistinctBy(entry => entry.place, comparer).Select(entry => new IsolatedWrite(Real(entry.place), entry.directory, Writable: true)),
         ];
 
-        return apart with
+        return profile with
         {
+            Hidden = [.. profile.Hidden.Where(place => slots.Contains(place.Path))],
             Writes = IsolationProfiles.Ordered(written, comparer),
             Temp = temp,
-            Environment = [new(IsolationCaches.TempVariable, temp), new(ClaudeCodeTempVariable, temp), .. apart.Environment.Where(variable => variable.Key != IsolationCaches.TempVariable)],
-            Outer = true,
+            Environment = [new(IsolationCaches.TempVariable, temp), new(ClaudeCodeTempVariable, temp), .. profile.Environment],
         };
     }
 
@@ -1800,7 +1769,7 @@ public sealed class AgentIsolation(
     /// a <c>git -c</c> above the launch, inherited - after all those pairs, so a setting there stands over this one: the
     /// person's own choice, as the setting is a default, not a guard. A count git
     /// would refuse - read as git reads it, white space, a sign and decimal digits with nothing after, more than a whole
-    /// number holds, a pair it counts missing - is the launch's refusal, naming it: no git of the launch would run.
+    /// number holds, a pair it counts missing - leaves the launch with no isolation, naming it: no git of the launch would run.
     /// </summary>
     /// <param name="environment">Reads the environment the launch inherits.</param>
     /// <returns>The variables set over the inherited ones; or why none can be, said whole.</returns>
@@ -1879,8 +1848,8 @@ public sealed class AgentIsolation(
     /// inside and has it read or run outside later; held absent instead, made by nobody, where <paramref name="absent"/>
     /// says so, which only a mechanism that holds a path that is not there serves
     /// (<see cref="IIsolationMechanism.HoldsAnAbsentFile"/>); null where it is not there and no command could make it, and
-    /// for a state file not there, which the tool reads as meaning something and so is never made: the words policy alone
-    /// guards it.
+    /// for a state file not there, which the tool reads as meaning something and so is never made: the agent policy alone
+    /// guards it, refusing an agent's write of it.
     /// </summary>
     private IsolatedPath? Kept(string path, bool directory, IsolationProfile open, bool stateFile, bool absent)
     {
@@ -1966,22 +1935,18 @@ public sealed class AgentIsolation(
     }
 
     /// <summary>
-    /// The name of a launch's temporary directory: the one its own directory names, so every launch of one step or one
-    /// side-task shares it however often it is set up again, and short, for a Unix socket's path is; a fresh one for an
-    /// execution with no directory of its own. The name stands in the run's temp, beside every other launch's of the same
-    /// run, where the ground names the run, and under the isolation's own where it does not.
+    /// The name a launch is known by in its run's temp: the one its own directory names, so every launch of one step shares
+    /// it however often it is set up again, and short, for a Unix socket's path is.
     /// </summary>
-    private static string TempName(string? launchDirectory)
-        => launchDirectory is null
-            ? Guid.NewGuid().ToString("N")[..12]
-            : Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(launchDirectory))))[..12];
+    private static string TempName(string launchDirectory)
+        => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(launchDirectory))))[..12];
 
     /// <summary>A place's real spelling: every link along it followed, as the mechanism meets it.</summary>
     private string Real(string path) => Path.TrimEndingDirectorySeparator(fileSystem.ResolveLinks(path));
 
     /// <summary>
-    /// Removes a directory of a launch's or an execution's own under the isolation's own - its temporary directory, the
-    /// one its set-ups ran from - whatever was left in it; one that cannot be removed is left.
+    /// Removes a directory of an execution's own under the isolation's own - its temporary directory, the one its set-ups
+    /// ran from - whatever was left in it; one that cannot be removed is left.
     /// </summary>
     private void Removed(string directory)
     {

@@ -76,7 +76,7 @@ public sealed partial class HelpTests
                 + "'help agent-clients' names; keepEnvironment, the secret-shaped names the claude child and harness_read's child keep; "
                 + "commandTimeoutSeconds and maxCommandTimeoutSeconds are retired, and refused - a leg tool is bounded as a leg step is, "
                 + "by its legs' own bounds, the step's stallSeconds, timeoutMinutes and budget; isolation, required or preferred "
-                + "(required where nothing is said), whether an agent given run starts where this machine cannot isolate what it runs; "
+                + "(required where nothing is said), whether what the agents write is built, tested and run where this machine cannot isolate it; "
                 + "hiddenPlaces, more places "
                 + "the user keeps credentials in, each a whole path or one under ~/, hidden beside the declared ones, which it never "
                 + "takes away ('help agent-clients')",

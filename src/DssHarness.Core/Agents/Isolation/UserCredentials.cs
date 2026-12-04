@@ -6,8 +6,8 @@ namespace DssHarness.Core.Agents.Isolation;
 
 /// <summary>
 /// The places a user keeps credentials in outside this tool's slots, declared here alone and said in help: each hidden from
-/// every isolated child - an agent's commands and the tool's executions of the agents' work alike - as the slots are, and
-/// named by no command of an agent's, beside the places <c>agentPolicy.hiddenPlaces</c> adds. A build that reads one fails
+/// every isolated child - the tool's executions of the agents' work and a Claude Code launch's own process alike - as the
+/// slots are, and named by no call of an agent's, beside the places <c>agentPolicy.hiddenPlaces</c> adds. A build that reads one fails
 /// inside, so each place is one a build has no need of, or one whose secret a build can be handed as a value instead:
 /// the runner's environment carries it, read by the tool, never as a file the child reads.
 /// </summary>
@@ -241,7 +241,7 @@ public sealed record UserCredential(string Spelled, string Holds, bool Directory
 public sealed record LeftOutPlace(string Spelled, string Why);
 
 /// <summary>
-/// A place hidden from every isolated child and named by no command of an agent's - one a user keeps credentials in -
+/// A place hidden from every isolated child and refused to every file tool of an agent's - one a user keeps credentials in -
 /// whole on this machine, with the files inside it that stay read.
 /// </summary>
 /// <param name="Path">The place, whole.</param>

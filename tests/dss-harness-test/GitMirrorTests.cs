@@ -1,5 +1,4 @@
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 using System.Text;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Execution;
@@ -15,7 +14,7 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// How a git question meets the tree of an isolated agent (<see cref="GitMirrors"/>): never over the tree, whose files the
-/// agent's commands write, or over its git directories, but over the mirror of them - synced before the question, the
+/// agents' work writes, or over its git directories, but over the mirror of them - synced before the question, the
 /// mirror of the git directories given git by name, the mirror's copy of the tree's index named for git, refreshed once
 /// where it was made now, <c>--no-optional-locks</c> given - so that a pipe planted where git would read holds nothing. Asked through a runner that answers as asked and keeps each request, so that no break can hang:
 /// what is asserted is where git would run and with what. Linux and macOS, where an open can wait; on Windows a question is
@@ -1812,7 +1811,13 @@ public sealed class GitMirrorTests
     /// leads into the tree from where git is asked meets the tree; the input, an address git reaches by another transport, a
     /// name given whole of a place no work writes, and a form that names nothing need nothing; a verb whose every form opens
     /// the tree meets it; and a name that leads out of the tree from where it is asked, one given whole of a place the work
-    /// writes, and a form whose input names what it opens are refused, said.
+    /// writes, and a form whose input names what it opens are refused, said. Which words name a repository is git's own
+    /// grammar - a refspec, a pattern, a subcommand's word and a value an option takes name none - and which repositories
+    /// they reach is git's own answer (<see cref="GitRemotes"/>): a remote's addresses, a name with a slash among them, a
+    /// group's remotes, every remote for --all, the remote a push goes to by default, and the path a word spells only where
+    /// git has no remote by it - none of the tree for a fetch, a listing or a reading of origin's. As it stands, a
+    /// repository git reaches in a place the work writes - the tree among them - is refused, said as over a mirror; and a
+    /// command whose repositories are not known is refused both ways.
     /// </summary>
     [Fact]
     public void TheNamesAVerbsCommandLineGives_AreWeighed_ThoseInTheTreeMet_ThoseItCannotMeetRefused()
@@ -1822,46 +1827,535 @@ public sealed class GitMirrorTests
         var below = Path.Combine(tree, "sub");
         var outside = temp.Combine("scratch", "notes.md");
         var written = temp.Combine("written");
+        var team = Path.Combine(written, "team");
         var inTree = Path.Combine(tree, "x.cfg");
         var idx = Path.Combine(written, "p.idx");
         bool Writes(string place) => PathContainment.IsInsideOrSame(written, place, HeldDirectory.NamesCompared) || PathContainment.IsInsideOrSame(tree, place, HeldDirectory.NamesCompared);
+        var listed = ConfigListed(
+            ("remote.origin.url", "https://example.invalid/r.git"),
+            ("remote.inside.url", "sub/r"),
+            ("remote.up.url", "../up"),
+            ("remote.up.url", "https://example.invalid/up.git"),
+            ("remote.team/up.url", team),
+            ("remote.team/in.url", "sub/team"),
+            ("remotes.g", "origin up"),
+            ("remote.pushdefault", "up"),
+            ("branch.main.remote", "origin"));
         string OutOf(string named, string whole) => $"{named}, which leads to '{whole}', out of the tree from where it is asked, and git runs over the tree's mirror, where that name leads elsewhere - a name out of the tree is given whole";
         string WrittenBy(string named) => $"{named}, a place an isolated agent's work writes, which git would open as it stands - a file of the tree is named from where git is asked, so git opens it over the tree's mirror";
+        var other = OutOf("it names '../other'", temp.Combine("other"));
+        var up = OutOf("it names 'up', a remote whose address is '../up'", temp.Combine("up"));
+        var upOfG = OutOf("it names 'g', a group that holds 'up', a remote whose address is '../up'", temp.Combine("up"));
+        var teamUp = Opened($"it names 'team/up', a remote whose address is '{team}'");
+        var writtenAddress = Opened($"it names 'file://{written}'");
 
-        foreach (var (arguments, directory, meets, refused) in new (string[], string, bool, string?)[]
+        foreach (var (arguments, directory, meets, refused, standing) in new (string[], string, bool, string?, string?)[]
         {
-            (["tag", "-F", "NOTES.md", "v1"], tree, true, null),
-            (["tag", "-FNOTES.md", "v1"], tree, true, null),
-            (["tag", "-aF", "NOTES.md", "v1"], tree, true, null),
-            (["tag", "--file=NOTES.md", "v1"], tree, true, null),
-            (["tag", "--fi", "NOTES.md", "v1"], tree, true, null),
-            (["-c", "a.b=c", "notes", "add", "-F", "../NOTES.md"], below, true, null),
-            (["pack-objects", "out"], tree, true, null),
-            (["fast-import", "--export-marks=marks"], tree, true, null),
-            (["merge-file", "a.txt", "b.txt", "c.txt"], tree, true, null),
-            (["fetch", "origin", "main:refs/heads/x"], tree, true, null),
-            (["unpack-file", "abc"], tree, true, null),
-            (["tag", "-F", "-", "v1"], tree, false, null),
-            (["tag", "-m", "x", "v1"], tree, false, null),
-            (["tag", "-F", outside, "v1"], tree, false, null),
-            (["pack-objects", "--stdout"], tree, false, null),
-            (["fetch", "https://example.invalid/r.git", "main:refs/heads/x"], tree, false, null),
-            (["ls-remote", "file://" + outside], tree, false, null),
-            (["rev-parse", "--resolve-git-dir", outside], tree, false, null),
-            (["rev-parse", "HEAD"], tree, false, null),
-            (["status", "--", "../x"], tree, false, null),
-            (["config", "--file", "../x.cfg", "--list"], tree, false, OutOf("its option '--file' names '../x.cfg'", temp.Combine("x.cfg"))),
-            (["push", "--repo=../other", "main"], tree, false, OutOf("its option '--repo' names '../other'", temp.Combine("other"))),
-            (["fetch", "--", "../other"], tree, false, OutOf("it names '../other'", temp.Combine("other"))),
-            (["maintenance", "register", "--config-file", "../c"], tree, false, OutOf("its option '--config-file' names '../c'", temp.Combine("c"))),
-            (["config", "-f", inTree, "--list"], tree, false, WrittenBy($"its option '-f' names '{inTree}'")),
-            (["index-pack", "-o", idx, outside], tree, false, WrittenBy($"its option '-o' names '{idx}'")),
-            (["ls-remote", "file://" + written], tree, false, WrittenBy($"it names 'file://{written}'")),
-            (["fast-import", "--allow-unsafe-features"], tree, false, "its option '--allow-unsafe-features' lets its input name the files it opens, which the tool cannot weigh"),
+            (["tag", "-F", "NOTES.md", "v1"], tree, true, null, null),
+            (["tag", "-FNOTES.md", "v1"], tree, true, null, null),
+            (["tag", "-aF", "NOTES.md", "v1"], tree, true, null, null),
+            (["tag", "--file=NOTES.md", "v1"], tree, true, null, null),
+            (["tag", "--fi", "NOTES.md", "v1"], tree, true, null, null),
+            (["-c", "a.b=c", "notes", "add", "-F", "../NOTES.md"], below, true, null, null),
+            (["pack-objects", "out"], tree, true, null, null),
+            (["fast-import", "--export-marks=marks"], tree, true, null, null),
+            (["merge-file", "a.txt", "b.txt", "c.txt"], tree, true, null, null),
+            (["unpack-file", "abc"], tree, true, null, null),
+            (["fetch", "inside"], tree, true, null, Opened("it names 'inside', a remote whose address is 'sub/r'")),
+            (["fetch", "unknown", "main:refs/heads/x"], tree, true, null, Opened("it names 'unknown'")),
+            (["fetch", "."], tree, true, null, Opened("it names '.'")),
+            (["fetch", "sub/dir"], tree, true, null, Opened("it names 'sub/dir'")),
+            (["fetch", "team/in"], tree, true, null, Opened("it names 'team/in', a remote whose address is 'sub/team'")),
+            (["remote", "add", "-t", "main", "x", "sub/r"], tree, true, null, Opened("it names 'sub/r'")),
+            (["fetch", "origin", "main:refs/heads/x"], tree, false, null, null),
+            (["fetch", "origin", "+refs/heads/*:refs/remotes/origin/*"], tree, false, null, null),
+            (["fetch"], tree, false, null, null),
+            (["remote", "get-url", "origin"], tree, false, null, null),
+            (["remote", "set-url", "origin", "../x"], tree, false, null, null),
+            (["ls-remote", "origin"], tree, false, null, null),
+            (["ls-remote", "origin", "refs/heads/sub"], tree, false, null, null),
+            (["push", "origin", "main"], tree, false, null, null),
+            (["fetch", "--multiple", "../other", "origin"], tree, false, null, null),
+            (["tag", "-F", "-", "v1"], tree, false, null, null),
+            (["tag", "-m", "x", "v1"], tree, false, null, null),
+            (["tag", "-F", outside, "v1"], tree, false, null, null),
+            (["pack-objects", "--stdout"], tree, false, null, null),
+            (["fetch", "https://example.invalid/r.git", "main:refs/heads/x"], tree, false, null, null),
+            (["ls-remote", "file://" + outside], tree, false, null, null),
+            (["rev-parse", "--resolve-git-dir", outside], tree, false, null, null),
+            (["rev-parse", "HEAD"], tree, false, null, null),
+            (["status", "--", "../x"], tree, false, null, null),
+            (["config", "--file", "../x.cfg", "--list"], tree, false, OutOf("its option '--file' names '../x.cfg'", temp.Combine("x.cfg")), null),
+            (["push", "--repo=../other", "main"], tree, true, OutOf("its option '--repo' names '../other'", temp.Combine("other")), Opened("it names 'main'")),
+            (["fetch", "--", "../other"], tree, false, other, null),
+            (["fetch", "--depth", "1", "../other"], tree, false, other, null),
+            (["fetch", "--fil", "blob:none", "../other"], tree, false, other, null),
+            (["fetch", "up"], tree, false, up, null),
+            (["remote", "show", "-n", "up"], tree, false, up, null),
+            (["remote", "add", "-t", "main", "up2", "../up2"], tree, false, OutOf("it names '../up2'", temp.Combine("up2")), null),
+            (["push"], tree, false, OutOf("it names no repository, and git pushes to 'up', a remote whose address is '../up'", temp.Combine("up")), null),
+            (["fetch", "--multiple", "g"], tree, false, upOfG, null),
+            (["fetch", "g"], tree, true, upOfG, Opened("it names 'g'")),
+            (["fetch", "--all"], tree, true, OutOf("its option '--all' reaches 'up', a remote whose address is '../up'", temp.Combine("up")), Opened("its option '--all' reaches 'inside', a remote whose address is 'sub/r'")),
+            (["fetch", "team/up"], tree, false, teamUp, teamUp),
+            (["maintenance", "register", "--config-file", "../c"], tree, false, OutOf("its option '--config-file' names '../c'", temp.Combine("c")), null),
+            (["config", "-f", inTree, "--list"], tree, false, WrittenBy($"its option '-f' names '{inTree}'"), null),
+            (["index-pack", "-o", idx, outside], tree, false, WrittenBy($"its option '-o' names '{idx}'"), null),
+            (["ls-remote", "file://" + written], tree, false, writtenAddress, writtenAddress),
+            (["fast-import", "--allow-unsafe-features"], tree, false, "its option '--allow-unsafe-features' lets its input name the files it opens, which the tool cannot weigh", null),
         })
         {
-            Assert.Equal((meets, refused), GitMirrors.Naming(arguments, directory, tree, Writes));
+            Assert.Equal((meets, refused, standing), GitMirrors.Naming(arguments, directory, tree, Writes, ReachOf(arguments, listed)));
         }
+
+        const string Unlisted = "git could not list its configuration (fatal: bad config line 1 in file x)";
+
+        Assert.Equal((false, $"which repositories it reaches is not known: {Unlisted}", $"which repositories it reaches is not known: {Unlisted}"), GitMirrors.Naming(["fetch", "origin"], tree, tree, Writes, GitRemoteReach.NotKnown(Unlisted)));
+        Assert.Equal((false, "which repositories it reaches is not known: git was not asked", "which repositories it reaches is not known: git was not asked"), GitMirrors.Naming(["push"], tree, tree, Writes, null));
+        Assert.Equal((false, null, null), GitMirrors.Naming(["remote", "get-url", "origin"], tree, tree, Writes, null));
+    }
+
+    /// <summary>
+    /// Which addresses a command line reaches by git's remotes is chosen as git chooses them (<see cref="GitRemotes.Chosen"/>),
+    /// over git's own list of its configuration (<see cref="GitRemoteSettings"/>), each with what leads there: a word is a
+    /// remote where the configuration names one - a name with a slash among them, a subsection's case kept, never one that
+    /// starts with a slash - or where a legacy file keeps one, never by a dot or a slash, and else the address it spells; an
+    /// empty address clears those before it for a newer git, which then reads the name, and an older git keeps them, so both
+    /// are weighed; a remote with no address to fetch from reads a legacy file, then its name; a push reaches those it pushes
+    /// to besides; a group's remotes are each looked up in turn, every group once, a cycle among them; --multiple reaches
+    /// configured remotes, a legacy file's among them, and groups alone; --all and a remote update every remote the skip
+    /// settings of any git leave, skipDefaultUpdate alone among them; no word, the branch's
+    /// remote or origin, fetch.all's remotes too, and for a push its push remote, remote.pushDefault, its remote or origin,
+    /// a group's remotes as a word's; a remote update with no word the group default where one is set, and with a last word
+    /// default where none is, every remote; a remote added, its address, a remote's name among them; a pull as a fetch, an
+    /// option whose value one git takes from the next word and another only glued (its -j) weighing every word after it;
+    /// and a fetch's newer options' values never taken for its repository. A legacy file that
+    /// could not be read leaves what it reaches unknown; git's own options before the verb are every question's; the branch
+    /// is asked only where it chooses, and read from below refs/heads/ alone; and no remote the tool gives git is named as
+    /// one of git's own.
+    /// </summary>
+    [Fact]
+    public void TheAddressesACommandLineReaches_AreChosenAsGitChoosesThem()
+    {
+        GitLegacyRemote? Legacy(string name) => name switch
+        {
+            "old" => new GitLegacyRemote(true, ["../old1", "../old2"]),
+            "nl" => new GitLegacyRemote(true, ["../legacy"]),
+            "lost" => null,
+            ".." or "sub/x" => new GitLegacyRemote(true, ["../never"]),
+            _ => new GitLegacyRemote(false, []),
+        };
+        string Of(string lead, string address) => $"{lead}, a remote whose address is '{address}'";
+        var cleared = ConfigListed(("remote.c.url", "../c1"), ("remote.c.url", string.Empty));
+        var skips = ConfigListed(
+            ("remote.a.url", "../a"),
+            ("remote.s.url", "../s"),
+            ("remote.s.skipfetchall", "true"),
+            ("remote.s.skipdefaultupdate", "yes"),
+            ("remote.h.url", "../h"),
+            ("remote.h.skipfetchall", "1"),
+            ("remote.t.url", "../t"),
+            ("remote.t.skipdefaultupdate", "true"),
+            ("remote.t.skipfetchall", "false"),
+            ("remote.u.url", "../u"),
+            ("remote.u.skipdefaultupdate", "true"));
+        var defaults = ConfigListed(("remote.origin.url", "../o"), ("branch.main.remote", "up"), ("remote.up.url", "../u"));
+        var pushes = ConfigListed(
+            ("remote.pushdefault", "pd"),
+            ("branch.main.pushremote", "pr"),
+            ("branch.main.remote", "br"),
+            ("remote.pd.url", "../pd"),
+            ("remote.pr.url", "../pr"),
+            ("remote.br.url", "../br"));
+        var a = ConfigListed(("remote.a.url", "../a"));
+        var update = ConfigListed(("remotes.default", "a"), ("remote.a.url", "../a"), ("remote.b.url", "../b"));
+        var pushed = ConfigListed(("remote.p.url", "../pf"), ("remote.p.pushurl", "../pp"));
+
+        foreach (var (listed, arguments, branch, reached) in new (string, string[], string?, (string, string)[])[]
+        {
+            (ConfigListed(("remote.team/up.url", "../team")), ["fetch", "team/up"], "main", [("../team", Of("it names 'team/up'", "../team"))]),
+            (ConfigListed(("remote./abs.url", "../abs")), ["fetch", "/abs"], "main", [("/abs", "it names '/abs'")]),
+            (ConfigListed(("remote.Up.url", "../U")), ["fetch", "Up"], "main", [("../U", Of("it names 'Up'", "../U"))]),
+            (ConfigListed(("remote.Up.url", "../U")), ["fetch", "up"], "main", [("up", "it names 'up'")]),
+            (cleared, ["fetch", "c"], "main", [("../c1", Of("it names 'c'", "../c1")), ("c", "it names 'c'")]),
+            (cleared + ConfigListed(("remote.c.url", "../c2")), ["fetch", "c"], "main", [("../c1", Of("it names 'c'", "../c1")), ("../c2", Of("it names 'c'", "../c2"))]),
+            (ConfigListed(("remote.n.fetch", "+refs/heads/*:refs/remotes/n/*")), ["fetch", "n"], "main", [("n", "it names 'n'")]),
+            (ConfigListed(("remote.nl.fetch", "+refs/heads/*:refs/remotes/nl/*")), ["fetch", "nl"], "main", [("../legacy", Of("it names 'nl'", "../legacy"))]),
+            (ConfigListed(), ["fetch", "old"], "main", [("../old1", Of("it names 'old'", "../old1")), ("../old2", Of("it names 'old'", "../old2"))]),
+            (ConfigListed(), ["fetch", "--multiple", "old"], "main", [("../old1", Of("it names 'old'", "../old1")), ("../old2", Of("it names 'old'", "../old2"))]),
+            (ConfigListed(), ["fetch", ".."], "main", [("..", "it names '..'")]),
+            (ConfigListed(), ["fetch", "sub/x"], "main", [("sub/x", "it names 'sub/x'")]),
+            (pushed, ["push", "p"], "main", [("../pf", Of("it names 'p'", "../pf")), ("../pp", Of("it names 'p'", "../pp"))]),
+            (pushed, ["fetch", "p"], "main", [("../pf", Of("it names 'p'", "../pf"))]),
+            (ConfigListed(("remote.q.pushurl", "../qp")), ["push", "q"], "main", [("../qp", Of("it names 'q'", "../qp")), ("q", "it names 'q'")]),
+            (ConfigListed(("remotes.g", "a b"), ("remotes.g", "c\td"), ("remote.a.url", "../a")), ["fetch", "g"], "main",
+                [("../a", Of("it names 'g', a group that holds 'a'", "../a")), ("b", "it names 'g', a group that holds 'b'"), ("c", "it names 'g', a group that holds 'c'"), ("d", "it names 'g', a group that holds 'd'"), ("g", "it names 'g'")]),
+            (ConfigListed(("remotes.g", "g h"), ("remotes.h", "g")), ["fetch", "--multiple", "g"], "main",
+                [("g", "it names 'g', a group that holds 'g'"), ("g", "it names 'g', a group that holds 'h', a group that holds 'g'"), ("h", "it names 'g', a group that holds 'h'")]),
+            (a, ["fetch", "--multiple", "x", "a"], "main", [("../a", Of("it names 'a'", "../a"))]),
+            (a, ["fetch", "-m", "x"], "main", []),
+            (a, ["fetch", "x", "a", "--multiple"], "main", [("../a", Of("it names 'a'", "../a"))]),
+            (skips, ["fetch", "--all"], "main", [("../a", Of("its option '--all' reaches 'a'", "../a")), ("../h", Of("its option '--all' reaches 'h'", "../h")), ("../t", Of("its option '--all' reaches 't'", "../t"))]),
+            (skips, ["remote", "update"], "main", [("../a", Of("it names no remote, and git reaches 'a'", "../a")), ("../h", Of("it names no remote, and git reaches 'h'", "../h")), ("../t", Of("it names no remote, and git reaches 't'", "../t"))]),
+            (defaults, ["fetch"], "main", [("../u", Of("it names no repository, and git reaches 'up'", "../u"))]),
+            (defaults, ["fetch"], null, [("../o", Of("it names no repository, and git reaches 'origin'", "../o"))]),
+            (a, ["fetch"], "main", []),
+            (ConfigListed(("branch.main.remote", "nowhere")), ["ls-remote"], "main", [("nowhere", "it names no repository, and git reaches 'nowhere'")]),
+            (a + ConfigListed(("fetch.all", "true")), ["fetch"], "main", [("../a", Of("it names no repository, and git's fetch.all reaches 'a'", "../a"))]),
+            (a + ConfigListed(("fetch.all", "maybe")), ["fetch"], "main", [("../a", Of("it names no repository, and git's fetch.all reaches 'a'", "../a"))]),
+            (a + ConfigListed(("fetch.all", "false")), ["fetch"], "main", []),
+            (a + ConfigListed(("fetch.all", "true")), ["fetch", "a"], "main", [("../a", Of("it names 'a'", "../a"))]),
+            (a + ConfigListed(("fetch.all", "true")), ["ls-remote"], "main", []),
+            (pushes, ["push"], "main", [("../pr", Of("it names no repository, and git pushes to 'pr'", "../pr"))]),
+            (pushes, ["push"], "other", [("../pd", Of("it names no repository, and git pushes to 'pd'", "../pd"))]),
+            (ConfigListed(("branch.main.remote", "br"), ("remote.br.url", "../br")), ["push"], "main", [("../br", Of("it names no repository, and git pushes to 'br'", "../br"))]),
+            (ConfigListed(("remote.pushdefault", "pg"), ("remotes.pg", "a"), ("remote.a.url", "../a")), ["push"], "main",
+                [("../a", Of("it names no repository, and git pushes to 'pg', a group that holds 'a'", "../a")), ("pg", "it names no repository, and git pushes to 'pg'")]),
+            (ConfigListed(("remotes.both", "a b"), ("remote.a.url", "../a"), ("remote.b.url", "../b")), ["push", "both", "main"], "main",
+                [("../a", Of("it names 'both', a group that holds 'a'", "../a")), ("../b", Of("it names 'both', a group that holds 'b'", "../b")), ("both", "it names 'both'")]),
+            (update, ["remote", "update"], "main", [("../a", Of("it names no remote, and git reaches 'default', a group that holds 'a'", "../a"))]),
+            (update, ["remote", "update", "-p", "b"], "main", [("../b", Of("it names 'b'", "../b"))]),
+            (a, ["remote", "update", "default"], "main", [("../a", Of("it names 'default', which no group is, and git reaches 'a'", "../a"))]),
+            (a, ["remote", "add", "x", "../x"], "main", [("../x", "it names '../x'")]),
+            (a, ["remote", "add", "x", "a"], "main", [("a", "it names 'a'")]),
+            (defaults, ["pull", "--rebase"], "main", [("../u", Of("it names no repository, and git reaches 'up'", "../u"))]),
+            (a, ["pull", "--ff-only", "a", "main"], "main", [("../a", Of("it names 'a'", "../a"))]),
+            (a, ["pull", "-j", "4", "a"], "main", [("4", "it names '4'"), ("../a", Of("it names 'a'", "../a"))]),
+            (a, ["pull", "--jobs", "4", "a"], "main", [("4", "it names '4'"), ("../a", Of("it names 'a'", "../a"))]),
+            (a, ["pull", "-j4", "a", "main"], "main", [("../a", Of("it names 'a'", "../a"))]),
+            (skips, ["pull", "--all"], "main", [("../a", Of("its option '--all' reaches 'a'", "../a")), ("../h", Of("its option '--all' reaches 'h'", "../h")), ("../t", Of("its option '--all' reaches 't'", "../t"))]),
+            (a, ["fetch", "--negotiation-restrict", "main", "a"], "main", [("../a", Of("it names 'a'", "../a"))]),
+            (a, ["remote", "show", "a", "b"], "main", [("../a", Of("it names 'a'", "../a")), ("b", "it names 'b'")]),
+        })
+        {
+            var reach = ReachOf(arguments, listed, branch, Legacy)!;
+
+            Assert.Equal(reached, reach.Addresses);
+            Assert.Null(reach.Unknown);
+        }
+
+        var lost = ReachOf(["fetch", "lost"], ConfigListed(), "main", Legacy)!;
+
+        Assert.Empty(lost.Addresses);
+        Assert.Equal("a legacy file git keeps the remote 'lost' in could not be read", lost.Unknown);
+
+        // git's own options before the verb, every question's; no question where the command line asks none of git's remotes.
+        Assert.Equal(["-c", "remote.x.url=../x", "--no-pager"], GitMirrors.RemotesAsked(["-c", "remote.x.url=../x", "--no-pager", "fetch", "x"])!.Global);
+        Assert.Null(GitMirrors.RemotesAsked(["remote", "get-url", "x"]));
+        Assert.Null(GitMirrors.RemotesAsked([.. GitRemotes.AddressesAsked]));
+        Assert.Null(GitMirrors.RemotesAsked(["remote", "show"]));
+        Assert.Null(GitMirrors.RemotesAsked([.. GitRemotes.ConfigurationAsked]));
+
+        // The branch HEAD names is asked where a default is and a branch's remote is set, alone, and read from below refs/heads/.
+        Assert.Equal(["main", "a/b", null, null, null], new[] { "refs/heads/main\n", "refs/heads/a/b\r\n", "refs/heads/", "refs/remotes/x\n", string.Empty }.Select(GitRemotes.BranchOf));
+
+        var tracked = GitRemoteSettings.Of(defaults);
+        var pushedTo = GitRemoteSettings.Of(ConfigListed(("branch.main.pushremote", "pr")));
+
+        Assert.Equal(
+            [false, true, false, false, true],
+            new (string[], GitRemoteSettings)[] { (["fetch"], GitRemoteSettings.Of(a)), (["fetch"], tracked), (["fetch", "a"], tracked), (["fetch"], pushedTo), (["push"], pushedTo) }
+                .Select(one => GitRemotes.AsksBranch(GitMirrors.RemotesAsked(one.Item1)!, one.Item2)));
+
+        // The tool's own remotes are named past every one of git's that starts as theirs do.
+        var taken = ConfigListed(("remote.dssharness-reach-0.url", "../z"), ("remote.dssharness-reach-xy.url", "../y"));
+        var choice = GitRemotes.Chosen(GitMirrors.RemotesAsked(["fetch", "dssharness-reach-0"])!, GitRemoteSettings.Of(taken), "main", Legacy);
+
+        Assert.Equal([("remote.dssharness-reach----0.url", "../z")], choice.Settings);
+        Assert.Equal(
+            [("../z", Of("it names 'dssharness-reach-0'", "../z"))],
+            GitRemotes.Reached(choice, RemotesListed(choice, "dssharness-reach-0\t../z (fetch)\ndssharness-reach-0\t../z (push)\n")).Addresses);
+    }
+
+    /// <summary>
+    /// A remote git's legacy files keep (<see cref="GitRemotes.Legacy"/>) is read as git reads them: each address after a
+    /// <c>URL:</c> of <c>remotes/&lt;name&gt;</c>, the spaces around it trimmed; where that gives none, the first line of
+    /// <c>branches/&lt;name&gt;</c>, trimmed, up to a <c>#</c>; kept where either file makes it a remote, though it gives no
+    /// address - a remotes file at all, or a branches file whose first line is not blank.
+    /// </summary>
+    [Fact]
+    public void ALegacyRemote_IsReadAsGitReadsItsFiles()
+    {
+        foreach (var (remotes, branches, kept, addresses) in new (string?, string?, bool, string[])[]
+        {
+            ("URL: ../a\nPull: refs/heads/*:refs/remotes/a/*\nURL:\t ../b \n", "../ignored\n", true, ["../a", "../b"]),
+            ("Pull: x\n", "  ../c#main  \nmore\n", true, ["../c"]),
+            ("Pull: x\n", null, true, []),
+            (null, "#main\n", true, []),
+            (null, " \n../d\n", false, []),
+            (null, null, false, []),
+        })
+        {
+            var remote = GitRemotes.Legacy(directory => (directory switch { "remotes" => remotes, "branches" => branches, _ => null }) is { } text ? Encoding.UTF8.GetBytes(text) : null);
+
+            Assert.Equal(kept, remote.Kept);
+            Assert.Equal(addresses, remote.Addresses);
+        }
+    }
+
+    /// <summary>
+    /// What git reaches is read from its own list of its remotes (<see cref="GitRemotes.Reached"/>), given the tool's own
+    /// remotes for the addresses chosen: each as git reaches it, its rewrites made - a remote's said with its address, a word
+    /// git rewrote with where git reaches it - those it pushes to beside it for a push, every remote of git's own and a line
+    /// ending in a carriage return read past; and not known, said, where the list says no address one of the tool's own
+    /// fetches from, says one twice, or says one it was not given or in no shape git writes.
+    /// </summary>
+    [Fact]
+    public void WhatGitReaches_IsReadFromItsOwnListOfItsRemotes_ItsRewritesMade()
+    {
+        GitRemoteChoice Choice(string[] arguments, string listed) => GitRemotes.Chosen(GitMirrors.RemotesAsked(arguments)!, GitRemoteSettings.Of(listed), "main", _ => new GitLegacyRemote(false, []));
+        var rewritten = ConfigListed(("remote.w.url", "team:"));
+        var fetched = Choice(["fetch", "w"], rewritten);
+        var pushed = Choice(["push", "w"], rewritten);
+        var alias = Choice(["fetch", "team:x"], ConfigListed());
+        var ours = fetched.Prefix;
+        var answered = $"origin\thttps://example.invalid/o (fetch)\norigin\thttps://example.invalid/o (push)\n{ours}0\t/rewritten/w (fetch)\r\n{ours}0\t/pushed/w (push)\n";
+
+        Assert.Equal([("remote.dssharness-reach-0.url", "team:")], fetched.Settings);
+        Assert.Equal([("/rewritten/w", "it names 'w', a remote whose address is '/rewritten/w'")], GitRemotes.Reached(fetched, answered).Addresses);
+        Assert.Equal(
+            [("/rewritten/w", "it names 'w', a remote whose address is '/rewritten/w'"), ("/pushed/w", "it names 'w', a remote whose address is '/pushed/w'")],
+            GitRemotes.Reached(pushed, answered).Addresses);
+        Assert.Equal([("/r/x", "it names 'team:x', which git reaches at '/r/x'")], GitRemotes.Reached(alias, $"{ours}0\t/r/x (fetch)\n").Addresses);
+
+        foreach (var (listed, unknown) in new (string, string)[]
+        {
+            (string.Empty, "git's list of its remotes says no address it reaches for 'team:x'"),
+            ($"{ours}0\t/r/x (push)\n", "git's list of its remotes says no address it reaches for 'team:x'"),
+            ($"{ours}1\t/r/x (fetch)\n", $"git's list of its remotes says '{ours}1\t/r/x (fetch)', which is none it was given"),
+            ($"{ours}0\t/a (fetch)\n{ours}0\t/b (fetch)\n", $"git's list of its remotes says '{ours}0\t/b (fetch)', which is none it was given"),
+            ($"{ours}0 /a (fetch)\n", $"git's list of its remotes says '{ours}0 /a (fetch)', which is none it was given"),
+            ($"{ours}x\t/a (fetch)\n", $"git's list of its remotes says '{ours}x\t/a (fetch)', which is none it was given"),
+            ($"{ours}0\t/a\n", $"git's list of its remotes says '{ours}0\t/a', which is none it was given"),
+        })
+        {
+            var reach = GitRemotes.Reached(alias, listed);
+
+            Assert.Empty(reach.Addresses);
+            Assert.Equal(unknown, reach.Unknown);
+        }
+    }
+
+    /// <summary>
+    /// A git of the tool's that names a remote whose address git gives as none of the tree's - a fetch of origin, a reading
+    /// of its address, a listing of its refs - opens no name of the work tree, and meets the mirror of the git directories
+    /// alone, on every system: asked k times over, git asked what it reaches - its configuration listed and its remotes, two
+    /// questions for each that reaches one, none for a reading of an address - and no name of the work tree asked of, by a
+    /// sync or by a listing, counted by the native (<see cref="Asking"/>); the command line's own options before its verb
+    /// given each question; a push of no repository asks which branch HEAD names, where a branch's push remote is set, and
+    /// git's answer that it names none (its 1) is no failure; and a verb that names a file of the tree after them meets the
+    /// tree's sync as ever, counted by the same native.
+    /// </summary>
+    [Fact]
+    public async Task AGitThatNamesAConfiguredRemote_NeverSyncsTheWorkTree_HoweverManyTimesItIsAsked()
+    {
+        using var temp = new TempDirectory();
+        var tree = temp.Combine("tree");
+        var gitDirectory = temp.Combine("git");
+        Directory.CreateDirectory(tree);
+        Directory.CreateDirectory(gitDirectory);
+        File.WriteAllText(Path.Combine(tree, "a.txt"), "a");
+        File.WriteAllText(Path.Combine(tree, "NOTES.md"), "notes");
+        File.WriteAllBytes(Path.Combine(gitDirectory, "index"), [1, 2, 3]);
+        File.WriteAllText(Path.Combine(gitDirectory, "config"), "[remote \"origin\"]\n\turl = https://example.invalid/r.git\n");
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, gitDirectory, gitDirectory, writesGitDirectory: true);
+        var native = new Asking();
+        var (git, requests) = Scripted(
+            pins,
+            mirrors: new GitMirrors(new HarnessFactory().FileSystem) { Native = native },
+            answer: request => request.Arguments.Skip(GitGlobalOptions.SubcommandAt(request.Arguments)).SequenceEqual(GitRemotes.BranchAsked)
+                ? new ProcessResult(1, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false)
+                : RemotesAnswered(ConfigListed(("remote.origin.url", "https://example.invalid/r.git"), ("branch.main.pushremote", "origin")))(request));
+        var token = TestContext.Current.CancellationToken;
+        string[][] asked = [["fetch", "origin"], ["remote", "get-url", "origin"], ["ls-remote", "origin"]];
+        const int Times = 4;
+
+        for (var time = 0; time < Times; time++)
+        {
+            foreach (var arguments in asked)
+            {
+                Assert.True((await git.RunAsync(tree, arguments, cancellationToken: token)).Succeeded, string.Join(' ', arguments));
+            }
+        }
+
+        string[] verbs = [.. Enumerable.Range(0, Times).SelectMany(_ => new[] { "config", "remote", "fetch", "remote", "config", "remote", "ls-remote" })];
+
+        Assert.Equal(verbs, Verbs(requests));
+        Assert.DoesNotContain(native.ByName, one => one.Name is "a.txt" or "NOTES.md");
+        Assert.DoesNotContain(Path.Combine(gitDirectory, GitMirrors.PlaceName, "tree"), native.Listed);
+
+        requests.Clear();
+
+        Assert.True((await git.RunAsync(tree, ["-c", "a.b=c", "fetch", "origin"], cancellationToken: token)).Succeeded);
+        Assert.Equal(["config", "remote", "fetch"], Verbs(requests));
+        Assert.All(requests, request => Assert.Contains("a.b=c", request.Arguments));
+
+        requests.Clear();
+
+        Assert.True((await git.RunAsync(tree, ["push"], cancellationToken: token)).Succeeded);
+        Assert.Equal(["config", "symbolic-ref", "remote", "push"], Verbs(requests));
+
+        await git.RunAsync(tree, ["tag", "-F", "NOTES.md", "v1"], cancellationToken: token);
+
+        Assert.Contains(native.ByName, one => one.Name == "NOTES.md");
+    }
+
+    /// <summary>
+    /// Where git cannot list its configuration - an include it cannot read among it - which repositories a git of the tool's
+    /// reaches is not known: it is refused, said in git's own words, and runs nowhere, on every system - never taken for one
+    /// that reaches none.
+    /// </summary>
+    [Fact]
+    public async Task AGitWhoseRepositoriesGitCannotSay_IsRefused_Said()
+    {
+        using var temp = new TempDirectory();
+        var (tree, _, pins) = Pinned(temp);
+        const string Unreadable = "fatal: bad config line 1 in file /elsewhere/included.gitconfig";
+        var (git, requests) = Scripted(
+            pins,
+            answer: request => request.Arguments.Skip(GitGlobalOptions.SubcommandAt(request.Arguments)).SequenceEqual(GitRemotes.ConfigurationAsked)
+                ? new ProcessResult(128, string.Empty, Unreadable, TimeSpan.Zero, TimedOut: false)
+                : null);
+
+        var answered = await git.RunAsync(tree, ["fetch", "origin"], cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            (128, $"'git fetch origin' is refused in '{tree}', a tree an isolated agent works over: which repositories it reaches is not known: git could not list its configuration ({Unreadable})"),
+            (answered.ExitCode, answered.StandardError));
+        Assert.Equal(["config"], Verbs(requests));
+    }
+
+    /// <summary>
+    /// A git of the tool's in a pinned tree that would reach a repository another live launch's work writes is refused, said,
+    /// before it runs, on every system, however git chooses that repository (<see cref="GitRemotes"/>, over the real git):
+    /// a remote's name with a slash, one an include of its configuration names, one the user's configuration alone names, one
+    /// a legacy file keeps, an address git rewrites - by the repository's configuration or by the command line's own setting -
+    /// the remote a push goes to by default, every remote for --all, and a group's for --multiple and for a fetch of one
+    /// word - and a pull's, whose own fetch reaches it, though it writes the tree. A remote whose address leads into the tree, and one elsewhere that no work writes, are let through; one that
+    /// leads out of the tree from where it is asked is refused where git runs over the tree's mirror, and let through where
+    /// git meets the tree as it stands. Each git that would reach a repository is answered unrun (<see cref="Reaching"/>).
+    /// </summary>
+    [Fact]
+    public async Task AGitThatReachesARepositoryAnotherLaunchsWorkWrites_IsRefused_HoweverGitChoosesIt()
+    {
+        using var temp = new TempDirectory();
+        using var other = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var git = Path.Combine(tree, ".git");
+        var written = other.Combine("written");
+        var elsewhere = other.Combine("elsewhere");
+        var neighbour = other.Combine("neighbour");
+        var included = other.Combine("included.gitconfig");
+        var global = other.Combine("global.gitconfig");
+        Directory.CreateDirectory(written);
+        Directory.CreateDirectory(elsewhere);
+        Directory.CreateDirectory(Path.Combine(neighbour, ".git"));
+        Directory.CreateDirectory(Path.Combine(git, "remotes"));
+        File.WriteAllText(Path.Combine(git, "remotes", "leg"), $"URL: {written}\n");
+        File.WriteAllText(included, $"[remote \"inc\"]\n\turl = {Quoted(written)}\n");
+        File.WriteAllText(global, $"[remote \"glob\"]\n\turl = {Quoted(written)}\n");
+        File.AppendAllText(
+            Path.Combine(git, "config"),
+            $"[include]\n\tpath = {Quoted(included)}\n[remote \"team/up\"]\n\turl = {Quoted(written)}\n[remote \"team/in\"]\n\turl = sub\n"
+            + $"[remote \"safe\"]\n\turl = {Quoted(elsewhere)}\n[remote \"rel\"]\n\turl = ../rel\n[url {Quoted(written)}]\n\tinsteadOf = team:\n"
+            + "[remote \"rw\"]\n\turl = team:\n[remote]\n\tpushDefault = team/up\n[remotes]\n\tboth = safe team/up\n");
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git, written: []);
+        pins.Pin(neighbour, Path.Combine(neighbour, ".git"), Path.Combine(neighbour, ".git"), written: [written]);
+        var runner = new Reaching(harness.ProcessRunner, global);
+        var pinned = new GitClient(runner, harness.Output, localVariables: harness.LocalVariables, pins: pins);
+        string Remote(string lead) => $"{lead}, a remote whose address is '{written}'";
+
+        foreach (var (arguments, said) in new (string[], string)[]
+        {
+            (["fetch", "team/up"], Remote("it names 'team/up'")),
+            (["fetch", "inc"], Remote("it names 'inc'")),
+            (["fetch", "glob"], Remote("it names 'glob'")),
+            (["ls-remote", "leg"], Remote("it names 'leg'")),
+            (["fetch", "rw"], Remote("it names 'rw'")),
+            (["-c", $"url.{written}.insteadOf=other:", "fetch", "other:"], $"it names 'other:', which git reaches at '{written}'"),
+            (["push"], Remote("it names no repository, and git pushes to 'team/up'")),
+            (["fetch", "--all"], Remote("its option '--all' reaches 'glob'")),
+            (["fetch", "--multiple", "both"], Remote("it names 'both', a group that holds 'team/up'")),
+            (["fetch", "both"], Remote("it names 'both', a group that holds 'team/up'")),
+            (["pull", "team/up"], Remote("it names 'team/up'")),
+        })
+        {
+            var answered = await pinned.RunAsync(tree, arguments, cancellationToken: token);
+
+            Assert.Equal(
+                (128, $"'git {string.Join(' ', arguments)}' is refused in '{tree}', a tree an isolated agent works over: {Opened(said)}"),
+                (answered.ExitCode, answered.StandardError));
+        }
+
+        Assert.Empty(runner.Reached);
+
+        foreach (var arguments in new string[][] { ["fetch", "team/in"], ["fetch", "safe"] })
+        {
+            var answered = await pinned.RunAsync(tree, arguments, cancellationToken: token);
+
+            Assert.True(answered.Succeeded, answered.StandardError);
+        }
+
+        var outOfTheTree = await pinned.RunAsync(tree, ["fetch", "rel"], cancellationToken: token);
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.True(outOfTheTree.Succeeded, outOfTheTree.StandardError);
+            Assert.Equal([["fetch", "team/in"], ["fetch", "safe"], ["fetch", "rel"]], runner.Reached);
+        }
+        else
+        {
+            Assert.Equal(
+                (128, $"'git fetch rel' is refused in '{tree}', a tree an isolated agent works over: it names 'rel', a remote whose address is '../rel', which leads "
+                    + $"to '{Path.GetFullPath("../rel", tree)}', out of the tree from where it is asked, and git runs over the tree's mirror, where that name leads "
+                    + "elsewhere - a name out of the tree is given whole"),
+                (outOfTheTree.ExitCode, outOfTheTree.StandardError));
+            Assert.Equal([["fetch", "team/in"], ["fetch", "safe"]], runner.Reached);
+        }
+    }
+
+    /// <summary>
+    /// An agent's repository, whose configuration opens with an include of the main checkout's, reaches the main checkout's
+    /// origin by its name, read through that include as git reads it: a fetch of origin, a listing of its refs and a showing
+    /// of it run over the mirror of its git directories alone, on every system - no name of its work tree asked of, by a sync
+    /// or by a listing, counted by the native (<see cref="Asking"/>) - the questions git is asked real, and the gits that
+    /// would reach origin answered unrun (<see cref="Reaching"/>).
+    /// </summary>
+    [Fact]
+    public async Task AnAgentRepositorysOrigin_ReadThroughItsInclude_IsReachedOverItsGitDirectoriesAlone()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+        var main = (await harness.GitClient.GetMainWorktreeAsync(temp.Path, token))!.Path;
+        await harness.RunGitAsync(main, ["remote", "add", "origin", "ssh://example.invalid/r.git"], token);
+        var path = Path.Combine(main, "trees", "o1", "a");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var made = await new DssHarness.Core.Worktrees.AgentRepositories(harness.GitClient, harness.FileSystem).MakeAsync(main, DssHarness.Core.Worktrees.WorktreeAddress.Nested("o1", "a"), path, token);
+        Assert.Null(made.Failure);
+        var git = Path.Combine(path, ".git");
+        var pins = new GitDirectoryPins();
+        pins.Pin(path, git, git, written: [path], writesGitDirectory: true);
+        var native = new Asking();
+        var runner = new Reaching(harness.ProcessRunner, global: null);
+        var pinned = new GitClient(runner, harness.Output, localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem) { Native = native });
+        string[][] asked = [["fetch", "origin"], ["ls-remote", "origin"], ["remote", "show", "origin"]];
+
+        foreach (var arguments in asked)
+        {
+            var answered = await pinned.RunAsync(path, arguments, cancellationToken: token);
+
+            Assert.True(answered.Succeeded, answered.StandardError);
+        }
+
+        Assert.Equal(asked, runner.Reached);
+        Assert.DoesNotContain(native.ByName, one => one.Name == "README.md");
+        Assert.DoesNotContain(Path.Combine(git, GitMirrors.PlaceName, "tree"), native.Listed);
     }
 
     /// <summary>
@@ -2121,7 +2615,7 @@ public sealed class GitMirrorTests
 
         foreach (var startedIn in new[] { within, apart.Path })
         {
-            var met = await mirrors.MeetAsync(pins, startedIn, ["cat-file", "blob", blob], nested: null, index: null, named, token, _ => Task.CompletedTask, (_, _, marked) => Task.FromResult(marked), _ => { });
+            var met = await mirrors.MeetAsync(pins, startedIn, ["cat-file", "blob", blob], nested: null, index: null, named, token, _ => Task.CompletedTask, (_, _, marked) => Task.FromResult(marked), (_, _) => Task.FromResult(GitRemoteReach.NotKnown("not asked")), _ => { });
 
             Assert.Null(met.Over);
             Assert.Equal(
@@ -2699,16 +3193,16 @@ public sealed class GitMirrorTests
         Assert.True(pins.WorkWrites(Path.Combine(linked, "x")));
         Assert.Equal(recorded, pins.WrittenHolding(Path.Combine(linked, "x")));
 
-        // A pinned repository's objects a written place holds are said written.
+        // A pinned repository's objects a written place holds are said written, held from the tree the work writes.
         other.Record([], [recorded, Real(tree)], [new GitWorkPin(tree, git, git, WritesGit: false, [], [theirs])]);
 
         Assert.Equal([new GitObjectStore(Path.Combine(git, "objects"), tree, Written: true)], pins.ObjectStores);
 
-        // That process has ended: what its launches wrote is written no more.
+        // That process has ended: what its launches wrote is written no more, and the objects are held from themselves.
         running.Remove(101);
 
         Assert.Equal((true, false, false), (pins.WorkWrites(mine), pins.WorkWrites(theirs), pins.WorkWrites(recorded)));
-        Assert.Equal([new GitObjectStore(Path.Combine(git, "objects"), tree, Written: false)], pins.ObjectStores);
+        Assert.Equal([new GitObjectStore(Path.Combine(git, "objects"), Path.Combine(git, "objects"), Written: false)], pins.ObjectStores);
 
         // A launch that names none of what its work writes writes every place, as one without the isolation does - and its
         // places add none a git is refused in by name.
@@ -2717,6 +3211,25 @@ public sealed class GitMirrorTests
 
         Assert.True(pins.WorkWrites(temp.Combine("sealed")));
         Assert.Null(pins.WrittenHolding(temp.Combine("sealed")));
+    }
+
+    /// <summary>
+    /// A repository's objects are one store however many pins name them, judged of the store alone: written where any pin
+    /// says its git directory is the work's (<see cref="GitDirectoryPin.GitMirrored"/>), though no place the work writes holds
+    /// them and the other pin, a linked worktree's, says none; and held from that git directory, the nearest place to them
+    /// whose own entry the work cannot replace where it writes none of the tree (<see cref="GitObjectStore.Anchor"/>).
+    /// </summary>
+    [Fact]
+    public void ARepositorysObjects_WhoseGitDirectoryTheWorkWrites_AreWrittenWhicheverPinNamesThem_AndHeldFromThatGitDirectory()
+    {
+        using var temp = new TempDirectory();
+        var main = temp.Combine("main");
+        var git = Path.Combine(main, ".git");
+        var pins = new GitDirectoryPins();
+        pins.Pin(temp.Combine("linked"), Path.Combine(git, "worktrees", "linked"), git, written: [temp.Combine("elsewhere")]);
+        pins.Pin(main, git, git, written: [temp.Combine("elsewhere")], writesGitDirectory: true);
+
+        Assert.Equal([new GitObjectStore(Path.Combine(git, "objects"), git, Written: true)], pins.ObjectStores);
     }
 
     /// <summary>
@@ -2762,7 +3275,7 @@ public sealed class GitMirrorTests
         var client = new GitClient(harness.ProcessRunner, Substitute.For<IHarnessOutput>(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
         var answered = await client.RunAsync(agent, ["cat-file", "-p", blob], cancellationToken: token);
         var made = Path.Combine(agentGit, GitMirrors.PlaceName, "git", "objects", "info", "alternates");
-        var borrowed = Path.Combine(agentGit, GitMirrors.PlaceName, "borrowed", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(objects))));
+        var borrowed = Path.Combine(agentGit, GitMirrors.PlaceName, "borrowed", HeldDirectory.KeyOf(objects));
 
         Assert.Equal((0, "lent"), (answered.ExitCode, answered.StandardOutput));
         Assert.Equal(borrowed + "\n", File.ReadAllText(made));
@@ -2778,8 +3291,9 @@ public sealed class GitMirrorTests
 
     /// <summary>
     /// A pinned git directory with no <c>objects/info</c> - none made yet, or a file in its stead - borrows nothing, as git
-    /// finds no alternates there (<see cref="GitDirectoryFiles.Read"/>), on every system: what is not there is never taken
-    /// for what could not be read, which would meet every question over the tree's mirror.
+    /// finds no alternates there (<see cref="GitDirectoryFiles.Read(IFileSystem, string, string, Func{string, bool})"/>), on
+    /// every system: what is not there is never taken for what could not be read, which would meet every question over the
+    /// tree's mirror.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -2795,6 +3309,94 @@ public sealed class GitMirrorTests
         }
 
         Assert.False(pins.BorrowsWritten(pins.Of(tree)!, new HarnessFactory().FileSystem));
+    }
+
+    /// <summary>
+    /// Whether a pinned tree borrows objects the work may write is judged along the whole chain of alternates git reads
+    /// (<see cref="GitAlternatesWalk"/>), on every system: a store the tree's alternates name, whose own alternates name
+    /// another, and on, as deep as the chain goes - past the five git itself reads, which errs safe - each store's alternates
+    /// held once however many name it, and a chain that comes back to a store ending there; a line git wrote in its C quoting
+    /// read back as git reads it (<see cref="GitName.Unquoted"/>), and a line that is not whole made so from where its store
+    /// stands as the system names it, a link on the way to the store followed, as git resolves one. A store the work may
+    /// write is reached and never read: its alternates are the work's, a pipe it put there never held nor opened, witnessed
+    /// where the system makes one. A chain that reaches one borrows written objects; one that reaches none borrows nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("plain", true)]
+    [InlineData("quoted", true)]
+    [InlineData("relative", true)]
+    [InlineData("deep", true)]
+    [InlineData("shared", true)]
+    [InlineData("cycle", false)]
+    public void AChainOfAlternates_IsJudgedWhole_EachStoreHeldOnce_OnEverySystem(string shape, bool borrows)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var tree = Directory.CreateDirectory(temp.Combine("tree")).FullName;
+        var git = temp.Combine("git");
+        var written = Path.TrimEndingDirectorySeparator(harness.FileSystem.ResolveLinks(Directory.CreateDirectory(temp.Combine("written")).FullName));
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git, written: [written]);
+
+        // The stores reached through a link, where a line names one from where it stands: three up from the real one is the
+        // test's directory, from the link its parent.
+        if (shape == "relative")
+        {
+            TestLinks.DirectoryLink(temp.Combine("linked"), Directory.CreateDirectory(temp.Combine("real", "stores")).FullName);
+        }
+
+        // What each store's alternates name, by the chain's shape; "t" the store the work writes.
+        (string From, string[] To)[] chain = shape switch
+        {
+            "deep" => [.. Enumerable.Range(1, 7).Select(at => ($"s{at}", new[] { at == 7 ? "t" : $"s{at + 1}" }))],
+            "shared" => [("u", ["w"]), ("v", ["w"]), ("w", ["t"])],
+            "cycle" => [("u", ["v"]), ("v", ["u"])],
+            _ => [("u", ["t"])],
+        };
+        string[] first = shape switch { "deep" => ["s1"], "shared" => ["u", "v"], _ => ["u"] };
+        string Store(string name) => name == "t"
+            ? Path.Combine(written, "objects")
+            : shape switch
+            {
+                "quoted" => temp.Combine("stores", name + "é"),
+                "relative" => temp.Combine("linked", name),
+                _ => temp.Combine("stores", name),
+            };
+        string Line(string name) => shape switch
+        {
+            "quoted" => CQuoted(Store(name)),
+            "relative" when name == "t" => Path.Combine("..", "..", "..", "written", "objects"),
+            _ => Store(name),
+        };
+        string Lines(string[] names) => string.Concat(names.Select(name => Line(name) + "\n"));
+
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(git, "objects", "info")).FullName, "alternates"), Lines(first));
+
+        foreach (var (from, to) in chain)
+        {
+            File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(Store(from), "info")).FullName, "alternates"), Lines(to));
+        }
+
+        var release = PipeWhereMade(Path.Combine(Directory.CreateDirectory(Path.Combine(Store("t"), "info")).FullName, "alternates"), Lines(first));
+        var counted = new HoldsKept(harness.FileSystem);
+        bool answered;
+        int opened;
+
+        try
+        {
+            answered = pins.BorrowsWritten(pins.Of(tree)!, counted);
+        }
+        finally
+        {
+            opened = release();
+        }
+
+        // The tree's own alternates held first, then each other store's once, the written one's never.
+        string[] each = [Path.Combine(git, "objects", "info"), .. chain.Select(one => Path.Combine(Store(one.From), "info")).Order(StringComparer.Ordinal)];
+        string[] held = [.. counted.Held.Take(1), .. counted.Held.Skip(1).Order(StringComparer.Ordinal)];
+
+        Assert.Equal((borrows, 0), (answered, opened));
+        Assert.Equal(each, held);
     }
 
     /// <summary>
@@ -3479,7 +4081,7 @@ public sealed class GitMirrorTests
         Directory.CreateDirectory(Path.Combine(tree, "elsewhere"));
         File.WriteAllText(Path.Combine(tree, "elsewhere", ".git"), $"gitdir: {temp.Combine("other")}\n");
         var output = Substitute.For<IHarnessOutput>();
-        var (git, requests) = Scripted(pins, output);
+        var (git, requests) = Scripted(pins, output, answer: RemotesAnswered(ConfigListed(("remote.origin.url", "https://example.invalid/r"))));
         var token = TestContext.Current.CancellationToken;
 
         await git.RunAsync(tree, ["fetch", "origin"], cancellationToken: token);
@@ -3487,15 +4089,15 @@ public sealed class GitMirrorTests
 
         var ownWork = Path.Combine(NestedPlace(gitDirectory, own), "tree");
         var ownGit = Path.Combine(NestedPlace(gitDirectory, own), "git");
-        Assert.Equal(["fetch", "fetch"], Verbs(requests));
-        Assert.Equal(Path.Combine(gitDirectory, GitMirrors.PlaceName, "tree"), requests[0].WorkingDirectory);
-        Assert.Equal(Path.Combine(gitDirectory, GitMirrors.PlaceName, "git"), requests[0].Environment!["GIT_DIR"]);
-        Assert.False(requests[0].Environment!.ContainsKey(GitOwnSettings.ProtocolsVariable));
-        Assert.Equal(ownWork, requests[1].WorkingDirectory);
-        Assert.Equal(ownGit, requests[1].Environment!["GIT_DIR"]);
-        Assert.Equal(ownGit, requests[1].Environment!["GIT_COMMON_DIR"]);
-        Assert.Equal(Path.Combine(ownGit, "index"), requests[1].Environment!["GIT_INDEX_FILE"]);
-        Assert.Equal("http:https:ssh:git", requests[1].Environment![GitOwnSettings.ProtocolsVariable]);
+        Assert.Equal(["config", "remote", "fetch", "config", "remote", "fetch"], Verbs(requests));
+        Assert.Equal(Path.Combine(gitDirectory, GitMirrors.PlaceName, "tree"), requests[2].WorkingDirectory);
+        Assert.Equal(Path.Combine(gitDirectory, GitMirrors.PlaceName, "git"), requests[2].Environment!["GIT_DIR"]);
+        Assert.False(requests[2].Environment!.ContainsKey(GitOwnSettings.ProtocolsVariable));
+        Assert.Equal(ownWork, requests[5].WorkingDirectory);
+        Assert.Equal(ownGit, requests[5].Environment!["GIT_DIR"]);
+        Assert.Equal(ownGit, requests[5].Environment!["GIT_COMMON_DIR"]);
+        Assert.Equal(Path.Combine(ownGit, "index"), requests[5].Environment!["GIT_INDEX_FILE"]);
+        Assert.Equal("http:https:ssh:git", requests[5].Environment![GitOwnSettings.ProtocolsVariable]);
         Assert.Equal("[remote \"origin\"]\n\turl = \"https://example.invalid/r\"\n", File.ReadAllText(Path.Combine(ownGit, "config")));
 
         requests.Clear();
@@ -3540,8 +4142,9 @@ public sealed class GitMirrorTests
     /// address as written and never as a rewrite of the work's makes it; no ssh command and no credential helper of the
     /// work's run, where git over the repository itself runs the helper; a remote whose address runs a command, and a
     /// conditional include, not carried and said once; no transport but the safe ones, so a fetch from a path in the tree
-    /// is refused by git, and one from a place the work writes named whole by the tool, before any git starts
-    /// (<see cref="GitMirrors.Naming"/>); and every answer naming the repository, never its mirror.
+    /// is refused by git, and one from a place the work writes named whole by the tool, said, before the fetch starts - git
+    /// asked first what it reaches (<see cref="GitMirrors.Naming"/>, <see cref="GitRemotes"/>); and every answer naming the
+    /// repository, never its mirror.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -3586,9 +4189,7 @@ public sealed class GitMirrorTests
         Assert.Equal([Path.Combine(own, ".git")], (await pinned.RunAsync(own, ["rev-parse", "--absolute-git-dir"], cancellationToken: token)).OutputLines);
 
         var unnamed = await pinned.RunAsync(own, ["fetch", tree], cancellationToken: token);
-        var said = $"'git fetch {tree}' is refused in '{own}', a tree an isolated agent works over: it names '{tree}', a place an isolated "
-            + "agent's work writes, which git would open as it stands - a file of the tree is named from where git is asked, so git opens it "
-            + "over the tree's mirror";
+        var said = $"'git fetch {tree}' is refused in '{own}', a tree an isolated agent works over: {Opened($"it names '{tree}'")}";
 
         Assert.Equal(128, unnamed.ExitCode);
         Assert.Equal(said, unnamed.StandardError);
@@ -3598,7 +4199,7 @@ public sealed class GitMirrorTests
 
         Assert.False(fetched.Succeeded);
         Assert.Contains("transport 'file' not allowed", fetched.StandardError, StringComparison.Ordinal);
-        Assert.Equal(["remote", "remote", "config", "config", "credential", "rev-parse", "rev-parse", "fetch"], runner.Verbs);
+        Assert.Equal(["remote", "remote", "config", "config", "credential", "rev-parse", "rev-parse", "config", "remote", "config", "remote", "fetch"], runner.Verbs);
         output.Received(1).Warn(
             "git",
             $"git over the mirror of '{own}' reads the configuration the tool made of each git directory there, which runs no program the work "
@@ -3790,6 +4391,47 @@ public sealed class GitMirrorTests
         public override string FinalPathOf(Microsoft.Win32.SafeHandles.SafeFileHandle handle, string path) => path;
     }
 
+    /// <summary>This system's file system, each directory it is asked to hold kept, in the order asked.</summary>
+    private sealed class HoldsKept(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public List<string> Held { get; } = [];
+
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+        {
+            Held.Add(directory);
+            return base.Hold(anchor, directory, make, asked);
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="path"/> as git's C quoting writes it (<c>quote_c_style</c>): in double quotes, a backslash and a double
+    /// quote escaped, and each byte of its UTF-8 past ASCII as three octal digits.
+    /// </summary>
+    private static string CQuoted(string path)
+        => "\"" + string.Concat(Encoding.UTF8.GetBytes(path).Select(one => one switch
+        {
+            (byte)'\\' => "\\\\",
+            (byte)'"' => "\\\"",
+            >= 0x80 => "\\" + Convert.ToString(one, 8),
+            _ => new string((char)one, 1),
+        })) + "\"";
+
+    /// <summary>
+    /// A pipe at <paramref name="path"/> with a witness of its opens where the system makes one
+    /// (<see cref="TestLinks.Witnessed(string)"/>), else a file of <paramref name="text"/>: what releases the witness, telling
+    /// how many times it was opened - none where it is a file.
+    /// </summary>
+    private static Func<int> PipeWhereMade(string path, string text)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllText(path, text);
+            return () => 0;
+        }
+
+        return TestLinks.Witnessed(path).Release;
+    }
+
     /// <summary>
     /// The real runner, each git's subcommand kept in the order it started and each answer's error kept, and the git whose
     /// subcommand is <paramref name="verb"/> held at its start until <paramref name="gate"/> ends - <paramref name="entered"/>
@@ -3849,6 +4491,37 @@ public sealed class GitMirrorTests
         public string? FindExecutable(string command) => real.FindExecutable(command);
     }
 
+    /// <summary>
+    /// The real runner, each git given <paramref name="global"/> for its user's configuration where one is given; and each git
+    /// that would reach a repository - a fetch, a push, a pull, a listing of a remote's refs, a remote shown - answered at once,
+    /// unrun, and kept: no test reaches a repository or the network, and what was kept says which gits were let through.
+    /// </summary>
+    private sealed class Reaching(IProcessRunner real, string? global) : IProcessRunner
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string[]> _reached = new();
+
+        /// <summary>Each git that would reach a repository, from its verb on, in the order it was let through.</summary>
+        public string[][] Reached => [.. _reached];
+
+        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            string[] asked = [.. request.Arguments.Skip(GitGlobalOptions.SubcommandAt(request.Arguments))];
+
+            if (asked is ["fetch" or "push" or "ls-remote" or "pull", ..] or ["remote", "show", ..])
+            {
+                _reached.Enqueue(asked);
+
+                return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
+            }
+
+            return real.RunAsync(
+                global is null ? request : request with { Environment = new Dictionary<string, string?>(request.Environment, StringComparer.Ordinal) { ["GIT_CONFIG_GLOBAL"] = global } },
+                cancellationToken);
+        }
+
+        public string? FindExecutable(string command) => real.FindExecutable(command);
+    }
+
     /// <summary>A tree of its own with a git directory beside it, an index and a file, pinned as an isolated agent's tree is.</summary>
     private static (string Tree, string GitDirectory, GitDirectoryPins Pins) Pinned(TempDirectory temp)
     {
@@ -3865,19 +4538,92 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
-    /// A client over a runner that answers every request with exit 0 and keeps each request, doing to each what
-    /// <paramref name="act"/> does, as git would; the local variables fixed, as git would name them; what it says to
-    /// <paramref name="output"/>, a substitute where none is given.
+    /// A client over a runner that answers each request as <paramref name="answer"/> does, and with exit 0 where it gives
+    /// none, and keeps each request, doing to each what <paramref name="act"/> does, as git would; the local variables fixed,
+    /// as git would name them; what it says to <paramref name="output"/>, a substitute where none is given.
     /// </summary>
-    private static (GitClient Git, List<ProcessRequest> Requests) Scripted(GitDirectoryPins pins, IHarnessOutput? output = null, Action<ProcessRequest>? act = null, GitMirrors? mirrors = null)
+    private static (GitClient Git, List<ProcessRequest> Requests) Scripted(
+        GitDirectoryPins pins,
+        IHarnessOutput? output = null,
+        Action<ProcessRequest>? act = null,
+        GitMirrors? mirrors = null,
+        Func<ProcessRequest, ProcessResult?>? answer = null)
     {
         var requests = new List<ProcessRequest>();
         var runner = Substitute.For<IProcessRunner>();
-        runner.RunAsync(Arg.Do<ProcessRequest>(request => { requests.Add(request); act?.Invoke(request); }), Arg.Any<CancellationToken>()).Returns(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
+        runner.RunAsync(Arg.Do<ProcessRequest>(request => { requests.Add(request); act?.Invoke(request); }), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(answer?.Invoke(call.Arg<ProcessRequest>()) ?? new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false)));
         runner.FindExecutable("git").Returns("git");
 
         return (new GitClient(runner, output ?? Substitute.For<IHarnessOutput>(), localVariables: GitLocalVariables.Fixed(LocalNames), platform: new SaidPlatform(PlatformId.Linux), pins: pins, mirrors: mirrors), requests);
     }
+
+    /// <summary>
+    /// git's answers to what a git of the tool's asks of its remotes (<see cref="GitRemotes"/>), where git lists its
+    /// configuration as <paramref name="listed"/> and rewrites no address: that list, and its list of its remotes, each
+    /// remote the request gives it (<c>GIT_CONFIG_KEY_&lt;n&gt;</c>) by the address it is given; null for every other request.
+    /// </summary>
+    private static Func<ProcessRequest, ProcessResult?> RemotesAnswered(string listed)
+        => request =>
+        {
+            var asked = request.Arguments.Skip(GitGlobalOptions.SubcommandAt(request.Arguments)).ToArray();
+
+            if (asked.SequenceEqual(GitRemotes.ConfigurationAsked))
+            {
+                return new ProcessResult(0, listed, string.Empty, TimeSpan.Zero, TimedOut: false);
+            }
+
+            if (!asked.SequenceEqual(GitRemotes.AddressesAsked))
+            {
+                return null;
+            }
+
+            var count = int.Parse(request.Environment.GetValueOrDefault("GIT_CONFIG_COUNT") ?? "0", System.Globalization.CultureInfo.InvariantCulture);
+            var remotes = Enumerable.Range(0, count)
+                .Select(at => (Key: request.Environment[FormattableString.Invariant($"GIT_CONFIG_KEY_{at}")]!, Value: request.Environment[FormattableString.Invariant($"GIT_CONFIG_VALUE_{at}")]!))
+                .Where(setting => setting.Key.StartsWith("remote.", StringComparison.Ordinal) && setting.Key.EndsWith(".url", StringComparison.Ordinal))
+                .Select(setting => $"{setting.Key[7..^4]}\t{setting.Value} (fetch)\n{setting.Key[7..^4]}\t{setting.Value} (push)\n");
+
+            return new ProcessResult(0, string.Concat(remotes), string.Empty, TimeSpan.Zero, TimedOut: false);
+        };
+
+    /// <summary>
+    /// What git reaches by <paramref name="arguments"/> where it lists its configuration as <paramref name="listed"/>, HEAD
+    /// names <paramref name="branch"/> and it rewrites no address, as a git of the tool's asks it
+    /// (<see cref="GitMirrors.RemotesAsked"/>, <see cref="GitRemotes"/>): each legacy file as <paramref name="legacy"/> reads
+    /// it, none where null; null where the command line asks nothing of git's remotes.
+    /// </summary>
+    private static GitRemoteReach? ReachOf(string[] arguments, string listed, string? branch = "main", Func<string, GitLegacyRemote?>? legacy = null)
+    {
+        if (GitMirrors.RemotesAsked(arguments) is not { } asked)
+        {
+            return null;
+        }
+
+        var choice = GitRemotes.Chosen(asked, GitRemoteSettings.Of(listed), branch, legacy ?? (_ => new GitLegacyRemote(false, [])));
+
+        return GitRemotes.Reached(choice, RemotesListed(choice));
+    }
+
+    /// <summary>
+    /// git's list of its remotes (<see cref="GitRemotes.AddressesAsked"/>) given the remotes of the tool's own
+    /// <paramref name="choice"/> makes, where git rewrites no address: <paramref name="others"/> first, then each of the
+    /// tool's by the address it was given, to fetch from and to push to.
+    /// </summary>
+    private static string RemotesListed(GitRemoteChoice choice, string others = "")
+        => others + string.Concat(choice.Raws.Select((raw, at) => FormattableString.Invariant($"{choice.Prefix}{at}\t{raw} (fetch)\n{choice.Prefix}{at}\t{raw} (push)\n")));
+
+    /// <summary>git's list of its configuration (<see cref="GitRemotes.ConfigurationAsked"/>) setting <paramref name="entries"/> in order: each name, a line feed and its value, ended by a NUL - a name alone where its value is null.</summary>
+    private static string ConfigListed(params (string Name, string? Value)[] entries)
+        => string.Concat(entries.Select(entry => entry.Value is null ? entry.Name + "\0" : $"{entry.Name}\n{entry.Value}\0"));
+
+    /// <summary>What says that a repository git reaches, led to as <paramref name="said"/> says, is in a place a launch's work writes.</summary>
+    private static string Opened(string said)
+        => $"{said}, a place an isolated agent's work writes, which git would open as it stands, under that repository's configuration and, for a push, its hooks";
+
+    /// <summary><paramref name="value"/> as a git configuration file spells it in double quotes: each backslash and double quote escaped.</summary>
+    private static string Quoted(string value)
+        => "\"" + value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
 
     /// <summary>Asserts two stagings the same by what each holds: a record compares its lists by what they refer to.</summary>
     private static void Same(Staging expected, Staging actual)

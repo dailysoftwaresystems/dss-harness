@@ -70,6 +70,7 @@ internal static class TestChild
             "delete-own-orchestrator" => ChildSessionsTests.DeleteFromInside(standardOutput, arguments),
             "engine-from-inside" => FlowServiceTests.EngineFromInside(standardOutput, arguments),
             "record-git-work" => GitMirrorTests.RecordGitWork(standardOutput, arguments),
+            HostPlatformTests.AccountHomeChild => HostPlatformTests.AccountHomeFromInside(standardOutput),
             "spawn-zombie-and-sleep" => SpawnZombieAndSleep(standardOutput, arguments),
             "stream" => Stream(standardOutput, standardError, arguments),
             "flood" => Flood(standardOutput, arguments),

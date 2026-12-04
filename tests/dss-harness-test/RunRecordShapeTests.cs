@@ -255,6 +255,75 @@ public sealed class RunRecordShapeTests
     }
 
     /// <summary>
+    /// What a session reads of a definition an earlier release froze says each thing this build retired that the read
+    /// drops, one sentence apiece and never a refusal: a step's Run(...) rule under the step's own name - a group's step's
+    /// under its own - an advisor's kinds where it named any, and the codebase graph's maxFileBytes. An advisor's kinds
+    /// written empty - as every release that read an advisor wrote one that named none - says nothing, and a read given
+    /// nothing to say to reads the same definition and says nothing.
+    /// </summary>
+    [Fact]
+    public void WhatAnEarlierReleaseFrozeThatThisBuildRetired_IsSaidAsASessionReadsIt_EachUnderWhatHeldIt()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            advisor:
+              agent: advisor
+              prompt: prompts/recommend.md
+            codebaseGraph:
+              exclude: ['vendor/**']
+            steps:
+              - name: think
+                type: reason
+                prompt: prompts/plan.md
+                outputs: schemas/plan.schema.json
+                restrictions: [Read(secrets/**)]
+              - name: round
+                steps:
+                  - name: fix
+                    type: reason
+                    prompt: prompts/plan.md
+                    outputs: schemas/plan.schema.json
+                    restrictions: [Write(gen/**)]
+            """);
+
+        harness.FileSystem.CreateDirectory(layout.Directory);
+        harness.OrchestrationStore.WriteDefinition(layout, definition);
+
+        var frozen = EarlierRelease.Frozen(layout);
+        var earlier = EarlierRelease.WithRunRule(EarlierRelease.WithKinds(frozen, "failure"), "Run(git push *)");
+        var graph = earlier["codebaseGraph"]!.AsObject();
+
+        graph.Insert(graph.IndexOf("exclude") + 1, "maxFileBytes", 1_048_576);
+        File.WriteAllText(layout.DefinitionFile, earlier.ToJsonString(JsonStateFile.Options) + "\n");
+
+        var said = new List<string>();
+        var read = harness.OrchestrationStore.ReadDefinition(layout, said.Add)!;
+        const string Tail = ", which this build no longer reads: ";
+        const string Dropped = "; it is dropped, and the run goes on without it";
+
+        Assert.Equal(
+            new[]
+            {
+                $"an advisor of the run's definition holds the key 'kinds'{Tail}every kind of question the engine raises is recommended by the advisor before a person is asked it, so an advisor names no kinds{Dropped}",
+                $"step 'fix' of the run's definition holds the restriction 'Run(git push *)'{Tail}no agent runs a command - the leg tools run only what config.json declares{Dropped}",
+                $"step 'think' of the run's definition holds the restriction 'Run(git push *)'{Tail}no agent runs a command - the leg tools run only what config.json declares{Dropped}",
+                $"the codebase graph of the run's definition holds the key 'maxFileBytes'{Tail}every file the graph claims is read whole, streamed, whatever its size, so no size is set{Dropped}",
+            },
+            said.Order(StringComparer.Ordinal));
+        Assert.Equal(FlowRunContext.DigestOf(definition), FlowRunContext.DigestOf(read));
+        Assert.Equal(FlowRunContext.DigestOf(read), FlowRunContext.DigestOf(harness.OrchestrationStore.ReadDefinition(layout)!));
+
+        File.WriteAllText(layout.DefinitionFile, EarlierRelease.WithKinds(frozen).ToJsonString(JsonStateFile.Options) + "\n");
+        said.Clear();
+
+        Assert.Equal(FlowRunContext.DigestOf(definition), FlowRunContext.DigestOf(harness.OrchestrationStore.ReadDefinition(layout, said.Add)!));
+        Assert.Empty(said);
+    }
+
+    /// <summary>
     /// A reshaped member is read in the shapes a release wrote it in and in no other: a sweep's arms given as one text and
     /// a test step's filter given as a list - a list written out is this build's record of one - are each refused, the
     /// filter at the line it stands on, and never read as nothing.

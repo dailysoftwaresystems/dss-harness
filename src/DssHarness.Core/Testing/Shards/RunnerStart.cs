@@ -363,7 +363,12 @@ internal sealed record RunnerStart
     /// pnpm's <c>test</c> and <c>t</c>, and a script either names as its command; each with the scripts run before and after
     /// it (<c>pre</c>, <c>post</c>), whether the manager runs them or not, and what the command hands on - after a <c>--</c>,
     /// or plain words - put after the script's text, each word quoted as the shell reads it back. npm's <c>start</c> with no
-    /// such script runs <c>node server.js</c>. Unread where the manager may read a word of the command as a setting of its
+    /// such script runs <c>node server.js</c>. npm's lifecycle commands - <c>install</c>, <c>ci</c>, <c>install-test</c>
+    /// (<c>it</c>), <c>install-ci-test</c> (<c>cit</c>), <c>rebuild</c>, <c>pack</c>, <c>publish</c>, <c>version</c> and
+    /// the other names npm gives them - run the lifecycle scripts npm names for each (<see cref="NpmLifecycles"/>); yarn's
+    /// installs, pack, publish and version theirs, yarn 1's and yarn 4's at once, given no command an install
+    /// (<see cref="YarnLifecycles"/>); and pnpm's every command but a script's run every lifecycle script the project
+    /// defines, its own code not at hand to tell which install (<see cref="PnpmLifecycle"/>). Unread where the manager may read a word of the command as a setting of its
     /// own, which may name another project: an option before its command, or one after the script's name with no
     /// <c>--</c> before it. Null where the command runs no script of the project's: another program, another of the
     /// manager's commands, or a script the project does not have, which the manager refuses - a <c>package.json</c> that does
@@ -387,9 +392,10 @@ internal sealed record RunnerStart
 
         var at = Quiet(arguments);
 
+        // yarn given no command installs (yarn 1's and yarn 4's default command).
         if (at >= arguments.Count)
         {
-            return null;
+            return manager == "yarn" ? Lifecycle(tree, Scripts(tree), YarnLifecycles[0], []) : null;
         }
 
         if (arguments[at].StartsWith('-'))
@@ -399,6 +405,31 @@ internal sealed record RunnerStart
 
         var scripts = Scripts(tree);
         var command = arguments[at];
+
+        // A command of the manager's own that runs the project's lifecycle scripts - by its name, or its name and the word
+        // after it (yarn's set resolution) - before any script of the project's that shares its name.
+        var second = at + 1 < arguments.Count ? $"{command} {arguments[at + 1]}" : null;
+
+        PackageLifecycle[] lifecycles = manager == "npm" ? NpmLifecycles : manager == "yarn" ? YarnLifecycles : [];
+
+        if (second is not null && lifecycles.FirstOrDefault(each => each.Names.Contains(second, StringComparer.Ordinal)) is { } paired)
+        {
+            return Lifecycle(tree, scripts, paired, [.. arguments.Skip(at + 2)]);
+        }
+
+        if (lifecycles.FirstOrDefault(each => each.Names.Contains(command, StringComparer.Ordinal)) is { } lifecycle)
+        {
+            return Lifecycle(tree, scripts, lifecycle, [.. arguments.Skip(at + 1)]);
+        }
+
+        // pnpm's own code is not at hand to read - its program is a native one - so which of its commands install is not
+        // known: every one but a script's run (run, test, t, a script of the project's by its name, which is no lifecycle
+        // script) is read as an install that runs every lifecycle script the project defines, the safe side.
+        if (manager == "pnpm" && command is not ("run" or "test" or "t") && !(scripts.ContainsKey(command) && !PnpmLifecycle.Always.Contains(command, StringComparer.Ordinal)))
+        {
+            return Lifecycle(tree, scripts, PnpmLifecycle, [.. arguments.Skip(at + 1)]);
+        }
+
         var script = command switch
         {
             "run" => Named(),
@@ -453,6 +484,94 @@ internal sealed record RunnerStart
 
         // The script a command names after itself; none where it names none, and the manager lists its scripts.
         string? Named() => ++at < arguments.Count ? arguments[at] : null;
+    }
+
+    /// <summary>The lifecycle scripts npm's <c>install</c> and <c>ci</c> run in the project, in order (npm 11's using-npm/scripts.md, "Life Cycle Operation Order").</summary>
+    private static readonly string[] NpmInstallScripts = ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"];
+
+    /// <summary>The scripts npm's <c>test</c> runs, in order - after an install by <c>install-test</c> and <c>install-ci-test</c>.</summary>
+    private static readonly string[] NpmTestScripts = ["pretest", "test", "posttest"];
+
+    /// <summary>
+    /// npm's commands that run the project's lifecycle scripts (npm 11's using-npm/scripts.md, "Life Cycle Operation Order";
+    /// its lib/commands/install.js and ci.js run the project's own only with no package named), each by every name npm
+    /// gives it (its commands/npm-*.md synopsis' aliases).
+    /// </summary>
+    private static readonly PackageLifecycle[] NpmLifecycles =
+    [
+        new(["install", "add", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall"], NpmInstallScripts, []),
+        new(["ci", "clean-install", "ic", "install-clean", "isntall-clean"], NpmInstallScripts, []),
+        new(["install-test", "it"], NpmInstallScripts, NpmTestScripts),
+        new(["install-ci-test", "cit", "clean-install-test", "sit"], NpmInstallScripts, NpmTestScripts),
+        new(["rebuild", "rb"], ["preinstall", "install", "postinstall", "prepare"], []),
+        new(["pack"], ["prepack", "prepare", "postpack"], [], Dot: true),
+        new(["publish"], ["prepublishOnly", "prepack", "prepare", "postpack", "publish", "postpublish"], [], Dot: true),
+        new(["version", "verison"], ["preversion", "version", "postversion"], [], Operand: true),
+    ];
+
+    /// <summary>The lifecycle scripts yarn's installs run in the project, in order: yarn 1.22.22's (its lib/cli.js, wrapLifecycle), which yarn 4.19.0's (its bin/yarn.js, a workspace's preinstall, install and postinstall) are the first of.</summary>
+    private static readonly string[] YarnInstallScripts = ["preinstall", "install", "postinstall", "prepublish", "prepare"];
+
+    /// <summary>
+    /// yarn's commands that run the project's lifecycle scripts, yarn 1's and yarn 4's at once - one name runs either, and
+    /// which a project has is not told by the command: an install - given no command, install, and each command yarn 1.22.22
+    /// wraps in its lifecycle (add, unplug) or yarn 4.19.0 installs after (add, dedupe, link, rebuild, remove, set
+    /// resolution, unlink, unplug, up, upgrade-interactive, version, workspaces focus) - runs the install's
+    /// (<see cref="YarnInstallScripts"/>) whatever it is given; pack its prepack and postpack, both versions'; yarn 1's
+    /// publish prepublish, prepare, prepublishOnly, prepack, postpack, publish and postpublish, yarn 4's npm publish
+    /// prepublish, prepack and postpack; yarn 1's version its preversion, version and postversion, then yarn 4's install.
+    /// The install first, which the default command is.
+    /// </summary>
+    private static readonly PackageLifecycle[] YarnLifecycles =
+    [
+        new(["install", "add", "dedupe", "link", "rebuild", "remove", "set resolution", "unlink", "unplug", "up", "upgrade-interactive", "workspaces focus"], [], YarnInstallScripts),
+        new(["pack"], [], ["prepack", "postpack"]),
+        new(["publish"], [], ["prepublish", "prepare", "prepublishOnly", "prepack", "postpack", "publish", "postpublish"]),
+        new(["npm publish"], [], ["prepublish", "prepack", "postpack"]),
+        new(["version"], [], ["preversion", "version", "postversion", .. YarnInstallScripts]),
+    ];
+
+    /// <summary>
+    /// Every lifecycle script a project may define, in npm's order - pnpm's own <c>pnpm:devPreinstall</c> (its changelog)
+    /// first: what pnpm's commands but a script's run are read as running (<see cref="ScriptsRun"/>), its own code not at
+    /// hand to tell which of them install, the safe side.
+    /// </summary>
+    private static readonly PackageLifecycle PnpmLifecycle = new(
+        [],
+        [],
+        ["pnpm:devPreinstall", .. NpmLifecycles.SelectMany(lifecycle => lifecycle.Own.Concat(lifecycle.Always)).Distinct(StringComparer.Ordinal)]);
+
+    /// <summary>
+    /// The scripts of <paramref name="scripts"/> a lifecycle command (<see cref="NpmLifecycles"/>, <see cref="YarnLifecycles"/>, <see cref="PnpmLifecycle"/>) given
+    /// <paramref name="rest"/> runs, in order: its own where the command is the project's, then those it always runs - an
+    /// <c>install</c> the project lacks with no <c>preinstall</c> either run as <c>node-gyp rebuild</c> where a
+    /// <c>binding.gyp</c> stands beside its <c>package.json</c>, as npm defaults it and yarn 4 does for a package - read so for
+    /// every manager, the safe side. Unread where an option among the words may be a setting of the manager's own, which may
+    /// name another project or run none of them; null where it runs none.
+    /// </summary>
+    private static PackageScripts? Lifecycle(RunnerTree tree, IReadOnlyDictionary<string, string> scripts, PackageLifecycle lifecycle, IReadOnlyList<string> rest)
+    {
+        if (rest.Any(word => word.StartsWith('-')))
+        {
+            return new PackageScripts([], Unread: true);
+        }
+
+        var own = lifecycle.Operand ? rest.Count > 0 : rest.All(word => lifecycle.Dot && word == ".");
+        var run = new List<(string Name, string Text)>();
+
+        foreach (var name in own ? [.. lifecycle.Own, .. lifecycle.Always] : lifecycle.Always)
+        {
+            if (scripts.TryGetValue(name, out var text))
+            {
+                run.Add((name, text));
+            }
+            else if (name == "install" && !scripts.ContainsKey("preinstall") && tree.Files.FileExists(Path.Combine(tree.Start, "binding.gyp")))
+            {
+                run.Add((name, "node-gyp rebuild"));
+            }
+        }
+
+        return run.Count == 0 ? null : new PackageScripts(run, Unread: false);
     }
 
     /// <summary><paramref name="word"/> in single quotes, each of its own a quote of its own, as a POSIX shell reads it back as it is.</summary>
@@ -630,9 +749,11 @@ internal sealed record RunnerStart
     /// <summary>Whether <paramref name="program"/> is Composer, by any of the names it is started by.</summary>
     private static bool IsComposer(string program) => Path.GetFileName(program.Replace('\\', '/')) is "composer" or "composer.phar" or "composer.bat";
 
-    /// <summary>Whether <paramref name="program"/> is PHP: php, or php with its version after it.</summary>
-    private static bool IsPhp(string program)
-        => NameOf(program) is { } php && php.StartsWith("php", StringComparison.Ordinal) && !php.AsSpan(3).ContainsAnyExcept("0123456789.");
+    /// <summary>
+    /// Whether <paramref name="program"/> is PHP: php, or php with its version after it, as the one reading of a program
+    /// named with its version reads it (<see cref="Agents.Policy.CommandAnalysis.IsVersionOf"/>).
+    /// </summary>
+    private static bool IsPhp(string program) => Agents.Policy.CommandAnalysis.IsVersionOf(NameOf(program), "php");
 
     /// <summary>Whether <paramref name="path"/> names PHPUnit's own program, at a version or as its archive.</summary>
     private static bool IsPhpUnit(string path) => PhpUnitProgram.IsMatch(Path.GetFileName(path.Replace('\\', '/')));
@@ -727,6 +848,19 @@ internal sealed record RunnerStart
     /// <summary>Where <paramref name="tests"/> start, and their files.</summary>
     private static RunnerTree TreeOf(SplitTests tests) => new(tests.Files, tests.Start);
 }
+
+/// <summary>
+/// A package manager's command that runs the project's lifecycle scripts (<see cref="RunnerStart.ScriptsRun"/>): the
+/// scripts it runs, in order - those it runs only for the project itself (<paramref name="Own"/>), where it is given no
+/// package, and those it runs whatever it is given (<paramref name="Always"/>: npm's install-test's test, which npm runs
+/// after the install; every one of yarn's).
+/// </summary>
+/// <param name="Names">Every name the manager gives the command - two words where it is named by two (yarn's set resolution).</param>
+/// <param name="Own">The scripts it runs for the project itself: given no package - a package it is given runs that package's own, no script of the project's.</param>
+/// <param name="Always">The scripts it runs whatever it is given.</param>
+/// <param name="Operand">Whether it runs its own only given a word - <c>version</c>'s version to make; with none it prints the versions.</param>
+/// <param name="Dot">Whether <c>.</c> names the project itself as no word would, as <c>pack</c> and <c>publish</c> read it.</param>
+internal sealed record PackageLifecycle(string[] Names, string[] Own, string[] Always, bool Operand = false, bool Dot = false);
 
 /// <summary>The scripts of a project's <c>package.json</c> a command has its package manager run (<see cref="RunnerStart.ScriptsRun"/>).</summary>
 /// <param name="Run">Each script, by its name, with the text the manager hands its shell, in the order it runs them.</param>

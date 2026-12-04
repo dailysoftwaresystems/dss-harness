@@ -27,17 +27,20 @@ public interface IHostPlatform
     string Processor { get; }
 
     /// <summary>
-    /// The current user's home directory, which a host path starting with <c>~</c> is relative to.
+    /// The current user's home directory, which a host path starting with <c>~</c> is relative to: on Linux and macOS the
+    /// one the process was given (<c>HOME</c> first); on Windows the profile folder <c>SHGetKnownFolderPath</c> names by
+    /// <c>FOLDERID_Profile</c>, the very call <see cref="AccountHome"/> makes there, so on Windows the two are one home.
     /// </summary>
     string HomeDirectory { get; }
 
     /// <summary>
-    /// The home of the account this process runs as, as the system keeps it for the account - on Linux and macOS its
-    /// passwd entry's, on Windows the profile folder its known-folder id names - which no variable of the process moves,
-    /// where <see cref="HomeDirectory"/> is the one the process was given; <see langword="null"/> where the system keeps
-    /// none for the account, or names none. What every process of the account agrees on, whatever environment each was
-    /// started with: the lock of every mirror's place and the record of what each launch's work writes are kept below it
-    /// (<see cref="UserState.AccountIsolationDirectory"/>).
+    /// The home of the account this process runs as, as the system keeps it for the account: on Linux and macOS its passwd
+    /// entry's, which no variable of the process moves, where <see cref="HomeDirectory"/> is the one the process was given;
+    /// on Windows the profile folder <c>SHGetKnownFolderPath</c> names by <c>FOLDERID_Profile</c>, by the very call
+    /// <see cref="HomeDirectory"/> makes there, so on Windows the two are one home. <see langword="null"/> where the system
+    /// keeps none for the account, names none, or names one that is not there - nothing is kept below a home that is not
+    /// there, nor the home made. What every process of the account agrees on: the lock of every mirror's place and the
+    /// record of what each launch's work writes are kept below it (<see cref="UserState.AccountIsolationDirectory"/>).
     /// </summary>
     string? AccountHome { get; }
 
@@ -50,7 +53,12 @@ public interface IHostPlatform
     /// </summary>
     bool IsPrivilegedProcess { get; }
 
-    /// <summary>How file system paths compare on this platform (case insensitive on Windows).</summary>
+    /// <summary>
+    /// How file system paths compare on this platform: whether two paths are one place, by the one rule of it
+    /// (<see cref="FileSystem.HeldDirectory.NamesCompared"/>) - in any letter case on Windows, macOS and any system whose
+    /// rule the tool does not know, letter by letter on Linux alone. The machine answers that rule; a double answers for
+    /// the system it stands in for.
+    /// </summary>
     StringComparison PathComparison { get; }
 
     /// <summary>

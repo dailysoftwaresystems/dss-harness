@@ -79,9 +79,9 @@ public sealed partial class AgentToolRuntimeTests
 
     /// <summary>
     /// What no leg tool's call carries is refused before anything runs: an input given twice, and a secret of the run's in
-    /// any of its texts - its values reach the command lines its legs run and the run's records. A runner that may have
-    /// written the tree is followed as every write is: the run's graph synced by what the tree holds now, as after a
-    /// command; one that wrote nothing is not.
+    /// any of its texts - its values reach the command lines its legs run and the run's records. A runner's call hands its
+    /// legs what follows its writes of the tree - the run's graph synced by what the tree holds now, by no path - which they
+    /// run inside what they hold of the tree where the runner writes it; the runtime follows nothing of a runner's itself.
     /// </summary>
     [Fact]
     public async Task ALegToolsCall_GivingAnInputTwice_OrASecret_RunsNothing_AndARunnerThatWroteIsFollowed()
@@ -92,10 +92,17 @@ public sealed partial class AgentToolRuntimeTests
         {
             Measure = (_, _) => throw new InvalidOperationException("nothing is measured"),
             Build = (_, _) => throw new InvalidOperationException("nothing is built"),
-            RunRunner = (call, _) =>
+            RunRunner = async (call, _) =>
             {
                 ran.Add(call);
-                return Task.FromResult(new AgentLegRun(new JsonObject { ["passed"] = false }, Refusal: null) { Wrote = call.Runner == "writer" });
+
+                // The legs of a runner that writes the tree run what follows its writes as their last in the tree leaves it.
+                if (call.Runner == "writer")
+                {
+                    await call.TreeWritten!();
+                }
+
+                return new AgentLegRun(new JsonObject { ["passed"] = false }, Refusal: null);
             },
             Runners = ["bench", "writer"],
         };

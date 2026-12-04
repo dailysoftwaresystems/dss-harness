@@ -282,13 +282,10 @@ public sealed class RecordsAgentRunner(
         };
         var mask = _launch.Mask(context.Layout, providers);
 
-        // The agent runs no command, so it needs no isolation of the operating system's; its records say so.
-        var isolated = await _launch.IsolationAsync(context.Config, ground, context.Layout, directory, cancellationToken).ConfigureAwait(false);
-
-        if (isolated.Refusal(agent.Label) is { } unisolated)
-        {
-            return new Ran(unisolated, HarnessExit.ToolMissing);
-        }
+        // The agent only reads: a launch that starts Claude Code's process starts it inside the mechanism, or with none
+        // where this machine has none, said as it starts; one on an API client starts none, and nothing is probed. Its
+        // records say which.
+        var isolated = await _launch.IsolationAsync(context.Config, ground, context.Layout, directory, order, cancellationToken).ConfigureAwait(false);
 
         var request = new AgentStepRequest(
             agent.Run,

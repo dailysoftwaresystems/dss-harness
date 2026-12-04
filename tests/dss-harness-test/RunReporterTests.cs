@@ -107,9 +107,10 @@ public sealed class RunReporterTests
 
     /// <summary>
     /// A repository with one workflow declared that names a reporter, and a run of it paused on its pause step - where
-    /// <paramref name="claudeCode"/> is given, the slot naming it as the Claude Code to start and the service finding it.
+    /// <paramref name="claudeCode"/> is given, the slot naming it as the Claude Code to start and the service finding it;
+    /// its launches isolated by <paramref name="isolation"/>, none needed where left out.
     /// </summary>
-    private static async Task<(HarnessFactory Harness, TempDirectory Tree, Agents Reporter, FlowService Service, string Run)> PausedAsync(bool reporter = true, string? claudeCode = null)
+    private static async Task<(HarnessFactory Harness, TempDirectory Tree, Agents Reporter, FlowService Service, string Run)> PausedAsync(bool reporter = true, string? claudeCode = null, DssHarness.Core.Agents.Isolation.IAgentIsolation? isolation = null)
     {
         var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -163,7 +164,7 @@ public sealed class RunReporterTests
             harness.AgentService,
             reporterRunner,
             new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform),
-            new TestIsolation(),
+            isolation ?? new TestIsolation(),
             updates: claudeCode is null
                 ? null
                 : new DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService(
@@ -245,7 +246,6 @@ public sealed class RunReporterTests
 
         Assert.Null(policy.Read(Path.Combine(runDirectory, "flow.json")).Refusal());
         Assert.Equal("the reporter's reads", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Read(Path.Combine(temp.Path, "file.txt"))).Rule);
-        Assert.Equal("the reporter's reads", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Run(["git", "status"])).Rule);
         Assert.Equal("the reporter's reads", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(Path.Combine(runDirectory, "x.md"))).Rule);
         Assert.Equal("the reporter's reads", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Web("https://example.com/x")).Rule);
     }
@@ -368,6 +368,32 @@ public sealed class RunReporterTests
         var asked = reporter.Asked.Single();
         Assert.Equal(named, asked.Program);
         Assert.NotNull(asked.ProgramVersion);
+    }
+
+    /// <summary>
+    /// The reporter's launch is isolated as a step's is, by the process it starts and never by what it is given - it only
+    /// reads: on the client that starts Claude Code's process it is asked over the reporter's own ground, and where
+    /// agentPolicy.isolation is required and this machine has none, the reporter words the facts all the same, its request
+    /// carrying why it runs with none.
+    /// </summary>
+    [Fact]
+    public async Task TheReportersClaudeCodeLaunch_WithNoIsolationWhereItIsRequired_WordsTheFactsSayingWhy()
+    {
+        var named = await DotnetAsync(new HarnessFactory());
+        var isolation = TestIsolation.Unavailable("bubblewrap is not here", "install it");
+        var (_, temp, reporter, service, run) = await PausedAsync(claudeCode: named, isolation: isolation);
+        using var disposed = temp;
+
+        // The run's own launches - its gate's advisor among them - asked theirs before it paused: the reporter's is the one
+        // asked after.
+        var before = isolation.Asked.Count;
+        var status = await service.AskStatusAsync(temp.Path, run, json: false, Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(HarnessExit.Success, status.ExitCode);
+        Assert.Equal(
+            "agentPolicy.isolation is \"required\" and bubblewrap is not here, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; install it",
+            reporter.Asked.Single().Isolation!.Notice);
+        Assert.Equal([AgentCapability.Read], Assert.Single(isolation.Asked.Skip(before)).Ground.Given);
     }
 
     /// <summary>Where this machine's dotnet is, as the system finds it: a program that answers <c>--version</c>, standing in for Claude Code.</summary>

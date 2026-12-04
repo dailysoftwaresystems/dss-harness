@@ -630,14 +630,16 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
     /// <summary>
     /// The orchestrator entry as it ran, frozen, or null where the run holds none: read as this build reads one whichever
-    /// build froze it (<see cref="FrozenDefinition"/>).
+    /// build froze it (<see cref="FrozenDefinition"/>), what an earlier release froze that this build retired said to
+    /// <paramref name="dropped"/> where one is given.
     /// </summary>
     /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <param name="dropped">Takes each sentence of what the read dropped (<see cref="FrozenDefinition.Dropped"/>); null says nothing.</param>
     /// <exception cref="HarnessException">The entry cannot be read as one (<see cref="HarnessExit.Refused"/>).</exception>
-    public WorkflowDefinition? ReadDefinition(OrchestratorLayout orchestrator)
+    public WorkflowDefinition? ReadDefinition(OrchestratorLayout orchestrator, Action<string>? dropped = null)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
-        return Read(orchestrator.DefinitionFile, DefinitionKind, _ => null, () => FrozenDefinition.Read(_fileSystem, orchestrator.DefinitionFile));
+        return Read(orchestrator.DefinitionFile, DefinitionKind, _ => null, () => FrozenDefinition.Read(_fileSystem, orchestrator.DefinitionFile, dropped));
     }
 
     /// <summary>

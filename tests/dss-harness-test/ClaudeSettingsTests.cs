@@ -183,8 +183,6 @@ public sealed class ClaudeSettingsTests
             SettingsGround(
                 Ground(system),
                 [
-                    new("Run(git push *)", AgentPolicySource.Config),
-                    new("Run(git config)", AgentPolicySource.Config),
                     new("Write(.github/**)", AgentPolicySource.Config),
                     new("Read(secrets/**)", AgentPolicySource.Agent),
                 ]),
@@ -192,7 +190,7 @@ public sealed class ClaudeSettingsTests
 
         // The working directory first, then the main checkout, then the work directory: the one list of roots, in its
         // order.
-        Assert.Equal(["Bash(git push:*)", "Bash(git config)", worktreeEdit, mainEdit, workEdit, worktreeRead, mainRead, workRead], Deny(rendered));
+        Assert.Equal([worktreeEdit, mainEdit, workEdit, worktreeRead, mainRead, workRead], Deny(rendered));
     }
 
     /// <summary>

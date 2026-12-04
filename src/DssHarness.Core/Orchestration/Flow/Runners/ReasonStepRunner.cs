@@ -269,18 +269,14 @@ public sealed class ReasonStepRunner(
         }
         catch (HarnessException untold)
         {
-            return FlowStepResult.Ended(passed: false, untold.ExitCode, $"'{run.Instance}' does not start: what its worktree held untracked as the step began cannot be told, so nothing its commands make could be told apart: {untold.Message}");
+            return FlowStepResult.Ended(passed: false, untold.ExitCode, $"'{run.Instance}' does not start: what its worktree held untracked as the step began cannot be told, so nothing the step makes could be told apart: {untold.Message}");
         }
 
-        // The operating system's isolation the agent's commands run under, decided before anything of the step is handed
-        // over: where agentPolicy.isolation is required and this machine has none, the step does not start, saying why and
-        // what would give it one.
-        using var isolated = await launch.IsolationAsync(context.Config, ground, context.Layout, StepDirectoryOf(layout, run.Instance, agent), cancellationToken).ConfigureAwait(false);
-
-        if (isolated.Refusal($"'{run.Instance}'") is { } unisolated)
-        {
-            return FlowStepResult.Ended(passed: false, HarnessExit.ToolMissing, unisolated);
-        }
+        // The operating system's isolation the launch runs under, decided before anything of the step is handed over: a
+        // launch that starts Claude Code's process starts it inside the mechanism, or with none where this machine has
+        // none - said as the launch starts, under either mode, for nothing it writes is built, tested or run without one
+        // under required; one on an API client starts none, and nothing is probed.
+        using var isolated = await launch.IsolationAsync(context.Config, ground, context.Layout, StepDirectoryOf(layout, run.Instance, agent), order, cancellationToken).ConfigureAwait(false);
 
         // The policy the step runs under, kept in its records as the configuration stood when it started: the agents'
         // configuration is read when each step starts, as its prompts are, so an edit of config.json - a side-task's
@@ -836,7 +832,9 @@ public sealed class ReasonStepRunner(
     /// <summary>
     /// The agent definition <paramref name="agent"/> names, read whole; null where none is named. The file that does
     /// read and holds problems, or is not there, is refused - the definition's check said its problems when the run
-    /// began, and this says where they are again.
+    /// began, and this says where they are again. A remote workflow's is read from the run's own copy, as an earlier
+    /// release may have kept it (<see cref="DefinitionReading.OfRun"/>): what this build retired since is dropped, said by
+    /// the session that went on with the run.
     /// </summary>
     /// <param name="files">Reads the files the workflow names.</param>
     /// <param name="layout">The repository's layout.</param>
@@ -849,7 +847,7 @@ public sealed class ReasonStepRunner(
             return null;
         }
 
-        var (definition, problems) = AgentDefinitionParser.Parse(files.ReadText(layout, workflow, $"agents/{agent}.md", "an agent definition"), agent);
+        var (definition, problems) = AgentDefinitionParser.Parse(files.ReadText(layout, workflow, $"agents/{agent}.md", "an agent definition"), agent, DefinitionReading.OfRun(workflow));
 
         if (problems.Count > 0 || definition is null)
         {

@@ -234,14 +234,17 @@ public static partial class HelpTopics
         builder.AppendLine("answer, the status answering with the facts alone and ask-orchestrator refused.");
         builder.AppendLine();
         builder.AppendLine("What an agent may do is one policy, the same on every client: everything is allowed except");
-        builder.AppendLine("the root actions, the places no agent reaches, and the restrictions - which only ever");
-        builder.AppendLine("refuse, from every source at once, and never remove one another's. A restriction is one");
+        builder.AppendLine("the places no agent reaches and the restrictions - which only ever refuse, from every");
+        builder.AppendLine("source at once, and never remove one another's. A restriction is one");
         builder.AppendLine("string, Write(.github/**), Read(secrets/**) or Web(pastebin.com): Write and Read path");
         builder.AppendLine("patterns as gitignore reads them, matched against the path as it stands under each of the");
         builder.AppendLine("agent's roots; Web one domain, the domain and every name under it, or Web(*) the web");
         builder.AppendLine("whole. A Run(...) rule an earlier release read is refused wherever it is written, saying");
         builder.AppendLine("to delete it: no agent runs a command, and the leg tools run only what config.json");
-        builder.AppendLine("declares. Declared under agentPolicy.restrictions in config.json, and a workflow's");
+        builder.AppendLine("declares. One that release kept - in a run's frozen definition, or in the remote workflow");
+        builder.AppendLine("a run began with or its agents' files, which nobody edits - is dropped instead, never");
+        builder.AppendLine("refused, and the session that goes on with the run says each it dropped.");
+        builder.AppendLine("Declared under agentPolicy.restrictions in config.json, and a workflow's");
         builder.AppendLine("definitions and steps add their own to them, all applied together - each read where its");
         builder.AppendLine("file is, a rule that does not read refused there. agentPolicy.webDomains");
         builder.AppendLine("is the allow list beside them: left out, any address, the machine's own and its network's");
@@ -251,92 +254,39 @@ public static partial class HelpTopics
         builder.AppendLine("its two slashes and a host after them");
         builder.AppendLine($"(http:/\\host, gopher:/host, http:///host), or no slash after an {string.Join(", ", Agents.Policy.AgentPolicy.SlashedSchemes.SkipLast(1))} or");
         builder.AppendLine($"{Agents.Policy.AgentPolicy.SlashedSchemes[^1]} scheme (https:host) - or whose host is spelled beyond ASCII (its xn-- form is read");
-        builder.AppendLine("as written), names no host this can decide, and is denied. A command that runs a");
-        builder.AppendLine("program which fetches from the network - curl, wget, Invoke-WebRequest, Invoke-RestMethod,");
-        builder.AppendLine("iwr, irm, http, https, gh api - is decided as a web request too, by each address it names,");
-        builder.AppendLine("a proxy, a curl --connect-to's or --resolve's target and the proxy its environment names");
-        builder.AppendLine("among them, and a step without the web is refused it; one that reads what it reaches from");
-        builder.AppendLine("a file (curl --config, wget --input-file or --execute) is refused where the web is held to");
-        builder.AppendLine("any rule, and what a script does inside stays unseen, as help says above. Refused always,");
-        builder.AppendLine("not configurable: the root actions (sudo, su, doas, pkexec, run0, gsudo, sudoedit, runas,");
-        builder.AppendLine("psexec, PowerShell's -Verb RunAs, wsl -u root, systemd-run, schtasks with /ru, wherever a");
-        builder.AppendLine("command names one), writes outside an agent's writable roots, every read and write of a");
+        builder.AppendLine("as written), names no host this can decide, and is denied. Refused always, not");
+        builder.AppendLine("configurable: writes outside an agent's writable roots, and every read and write of a");
         builder.AppendLine("credential slot or a Claude Code directory of the run's, or of a place the user keeps");
-        builder.AppendLine("credentials in (the isolation's list, below), and every search over one, any");
-        builder.AppendLine("command naming one - by ~ or $HOME, as a redirect's file, an option's value after an =");
-        builder.AppendLine("or a PowerShell parameter's :, a value glued to a short option (ssh -i./key), the file an");
-        builder.AppendLine("@ or a < makes curl, httpie or gh read (-d @x, -F f=@x;type=y), a word of a script, a");
-        builder.AppendLine("variable the command string sets read with each value it gives it (p=../..; cat $p/x), a");
-        builder.AppendLine("pattern's segment that may match .. (.?, .[.], .*) read as .. too - and any word that");
-        builder.AppendLine("names a directory holding one whole (.harness-config, .., ~, /, or a pattern that may");
-        builder.AppendLine("match one) to a program that may read what it holds, for a program handed a directory may");
-        builder.AppendLine("walk it: but the words of a program that only names, tests or lists the paths it is given (echo,");
-        builder.AppendLine("printf, test, ls, du, df, stat, realpath, mkdir, which, a find that runs, deletes and");
-        builder.AppendLine("writes nothing, and their kind), a word that moves a command (a cd's, git -C's, tar -C's,");
-        builder.AppendLine("make -C's), which reads nothing where it goes, a word that names where a program writes,");
-        builder.AppendLine("which the write rules decide, and the agent's working directory and those above it, which");
-        builder.AppendLine("reach the slots only through it - every command over the tree names it (.) and every");
-        builder.AppendLine("program given no path works over it. A recursive removal or a move of a directory that");
-        builder.AppendLine("holds a tree's .git, the tool's state, a slot, a Claude Code directory or a place the user");
-        builder.AppendLine("keeps credentials in (rm -rf .,");
-        builder.AppendLine("Remove-Item -Recurse, mv, rsync --delete, git clean -dx), the working directory among");
-        builder.AppendLine("them, is refused, and so is a find or fd walk that may remove or move one or what one");
-        builder.AppendLine("holds - its -delete, a remover its -exec, -execdir or -ok runs, fd's -x and -X - read as");
-        builder.AppendLine("the walk reaches it: its depth, prunes, excludes and name, path, regex, kind and");
-        builder.AppendLine("emptiness filters read, what a guarded directory holds read as it stands, so");
-        builder.AppendLine("find . -name '*.pyc' -delete runs. This tool's own verbs and run-side-task, run by any program the policy reads or");
-        builder.AppendLine("from a response file, or by a verb the shell expands (run-side-$T, dssharness $V) - its");
-        builder.AppendLine("verb the first word after its name, for it takes no option before one - are refused, and so is a");
-        builder.AppendLine("command that sets or takes away DSSHARNESS_UNDER_AGENT, the mark of every program an agent");
-        builder.AppendLine("starts - its assignment, empty or not, unset, env -u, export -n and declare and their");
-        builder.AppendLine("kind, a name reference to it, cmd's set, csh's setenv, setx, the name read, mapfile,");
-        builder.AppendLine("printf -v, getopts, wait -p, vared, a for or a select sets, one an arithmetic assigns");
-        builder.AppendLine("(let, ((...))), a PowerShell item cmdlet's env: item, its Environment:: path among them,");
-        builder.AppendLine("or a start with no environment (env -i, env -, exec -c) - and one that may: any of those");
-        builder.AppendLine("places given a name the shell expands (unset ${v}AGENT, env -u \"$v\", unset");
-        builder.AppendLine("$(env | grep ...), zsh's unset -m pattern), a PowerShell item cmdlet given a path it");
-        builder.AppendLine("computes, a wildcard that may match it (Env:DSSHARNESS_*, a relative one where the string");
-        builder.AppendLine("names env:) or none where the string names env:; and any other word that names it, but a");
-        builder.AppendLine("word of data - a program that runs none of its words (grep -rn DSSHARNESS_UNDER_AGENT");
-        builder.AppendLine("src, echo \"$DSSHARNESS_UNDER_AGENT\"), a git command that reads only what git tracks");
-        builder.AppendLine("(git log -S), a word holding a blank - which takes nothing away -");
-        builder.AppendLine("whatever any switch says: an agent does not move its own run, nor leave its step's limits -");
-        builder.AppendLine("nor do the gh commands that hand its work to another agent or install what the next launch");
-        builder.AppendLine($"loads ({string.Join(", ", Agents.Policy.AgentPolicy.GhOutOfStepCommands)}), by gh's own aliases too -");
-        builder.AppendLine("nor does any command print a credential, whatever the worktree rules say");
-        builder.AppendLine($"({string.Join(", ", Agents.Policy.AgentPolicy.CredentialPrintingCommands)}; a * any helper's name, and");
-        builder.AppendLine("the words after a command met anywhere after it, options before or between them, and a word");
-        builder.AppendLine("the shell expands among them, wherever the expansion stands in it, held as one that may be them):");
-        builder.AppendLine("a credential leaves its slot only by the key store that holds it, never through an");
-        builder.AppendLine("agent's words. Nor is git or gh called by a name none of its own commands is - an alias,");
-        builder.AppendLine("an extension - on any ground, as the reading of a command below says.");
+        builder.AppendLine("credentials in (the isolation's list, below), and every search over one.");
         builder.AppendLine("No agent starts while this tool itself runs elevated: its step is recorded never started,");
         builder.AppendLine("saying so, before any client is taken. A path is decided as asked and as resolved, and a");
         builder.AppendLine("refusal's places compare in any case on every system. On Windows each segment of a path is");
-        builder.AppendLine("read as the name Windows reaches by it before any refusal compares it - in a command's words,");
-        builder.AppendLine("its moves, its writes and its removals and in a file tool's path alike: its trailing dots and");
-        builder.AppendLine("spaces dropped (.git., k. .), an NTFS stream's or attribute's suffix dropped");
+        builder.AppendLine("read as the name Windows reaches by it before any refusal compares it, in every path a");
+        builder.AppendLine("file tool is given - a read's, a write's, a move's and a removal's alike: its trailing");
+        builder.AppendLine("dots and spaces dropped (.git., k. .), an NTFS stream's or attribute's suffix dropped");
         builder.AppendLine("(.git::$INDEX_ALLOCATION, k::$DATA), and a short name (GIT~1, harnes~1, in any case) read as");
         builder.AppendLine("its long name where the path is there - the system's own answer, whatever short names the");
-        builder.AppendLine("volume gives - and, where it is not, as each guarded name it could shorten as well, for a");
-        builder.AppendLine("command may make the place before the word is read (git init sub and then sub/GIT~1/hooks);");
-        builder.AppendLine("HEAD~1 and their kind, which shorten no guarded name, are the words they are.");
+        builder.AppendLine("volume gives - and, where it is not, as each guarded name it could shorten as well, for the");
+        builder.AppendLine("place may be made after the path is read, and the short name then reach it.");
         builder.AppendLine("On Windows a device prefix (\\\\?\\, \\\\.\\, \\??\\) is dropped from a path and from what");
         builder.AppendLine("the runtime makes of it - one naming no drive and no share, a volume by its id or a pipe, is");
         builder.AppendLine("a place it cannot tell, and denied - and a shell's spelling of a drive (/c/x, /cygdrive/c/x,");
         builder.AppendLine("/mnt/c/x) is read both as the drive (C:\\x) and as the directory it names on the current");
-        builder.AppendLine("drive, an action allowed only where both are; a cd is followed the same way - pushd,");
-        builder.AppendLine("PowerShell's Set-Location and Push-Location, the directory env -C or pwsh");
-        builder.AppendLine("-WorkingDirectory starts its command in, and the one git -C, tar -C or --directory, make -C,");
-        builder.AppendLine("ninja -C and patch -d work in, in every spelling, glued or apart, each word it may go to; a");
-        builder.AppendLine("cd to a name under a CDPATH - the one the agent's commands start with or the one the");
-        builder.AppendLine("string sets - read in each of its directories too, a cd given no directory going to the");
-        builder.AppendLine("HOME the command or the string sets, cd - back to the OLDPWD the string sets or a place a");
-        builder.AppendLine("move of the string's left, and one whose place this does not know - cd - with neither, a");
-        builder.AppendLine("CDPATH, OLDPWD or HOME the string computes - denied - from every place the command");
-        builder.AppendLine("reached before it, a command after && standing only where the one before it held and one");
-        builder.AppendLine("after || only where it failed, to every place it reaches, however many, none denied for their number.");
-        AppendWrapped(builder, ShellReadingProse());
+        builder.AppendLine("drive, an action allowed only where both are.");
+        AppendWrapped(
+            builder,
+            "The worktree rules (agentPolicy.worktreeRules, true where nothing is said) keep an agent's worktree a thing the "
+            + "engine can measure: git's own files - a .git, file or directory, at any depth beneath a root and in any case, a "
+            + $"nested repository's and a submodule's too ({Agents.Policy.AgentPolicy.GitsOwnRule}), beneath each tree the agent "
+            + "touches, the main checkout a worktree was made from among them - are not written by any tool of an agent's, "
+            + "whatever protectedPaths says; and an agent does not edit its own policy or what the next launch loads: "
+            + "the rules refuse writing "
+            + string.Join(", ", Agents.Policy.AgentPolicy.WorktreePolicyWrites)
+            + " - a step whose writes names one skill's own directory by name (.harness-config/skills/<name>/...) opening "
+            + "that skill alone. Whatever any switch says, the tool's own state, in any root and under each tree the agent "
+            + "touches - a worktree's main checkout, its run records and its other worktrees among it - is written by its "
+            + "verbs alone - a place of the agent's own within it, as its worktree and its work directory are, the one "
+            + "exception.");
         builder.AppendLine("The protected paths (agentPolicy.protectedPaths, true where nothing is said) are the");
         builder.AppendLine("writes Claude Code guards, refused on every client so a role is not stopped on one where");
         builder.AppendLine("it passes on another; the list is Claude Code's own for the oldest version this tool");
@@ -356,12 +306,12 @@ public static partial class HelpTopics
         builder.AppendLine("the step made itself, a path of its worktree git does not track that was not there when");
         builder.AppendLine("the step's run began, as its first start records the worktree's untracked paths");
         builder.AppendLine($"({OrchestratorLayout.StepUntrackedFileName} in its directory, which every later attempt, answer and");
-        builder.AppendLine("resume reads): what its own commands made anywhere in its worktree it may take back - by");
+        builder.AppendLine("resume reads): what it made itself anywhere in its worktree it may take back - by");
         builder.AppendLine("delete_file, by delete_directory where all a directory holds is that, and from a move's");
         builder.AppendLine("source - while a path git tracks or ignores, or one that was there, stays narrowed, and so");
         builder.AppendLine("does a write over the step's own making, which leaves a path standing outside them; and");
-        builder.AppendLine("the reporter's reads are narrowed to the run's directory alone, with no command, no write");
-        builder.AppendLine("and no web at all. A step's writes are read from its worktree's root, as a work item's");
+        builder.AppendLine("the reporter's reads are narrowed to the run's directory alone, with no leg tool, no");
+        builder.AppendLine("write and no web at all. A step's writes are read from its worktree's root, as a work item's");
         builder.AppendLine("ownedPaths are ('help workflows'): a name with no separator is the root's own, and a path");
         builder.AppendLine("names what is beneath it only where it names a directory, one the run's start tree holds -");
         builder.AppendLine("the tree of the commit the run started from, which no fold changes - or one ending in a");
@@ -377,15 +327,11 @@ public static partial class HelpTopics
         builder.AppendLine("a second layer, for the engine is asked about every other call");
         builder.AppendLine("and answers from this policy in its own process, and a call those rules refuse first is");
         builder.AppendLine("counted and recorded as Claude Code's own denial. This is policy, not a sandbox: it");
-        builder.AppendLine("decides what a call names, never what a program reads by itself - a program an agent");
-        builder.AppendLine("runs opens files as the user it runs as, and one that walks its working directory unnamed");
-        builder.AppendLine("(an archive of ., a search given no path) reaches a credential slot's files where that");
-        builder.AppendLine("directory holds one, as a side-task's main tree does; what it is never given is a key in");
-        builder.AppendLine("its environment, and what no file tool and no command's word the policy reads names is the");
-        builder.AppendLine("slot itself, in any root, or a directory that holds one to a program that may read it,");
-        builder.AppendLine("but that working directory and those above it. The words it does not read - a path a");
-        builder.AppendLine("command computes, the code an interpreter is given, a script file's inside, what a process");
-        builder.AppendLine("apart from the agent's tree does - are where a policy of words ends.");
+        builder.AppendLine("decides what a call names - a file tool's path, a search's place, a page's address -");
+        builder.AppendLine("never what a program reads by itself: the builds, tests and runners the leg tools run");
+        builder.AppendLine("are the repository's own code, which opens files as the user it runs as, held beneath");
+        builder.AppendLine("this by the operating system's isolation alone (below); what no file tool reads or writes");
+        builder.AppendLine("is the slot itself, in any root.");
         builder.AppendLine("Where this tool cannot decide a");
         builder.AppendLine("call it denies it, never allows: nothing runs while the host that would answer is");
         builder.AppendLine("silent or gone. The policy is built and holds every action behind it; the claude-code");

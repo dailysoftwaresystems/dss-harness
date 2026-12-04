@@ -203,7 +203,8 @@ public static class PhaseParsers
     /// <summary>
     /// The program a runner starts, as its name is matched: the last part of its path, either separator, lower-cased,
     /// with a launcher's extension (<c>.exe</c>, <c>.cmd</c>, <c>.bat</c>, <c>.ps1</c>, <c>.sh</c>) taken off and a
-    /// Python's version (<c>python3.12</c>) read as <c>python</c>.
+    /// Python's version (<c>python3.12</c>) read as <c>python</c>, as the one reading of a program named with its version
+    /// reads it (<see cref="Agents.Policy.CommandAnalysis.IsVersionOf"/>).
     /// </summary>
     /// <param name="runner">The runner as an invocation names it.</param>
     internal static string ProgramOf(string runner)
@@ -219,7 +220,7 @@ public static class PhaseParsers
             }
         }
 
-        return name.StartsWith("python", StringComparison.Ordinal) && name["python".Length..].All(character => char.IsAsciiDigit(character) || character == '.') ? "python" : name;
+        return Agents.Policy.CommandAnalysis.IsVersionOf(name, "python") ? "python" : name;
     }
 
     /// <summary>

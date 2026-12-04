@@ -163,18 +163,6 @@ public static partial class HelpTopics
         builder.AppendLine(line.ToString());
     }
 
-    /// <summary>
-    /// How the forms of git's commands that write its state (<see cref="Agents.Policy.AgentPolicy.GitStateForms"/>) are met
-    /// among a command's words, said once for the worktree rules and the hold a run puts on a side-task.
-    /// </summary>
-    private const string GitStateFormsMet =
-        "the option met wherever it stands among the command's words, by any cluster that holds its letter or any start "
-        + "of its name git takes, and a word the shell expands held as one that may be it where its expansion may give "
-        + "it - a word it begins, quoted or not, one after a start the option's own may have (-f$X), or one the shell "
-        + "splits into words of their own where it stands unquoted (--depth=$n), the refusal saying that quoting it "
-        + "lets it through - never a quoted one inside a word that begins otherwise (--depth=\"$n\", "
-        + "\"refs/heads/$b:refs/remotes/o/$b\"), nor a pattern whose every match begins so (refs/heads/*)";
-
     /// <summary>One reference topic.</summary>
     /// <param name="Name">The name it is asked for by, and advertised under.</param>
     /// <param name="Aliases">The other names it answers to.</param>

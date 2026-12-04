@@ -1,7 +1,6 @@
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Output;
-using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Repository;
@@ -14,12 +13,15 @@ namespace DssHarness.Core.Repository;
 /// </remarks>
 /// <param name="gitClient">Asks git where the tree and its main checkout are.</param>
 /// <param name="fileSystem">Looks for an agent's repository's own configuration, and for a kept tree's <c>.git</c>.</param>
-/// <param name="platform">How paths compare.</param>
-public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSystem, IHostPlatform platform) : IRepositoryLocator
+/// <param name="pins">
+/// What every live launch's work writes (<see cref="GitDirectoryPins.WorkWrites"/>): where it writes the tree, a <c>.git</c>
+/// that is a link is refused, never followed, and elsewhere followed as git follows it; none known where null.
+/// </param>
+public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSystem, GitDirectoryPins? pins = null) : IRepositoryLocator
 {
     private readonly IGitClient _gitClient = gitClient;
     private readonly IFileSystem _fileSystem = fileSystem;
-    private readonly IHostPlatform _platform = platform;
+    private readonly GitDirectoryPins? _pins = pins;
 
     public async Task<HarnessLayout?> LocateAsync(
         string startDirectory,
@@ -27,7 +29,7 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(startDirectory);
 
-        var known = SessionTrees.OfSession(_platform.PathComparison);
+        var known = SessionTrees.OfSession();
 
         if (known?.Find(startDirectory, _fileSystem) is { } found)
         {
@@ -89,23 +91,23 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
         // An agent's tree is a repository of its own, which git names its own main checkout: its mark names the main
         // checkout it was made from, taken as the tree's only where that checkout still lends it its objects. One whose
         // checkout does not is refused, never taken for a main checkout: every path derived from it would be the agent's.
-        if (!PathContainment.AreSame(main.Path, repositoryRoot, _platform.PathComparison))
+        if (!PathContainment.AreSame(main.Path, repositoryRoot, HeldDirectory.NamesCompared))
         {
             return new HarnessLayout(repositoryRoot, main.Path);
         }
 
         // A mark an engine's session found lent - here, or where an agent's tree was told (AgentRepositories.IsAtAsync) - by
         // a main checkout the session located is the tree's still: what NotLentAsync asks, answered by the session.
-        var known = SessionTrees.OfSession(_platform.PathComparison);
+        var known = SessionTrees.OfSession();
 
         if (known?.LentMarkOf(repositoryRoot, _fileSystem) is { } lent && known.IsMainCheckout(lent.MainCheckout, _fileSystem))
         {
             return new HarnessLayout(repositoryRoot, lent.MainCheckout);
         }
 
-        if (AgentRepositoryMark.Read(_fileSystem, repositoryRoot) is { } mark)
+        if (AgentRepositoryMark.Read(_fileSystem, repositoryRoot, WorkWrites) is { } mark)
         {
-            if (await mark.NotLentAsync(_gitClient, _fileSystem, _platform, repositoryRoot, cancellationToken).ConfigureAwait(false) is { } why)
+            if (await mark.NotLentAsync(_gitClient, _fileSystem, repositoryRoot, WorkWrites, cancellationToken).ConfigureAwait(false) is { } why)
             {
                 throw new HarnessException(
                     HarnessExit.Refused,
@@ -120,4 +122,7 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
 
         return new HarnessLayout(repositoryRoot, main.Path);
     }
+
+    /// <summary>Whether any live launch's work may write <paramref name="place"/>, whole: none known where no pins are given.</summary>
+    private bool WorkWrites(string place) => GitDirectoryPins.WorkWritesOf(_pins, place);
 }

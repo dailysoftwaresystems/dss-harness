@@ -194,8 +194,8 @@ public static class ClaudeSettings
     /// <summary>
     /// The deny rules of one ground: a read of each credential slot and Claude Code directory, and of
     /// each place the user keeps credentials in - all a directory holds, a file itself - and
-    /// each restriction as Claude Code spells its own - a <c>Run</c> rule a <c>Bash</c> prefix rule,
-    /// a path rule absolute once for each root of the launch, but where its pattern there would
+    /// each restriction as Claude Code spells its own - a path rule absolute once for each root of
+    /// the launch, but where its pattern there would
     /// cover a root the launch writes, a <c>Write</c> rule as an <c>Edit</c> rule, a <c>Web</c> rule a <c>WebFetch</c> domain rule and, where it
     /// refuses the web whole, <c>WebSearch</c> beside it.
     /// </summary>
@@ -229,13 +229,6 @@ public static class ClaudeSettings
 
             switch (rule.Verb)
             {
-                case AgentRuleVerb.Run:
-                    yield return rule.Pattern.EndsWith(" *", StringComparison.Ordinal)
-                        ? $"Bash({rule.Pattern[..^2]}:*)"
-                        : $"Bash({rule.Pattern})";
-
-                    break;
-
                 case AgentRuleVerb.Write:
                 case AgentRuleVerb.Read:
                     foreach (var deny in PathDenyRules(rule, roots, writable, comparison))

@@ -263,49 +263,17 @@ public sealed partial class GitClient
             throw new HarnessException(HarnessExit.CommandFailed, $"git began a part of a diff with a header this build cannot read: '{ReportText.Printable(header)}'.");
         }
 
-        return GitName.FromBytes(quoted ? Unquoted(name, header) : name);
-    }
-
-    /// <summary>
-    /// A name git quoted - each byte it escapes written as a backslash and a letter, or as three octal digits - as its bytes,
-    /// one to a character.
-    /// </summary>
-    /// <exception cref="HarnessException">An escape git does not write.</exception>
-    private static string Unquoted(string quoted, string header)
-    {
-        var bytes = new StringBuilder(quoted.Length);
-
-        for (var at = 0; at < quoted.Length; at++)
+        if (!quoted)
         {
-            if (quoted[at] != '\\')
-            {
-                bytes.Append(quoted[at]);
-                continue;
-            }
-
-            char? escaped = at + 1 < quoted.Length ? quoted[at + 1] switch
-            {
-                'a' => '\a', 'b' => '\b', 't' => '\t', 'n' => '\n', 'v' => '\v', 'f' => '\f', 'r' => '\r', '"' => '"', '\\' => '\\',
-                _ => null,
-            } : null;
-
-            if (escaped is { } character)
-            {
-                bytes.Append(character);
-                at++;
-            }
-            else if (at + 3 < quoted.Length && quoted[at + 1] is >= '0' and <= '3' && quoted[at + 2] is >= '0' and <= '7' && quoted[at + 3] is >= '0' and <= '7')
-            {
-                bytes.Append((char)(((quoted[at + 1] - '0') * 64) + ((quoted[at + 2] - '0') * 8) + (quoted[at + 3] - '0')));
-                at += 3;
-            }
-            else
-            {
-                throw new HarnessException(HarnessExit.CommandFailed, $"git began a part of a diff with a name quoted in a form this build cannot read: '{ReportText.Printable(header)}'.");
-            }
+            return GitName.FromBytes(name);
         }
 
-        return bytes.ToString();
+        // Quoted: read back by the one reader of git's quoting, its bytes carried one to a character.
+        var bytes = Encoding.Latin1.GetBytes($"\"{name}\"");
+
+        return GitName.Unquoted(bytes, out var end) is { } unquoted && end == bytes.Length
+            ? GitName.FromBytes(Encoding.Latin1.GetString(unquoted))
+            : throw new HarnessException(HarnessExit.CommandFailed, $"git began a part of a diff with a name quoted in a form this build cannot read: '{ReportText.Printable(header)}'.");
     }
 
     public Task BlameAsync(

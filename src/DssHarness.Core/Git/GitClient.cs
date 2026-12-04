@@ -844,10 +844,17 @@ public sealed partial class GitClient(
 
     /// <summary>
     /// The directory <paramref name="index"/> of the repository at <paramref name="directory"/> is in, held by its handle from
-    /// the repository's top where it is below it - its <c>.git</c> opened as itself, a link there refused - and from itself
-    /// where it is elsewhere, a linked worktree's: where the tool itself writes the files of an index.
+    /// the repository's top where it is below it - its <c>.git</c> a link refused where the work writes the tree, and followed
+    /// where none does (<see cref="GitDirectoryFiles"/>) - and from itself where it is elsewhere, a linked worktree's: where
+    /// the tool itself writes the files of an index.
     /// </summary>
-    private HeldDirectory IndexDirectory(string directory, string index) => GitDirectoryFiles.Held(_fileSystem, directory, index);
+    private HeldDirectory IndexDirectory(string directory, string index) => GitDirectoryFiles.Held(_fileSystem, directory, index, WorkWrites);
+
+    /// <summary>
+    /// Whether any live launch's work may write <paramref name="place"/>, as the pins answer it (<see cref="GitDirectoryPins.WorkWrites"/>):
+    /// none this client knows of where it keeps no pins.
+    /// </summary>
+    private bool WorkWrites(string place) => GitDirectoryPins.WorkWritesOf(pins, place);
 
     public async Task CheckOutAtAsync(string directory, string commit, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
     {
@@ -1665,7 +1672,7 @@ public sealed partial class GitClient(
         // there - the merge finished, or given up, between the look and the read - is no merge.
         try
         {
-            return GitDirectoryFiles.Read(_fileSystem, directory, path) is { } read
+            return GitDirectoryFiles.Read(_fileSystem, directory, path, WorkWrites) is { } read
                 ? [.. Encoding.UTF8.GetString(read).Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0)]
                 : [];
         }
@@ -2297,6 +2304,7 @@ public sealed partial class GitClient(
 
         if (over is null && hooks is null)
         {
+            var askedIn = directory;
             var met = await _mirrors.MeetAsync(
                 pins,
                 directory,
@@ -2307,6 +2315,7 @@ public sealed partial class GitClient(
                 cancellationToken,
                 given => RefreshAsync(given, cancellationToken),
                 (given, leftOut, marked) => MarkAsync(given, leftOut, marked, cancellationToken),
+                (remotes, legacy) => ReachAsync(askedIn, remotes, legacy, cancellationToken),
                 say).ConfigureAwait(false);
 
             if (met.Refused is { } refused)
@@ -2471,6 +2480,58 @@ public sealed partial class GitClient(
         }
 
         return answered;
+    }
+
+    /// <summary>
+    /// What git reaches by the remotes a command line asks of (<see cref="GitMirrors.RemotesAsked"/>), asked of git itself in
+    /// <paramref name="directory"/> as every git of the tool's there is asked, with the command line's own options before
+    /// its verb (<see cref="GitRemotes"/>): its configuration, listed whole once - every level and include git reads; the
+    /// branch HEAD names, where a default is asked and a branch's remote is set; and the addresses chosen, listed once as git
+    /// reaches them, its rewrites made - three questions at most, however many words, remotes and groups. Where git could
+    /// not answer one, what it reaches is not known, and why is said.
+    /// </summary>
+    /// <param name="directory">Where git is asked, as the command was.</param>
+    /// <param name="asked">What the command line asks of git's remotes.</param>
+    /// <param name="legacy">The remote git's legacy files keep by a name (<see cref="GitRemotes.Legacy"/>).</param>
+    /// <param name="cancellationToken">Stops the questions.</param>
+    private async Task<GitRemoteReach> ReachAsync(string directory, GitRemoteAsk asked, Func<string, GitLegacyRemote?> legacy, CancellationToken cancellationToken)
+    {
+        var listed = await RunCoreAsync(directory, [.. asked.Global, .. GitRemotes.ConfigurationAsked], echoOutput: false, indexFile: null, standardInput: null, cancellationToken).ConfigureAwait(false);
+
+        if (!listed.Succeeded)
+        {
+            return GitRemoteReach.NotKnown($"git could not list its configuration ({listed.FailureMessage})");
+        }
+
+        var settings = GitRemoteSettings.Of(listed.StandardOutput);
+        string? branch = null;
+
+        if (GitRemotes.AsksBranch(asked, settings))
+        {
+            var head = await RunCoreAsync(directory, [.. asked.Global, .. GitRemotes.BranchAsked], echoOutput: false, indexFile: null, standardInput: null, cancellationToken).ConfigureAwait(false);
+
+            // 1 says HEAD names no branch.
+            if (head is not { TimedOut: false, ExitCode: 0 or 1 })
+            {
+                return GitRemoteReach.NotKnown($"git could not say which branch HEAD names ({head.FailureMessage})");
+            }
+
+            branch = head.Succeeded ? GitRemotes.BranchOf(head.StandardOutput) : null;
+        }
+
+        var choice = GitRemotes.Chosen(asked, settings, branch, legacy);
+
+        // Git is asked nothing more where the choice is not known or chooses none.
+        if (choice.Unknown is not null || choice.Raws.Count == 0)
+        {
+            return GitRemotes.Reached(choice, string.Empty);
+        }
+
+        var listedAddresses = await RunCoreAsync(directory, [.. asked.Global, .. GitRemotes.AddressesAsked], echoOutput: false, indexFile: null, standardInput: null, cancellationToken, settings: choice.Settings).ConfigureAwait(false);
+
+        return listedAddresses.Succeeded
+            ? GitRemotes.Reached(choice, listedAddresses.StandardOutput)
+            : GitRemoteReach.NotKnown($"git could not list the addresses it reaches ({listedAddresses.FailureMessage})");
     }
 
     /// <summary>

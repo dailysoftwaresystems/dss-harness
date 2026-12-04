@@ -11,11 +11,14 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// The tool's own registrations (<see cref="ServiceRegistration.AddDssHarness"/>) as a test builds them in process: the
-/// very services a command resolves, save that their programs run through a process runner whose contain-exec is the
-/// built CLI (<see cref="CliRunner.CliProgram"/>), as <see cref="HarnessFactory"/>'s does. The one place a test builds
+/// very services a command resolves, save two, each as <see cref="HarnessFactory"/>'s are. Their programs run through a
+/// process runner whose contain-exec is the built CLI (<see cref="CliRunner.CliProgram"/>): the one place a test builds
 /// them, so no registration of a test's starts a contained child through the program running it - which in a test is
 /// the test host, and answers contain-exec with its own help into a pipe nobody reads: a leg a test's scene admitted by
-/// mistake would hang the test host there, rather than run and fail the assertion that it waits.
+/// mistake would hang the test host there, rather than run and fail the assertion that it waits. And their machine is a
+/// user's process whose account's home is the test process's own (<see cref="Elevation.User"/>): what every process of
+/// the account shares - the lock of every mirror's place, the record of what each launch's work writes - is kept in the
+/// test's own directory, never the machine user's, which no variable moves.
 /// </summary>
 /// <remarks>
 /// <see cref="CompositionRootTests"/> alone builds the registrations bare, for its subject is the root as a command
@@ -35,6 +38,7 @@ internal static class TestRegistrations
         Func<IServiceProvider, ISuperuserPrompt>? prompt = null)
         => new ServiceCollection()
             .AddDssHarness(options, operation, output, prompt)
+            .Replace(ServiceDescriptor.Singleton<IHostPlatform>(Elevation.User))
             .Replace(ServiceDescriptor.Singleton<IProcessRunner>(provider => new ProcessRunner(
                 provider.GetRequiredService<IHostPlatform>(),
                 provider.GetRequiredService<IFilePermissions>(),

@@ -167,17 +167,26 @@ public static partial class HelpTopics
         builder.AppendLine("at once, or runs without one, saying so. What is heavy is said in one place: a build");
         builder.AppendLine("one of the build adapters knows - dotnet run and watch among them, which build first,");
         builder.AppendLine("but with --no-build - or a test runner one of the shard strategies knows; a program");
-        builder.AppendLine("only asked its version or its help is neither. A wrapper's and a runner's options are");
-        builder.AppendLine("read by its own grammar (nice -n10, time -f, exec -a), and a project's script npm, pnpm");
-        builder.AppendLine("or yarn runs by its text, a script it runs followed. What the reading cannot tell - a");
-        builder.AppendLine("script it cannot parse, a wrapper's or a runner's option it does not know, a word the");
-        builder.AppendLine("shell fills in where a build tool's or a test runner's words decide, scripts that run");
-        builder.AppendLine("each other round - is heavy by the program's name, a wait at most. This tool, however");
+        builder.AppendLine("only asked its version or its help is neither. A wrapper's, a runner's and a shell's");
+        builder.AppendLine("options are read by its own grammar (nice -n10, time -f, exec -a, zsh --emulate sh,");
+        builder.AppendLine("bash -o), and a project's script npm, pnpm or yarn runs by its text, a script it runs");
+        builder.AppendLine("followed. What the reading cannot tell - a script it cannot parse, a wrapper's, a");
+        builder.AppendLine("runner's or a shell's option it does not know, a word the shell fills in where a build");
+        builder.AppendLine("tool's or a test runner's words decide, a script csh, tcsh or fish runs, whose grammar");
+        builder.AppendLine("is no POSIX shell's, a file a shell runs as it starts or a library a loader loads named");
+        builder.AppendLine("by what the shell fills in, scripts that run each other round - is heavy by the");
+        builder.AppendLine("program's name, a wait at most. This tool, however");
         builder.AppendLine("it is spelt, is never held so, and a step or a line running it beside a heavy");
         builder.AppendLine("program is refused. Each says nothing of a slot it took without a wait, and is told the");
         builder.AppendLine($"slot's record in {LegAdmission.ProcessSlotVariable}: a command of this tool it starts runs under");
         builder.AppendLine("that slot, as one a shard starts does. One not given its slot in the time its rule");
-        builder.AppendLine("allows is not-admitted, and never started.");
+        builder.AppendLine("allows is not-admitted, and never started. A project's scripts a package manager runs");
+        builder.AppendLine("are its lifecycle's too: npm's and yarn's lifecycle commands (install, ci, add, pack,");
+        builder.AppendLine("publish, version and their kind, yarn 1's and yarn 4's at once) run the lifecycle scripts");
+        builder.AppendLine("each runs, in its order, and every pnpm command but a script's run is read as an install");
+        builder.AppendLine("that runs every lifecycle script the project defines, for pnpm's own code is not at hand");
+        builder.AppendLine("to tell which install. A program named by a Windows short name is read as its long name");
+        builder.AppendLine("where the command runs, as a set-up's confinement reads it.");
         builder.AppendLine();
         builder.AppendLine("Declared in the machine's own settings file, under defaults, or under hosts.local or");
         builder.AppendLine("an ssh host: each field from the first of them that declares it - the settings file,");
@@ -313,7 +322,13 @@ public static partial class HelpTopics
         builder.AppendLine("keeps it - the passwd entry's on Linux and macOS, the profile folder on Windows -");
         builder.AppendLine($"which no variable moves, {UserState.Variable}, XDG_CACHE_HOME, LOCALAPPDATA and");
         builder.AppendLine("HOME among them, so every process of the account, whatever it was given, holds one");
-        builder.AppendLine("lock for a place and reads every launch's record.");
+        builder.AppendLine("lock for a place and reads every launch's record. Two accounts hold two: a place two");
+        builder.AppendLine("accounts work in at once - one repository each may write, the tool of each run over");
+        builder.AppendLine("it - is guarded by no one lock of the tool's, so a mirror's place is held apart only");
+        builder.AppendLine("among one account's processes; what guards the repository itself lives with it, so");
+        builder.AppendLine("every account meets it - git's own lock files in the git directory, which the way");
+        builder.AppendLine("back from a mirror takes as a git does, and the run lock in the main checkout's");
+        builder.AppendLine($"{HarnessLayout.DirectoryName}/{HarnessLayout.LockFileName}.");
 
         return builder.ToString();
     }

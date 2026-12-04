@@ -702,7 +702,7 @@ public sealed class FlowOutputLogsTests
         // An agent's tree: a repository of its own, which names the main checkout as its own.
         var agent = Path.Combine(new HarnessLayout(root!, root!).WorktreesDirectoryUnder(OrchestrationKit.Settings.Root), "r1", "a1");
         Directory.CreateDirectory(Path.GetDirectoryName(agent)!);
-        Assert.Null((await new DssHarness.Core.Worktrees.AgentRepositories(repository.Harness.GitClient, repository.Harness.FileSystem, repository.Harness.Platform)
+        Assert.Null((await new DssHarness.Core.Worktrees.AgentRepositories(repository.Harness.GitClient, repository.Harness.FileSystem)
             .MakeAsync(root!, DssHarness.Core.Worktrees.WorktreeAddress.Nested("r1", "a1"), agent, Token)).Failure);
 
         foreach (var (refused, inTree) in new[] { (Path.Combine(tree, "r1.log"), root), (Path.Combine(tree, "not", "made", "yet.log"), root), (Path.Combine(tree, "tracked.zip"), root), (Path.Combine(agent, "r1.log"), agent) })
@@ -773,6 +773,43 @@ public sealed class FlowOutputLogsTests
             $"--output-logs names '{refused}', inside the work tree '{linkedRoot}' of the repository's main checkout or an agent's, which does not ignore it: it would be handed to the run's agents as uncommitted state; name a path outside the tree or one git ignores. Nothing was started.",
             await refusing.CheckAsync(refused, ["dssharness"], tree, Token));
         Assert.Null(refusing.Target);
+    }
+
+    /// <summary>
+    /// Where the system takes one letter case for another, a path spelt in another case is in the run's places, by the one
+    /// rule of whether two paths are one place (<see cref="HeldDirectory.NamesCompared"/>): one inside the repository's
+    /// orchestrators is refused, and an agent's tree whose mark names the run's main checkout in another case is the
+    /// run's, a path in it that it does not ignore refused.
+    /// </summary>
+    [Fact]
+    public async Task APathSpeltInAnotherCase_IsInTheRunsPlaces_WhereTheSystemTakesOneCaseForAnother()
+    {
+        Assert.SkipUnless(HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
+
+        var (repository, _) = await FlowServiceTests.RepositoryAsync(Paused);
+        using var disposed = repository;
+        var tree = repository.Path;
+        var layout = (await repository.Harness.RepositoryLocator.LocateAsync(tree, Token))!;
+        var inside = Path.Combine(Path.GetDirectoryName(layout.OrchestratorsDirectory)!, Path.GetFileName(layout.OrchestratorsDirectory).ToUpperInvariant(), "logs.zip");
+        var logs = Logs(repository.Harness);
+
+        Assert.Equal(
+            $"--output-logs names '{inside}', inside '{layout.OrchestratorsDirectory}', where every run keeps its own records; name a file outside it. Nothing was started.",
+            await logs.CheckAsync(inside, ["dssharness"], tree, Token));
+
+        // An agent's tree whose mark names the run's main checkout spelt in another case.
+        var root = (await repository.Harness.GitClient.GetRepositoryRootAsync(tree, Token))!;
+        var agent = Path.Combine(new HarnessLayout(root, root).WorktreesDirectoryUnder(OrchestrationKit.Settings.Root), "r1", "a1");
+        Directory.CreateDirectory(Path.GetDirectoryName(agent)!);
+        Assert.Null((await new DssHarness.Core.Worktrees.AgentRepositories(repository.Harness.GitClient, repository.Harness.FileSystem)
+            .MakeAsync(root, DssHarness.Core.Worktrees.WorktreeAddress.Nested("r1", "a1"), agent, Token)).Failure);
+        await repository.Harness.RunGitAsync(agent, ["config", "--file", Path.Combine(agent, ".git", "config"), AgentRepositoryMark.MainCheckoutKey, root.ToUpperInvariant()], Token);
+        var refused = Path.Combine(agent, "r1.log");
+        var refusing = Logs(repository.Harness);
+
+        Assert.Equal(
+            $"--output-logs names '{refused}', inside the work tree '{agent}' of the repository's main checkout or an agent's, which does not ignore it: it would be handed to the run's agents as uncommitted state; name a path outside the tree or one git ignores. Nothing was started.",
+            await refusing.CheckAsync(refused, ["dssharness"], tree, Token));
     }
 
     /// <summary>A relative path is read from the directory the process stands in, whose directories on the way are made.</summary>

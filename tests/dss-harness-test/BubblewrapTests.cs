@@ -7,9 +7,9 @@ namespace DssHarness.Tests;
 /// <summary>
 /// The system's bubblewrap: from doubles of the machine on every system, the probe refuses one the user could replace and
 /// proves one only the system writes, scoped by Landlock where the kernel has it; then run for real on Linux, the probe
-/// proves it once for the process, and the profile a step's launch is given over a real repository keeps a command inside
+/// proves it once for the process, and the profile a step's leg work is given over a real repository keeps a command inside
 /// from a credential slot's file, every place the user keeps credentials in but ssh's known_hosts and config, git's hooks,
-/// the tool's state, the launch's own directory and every place outside its roots, and from moving any directory above
+/// the tool's state, the run's records and every place outside its roots, and from moving any directory above
 /// them, while it writes its worktree, its own temporary directory and its caches and git stages there; and a push reaches
 /// the user's SSH agent inside ssh's hidden directory, where its key stays unread. The real tests are skipped where this machine's bubblewrap does not prove itself, saying
 /// why and the remedy - and failed instead where the machine says it holds every build tool, as the continuous
@@ -37,12 +37,12 @@ public sealed class BubblewrapTests
     }
 
     /// <summary>
-    /// A command inside a step's launch reads no file of a credential slot - the slot is an empty place there - and writes
-    /// neither git's hooks, the tool's state nor the launch's own directory, the system saying each is read-only; it
-    /// writes its worktree, and git stages that file into the repository's index from inside.
+    /// A command of a step's leg work reads no file of a credential slot - the slot is an empty place there - and writes
+    /// neither git's hooks, the tool's state nor the run's records - a launch's own directory among them - the system
+    /// saying each is read-only; it writes its worktree, and git stages that file into the repository's index from inside.
     /// </summary>
     [Fact]
-    public async Task ACommandInside_ReadsNoSlot_WritesNoHookStateOrLaunch_ButItsWorktree_WhereGitStages()
+    public async Task ACommandInside_ReadsNoSlot_WritesNoHookStateOrRecords_ButItsWorktree_WhereGitStages()
     {
         using var temp = new TempDirectory();
         using var home = new TempDirectory();
@@ -54,10 +54,10 @@ public sealed class BubblewrapTests
         var launched = Path.Combine(launch.Directory, "planted");
         var made = Path.Combine(launch.Worktree, "made.txt");
 
-        var read = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "/bin/sh", "-c", "cat \"$1\"", "sh", launch.Canary);
-        var wrote = new[] { hook, state, launched }.Select(place => (place, RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", place))).ToList();
-        var worked = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "/bin/sh", "-c", "printf made > \"$1\"", "sh", made);
-        var staged = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "git", "add", "made.txt");
+        var read = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", "cat \"$1\"", "sh", launch.Canary);
+        var wrote = new[] { hook, state, launched }.Select(place => (place, RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", place))).ToList();
+        var worked = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", "printf made > \"$1\"", "sh", made);
+        var staged = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "git", "add", "made.txt");
 
         Assert.Equal((1, string.Empty), (read.ExitCode, read.StandardOutput));
         Assert.Contains("No such file or directory", read.StandardError, StringComparison.Ordinal);
@@ -77,31 +77,31 @@ public sealed class BubblewrapTests
     }
 
     /// <summary>
-    /// A Claude Code launch's outer layer holds its process alone: a command run inside it reads no file of a credential
+    /// A Claude Code launch's own layer holds its process alone: a command run inside it reads no file of a credential
     /// slot and writes neither git's hooks nor anything of the launch's own records, which stay sealed, but Claude Code's
-    /// own directory and its own temporary directory beside its commands' in the run's temp; no layer is started inside
-    /// it, for every layer allows no further namespace.
+    /// own directory and its own temporary directory in the run's temp; no layer is started inside it, for every layer
+    /// allows no further namespace.
     /// </summary>
     [Fact]
-    public async Task AClaudeCodeLaunchsOuterLayer_HoldsItsProcessAlone_WithItsOwnTemporaryDirectory()
+    public async Task AClaudeCodeLaunchsLayer_HoldsItsProcessAlone_WithItsOwnTemporaryDirectory()
     {
         using var temp = new TempDirectory();
         using var home = new TempDirectory();
         var platform = RealIsolation.Platform();
         await ProvedAsync(platform, temp.Path);
         var launch = await RealIsolation.StepLaunchAsync(temp, home, platform);
-        var outer = Assert.IsType<ProcessIsolation>(launch.ClaudeCode);
-        var claudeTemp = outer.Profile.Temp!;
+        var claudeCode = Assert.IsType<ProcessIsolation>(launch.ClaudeCode);
+        var claudeTemp = claudeCode.Profile.Temp!;
         var hook = Path.Combine(launch.Kit.Main, ".git", "hooks", "pre-commit");
         var settings = Path.Combine(launch.Directory, ClaudeLaunch.SettingsFileName);
         var written = Path.Combine(launch.Claude, "written");
         var planted = Path.Combine(launch.Directory, "planted");
         var inTemp = Path.Combine(claudeTemp, "w");
 
-        // Run as Claude Code's own process runs: in the outer layer itself.
-        var read = await RealIsolation.InsideAsync(outer, launch.Worktree, "/bin/sh", "-c", "cat \"$1\"", "sh", launch.Canary);
-        var sealedWrites = new[] { hook, settings, planted }.Select(place => (place, RealIsolation.InsideAsync(outer, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", place))).ToList();
-        var own = await RealIsolation.InsideAsync(outer, launch.Worktree, "/bin/sh", "-c", ": > \"$1\" && : > \"$2\"", "sh", written, inTemp);
+        // Run as Claude Code's own process runs: in its layer itself.
+        var read = await RealIsolation.InsideAsync(claudeCode, launch.Worktree, "/bin/sh", "-c", "cat \"$1\"", "sh", launch.Canary);
+        var sealedWrites = new[] { hook, settings, planted }.Select(place => (place, RealIsolation.InsideAsync(claudeCode, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", place))).ToList();
+        var own = await RealIsolation.InsideAsync(claudeCode, launch.Worktree, "/bin/sh", "-c", ": > \"$1\" && : > \"$2\"", "sh", written, inTemp);
 
         Assert.Equal((1, string.Empty), (read.ExitCode, read.StandardOutput));
         Assert.Contains("No such file or directory", read.StandardError, StringComparison.Ordinal);
@@ -139,7 +139,7 @@ public sealed class BubblewrapTests
 
         foreach (var (anchor, said) in new[] { (git, "Read-only file system"), (config, "Read-only file system"), (own, "Device or resource busy") })
         {
-            var moved = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "/bin/sh", "-c", "mv \"$1\" \"$1-moved\"", "sh", anchor);
+            var moved = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", "mv \"$1\" \"$1-moved\"", "sh", anchor);
 
             Assert.NotEqual(0, moved.ExitCode);
             Assert.True(moved.StandardError.Contains(said, StringComparison.Ordinal), $"{anchor}: {moved.StandardError}");
@@ -149,11 +149,11 @@ public sealed class BubblewrapTests
     }
 
     /// <summary>
-    /// A command inside a step's launch over an agent's repository writes that repository's own git and nothing of the main
+    /// A command of a step's leg work over an agent's repository writes that repository's own git and nothing of the main
     /// checkout's: git update-ref makes a ref of its own there and git add stages a file into its index, while writing the
     /// main checkout's own refs, the repository's alternates - which lend it the main checkout's objects - and a
     /// hard link from the main checkout's object store into the repository each fails, the link across the mounts bubblewrap
-    /// made (EXDEV) - so nothing the agent runs writes or gains a second name on a file of the main checkout's, whose refs
+    /// made (EXDEV) - so nothing the agents' work runs writes or gains a second name on a file of the main checkout's, whose refs
     /// stand exactly as they stood and whose store fsck finds clean. This is the hard-link canary of Linux's bubblewrap:
     /// where it fails, bubblewrap allows the link, and the profile must deny it.
     /// </summary>
@@ -177,13 +177,13 @@ public sealed class BubblewrapTests
         await launch.Kit.Harness.RunGitAsync(main, ["repack", "--quiet", "-ad"], Token);
         var pack = Assert.Single(Directory.GetFiles(Path.Combine(git, "objects", "pack"), "*.pack"));
 
-        var updated = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "git", "update-ref", "refs/heads/made", head);
+        var updated = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "git", "update-ref", "refs/heads/made", head);
         var made = Path.Combine(launch.Worktree, "made.txt");
         await File.WriteAllTextAsync(made, "made", Token);
-        var staged = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "git", "add", "made.txt");
-        var mainsRef = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", branchFile);
-        var alternates = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", Path.Combine(own, "objects", "info", "alternates"));
-        var linked = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "/bin/ln", pack, Path.Combine(launch.Worktree, "hard"));
+        var staged = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "git", "add", "made.txt");
+        var mainsRef = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", branchFile);
+        var alternates = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", Path.Combine(own, "objects", "info", "alternates"));
+        var linked = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/ln", pack, Path.Combine(launch.Worktree, "hard"));
 
         Assert.Equal((0, 0), (updated.ExitCode, staged.ExitCode));
         Assert.Equal([$"refs/heads/made {head}"], (await launch.Kit.Harness.GitClient.RunAsync(launch.Worktree, ["for-each-ref", "--format=%(refname) %(objectname)"], cancellationToken: Token)).OutputLines);
@@ -201,7 +201,7 @@ public sealed class BubblewrapTests
 
     /// <summary>
     /// A command inside writes nowhere on the machine but its roots: a place beside the repository is read-only; the system's
-    /// temporary directory is the launch's own, so what it writes there lands in that one and never in the machine's; and
+    /// temporary directory is the work's own, so what it writes there lands in that one and never in the machine's; and
     /// each declared tool cache is named to it inside the isolation's own.
     /// </summary>
     [Fact]
@@ -214,11 +214,11 @@ public sealed class BubblewrapTests
         var launch = await RealIsolation.StepLaunchAsync(temp, home, platform);
         var beside = Path.Combine(temp.Path, "planted");
         var name = "dssharness-" + Guid.NewGuid().ToString("N");
-        var profile = launch.Commands.Profile;
+        var profile = launch.Work.Profile;
 
-        var outside = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", beside);
-        var temporary = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "/bin/sh", "-c", ": > \"/tmp/$1\"", "sh", name);
-        var cache = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "/bin/sh", "-c", "printf %s \"$npm_config_cache\"");
+        var outside = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", beside);
+        var temporary = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", ": > \"/tmp/$1\"", "sh", name);
+        var cache = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", "printf %s \"$npm_config_cache\"");
 
         Assert.NotEqual(0, outside.ExitCode);
         Assert.Contains("Read-only file system", outside.StandardError, StringComparison.Ordinal);
@@ -269,11 +269,11 @@ public sealed class BubblewrapTests
     }
 
     /// <summary>
-    /// A package an agent's command plants in its caches is not in the caches the repository's hooks over the main
-    /// checkout are given - another write scope's, which the agent's command can neither find by its variable nor write.
+    /// A package a step's leg work plants in its caches is not in the caches the repository's hooks over the main checkout
+    /// are given - another write scope's, which the leg's work can neither find by its variable nor write.
     /// </summary>
     [Fact]
-    public async Task APackageAnAgentPlantsInItsCaches_IsNotInTheCachesOfTheHooksOverTheMainCheckout()
+    public async Task APackageALegsWorkPlantsInItsCaches_IsNotInTheCachesOfTheHooksOverTheMainCheckout()
     {
         using var temp = new TempDirectory();
         using var home = new TempDirectory();
@@ -284,7 +284,7 @@ public sealed class BubblewrapTests
         using var hooks = await new Core.Agents.Isolation.AgentIsolation(platform, launch.Kit.Harness.GitClient, launch.Kit.Harness.FileSystem, new HomedPlatform(home.Path))
             .ForExecutionAsync(config, Core.Agents.Isolation.ExecutionGrounds.OfHooks(config, launch.Kit.Main, launch.Kit.Main, sshAgent: false), launch.Kit.Main, Token);
 
-        var planted = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "/bin/sh", "-c", "mkdir -p \"$NUGET_PACKAGES\" && printf planted > \"$NUGET_PACKAGES/planted.targets\" && printf %s \"$NUGET_PACKAGES\"");
+        var planted = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", "mkdir -p \"$NUGET_PACKAGES\" && printf planted > \"$NUGET_PACKAGES/planted.targets\" && printf %s \"$NUGET_PACKAGES\"");
         var found = await RealIsolation.InsideAsync(hooks.ForProcess!, launch.Kit.Main, "/bin/sh", "-c", "test -e \"$NUGET_PACKAGES/planted.targets\"");
         var written = await RealIsolation.InsideAsync(hooks.ForProcess!, launch.Kit.Main, "/bin/sh", "-c", ": > \"$1/more.targets\"", "sh", planted.StandardOutput);
 
@@ -292,7 +292,7 @@ public sealed class BubblewrapTests
         Assert.Equal("planted", await File.ReadAllTextAsync(Path.Combine(planted.StandardOutput, "planted.targets"), Token));
         Assert.Equal(1, found.ExitCode);
         Assert.NotEqual(0, written.ExitCode);
-        Assert.False(File.Exists(Path.Combine(planted.StandardOutput, "more.targets")), "the hooks wrote the agent's caches");
+        Assert.False(File.Exists(Path.Combine(planted.StandardOutput, "more.targets")), "the hooks wrote the leg work's caches");
     }
 
     /// <summary>
@@ -338,7 +338,7 @@ public sealed class BubblewrapTests
     }
 
     /// <summary>
-    /// A command inside a step's launch reads no place the user keeps credentials in: ssh's directory is an empty place
+    /// A command of a step's leg work reads no place the user keeps credentials in: ssh's directory is an empty place
     /// that holds its known_hosts and config alone, read and never written; AWS's directory is an empty place; and the
     /// logins curl and git read are the null device, which nothing opens there - every one of them left as it was outside.
     /// </summary>
@@ -352,11 +352,11 @@ public sealed class BubblewrapTests
         var credentials = await RealIsolation.CredentialsAsync(home);
         var launch = await RealIsolation.StepLaunchAsync(temp, home, platform);
 
-        var listed = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "/bin/sh", "-c", "ls -A \"$1\"", "sh", Path.GetDirectoryName(credentials.Key)!);
-        var hidden = new[] { credentials.Key, credentials.Aws }.Select(place => (place, RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "/bin/sh", "-c", "cat \"$1\"", "sh", place))).ToList();
-        var netrc = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "/bin/sh", "-c", "cat \"$1\"", "sh", credentials.Netrc);
-        var read = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "/bin/sh", "-c", "cat \"$1\" \"$2\"", "sh", credentials.KnownHosts, credentials.Config);
-        var written = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", credentials.KnownHosts);
+        var listed = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", "ls -A \"$1\"", "sh", Path.GetDirectoryName(credentials.Key)!);
+        var hidden = new[] { credentials.Key, credentials.Aws }.Select(place => (place, RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", "cat \"$1\"", "sh", place))).ToList();
+        var netrc = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", "cat \"$1\"", "sh", credentials.Netrc);
+        var read = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", "cat \"$1\" \"$2\"", "sh", credentials.KnownHosts, credentials.Config);
+        var written = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", credentials.KnownHosts);
 
         Assert.Equal(0, listed.ExitCode);
         Assert.Equal(["config", "known_hosts"], listed.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries));
@@ -486,7 +486,7 @@ public sealed class BubblewrapTests
         Assert.Equal(
             ((IIsolationMechanism?)null,
                 $"bubblewrap '{program}' is one this user may replace ('{tools.Path}' is writable to them), and the tool runs it outside every isolation",
-                "install bubblewrap where only the system writes it (sudo apt-get install bubblewrap puts it in /usr/bin) and put that directory first on the PATH, or set agentPolicy.isolation to \"preferred\" to run agents on the words policy alone, said at every launch"),
+                "install bubblewrap where only the system writes it (sudo apt-get install bubblewrap puts it in /usr/bin) and put that directory first on the PATH, or set agentPolicy.isolation to \"preferred\" to build, test and run what the agents write with no isolation of the operating system's, said each time"),
             (found.Mechanism, found.Unavailable, found.Remedy));
         Assert.Empty(runner.Asked);
     }
@@ -511,7 +511,7 @@ public sealed class BubblewrapTests
 
         var bubblewrap = Assert.IsType<Bubblewrap>(found.Mechanism);
 
-        Assert.Equal((program, "0.9.0", scoped, scoped ? null : Bubblewrap.Unscoped, (string?)null), (bubblewrap.Program, bubblewrap.Version, bubblewrap.Scoped, bubblewrap.Leaves, bubblewrap.Unnested));
+        Assert.Equal((program, "0.9.0", scoped, scoped ? null : Bubblewrap.Unscoped), (bubblewrap.Program, bubblewrap.Version, bubblewrap.Scoped, bubblewrap.Leaves));
         Assert.Equal([(program, false), ("/bin/sh", true)], runner.Asked.Select(asked => (asked.FileName, asked.Contained)));
         Assert.Equal(bubblewrap, (Bubblewrap)runner.Asked[1].Isolation!.Mechanism);
     }
@@ -550,5 +550,5 @@ public sealed class BubblewrapTests
 
     /// <summary>The bubblewrap the probe proved: the test skipped where this is not Linux.</summary>
     private static Task<IIsolationMechanism> ProvedAsync(Core.Platform.IsolationPlatform platform, string tree)
-        => RealIsolation.ProvedAsync(platform, tree, OperatingSystem.IsLinux(), "Bubblewrap isolates an agent's commands on Linux alone.", "bubblewrap");
+        => RealIsolation.ProvedAsync(platform, tree, OperatingSystem.IsLinux(), "Bubblewrap isolates the agents' work on Linux alone.", "bubblewrap");
 }
