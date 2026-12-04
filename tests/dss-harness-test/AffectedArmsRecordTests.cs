@@ -102,7 +102,8 @@ public sealed class AffectedArmsRecordTests
             }
         }
 
-        Assert.Empty(problems);
+        // Each problem whole, one to a line: a list's assertion cuts every item short, and a cut why tells nothing.
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
     /// <summary>
