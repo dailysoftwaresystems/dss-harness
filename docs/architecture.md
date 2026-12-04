@@ -3372,8 +3372,12 @@ judges a configured one's as the configuration loads, which `AgentPolicy.RulePro
 one it cannot place refused, and a root or the home as each system makes it whole (`~/...`,
 `C:\ `); a variable naming a place on a device that is no drive and no share gives one no reader
 can tell (`HiddenPlace.Unplaced`), which no policy reads nor writes a rule of and no isolation
-hides: `AgentRunner` records a step over it `NotStarted` naming the variable, the policy refuses
-every path in those words, and the isolation leaves its launch or execution with none.
+hides - each reader asks `UserCredentials.UnplacedOf`: `AgentRunner` records a step over it `NotStarted`
+naming the variable, before any client, for every launch alike - a run's step, a side-task, a chat, the advisor,
+the reporter; the policy
+refuses every path in those words; and `AgentIsolation` decides, before it probes a mechanism, that every execution
+over it is refused under either mode of `agentPolicy.isolation` (`IsolationDecision.EveryMode`): a step's legs and a
+leg tool's (`FlowStepLegs`), a commit's and a push's hooks, naming the variable, nothing recorded as run outside.
 `SpeltPath.Machine` tells a share by it, `OpenedFiles` reads a path Windows answers whole and
 `WslDiskImages.Plain` a disk's registered directory), and a shell's spelling
 of a drive (`/c/x`, `/cygdrive/c/x`, `/mnt/c/x`) read both as the drive and as the directory it
@@ -4980,7 +4984,8 @@ repository stands where it would make one, as that mirror holds none to make aga
 system.
 `agentPolicy.isolation` (`AgentIsolationMode`: `required` where nothing is said, any other word than the two a
 problem of the configuration) governs the tool's own executions of the agents' work alone
-(`ExecutionIsolation.Refused`, every mode but `preferred` refusing one where there is no mechanism) and never a launch:
+(`ExecutionIsolation.Refused`, every mode but `preferred` refusing one where there is no mechanism, and either mode
+one whose ground holds a place no reader can tell, `IsolationDecision.EveryMode`) and never a launch:
 a launch that starts Claude Code's process where there is none starts under either mode, with none, saying so in its
 notice (`LaunchIsolation.Notice`: under `required`, that nothing it writes is built, tested or run here), a `Notice` the
 runner says at the launch's start, as it says the one of a mechanism that leaves something reached (`IIsolationMechanism.Leaves`:

@@ -138,7 +138,7 @@ public sealed partial class AgentPolicy
 
         // A place the user keeps credentials in that no reader can tell is never resolved: it holds back every path instead,
         // as none could be told to lie outside it.
-        _unplaced = ground.CredentialPlaces.Select(place => place.Unplaced).OfType<string>().FirstOrDefault();
+        _unplaced = Isolation.UserCredentials.UnplacedOf(ground.CredentialPlaces);
         _state = Resolve(ground.StateDirectories);
         _rules = [.. ground.Restrictions.Select(declared => (AgentRule.Parse(declared.Text), declared))];
 

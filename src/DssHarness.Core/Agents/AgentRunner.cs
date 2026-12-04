@@ -321,7 +321,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                 null);
         }
 
-        if (step.Ground?.CredentialPlaces.Select(place => place.Unplaced).OfType<string>().FirstOrDefault() is { } unplaced)
+        if (step.Ground is { } placed && Isolation.UserCredentials.UnplacedOf(placed.CredentialPlaces) is { } unplaced)
         {
             // Never begun: a place the user keeps credentials in that no reader can tell could be hidden from no action.
             return (new AgentRunResult(

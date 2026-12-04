@@ -104,6 +104,20 @@ public static class UserCredentials
     public const string UnplacedRemedy = "set the variable to the place on a drive or a share, or unset it, before this tool starts";
 
     /// <summary>
+    /// Why the first of <paramref name="places"/> that no reader can tell cannot be (<see cref="HiddenPlace.Unplaced"/>), naming
+    /// its variable; null where every one is placed. The one question every launch of an agent, every execution of the
+    /// agents' work and the policy ask of the places a ground hides, each refusing whatever would need them hidden, under
+    /// either mode of the isolation.
+    /// </summary>
+    /// <param name="places">The places the user keeps credentials in, as <see cref="Of"/> gives them.</param>
+    public static string? UnplacedOf(IEnumerable<HiddenPlace> places)
+    {
+        ArgumentNullException.ThrowIfNull(places);
+
+        return places.Select(place => place.Unplaced).OfType<string>().FirstOrDefault();
+    }
+
+    /// <summary>
     /// Every place hidden on this machine, each once: each declared one of this system's - where its variable names one, the
     /// place it names - then each <c>agentPolicy.hiddenPlaces</c> names: <c>~/</c> in the home, a whole path as it is. Each
     /// is made whole as this machine's system makes it from its text (<see cref="PlatformPaths.MadeWhole"/>) - on Windows

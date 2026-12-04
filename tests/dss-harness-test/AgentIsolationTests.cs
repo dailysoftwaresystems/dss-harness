@@ -1690,31 +1690,46 @@ public sealed class AgentIsolationTests
 
     /// <summary>
     /// A tool's variable that names a place the user keeps credentials in on a device that is no drive and no share - whose
-    /// place no reader can tell - keeps a launch and an execution from any isolation, for that place could be hidden nowhere:
-    /// saying the variable, what it holds, and the remedy.
+    /// place no reader can tell - refuses every execution of the agents' work under either mode, whether a mechanism is
+    /// there or not, for that place could be hidden by none: a leg's work and the repository's hooks alike, each refusal
+    /// saying the variable, what it holds, and the remedy, and nothing recorded as run without the isolation. A launch's
+    /// decision says the same and says no notice, for no launch of an agent over it begins (AgentRunner refuses its step).
     /// </summary>
-    [Fact]
-    public async Task AVariableNamingAPlaceOnADeviceNoReaderCanTell_LeavesNoIsolation()
+    [Theory]
+    [InlineData(AgentIsolationMode.Required, true)]
+    [InlineData(AgentIsolationMode.Preferred, true)]
+    [InlineData(AgentIsolationMode.Required, false)]
+    [InlineData(AgentIsolationMode.Preferred, false)]
+    public async Task AVariableNamingAPlaceOnADeviceNoReaderCanTell_RefusesEveryExecutionUnderEitherMode(string mode, bool mechanism)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reads a device prefix.");
 
         using var temp = new TempDirectory();
         using var home = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = mode } };
         var layout = new HarnessLayout(kit.Main, kit.Main);
         string? Variable(string name) => name == "GNUPGHOME" ? @"\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg" : null;
-        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), Variable);
+        var availability = mechanism ? IsolationAvailability.Of(new PassThroughMechanism()) : IsolationAvailability.None("bubblewrap is not here", "install it");
+        var records = Path.Combine(home.Path, "records", GitWorkRecords.FileName);
+        var pins = new GitDirectoryPins(new GitWorkRecords(kit.Harness.FileSystem, new ProcessIdentity(new HostPlatform()), records));
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(availability), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), Variable, pins);
         var ground = SideTaskPolicy.Ground(layout, config, [], UserCredentials.Of(config, home.Path, new HostPlatform().Current, Variable));
+        const string Why = @"GNUPGHOME names '\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg', on a device that is no drive and no share, whose place its text cannot tell, so GnuPG's private keys there cannot be hidden";
+        const string Remedy = "set the variable to the place on a drive or a share, or unset it, before this tool starts";
 
         using var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
         using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
-        var refused = (true,
-            @"GNUPGHOME names '\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg', on a device that is no drive and no share, whose place its text cannot tell, so GnuPG's private keys there cannot be hidden",
-            "set the variable to the place on a drive or a share, or unset it, before this tool starts");
+        using var hooks = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfHooks(config, kit.Main, kit.Main, sshAgent: false), kit.Main, Token);
 
-        Assert.Equal(refused, (isolated.Mechanism is null, isolated.Record.None, isolated.Remedy));
-        Assert.Equal(refused, (legs.Mechanism is null, legs.Without, legs.Remedy));
+        Assert.Equal((true, Why, Remedy, (string?)null), (isolated.Mechanism is null, isolated.Record.None, isolated.Remedy, isolated.Notice));
+        Assert.Equal(
+            (true, $"'step' is refused: {Why}, and under either mode of agentPolicy.isolation nothing the agents wrote is built, tested or run here; {Remedy}", (string?)null),
+            (legs.Refused, legs.Refusal("'step'"), legs.Notice));
+        Assert.Equal(
+            (true, $"'step' is refused: {Why}, and under either mode of agentPolicy.isolation no hook of the repository's runs over the agents' work here; {Remedy}", (string?)null),
+            (hooks.Refused, hooks.Refusal("'step'"), hooks.Notice));
+        Assert.False(File.Exists(records));
 
         // Nor is it handed to what hides places from the tool's own reads, which could not tell it either.
         Assert.DoesNotContain(isolation.Hidden(config, kit.Main), place => place.Path.StartsWith(@"\\?\Volume", StringComparison.Ordinal));
