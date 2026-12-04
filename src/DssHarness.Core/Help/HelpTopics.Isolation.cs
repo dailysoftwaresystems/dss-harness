@@ -101,8 +101,9 @@ public static partial class HelpTopics
             + "~/.claude.json beside each, the shell snapshots Claude Code sources read again, each tree's "
             + $"place for its mirror, {Git.GitMirrors.PlaceName} in its git directory, made first where it is not there - which "
             + "holds the mirror of the tree, of its git directories and of every repository of its own below it - and the "
-            + $"directory in the isolation's own, {Git.GitWorkRecords.LocksName}, that holds the lock every git of the tool's over a "
-            + "mirror holds, whatever tree the launch works over, which a command that could open it could hold for ever - and on "
+            + $"directory {Git.GitWorkRecords.LocksName} in the account's isolation directory, below the account's home as the "
+            + "system keeps it, that holds the lock every git of the tool's over a mirror holds, whatever tree the launch works "
+            + "over and whichever process launched it, which a command that could open it could hold for ever - and on "
             + "Windows a claude-code launch's own read, below. "
             + UserCredentialsProse()
             + " Written by nobody, inside what is written, are git's code-running files and its "

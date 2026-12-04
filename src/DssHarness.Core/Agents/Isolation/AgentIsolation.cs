@@ -624,6 +624,13 @@ public sealed class AgentIsolation(
     /// <summary>The variable the user's SSH agent's socket is named by.</summary>
     public const string SshAgentSocketVariable = "SSH_AUTH_SOCK";
 
+    /// <summary>Why no work is isolated where the system keeps no home for the account this process runs as.</summary>
+    public const string AccountUnnamed =
+        "the lock every git of the tool's over a place holds has nowhere to be kept: the system keeps no home for the account this process runs as, and no variable names it";
+
+    /// <summary>What puts <see cref="AccountUnnamed"/> right.</summary>
+    public const string AccountUnnamedRemedy = "run the tool as an account the system keeps a home for (its passwd entry's on Linux and macOS, its profile on Windows)";
+
     /// <summary>The directory under a Claude Code directory that holds the shell snapshots its commands source, which stays read.</summary>
     public const string ShellSnapshots = "shell-snapshots";
 
@@ -784,6 +791,16 @@ public sealed class AgentIsolation(
             return Held.None(mode, $"the isolation's caches have nowhere to be kept: {ex.Message.TrimEnd('.')}", VariableNamesNoDirectoryException.Remedy);
         }
 
+        // The lock of every mirror's place is the account's, kept by its home as the system keeps it, never by a variable of
+        // this process's: every process of the account - a service's, the user's shell's - holds the same lock for a place,
+        // and every launch hides that one directory, whatever environment the process that launched it was given.
+        if (UserState.AccountIsolationDirectory(host) is not { } account)
+        {
+            return Held.None(mode, AccountUnnamed, AccountUnnamedRemedy);
+        }
+
+        var locks = GitWorkRecords.LocksIn(account);
+
         var gitPlaces = await GitPlacesAsync(ground.Trees, cancellationToken).ConfigureAwait(false);
 
         if (gitPlaces.Unread is { } unread)
@@ -825,7 +842,7 @@ public sealed class AgentIsolation(
         // So is the lock of every mirror's place whose git directory is gone - an agent's repository taken back with its
         // tree - at the launch's start, before any git of its own holds one: one pass over the locks, each removed only where
         // it is held alone at once, so a git of another process's that holds one keeps it.
-        MirrorLock.Sweep(HeldDirectory.SystemNative, GitWorkRecords.LocksIn(root));
+        MirrorLock.Sweep(HeldDirectory.SystemNative, locks);
         var caches = IsolationCaches.Prepared(fileSystem, cachesRoot, written, ground.AgentSocket is { } reached ? [Real(reached)] : []);
 
         // A mechanism that gives the child a temporary directory of its own is named none. A launch of a run's keeps
@@ -845,7 +862,7 @@ public sealed class AgentIsolation(
             fileSystem.CreateDirectory(temp);
         }
 
-        var built = Built(ground, gitPlaces, [.. written, Real(caches)], caches, temp, mechanism, GitWorkRecords.LocksIn(root));
+        var built = Built(ground, gitPlaces, [.. written, Real(caches)], caches, temp, mechanism, locks);
 
         if (built.Unheld is { } unheld)
         {
@@ -1564,8 +1581,8 @@ public sealed class AgentIsolation(
 
         // Each tree's mirror's place in its git directory too, on every system, made first where it is not there: a mirror the
         // work could write would have git open what the work put there. And the directory every place's lock is kept in
-        // (MirrorLock), the tool's own, whatever trees this launch works over: a lock a work could open it could hold for ever,
-        // and every git of the tool's over that place - another launch's tree's among them - would wait on it.
+        // (MirrorLock), the account's, whatever trees this launch works over: a lock a work could open it could hold for ever,
+        // and every git of the tool's over that place - another launch's tree's, another process's, among them - would wait on it.
         IReadOnlyList<string> mirrorPlaces = [.. gitPlaces.Directories.Select(directory => Path.Combine(directory.GitDirectory, GitMirrors.PlaceName)), locks];
 
         foreach (var place in mirrorPlaces)

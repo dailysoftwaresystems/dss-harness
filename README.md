@@ -1853,9 +1853,10 @@ and the one the slot names for the `claude-code` client's logins (`ClaudeCodeDir
 for a launch and for the tool's executions alike) - with `~/.claude.json` beside each, the shell
 snapshots Claude Code sources read again, each tree's place for its mirror,
 `dssharness-mirror` in its git directory, made first where it is not there - which holds the mirror of
-the tree, of its git directories and of every repository of its own below it - and the directory in
-the isolation's own, `mirror-locks`, that holds the lock every git of the tool's over a mirror holds,
-whatever tree the launch works over, which a command that could open it could hold for ever - and on
+the tree, of its git directories and of every repository of its own below it - and the directory
+`mirror-locks` in the account's isolation directory, below the account's home as the system keeps it,
+that holds the lock every git of the tool's over a mirror holds, whatever tree the launch works over
+and whichever process launched it, which a command that could open it could hold for ever - and on
 Windows a `claude-code` launch's own read, below.
 Hidden too, from every isolated command and every execution of the agents' work alike, are the places
 the user keeps credentials in (`UserCredentials.Declared`, listed by `help agent-clients`): `~/.ssh`
@@ -1959,10 +1960,17 @@ index; a reading of the git directory alone - `rev-parse`, `for-each-ref`, `cat-
 worktree's directory over that one's own mirror. A git directory is sealed only where every launch
 that runs seals it, of every process of the tool's on the machine: each records, before its work
 starts, the git directories it seals and the places its work writes - every place, for work run
-without the isolation - in one file of the isolation's own directory (`git-directories.json`),
+without the isolation - in one file of the account's isolation directory (`git-directories.json`),
 changed and read under the machine's lock, a record read no more once its process has ended; one
 no running launch seals, or a file that cannot be read, is the work's, and a launch whose record
-cannot be kept starts no work. Each records the trees it pins too, so a git of every other process
+cannot be kept starts no work. The records and the places' locks are the account's: they are kept in
+`dssharness-isolation` in the cache directory each system keeps below the account's home as the
+system keeps it - the passwd entry's on Linux and macOS, the profile folder on Windows - which no
+variable moves, `DSSHARNESS_USER_STATE`, `XDG_CACHE_HOME`, `LOCALAPPDATA` and `HOME` among them, so a
+service and the user's shell given different state hold one lock for a place and read each other's
+records; `DSSHARNESS_USER_STATE` still moves everything else the tool keeps for its user - the settings
+file, the heavy legs' records, the set-ups' holds and the isolation's caches and temporary directories.
+A process whose account the system keeps no home for launches no isolated work. Each records the trees it pins too, so a git of every other process
 of the tool's - one that launches nothing, the user's own in another terminal among them - meets a
 tree a running launch works over as the launching process's gits do, over its mirror, never as it
 stands. No git of the tool's starts in, or names, a place a running launch's work writes that no

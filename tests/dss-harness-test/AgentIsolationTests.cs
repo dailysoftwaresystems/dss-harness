@@ -12,6 +12,7 @@ using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using NSubstitute;
 
 namespace DssHarness.Tests;
 
@@ -296,7 +297,7 @@ public sealed class AgentIsolationTests
         Directory.CreateDirectory(work);
         var launch = Path.Combine(kit.Layout.Directory, "steps", "think");
         var platform = new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism()));
-        var recordFile = Path.Combine(IsolationRoot(home.Path), GitWorkRecords.FileName);
+        var recordFile = Path.Combine(AccountRoot(home.Path), GitWorkRecords.FileName);
         var identity = new ProcessIdentity(new HostPlatform());
         var pins = new GitDirectoryPins(new GitWorkRecords(kit.Harness.FileSystem, identity, recordFile));
         var isolation = new AgentIsolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, pins);
@@ -311,7 +312,7 @@ public sealed class AgentIsolationTests
             []);
 
         // The lock an earlier git left of a place whose git directory is gone, and one of a place whose directory stands.
-        var locks = GitWorkRecords.LocksIn(IsolationRoot(home.Path));
+        var locks = GitWorkRecords.LocksIn(AccountRoot(home.Path));
         var gone = Path.Combine(temp.Path, "gone", GitMirrors.PlaceName);
         var standing = Path.Combine(temp.Path, GitMirrors.PlaceName);
 
@@ -367,7 +368,7 @@ public sealed class AgentIsolationTests
                 // can write what git over a mirror opens; and the directory every place's lock is kept in, the isolation's
                 // own, so no command can hold a lock - of these trees' places or another launch's.
                 new IsolatedPath(Path.Combine(own, GitMirrors.PlaceName), Directory: true), new IsolatedPath(Path.Combine(git, GitMirrors.PlaceName), Directory: true),
-                new IsolatedPath(GitWorkRecords.LocksIn(root), Directory: true),
+                new IsolatedPath(GitWorkRecords.LocksIn(AccountRoot(home.Path)), Directory: true),
             ],
             commands.Hidden);
         Assert.Equal(writes.OrderBy(write => write.Path, StringComparer.Ordinal), commands.Writes.OrderBy(write => write.Path, StringComparer.Ordinal));
@@ -434,7 +435,7 @@ public sealed class AgentIsolationTests
             [
                 .. HarnessLayout.SecretSlotDirectoriesUnder(kit.Main).Where(Directory.Exists).Select(slot => new IsolatedPath(slot, Directory: true)),
                 new IsolatedPath(Path.Combine(own, GitMirrors.PlaceName), Directory: true), new IsolatedPath(Path.Combine(git, GitMirrors.PlaceName), Directory: true),
-                new IsolatedPath(GitWorkRecords.LocksIn(root), Directory: true),
+                new IsolatedPath(GitWorkRecords.LocksIn(AccountRoot(home.Path)), Directory: true),
             ],
             outer.Hidden);
         Assert.Equal(outerWrites.OrderBy(write => write.Path, StringComparer.Ordinal), outer.Writes.OrderBy(write => write.Path, StringComparer.Ordinal));
@@ -611,7 +612,7 @@ public sealed class AgentIsolationTests
         Assert.Equal((null, false), (isolated.Commands.Temp, Directory.Exists(Path.Combine(root, IsolationCaches.TempDirectory))));
         Assert.Equal([.. IsolationCaches.Environment(Path.Combine(caches, scope)), .. AgentIsolation.GitVariables], isolated.Commands.Environment);
         // Where mirrors are made, the main checkout's mirror place too, hidden from Claude Code's whole process as from its commands.
-        IsolatedPath[] mirror = [new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true), new IsolatedPath(GitWorkRecords.LocksIn(root), Directory: true)];
+        IsolatedPath[] mirror = [new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true), new IsolatedPath(GitWorkRecords.LocksIn(AccountRoot(home.Path)), Directory: true)];
 
         Assert.Equal([.. slots, new IsolatedPath(claude, Directory: true), new IsolatedPath(claude + ".json", Directory: false), .. mirror], isolated.Commands.Hidden);
         Assert.Same(mechanism, whole.Mechanism);
@@ -862,6 +863,37 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
+    /// Where the system keeps no home for the account the tool runs as, the launch has no isolation, saying the lock every
+    /// git of the tool's over a place holds has nowhere to be kept and why, and naming the remedy: no variable stands in
+    /// for the account's home - the home the process was given among them - so no lock is ever taken where another process
+    /// of the account would not find it, and nothing is made in that home.
+    /// </summary>
+    [Fact]
+    public async Task AnAccountTheSystemKeepsNoHomeFor_LeavesTheLaunchWithNoIsolation_AndMakesNothingInTheHomeItWasGiven()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var harness = new HarnessFactory();
+        var main = Directory.CreateDirectory(Path.Combine(temp.Path, "main")).FullName;
+        await harness.InitializeGitRepositoryAsync(main, Token);
+
+        var config = new HarnessConfig();
+        var layout = new HarnessLayout(main, main);
+        var host = HostDoubles.Platform(new HostPlatform().Current, home: home.Path);
+        host.AccountHome.Returns((string?)null);
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), harness.GitClient, harness.FileSystem, host, _ => null);
+        var ground = SideTaskPolicy.Ground(layout, config, [], []);
+
+        using var isolated = await isolation.ForLaunchAsync(config, ground, main, SideTaskLayout.Of(layout, "one").Directory, Token);
+
+        Assert.Equal(
+            (true,
+                "'side-task' is refused: agentPolicy.isolation is \"required\" and the lock every git of the tool's over a place holds has nowhere to be kept: the system keeps no home for the account this process runs as, and no variable names it, so no agent that may run a command starts here; run the tool as an account the system keeps a home for (its passwd entry's on Linux and macOS, its profile on Windows)"),
+            (isolated.Refused, isolated.Refusal("'side-task'")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(home.Path));
+    }
+
+    /// <summary>
     /// A worktree added while a launch ran - beside a step in another worktree, or beside a side-task in the main checkout,
     /// by the tool or by a person - fails nothing once it has: the work writes no worktree's git directory but its own, so
     /// nothing made there can be its; and every linked worktree's .git file standing inside a place the work writes is held.
@@ -1052,7 +1084,7 @@ public sealed class AgentIsolationTests
         using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
 
         Assert.Equal([dot, own, login], directories.Of(config, kit.Main));
-        Assert.Equal([dot, own, login, GitWorkRecords.LocksIn(IsolationRoot(home.Path))], legs.Profile!.Hidden.Where(place => !IsolationProfile.Covers(kit.Main, place.Path)).Select(place => place.Path));
+        Assert.Equal([dot, own, login, GitWorkRecords.LocksIn(AccountRoot(home.Path))], legs.Profile!.Hidden.Where(place => !IsolationProfile.Covers(kit.Main, place.Path)).Select(place => place.Path));
         Assert.Contains(login, new ReasonLaunch(kit.Harness.FileSystem, platform, keys, null, isolation).ClaudeDirectories(config, new HarnessLayout(kit.Main, kit.Main)));
     }
 
@@ -1397,7 +1429,7 @@ public sealed class AgentIsolationTests
         var worktree = await kit.CreateAgentAsync("a1");
         var work = kit.Layout.WorkDirectory("a1");
         Directory.CreateDirectory(work);
-        var recordFile = Path.Combine(IsolationRoot(home.Path), GitWorkRecords.FileName);
+        var recordFile = Path.Combine(AccountRoot(home.Path), GitWorkRecords.FileName);
         Directory.CreateDirectory(Path.GetDirectoryName(recordFile)!);
         File.WriteAllText(recordFile, "{");
         var pins = new GitDirectoryPins(new GitWorkRecords(kit.Harness.FileSystem, new ProcessIdentity(new HostPlatform()), recordFile));
@@ -1550,7 +1582,7 @@ public sealed class AgentIsolationTests
         using var isolated = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], credentials), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
         var slots = HarnessLayout.SecretSlotDirectoriesUnder(kit.Main).Where(Directory.Exists).Select(slot => new IsolatedPath(slot, Directory: true)).ToList();
-        IReadOnlyList<IsolatedPath> hidden = [.. slots, new(ssh, Directory: true), new(aws, Directory: true), new(netrc, Directory: false), new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true), new IsolatedPath(GitWorkRecords.LocksIn(IsolationRoot(home.Path)), Directory: true)];
+        IReadOnlyList<IsolatedPath> hidden = [.. slots, new(ssh, Directory: true), new(aws, Directory: true), new(netrc, Directory: false), new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true), new IsolatedPath(GitWorkRecords.LocksIn(AccountRoot(home.Path)), Directory: true)];
 
         Assert.Equal(hidden, isolated.Commands!.Hidden);
         Assert.Equal([Path.Combine(ssh, "known_hosts"), Path.Combine(ssh, "config")], isolated.Commands.Reopened);
@@ -1581,7 +1613,7 @@ public sealed class AgentIsolationTests
 
         using var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
-        IsolatedPath[] mirror = [new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true), new IsolatedPath(GitWorkRecords.LocksIn(IsolationRoot(home.Path)), Directory: true)];
+        IsolatedPath[] mirror = [new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true), new IsolatedPath(GitWorkRecords.LocksIn(AccountRoot(home.Path)), Directory: true)];
 
         Assert.Equal([new IsolatedPath(token, Directory: false), new IsolatedPath(keys, Directory: true), .. mirror], isolated.Commands!.Hidden.TakeLast(2 + mirror.Length));
         Assert.Equal((string.Empty, true), (await File.ReadAllTextAsync(token, Token), Directory.Exists(keys)));
@@ -1638,7 +1670,7 @@ public sealed class AgentIsolationTests
 
         foreach (var profile in new[] { push.Profile!, leg.Profile! })
         {
-            Assert.Equal([new IsolatedPath(ssh, Directory: true), new IsolatedPath(keys, Directory: true), new IsolatedPath(GitWorkRecords.LocksIn(IsolationRoot(home.Path)), Directory: true)], profile.Hidden.Where(place => !IsolationProfile.Covers(kit.Main, place.Path)));
+            Assert.Equal([new IsolatedPath(ssh, Directory: true), new IsolatedPath(keys, Directory: true), new IsolatedPath(GitWorkRecords.LocksIn(AccountRoot(home.Path)), Directory: true)], profile.Hidden.Where(place => !IsolationProfile.Covers(kit.Main, place.Path)));
             Assert.Equal([Path.Combine(ssh, "known_hosts"), Path.Combine(ssh, "config")], profile.Reopened.Where(place => IsolationProfile.Covers(ssh, place)));
         }
 
@@ -1759,6 +1791,9 @@ public sealed class AgentIsolationTests
 
     /// <summary>The isolation's own directory under a test's home, as this machine places it.</summary>
     private static string IsolationRoot(string home) => UserState.IsolationDirectory(home, new HostPlatform().Current, _ => null);
+
+    /// <summary>The account's isolation directory where the account's home is <paramref name="home"/>: the places' locks and the launches' records.</summary>
+    private static string AccountRoot(string home) => UserState.AccountIsolationDirectory(new HomedPlatform(home))!;
 
     /// <summary>A mechanism that hands the program its own words and one more.</summary>
     private sealed class AddingMechanism : IIsolationMechanism

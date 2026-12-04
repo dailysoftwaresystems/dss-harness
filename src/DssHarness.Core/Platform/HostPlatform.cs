@@ -28,6 +28,11 @@ public sealed class HostPlatform : IHostPlatform
     public string HomeDirectory => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
     /// <inheritdoc />
+    public string? AccountHome => _accountHome.Value;
+
+    private readonly Lazy<string?> _accountHome = new(ReadAccountHome);
+
+    /// <inheritdoc />
     public bool IsPrivilegedProcess => Environment.IsPrivilegedProcess;
 
     public StringComparison PathComparison => Current == PlatformId.Windows
@@ -104,6 +109,89 @@ public sealed class HostPlatform : IHostPlatform
 
         return new(Environment.MachineName, byName);
     }
+
+    /// <summary>ERANGE, the same number on Linux and macOS: the buffer is too short for the entry.</summary>
+    private const int EntryTooLong = 34;
+
+    /// <summary>
+    /// The home the system keeps for the account this process runs as: on Windows the profile folder, which .NET asks
+    /// <c>SHGetKnownFolderPath</c> for by <c>FOLDERID_Profile</c> - the account's, whatever <c>USERPROFILE</c> the process
+    /// was given; elsewhere the passwd entry's of the process's effective user (<see cref="PasswdHomeOf"/>), where .NET's
+    /// own home reads <c>HOME</c> first.
+    /// </summary>
+    private static string? ReadAccountHome()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify) is { Length: > 0 } profile
+                ? profile
+                : null;
+        }
+
+        return PasswdHomeOf(GetEffectiveUserId());
+    }
+
+    /// <summary>
+    /// The home the passwd entry of the account <paramref name="account"/> names, as <c>getpwuid_r</c> reads it from the
+    /// system's database, never from the environment; <see langword="null"/> where the system keeps no entry for the
+    /// account, names no home in it, or would not read it. The buffer it is read into grows until the entry fits.
+    /// </summary>
+    /// <param name="account">The account's user id.</param>
+    internal static string? PasswdHomeOf(uint account)
+    {
+        for (var length = 1024; ; length *= 2)
+        {
+            var buffer = Marshal.AllocHGlobal(length);
+
+            try
+            {
+                var error = GetPasswdEntry(account, out var entry, buffer, length);
+
+                if (error == EntryTooLong)
+                {
+                    continue;
+                }
+
+                return error == 0 && entry.HomeDirectory != IntPtr.Zero && Marshal.PtrToStringUTF8(entry.HomeDirectory) is { Length: > 0 } home
+                    ? home
+                    : null;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+    }
+
+    /// <summary>
+    /// System.Native's <c>Passwd</c>, as <c>pal_uid.h</c> of the runtime lays it out alike on every Unix (the runtime's
+    /// managed <c>Interop.Sys.Passwd</c>): each text the address of where the entry keeps it, in the buffer it was read into.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PasswdEntry
+    {
+        public IntPtr Name;
+        public IntPtr Password;
+        public uint UserId;
+        public uint GroupId;
+        public IntPtr UserInfo;
+        public IntPtr HomeDirectory;
+        public IntPtr Shell;
+    }
+
+    /// <summary>
+    /// SystemNative_GetPwUidR: <c>getpwuid_r</c> of <paramref name="account"/> into <paramref name="entry"/>, its texts
+    /// kept in <paramref name="buffer"/>, its EINTR retried - 0 with the entry, -1 where the system keeps none, else the
+    /// system's error number (<see cref="EntryTooLong"/> where the buffer is too short).
+    /// </summary>
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_GetPwUidR", SetLastError = false)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int GetPasswdEntry(uint account, out PasswdEntry entry, IntPtr buffer, int length);
+
+    /// <summary>SystemNative_GetEUid: <c>geteuid</c>, the effective user id this process runs as.</summary>
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_GetEUid", SetLastError = false)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern uint GetEffectiveUserId();
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Timespec

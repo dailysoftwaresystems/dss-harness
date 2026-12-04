@@ -5,6 +5,7 @@ using DssHarness.Core.Build;
 using DssHarness.Core.Ci;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
@@ -102,6 +103,58 @@ public sealed class ExecutionIsolationTests
 
         Assert.False(Directory.Exists(isolated.Profile.Temp));
         Assert.False(Directory.Exists(isolated.Outside));
+    }
+
+    /// <summary>
+    /// The lock of every mirror's place is the account's: a leg's work launched by a process given a state, a cache and a
+    /// home of its own - as a service is beside the user's shell - is hidden the directory of the locks below the account's
+    /// home as the system keeps it, the one every other process of the account holds its places' locks in, and the launch
+    /// sweeps the locks of places gone there; never one of the process's own, which no other process would hold its locks
+    /// in. The tool's variable still moves the process's own caches.
+    /// </summary>
+    [Fact]
+    public async Task ALegsWork_IsHiddenTheAccountsLocks_WhateverStateCacheOrHomeItsProcessWasGiven()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var account = new TempDirectory();
+        using var given = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("a1");
+        var copy = Path.Combine(worktree, HarnessLayout.LegsDirectoryName, "linux-x64-debug");
+        Directory.CreateDirectory(copy);
+        var cache = OperatingSystem.IsWindows() ? Path.Combine("AppData", "Local") : OperatingSystem.IsMacOS() ? Path.Combine("Library", "Caches") : ".cache";
+        var locks = Path.Combine(account.Path, cache, UserState.IsolationDirectoryName, GitWorkRecords.LocksName);
+
+        string? Given(string name) => name switch
+        {
+            UserState.Variable => given.Combine("state"),
+            "XDG_CACHE_HOME" => given.Combine("cache"),
+            "LOCALAPPDATA" => given.Combine("local"),
+            _ => null,
+        };
+
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path, account.Path), Given);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var ground = ExecutionGrounds.OfLeg(config, kit.Main, worktree, copy, []);
+
+        // The lock an earlier git of the account's left of a place whose git directory is gone.
+        var gone = Path.Combine(temp.Path, "gone", GitMirrors.PlaceName);
+
+        using (var left = await MirrorLock.TakeAsync(HeldDirectory.SystemNative, locks, gone, shared: false, _ => { }, null, Token))
+        {
+            left.Restamp(writes: true);
+        }
+
+        using var isolated = await isolation.ForExecutionAsync(config, ground, kit.Main, Token);
+
+        Assert.Equal(
+            [new IsolatedPath(locks, Directory: true)],
+            isolated.Profile!.Hidden.Where(place => !ground.Trees.Any(tree => IsolationProfile.Covers(tree, place.Path))));
+        Assert.False(File.Exists(MirrorLock.PathOf(locks, gone)));
+        Assert.Contains(
+            Path.Combine(given.Combine("state"), UserState.IsolationDirectoryName, IsolationCaches.Directory, IsolationCaches.ScopeName([copy], [])),
+            isolated.Profile.Writes.Where(write => write.Writable).Select(write => write.Path));
     }
 
     /// <summary>

@@ -307,6 +307,13 @@ public static partial class HelpTopics
         builder.AppendLine("that is not a fully qualified path, it names no directory: nothing is read from or");
         builder.AppendLine("kept in the default in its place - the settings file is refused as one that cannot");
         builder.AppendLine("be read, and a heavy leg, whose slot is kept there, is refused - each naming it.");
+        builder.AppendLine("The lock of every mirror's place and the record of what each launch's work writes");
+        builder.AppendLine($"are the account's, never the variable's: they are kept in {UserState.IsolationDirectoryName}");
+        builder.AppendLine("in the cache directory each system keeps below the account's home as the system");
+        builder.AppendLine("keeps it - the passwd entry's on Linux and macOS, the profile folder on Windows -");
+        builder.AppendLine($"which no variable moves, {UserState.Variable}, XDG_CACHE_HOME, LOCALAPPDATA and");
+        builder.AppendLine("HOME among them, so every process of the account, whatever it was given, holds one");
+        builder.AppendLine("lock for a place and reads every launch's record.");
 
         return builder.ToString();
     }

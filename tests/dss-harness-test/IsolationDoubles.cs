@@ -145,9 +145,14 @@ internal sealed class PassThroughMechanism(string name = "test", string version 
     }
 }
 
-/// <summary>The machine as it is, but for its home, which is a test's own: what the user's git configuration is read under.</summary>
+/// <summary>
+/// The machine as it is, but for its home, which is a test's own: what the user's git configuration is read under; and its
+/// account's home as the system keeps it, the same one unless a test gives another - what the place locks and the records
+/// of what each launch's work writes are kept below.
+/// </summary>
 /// <param name="home">The home.</param>
-internal sealed class HomedPlatform(string home) : IHostPlatform
+/// <param name="account">The account's home as the system keeps it, where it is not <paramref name="home"/>.</param>
+internal sealed class HomedPlatform(string home, string? account = null) : IHostPlatform
 {
     private readonly HostPlatform _machine = new();
 
@@ -162,6 +167,9 @@ internal sealed class HomedPlatform(string home) : IHostPlatform
 
     /// <inheritdoc/>
     public string HomeDirectory => home;
+
+    /// <inheritdoc/>
+    public string? AccountHome => account ?? home;
 
     /// <inheritdoc/>
     public bool IsPrivilegedProcess => false;
@@ -179,7 +187,10 @@ internal sealed class HomedPlatform(string home) : IHostPlatform
     public string ExecutableName(string command) => _machine.ExecutableName(command);
 }
 
-/// <summary>The machine as it is, but said to be another system: what the isolation's probe is asked on, whatever runs the test.</summary>
+/// <summary>
+/// The machine as it is, but said to be another system: what the isolation's probe is asked on, whatever runs the test; its
+/// account's home the test process's own (<see cref="TestHost.AccountHome"/>), so nothing is kept in the machine user's.
+/// </summary>
 /// <param name="current">The system it is said to be.</param>
 internal sealed class SaidPlatform(PlatformId current) : IHostPlatform
 {
@@ -196,6 +207,9 @@ internal sealed class SaidPlatform(PlatformId current) : IHostPlatform
 
     /// <inheritdoc/>
     public string HomeDirectory => _machine.HomeDirectory;
+
+    /// <inheritdoc/>
+    public string? AccountHome => TestHost.AccountHome;
 
     /// <inheritdoc/>
     public bool IsPrivilegedProcess => false;

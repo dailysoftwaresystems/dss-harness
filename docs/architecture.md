@@ -4476,7 +4476,8 @@ read again (`Reopened`); hidden too, on every system, each tree's mirror place i
 directory, `dssharness-mirror`, made first where it is not there, which holds the mirror of the tree, of its git
 directories and of every repository of its own below the tree - a main checkout's walks every agent tree below it: a
 command that could write the place could put there what git over a mirror opens; and, whatever trees the launch works
-over, the directory of the mirrors' locks in the isolation's own (`GitWorkRecords.LocksIn`, `mirror-locks`), made first,
+over, the directory of the mirrors' locks in the account's isolation directory (`GitWorkRecords.LocksIn`, `mirror-locks`,
+in `UserState.AccountIsolationDirectory`, which no variable moves, so it is every process's of the account), made first,
 which holds the lock of every mirror's place (`MirrorLock`): a command that could open a lock's file - of its own trees'
 places or another launch's - could hold it for ever, and every git of the tool's over that place wait on it; hidden too, every place the user keeps credentials in (`AgentPolicyGround.CredentialPlaces`,
 from the one declared list `UserCredentials.Declared` and `agentPolicy.hiddenPlaces`, which adds and never takes away,
@@ -4693,8 +4694,8 @@ places the launches' work writes (`GitDirectoryPin.Written`). Whether the work w
 launch's fact, of every process's, never one process's alone (`GitWorkRecords`): each launch records, before its work
 starts, the git directories it pins that its work writes no part of and the places its work writes - every place, left
 out, for work `agentPolicy.isolation: preferred` runs without the isolation (`AgentIsolation.HeldAsync`) - into its
-process's one record, united over the process's launches for its life, in `git-directories.json` in the isolation's
-own directory, changed under the machine-wide lock every file processes decide by is changed under (`MachineWideFile`)
+process's one record, united over the process's launches for its life, in `git-directories.json` in the account's
+isolation directory (`UserState.AccountIsolationDirectory`, which no variable of a process moves), changed under the machine-wide lock every file processes decide by is changed under (`MachineWideFile`)
 and read under it, a record whose process no longer stands (`IProcessIdentity.Stands`) read no more and swept at the next
 change; a record that cannot be kept refuses the launch, and a file that cannot be read is written over by no change.
 Each record names the trees its launches pin too (`GitWorkRecord.Pins`), as each pinned them, and every process's pins
@@ -4944,7 +4945,7 @@ whole as the system names it, every link on the way followed (`GitMirrors.LockOf
 where the system folds it (`HeldDirectory.NameOf`), the one rule the pins, the mirrors and their stamps are keyed by too
 (`HeldDirectory.NamesCompared`), so one place spelt in two cases is one pin, one mirror and one stamp,
 `MirrorLock.PathOf` - in the directory of the mirrors' locks,
-`GitDirectoryPins.Locks`: the isolation's own `mirror-locks`, which every launch hides, or, for pins no records keep, as a
+`GitDirectoryPins.Locks`: the account's `mirror-locks`, which every launch hides, or, for pins no records keep, as a
 test makes them, one of the process's own under the system's temporary directory; `flock` on Linux and macOS,
 `LockFileEx` on Windows, each hold an open of the file of its own, so two holds in one process exclude each other as two
 processes' do, and a process that ends lets go of what it held by the system's own hand). A launch's place's lock holds
@@ -10061,6 +10062,22 @@ cannot be read, a heavy leg's slot has nowhere to be kept, and an isolation has 
 each said naming the variable. The test suite gives its own process a directory below
 its temporary root through it, which every child it starts inherits, so no test reads or writes what
 the machine's user keeps, and every reader of `~` still reads the machine's home.
+
+What every process of the account must share is the account's, never a variable's: the lock of every
+mirror's place and the record of what each launch's work writes (`GitWorkRecords`) are kept in
+`UserState.AccountIsolationDirectory` - `dssharness-isolation` in the cache directory each system keeps
+below a home by default, of the account's home as the system keeps it (`IHostPlatform.AccountHome`: the
+passwd entry's on Linux and macOS, read through `getpwuid_r` of the effective user, and the profile folder
+`SHGetKnownFolderPath` names by `FOLDERID_Profile` on Windows). No variable moves it - `DSSHARNESS_USER_STATE`,
+`XDG_CACHE_HOME`, `LOCALAPPDATA` and `HOME` among them - so two processes of the account given different
+state, a service's and the user's shell's, hold one lock for a place and read each other's records, and every
+launch hides that one directory of locks, whichever process launched it. `DSSHARNESS_USER_STATE` still moves
+everything else: the settings file, the heavy legs' records, the set-ups' holds and the isolation's caches,
+temporary directories and outside directories; where no variable moves those, the account's isolation
+directory is the process's own. A process whose account the system keeps no home for launches no isolated
+work (`AgentIsolation.AccountUnnamed`) and keeps no records. The test suite's machines give an account's home
+of the test process's own (`TestHost.AccountHome`); a CLI a test starts reads the real account's, where a
+record of its launches is read no more once it ends and a lock of a place gone is swept at the next launch.
 
 A waiting leg says where it stands as it starts each wait - who holds the slots, the memory in use, or
 the room and who claims it - again whenever the holders or the claimants change, and again, as it reads
