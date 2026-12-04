@@ -7571,10 +7571,12 @@ before any test is imported, so a change of it is one of the project: each plugi
 `-p no:` turns off - and pytest-django's settings module (`DJANGO_SETTINGS_MODULE`, `--ds`), each a dotted name found as
 Python finds a module, its file or its package's `__init__.py`, from the file's directory and then under each root of the
 layout. pytest's options are read by one owner (`PyprojectExtractor.PytestTables`) wherever pytest reads them - a
-pyproject.toml's `[tool.pytest.ini_options]` and native `[tool.pytest]`, a pytest.toml's `[pytest]`, a setup.cfg's
-`[tool:pytest]` alone, a pytest.ini's, a .pytest.ini's and a tox.ini's `[pytest]` alone, as pytest's `config/findpaths.py`
-(`load_config_dict_from_file`) reads each by its extension - so a tox.ini holding only `[tool:pytest]` is no configuration
-of pytest's, and a pytest.ini holding only that one of pytest's defaults - with no interpolation, as pytest reads them;
+pyproject.toml's `[tool.pytest.ini_options]` and native `[tool.pytest]`, and so any TOML file's a workflow hands a run by
+`-c`, a pytest.toml's and a .pytest.toml's `[pytest]` by their names alone, a setup.cfg's `[tool:pytest]` alone, a
+pytest.ini's, a .pytest.ini's and a tox.ini's `[pytest]` alone, as pytest's `config/findpaths.py`
+(`load_config_dict_from_file`) reads each by its name and extension - so a tox.ini holding only `[tool:pytest]` is no
+configuration of pytest's, a pytest.ini holding only that one of pytest's defaults, and a `ci/pytest-ci.toml` holding only
+`[pytest]` one of pytest's defaults too - with no interpolation, as pytest reads them;
 a change of what one of pytest's own files loads reaches the project that looks for that file, and every test below the
 file's directory, the root pytest runs them from (`FileExtract.TestsBelow`, which the walk of what changes affect follows
 from the file's text to the tests below its folder) - whatever project holds them, or none - but a `testpaths` entry
@@ -7609,11 +7611,12 @@ costs its lines once. `async for`, `async with` and `match` head compound statem
 path - `pkg/sub/mod.py` is `pkg.sub.mod`, an
 `__init__.py` its directory's package - one open scope that every name it declares is reachable from and that its own
 top-level code is looked up in, the code of a member of its own over the file's lines, `(module)`, where that names
-anything. A `test*` name a pytest file's top or a class binds to a value (`test_x = make()`) is a test listed as a
-function or a method of its name is, its code the value's, so a change of `make` reaches it; one bound to a value that
-says nothing of what it runs (`cases[0]`) is marked `ProjectWide`, as is one whose value's code another name holds (`a`
-of `test_a = test_b = make()` and of `test_a, test_b = make()`). Each file imports the `__init__.py` of its package,
-and each a runner collects, with each `conftest.py`, every
+anything. A `test*` name a pytest file's top or a class binds to a value (`test_x = make()`) - or one a class binds that
+a run's `python_functions` names - is a test listed as a function or a method of its name is, its code the value's, so a
+change of `make` reaches it; one bound to a value that says nothing of what it runs (`cases[0]`) is marked `ProjectWide`
+wherever it is listed - on its class, or for the classes built on it alone - as is one whose value's code another name
+holds (`a` of `test_a = test_b = make()` and of `test_a, test_b = make()`). Each file imports the `__init__.py` of its
+package, and each a runner collects, with each `conftest.py`, every
 `conftest.py` above it - on its first line, by a prefix no code writes - since Python and pytest run those first. A class is a type and a scope; a function's body is a closed scope under the function's
 qualified name, whose parent is the function or the module around it and never a class, as Python looks a body's names up -
 what it declares is held by the function as its `Parent` and named under it. What a function's or a class's head runs where it
@@ -7729,14 +7732,17 @@ it finds from where a run starts, and reads all of it, and nothing says where a 
 configuration of pytest's above it a run may take, each whole (`CodeFileInput.Settings`, `FileSettings`, `ExtractSettings`,
 `CodeGraphSettings`) - a setting one does not set its default - and with pytest's defaults where none stands at the tree's
 root, so a run started there finds none. A module is a test module where one of those runs collects it - a package's
-`__init__.py` whatever `python_files` says, as pytest before 8 took it up, for the graph cannot tell which pytest runs and
-its rare names only widen a run - and its classes and functions tests where one of the runs that collect it names them. A
+`__init__.py` as any other, by `python_files`: pytest 7 matched one only to make its package's collector, whose module it
+collected where `python_files` names it, and 8 and 9 collect it so alone - and its classes and functions tests where one
+of the runs that collect it names them. A
 class's methods, and the names it binds, are named by every run of any file of the tree (`FileSettings.Anywhere`,
 `PytestNaming.Members`): a class built on it may stand in any file, whose run runs what it inherits by its own naming, so a
 method one of those runs names is listed for the test classes built on it, the class's own among them where a run of its
 own file runs it there (`PythonReading.RunsOwn`, one rule of a method and of a name the class binds), so never by pytest's
 naming where no run collects the file, and none of a `TestCase`'s that pytest's naming alone names, as pytest runs a
-`TestCase` by unittest's `test*`. So no test a run collects is left out, and none is listed that no run collects but where two runs collect one
+`TestCase` by unittest's `test*` - of a class the file knows is one; a class that only may be one, by a base another file
+declares, lists what any run's naming names too, for the classes built on it alone (`PythonReading.NamesMember`), for
+where the link finds no `TestCase` among its bases a pytest class built on it runs them. So no test a run collects is left out, and none is listed that no run collects but where two runs collect one
 module, or a method one run's naming names stands in a class a test class of another run is built on. What a directory's
 files are read with is made once, of its parent's and its own configuration's; what any file is read with besides, once a
 tree, each configuration once however many share one naming. A `python_files` pattern holds a `/` to be matched to the file's

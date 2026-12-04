@@ -157,7 +157,8 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
     /// <summary>
     /// A configuration of pytest's gives the Python files below it what pytest collects tests by - its python_files, python_classes
     /// and python_functions, each word as pytest reads it - with its rank among pytest's files of one directory, the first pytest
-    /// takes the lowest, a file of another name a workflow's claims give the reader after them all; one that sets none gives none
+    /// takes the lowest, a file of another name a workflow's claims give the reader after them all - a TOML one read the pyproject
+    /// way, as pytest reads every TOML file but a pytest.toml and a .pytest.toml; one that sets none gives none
     /// of them, and a file that is no configuration of pytest's gives nothing. A table or section of pytest's a file heads makes it
     /// pytest's though it sets nothing in it, as a key there does that sets no string - but a pyproject.toml's bare
     /// <c>[tool.pytest]</c>, which pytest takes only where something is set in it - and a naming option set to an empty list sets
@@ -177,7 +178,8 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
             ("pyproject.toml", "[project]\nname = \"shop\"\n\n[tool.pytest.ini_options]\npython_functions = \"check\"\n", 4, "python_functions:check"),
             ("tox.ini", "[pytest]\npython_classes = Check\n", 5, "python_classes:Check"),
             ("setup.cfg", "[tool:pytest]\npython_files =\n    check_*.py\n", 6, "python_files:check_*.py"),
-            ("ci/pytest-ci.toml", "[pytest]\npython_classes = [\"Check\"]\n", 7, "python_classes:Check"),
+            ("ci/pytest-ci.toml", "[tool.pytest.ini_options]\npython_classes = [\"Check\"]\n\n[pytest]\npython_functions = [\"check\"]\n", 7, "python_classes:Check"),
+            ("ci/pytest-ci.toml", "[tool.pytest]\npython_functions = [\"check\"]\n", 7, "python_functions:check"),
             ("pytest.ini", "[tool:pytest]\npython_functions = check\n", 2, string.Empty),
             (".pytest.ini", "[tool:pytest]\npython_classes = Check\n", 3, string.Empty),
             ("tox.ini", "[tool:pytest]\npython_files = check_*.py\n", null, string.Empty),

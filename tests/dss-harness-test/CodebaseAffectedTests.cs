@@ -1883,8 +1883,8 @@ public sealed class CodebaseAffectedTests
     /// configuration's run collects, which runs what it inherits by its own naming: so a change of what such a method calls
     /// reaches each test class built on it, though no run of the base's own file names it - a plain class's, or a test class's
     /// whose own runs name only test* - and so does a name such a class binds to a value; the test class itself runs neither, for
-    /// none of its own runs names them. A package's <c>__init__.py</c> is collected whatever python_files says, as pytest
-    /// before 8 took it up: the graph cannot tell which pytest runs.
+    /// none of its own runs names them. A package's <c>__init__.py</c> is collected as any module, where python_files names it
+    /// alone: pytest 7 collected its module so too.
     /// </summary>
     [Fact]
     public void AClassesMethods_AreNamedByEveryRunOfTheTree_ForAClassBuiltOnIt()
@@ -1895,7 +1895,9 @@ public sealed class CodebaseAffectedTests
             ("lib/base.py", "from lib.cart import total\n\n\nclass Base:\n    def check_total(self):\n        assert total()\n\n    check_bound = total\n"),
             ("lib/test_base.py", "from lib.cart import total\n\n\nclass TestBase:\n    def check_more(self):\n        assert total()\n\n    check_also = total\n"),
             ("suite/test_shop.py", "from lib.base import Base\nfrom lib.test_base import TestBase\n\n\nclass TestShop(Base):\n    pass\n\n\nclass TestMore(TestBase):\n    pass\n"),
-            ("pkg/__init__.py", "from lib.cart import total\n\n\ndef test_init():\n    assert total()\n"));
+            ("pkg/pytest.ini", "[pytest]\npython_files = __init__.py\n"),
+            ("pkg/__init__.py", "from lib.cart import total\n\n\ndef test_init():\n    assert total()\n"),
+            ("other/__init__.py", "from lib.cart import total\n\n\ndef test_other():\n    assert total()\n"));
 
         Assert.Equal(
             [
