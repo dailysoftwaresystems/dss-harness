@@ -456,7 +456,7 @@ public sealed partial class GitClient
     {
         try
         {
-            return GitDirectoryFiles.Read(_fileSystem, directory, path) is { } read
+            return GitDirectoryFiles.Read(_fileSystem, directory, path, WorkWrites) is { } read
                 ? [.. Encoding.ASCII.GetString(read).Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0)]
                 : [];
         }

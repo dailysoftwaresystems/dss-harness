@@ -2037,9 +2037,16 @@ cannot be kept starts no work. The records and the places' locks are the account
 system keeps it - the passwd entry's on Linux and macOS, the profile folder on Windows - which no
 variable moves, `DSSHARNESS_USER_STATE`, `XDG_CACHE_HOME`, `LOCALAPPDATA` and `HOME` among them, so a
 service and the user's shell given different state hold one lock for a place and read each other's
-records; `DSSHARNESS_USER_STATE` still moves everything else the tool keeps for its user - the settings
+records. Two accounts hold two: a place two accounts work in at once - one repository each may write,
+the tool of each run over it - is guarded by no one lock of the tool's, so a mirror's place is held
+apart only among one account's processes; what guards the repository itself lives with it, so every
+account meets it - git's own lock files in the git directory, which the way back from a mirror takes
+as a git does, and the run lock in the main checkout's `.harness-config/lock.json`.
+`DSSHARNESS_USER_STATE` still moves everything else the tool keeps for its user - the settings
 file, the heavy legs' records, the set-ups' holds and the isolation's caches and temporary directories.
-A process whose account the system keeps no home for launches no isolated work. Each records the trees it pins too, so a git of every other process
+A process whose account the system keeps no home for - none, or one that is not there, or one the
+runtime cannot ask the system for - launches no isolated work, and the tool makes no home, nor anything
+above one. Each records the trees it pins too, so a git of every other process
 of the tool's - one that launches nothing, the user's own in another terminal among them - meets a
 tree a running launch works over as the launching process's gits do, over its mirror, never as it
 stands. No git of the tool's starts in, or names, a place a running launch's work writes that no
@@ -2058,9 +2065,12 @@ none git reads, or no UTF-8 and naming a file to include - left out and said, ne
 it stands, as what it includes the tool could not weigh, though one no UTF-8 that names no file to
 include is kept as it stands; a `~` in a condition the home's real path, as git weighs it, nothing
 weighed and said where the tool cannot tell that - and its alternates kept
-where what they name is a pinned repository's objects or a place the work cannot write, a pinned
-repository's objects a running launch's work may write named through a mirror of them the tool keeps
-beside the tree's, each file linked by its handle and a pipe left out and said, never the real
+where what they name is a pinned repository's objects or a place the work cannot write, judged along
+the whole chain git follows - each store's own alternates read in turn, every store once, as deep as
+it goes, a line git quoted read back as git reads it - a pinned repository's objects a running
+launch's work may write, or whose chain reaches such, named through a mirror of them the tool keeps
+beside the tree's, held from the nearest place to them the work cannot replace so a link the work put
+on the way is refused, said, each file linked by its handle and a pipe left out and said, never the real
 directory - wherever git meets the tree over its mirror. On Windows, where git reads a sealed
 configuration as it stands, every file each configuration git reads for the tree names to include -
 the tree's own, each submodule's at any depth, each linked worktree's - is sealed from the work by
@@ -2087,7 +2097,12 @@ each other; an object linked in once), an entry the work changed meanwhile, a lo
 the mirror leaves out, left as it is and said; nothing it stages is an entry left out. A file or a
 repository at a path a git's command line names - a tag's message, the packs a `pack-objects`
 writes - is met in the mirror's tree, synced first and carried back, and one that leads out of the
-tree from where it is asked, or names whole a place the work writes, is refused. Each tree's
+tree from where it is asked, or names whole a place the work writes, is refused. Which words name a
+repository is git's own grammar: a refspec, a pattern, a `remote` subcommand's word and the remote's
+name `get-url` or `set-url` reads name none, and a remote's name names the addresses the
+repository's configuration gives it - the path it spells only where it gives none - so a
+`fetch origin`, a `remote get-url origin` or an `ls-remote origin` meets the git directories alone,
+however often it is asked. Each tree's
 mirror is held by one lock, within a process as across processes, the same whatever pin leads there -
 a repository of its own met below a launch's tree held under that tree's place's lock and its own
 beside it: alone by a command that writes it, from its sync to its sync back, and by a git that reads

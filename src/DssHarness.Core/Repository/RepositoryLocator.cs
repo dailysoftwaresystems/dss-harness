@@ -15,11 +15,16 @@ namespace DssHarness.Core.Repository;
 /// <param name="gitClient">Asks git where the tree and its main checkout are.</param>
 /// <param name="fileSystem">Looks for an agent's repository's own configuration, and for a kept tree's <c>.git</c>.</param>
 /// <param name="platform">How paths compare.</param>
-public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSystem, IHostPlatform platform) : IRepositoryLocator
+/// <param name="pins">
+/// What every live launch's work writes (<see cref="GitDirectoryPins.WorkWrites"/>): where it writes the tree, a <c>.git</c>
+/// that is a link is refused, never followed, and elsewhere followed as git follows it; none known where null.
+/// </param>
+public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSystem, IHostPlatform platform, GitDirectoryPins? pins = null) : IRepositoryLocator
 {
     private readonly IGitClient _gitClient = gitClient;
     private readonly IFileSystem _fileSystem = fileSystem;
     private readonly IHostPlatform _platform = platform;
+    private readonly GitDirectoryPins? _pins = pins;
 
     public async Task<HarnessLayout?> LocateAsync(
         string startDirectory,
@@ -103,9 +108,9 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
             return new HarnessLayout(repositoryRoot, lent.MainCheckout);
         }
 
-        if (AgentRepositoryMark.Read(_fileSystem, repositoryRoot) is { } mark)
+        if (AgentRepositoryMark.Read(_fileSystem, repositoryRoot, WorkWrites) is { } mark)
         {
-            if (await mark.NotLentAsync(_gitClient, _fileSystem, _platform, repositoryRoot, cancellationToken).ConfigureAwait(false) is { } why)
+            if (await mark.NotLentAsync(_gitClient, _fileSystem, _platform, repositoryRoot, WorkWrites, cancellationToken).ConfigureAwait(false) is { } why)
             {
                 throw new HarnessException(
                     HarnessExit.Refused,
@@ -120,4 +125,7 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
 
         return new HarnessLayout(repositoryRoot, main.Path);
     }
+
+    /// <summary>Whether any live launch's work may write <paramref name="place"/>, whole: none known where no pins are given.</summary>
+    private bool WorkWrites(string place) => GitDirectoryPins.WorkWritesOf(_pins, place);
 }

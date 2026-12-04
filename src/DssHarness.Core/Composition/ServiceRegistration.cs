@@ -224,7 +224,8 @@ public static class ServiceRegistration
             provider.GetRequiredService<IToolIdentityProvider>(),
             provider.GetRequiredService<FlowRunReached>(),
             provider.GetService<OutputCapture>(),
-            provider.GetRequiredService<TimeProvider>()));
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetRequiredService<GitDirectoryPins>()));
         services.AddSingleton<IEndWrites>(provider => provider.GetRequiredService<FlowOutputLogs>());
 
         if (options.OutputLogs is not null)

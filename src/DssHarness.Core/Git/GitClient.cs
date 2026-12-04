@@ -844,10 +844,17 @@ public sealed partial class GitClient(
 
     /// <summary>
     /// The directory <paramref name="index"/> of the repository at <paramref name="directory"/> is in, held by its handle from
-    /// the repository's top where it is below it - its <c>.git</c> opened as itself, a link there refused - and from itself
-    /// where it is elsewhere, a linked worktree's: where the tool itself writes the files of an index.
+    /// the repository's top where it is below it - its <c>.git</c> a link refused where the work writes the tree, and followed
+    /// where none does (<see cref="GitDirectoryFiles"/>) - and from itself where it is elsewhere, a linked worktree's: where
+    /// the tool itself writes the files of an index.
     /// </summary>
-    private HeldDirectory IndexDirectory(string directory, string index) => GitDirectoryFiles.Held(_fileSystem, directory, index);
+    private HeldDirectory IndexDirectory(string directory, string index) => GitDirectoryFiles.Held(_fileSystem, directory, index, WorkWrites);
+
+    /// <summary>
+    /// Whether any live launch's work may write <paramref name="place"/>, as the pins answer it (<see cref="GitDirectoryPins.WorkWrites"/>):
+    /// none this client knows of where it keeps no pins.
+    /// </summary>
+    private bool WorkWrites(string place) => GitDirectoryPins.WorkWritesOf(pins, place);
 
     public async Task CheckOutAtAsync(string directory, string commit, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
     {
@@ -1665,7 +1672,7 @@ public sealed partial class GitClient(
         // there - the merge finished, or given up, between the look and the read - is no merge.
         try
         {
-            return GitDirectoryFiles.Read(_fileSystem, directory, path) is { } read
+            return GitDirectoryFiles.Read(_fileSystem, directory, path, WorkWrites) is { } read
                 ? [.. Encoding.UTF8.GetString(read).Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0)]
                 : [];
         }

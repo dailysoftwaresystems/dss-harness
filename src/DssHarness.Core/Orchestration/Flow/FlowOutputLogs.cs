@@ -88,6 +88,10 @@ public sealed record OutputLogsEnd(
 /// <param name="reached">The run the command reached, and the masks its sessions kept their records through.</param>
 /// <param name="capture">The command's lines, kept; null where nothing keeps them.</param>
 /// <param name="clock">When the zip is written.</param>
+/// <param name="pins">
+/// What every live launch's work writes (<see cref="GitDirectoryPins.WorkWrites"/>), by which a tree's <c>.git</c> that is a
+/// link is refused or followed when its mark is read (<see cref="AgentRepositoryMark.Read"/>); none known where null.
+/// </param>
 public sealed class FlowOutputLogs(
     IFileSystem fileSystem,
     IRepositoryLocator repositories,
@@ -98,7 +102,8 @@ public sealed class FlowOutputLogs(
     IToolIdentityProvider tool,
     FlowRunReached reached,
     OutputCapture? capture = null,
-    TimeProvider? clock = null) : IDocumentFacts, IEndWrites
+    TimeProvider? clock = null,
+    GitDirectoryPins? pins = null) : IDocumentFacts, IEndWrites
 {
     /// <summary>The option that asks for the zip.</summary>
     public const string Option = "--output-logs";
@@ -468,7 +473,7 @@ public sealed class FlowOutputLogs(
             return true;
         }
 
-        return AgentRepositoryMark.Read(fileSystem, tree) is { } mark
+        return AgentRepositoryMark.Read(fileSystem, tree, place => GitDirectoryPins.WorkWritesOf(pins, place)) is { } mark
             && Path.IsPathFullyQualified(mark.MainCheckout)
             && PathContainment.AreSame(Resolved(mark.MainCheckout), Resolved(repository.MainCheckoutRoot), platform.PathComparison);
     }

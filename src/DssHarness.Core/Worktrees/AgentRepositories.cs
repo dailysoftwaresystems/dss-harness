@@ -162,8 +162,9 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             return Names(kept, mainCheckoutRoot, address);
         }
 
-        // Read by the tool itself through the directory's .git held: one taken away meanwhile holds no mark.
-        if (AgentRepositoryMark.Read(_fileSystem, path) is not { } mark || !Names(mark, mainCheckoutRoot, address))
+        // Read by the tool itself through the directory's .git held: one taken away meanwhile holds no mark. An agent's tree is
+        // the work's, so a .git that is a link there is refused, never followed.
+        if (AgentRepositoryMark.Read(_fileSystem, path, workWrites: _ => true) is not { } mark || !Names(mark, mainCheckoutRoot, address))
         {
             return false;
         }
@@ -209,7 +210,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     private bool Names(AgentRepositoryMark mark, string mainCheckoutRoot, WorktreeAddress address)
         => string.Equals(mark.Agent, address.Name, StringComparison.Ordinal)
             && mark.MainCheckout.Length > 0
-            && PathContainment.AreSame(mark.MainCheckout, mainCheckoutRoot, _platform.PathComparison);
+            && PathContainment.AreSame(mark.MainCheckout, mainCheckoutRoot, HeldDirectory.NamesCompared);
 
     /// <summary>
     /// Makes the repository the agent at <paramref name="address"/> works in at <paramref name="path"/>, checked out at the main
@@ -505,9 +506,13 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
     private static AgentRepositoryMade Refused(string message) => new(null, CommandOutcome.Refused(message));
 
-    /// <summary>Whether <paramref name="path"/> is strictly inside the main checkout at <paramref name="mainCheckoutRoot"/>.</summary>
-    private bool Inside(string mainCheckoutRoot, string path)
-        => PathContainment.IsStrictlyInside(Path.GetFullPath(mainCheckoutRoot), Path.GetFullPath(path), _platform.PathComparison);
+    /// <summary>
+    /// Whether <paramref name="path"/> is strictly inside the main checkout at <paramref name="mainCheckoutRoot"/>, by the one
+    /// rule of whether two paths are one place (<see cref="HeldDirectory.NamesCompared"/>): a path spelt in another letter case
+    /// where the system takes one for another is inside, so the way to it is walked and made by handles all the same.
+    /// </summary>
+    private static bool Inside(string mainCheckoutRoot, string path)
+        => PathContainment.IsStrictlyInside(Path.GetFullPath(mainCheckoutRoot), Path.GetFullPath(path), HeldDirectory.NamesCompared);
 
     private static AgentRepositoryMade Failed(WorktreeAddress address, string path, string message)
         => new(null, CommandOutcome.Failed(HarnessExit.CommandFailed, $"The repository '{address.Name}' works in could not be made at '{ReportText.Printable(path)}': {message}"));

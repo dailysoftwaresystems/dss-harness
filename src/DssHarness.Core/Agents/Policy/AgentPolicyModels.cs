@@ -104,13 +104,37 @@ public sealed record GhCiReach(string Reached, bool Mutation, IReadOnlyList<stri
 /// Whether each word that is no option names one - a value an option takes as the next word among them, weighed all the
 /// same - and every word after a <c>--</c> or a <c>--end-of-options</c>.
 /// </param>
-/// <param name="Repositories">
-/// Whether what it names are repositories: an address git reaches by another transport than a path on this machine names
-/// none (<see cref="Git.GitTransport.Of"/>), and a <c>file://</c> address names the path after it.
+/// <param name="Repository">
+/// Where what it names are repositories, which of its words name one, by git's own grammar (<see cref="GitRepositoryWords"/>):
+/// an address git reaches by another transport than a path on this machine names none (<see cref="Git.GitTransport.Of"/>),
+/// and a <c>file://</c> address names the path after it; null where what it names are no repositories.
 /// </param>
 /// <param name="Always">Whether every form of it opens a name of the work tree, or makes a work tree, whatever it names.</param>
 /// <param name="Unweighed">The options that let its input name what it opens, where no name is there to weigh; none where null.</param>
-public sealed record GitNamedForm(IReadOnlyList<string> Options, bool Operands = false, bool Repositories = false, bool Always = false, IReadOnlyList<string>? Unweighed = null);
+public sealed record GitNamedForm(IReadOnlyList<string> Options, bool Operands = false, GitRepositoryWords? Repository = null, bool Always = false, IReadOnlyList<string>? Unweighed = null);
+
+/// <summary>
+/// Which words of a verb that reaches repositories name one it reaches, by git's own grammar
+/// (<see cref="GitNamedForm.Repository"/>), besides the options of its form (<see cref="GitNamedForm.Options"/>): the operand
+/// at <paramref name="At"/>, or every one from it on, counted past its options and the values they take - and none where an
+/// option of <paramref name="None"/> is given, with which git takes its operands for configured remotes and groups alone and
+/// refuses any other. Where it has subcommands, its first operand names one, whose own grammar reads the words after it, and
+/// a subcommand not listed reaches none by what it names. Every other operand - a refspec, a pattern, a subcommand's word, a
+/// remote's name a subcommand reads its configuration by, an address it only writes there - names no repository. A word git
+/// looks up first as a remote's name (<paramref name="Remote"/>, <see cref="Git.GitRemotes.MayNameRemote"/>) names the
+/// addresses the repository's configuration gives that remote (<see cref="Git.GitRemotes.Addresses"/>), and the path it spells
+/// only where it gives none.
+/// </summary>
+/// <param name="Valued">
+/// The options that take a value, as the next word where it is neither glued nor after a <c>=</c>, which names nothing it
+/// reaches: each as git spells it whole, a long one by any start of its name, a short one alone or last in a cluster.
+/// </param>
+/// <param name="At">The operand that names the repository, counted from zero.</param>
+/// <param name="Every">Whether every operand from <paramref name="At"/> on names one.</param>
+/// <param name="Remote">Whether git looks each such word up first as a configured remote's name.</param>
+/// <param name="None">The options with which no operand names a repository: each as <paramref name="Valued"/> spells one; none where null.</param>
+/// <param name="Subcommands">The subcommands its first operand names that reach a repository by what they name, each with its grammar; none where null.</param>
+public sealed record GitRepositoryWords(IReadOnlyList<string> Valued, int At = 0, bool Every = false, bool Remote = true, IReadOnlyList<string>? None = null, IReadOnlyDictionary<string, GitRepositoryWords>? Subcommands = null);
 
 /// <summary>One restriction, as the policy holds it: the rule's whole string, and where it comes from.</summary>
 /// <param name="Text">The rule, one string: <c>Run(git push *)</c>, <c>Write(.github/**)</c>, <c>Read(secrets/**)</c>.</param>

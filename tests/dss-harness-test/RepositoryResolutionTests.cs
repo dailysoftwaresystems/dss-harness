@@ -97,6 +97,9 @@ public sealed class AgentRepositoryMarkTests
     /// <summary>No git was started, nor any program asked of git.</summary>
     private void NoGitAsked() => Assert.Empty(_git.ReceivedCalls());
 
+    /// <summary>What a tree an agent's work writes answers to whether the work writes a place: it does, everywhere.</summary>
+    private static readonly Func<string, bool> Written = _ => true;
+
     [Theory]
     [InlineData("[user]\n\temail = harness@test.invalid\n\tname = Harness Test\n")]
     [InlineData("[remote \"origin\"]\n\turl = https://example.invalid/acme/dss-harness.git\n")]
@@ -106,7 +109,7 @@ public sealed class AgentRepositoryMarkTests
         using var temp = new TempDirectory();
         var repository = RepositoryHolding(temp, configuration);
 
-        Assert.Null(AgentRepositoryMark.Read(Files(), repository));
+        Assert.Null(AgentRepositoryMark.Read(Files(), repository, Written));
         NoGitAsked();
     }
 
@@ -126,7 +129,7 @@ public sealed class AgentRepositoryMarkTests
         using var temp = new TempDirectory();
         var repository = RepositoryHolding(temp, configuration);
 
-        Assert.Equal(new AgentRepositoryMark(mainCheckout, agent), AgentRepositoryMark.Read(Files(), repository));
+        Assert.Equal(new AgentRepositoryMark(mainCheckout, agent), AgentRepositoryMark.Read(Files(), repository, Written));
         NoGitAsked();
     }
 
@@ -137,14 +140,14 @@ public sealed class AgentRepositoryMarkTests
         using var temp = new TempDirectory();
         var files = Files();
 
-        Assert.Null(AgentRepositoryMark.Read(files, temp.Path));
+        Assert.Null(AgentRepositoryMark.Read(files, temp.Path, Written));
 
         File.WriteAllText(Path.Combine(temp.Path, ".git"), "gitdir: /elsewhere\n");
-        Assert.Null(AgentRepositoryMark.Read(files, temp.Path));
+        Assert.Null(AgentRepositoryMark.Read(files, temp.Path, Written));
 
         File.Delete(Path.Combine(temp.Path, ".git"));
         Directory.CreateDirectory(Path.Combine(temp.Path, ".git"));
-        Assert.Null(AgentRepositoryMark.Read(files, temp.Path));
+        Assert.Null(AgentRepositoryMark.Read(files, temp.Path, Written));
         NoGitAsked();
     }
 
@@ -155,7 +158,7 @@ public sealed class AgentRepositoryMarkTests
         using var temp = new TempDirectory();
         var repository = RepositoryHolding(temp, "[harness]\n\tagent = \"o1/a1\n");
 
-        var refused = Assert.Throws<HarnessException>(() => AgentRepositoryMark.Read(Files(), repository));
+        var refused = Assert.Throws<HarnessException>(() => AgentRepositoryMark.Read(Files(), repository, Written));
 
         Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.Equal(
@@ -166,11 +169,15 @@ public sealed class AgentRepositoryMarkTests
     }
 
     /// <summary>
-    /// A <c>.git</c> that is a link - the work's, in a tree it writes - is refused, never followed: read through it, a mark
-    /// the work chose would be read wherever it leads, and taken for none, the tree would be taken for a main checkout.
+    /// A <c>.git</c> that is a link where a live launch's work writes the tree - the work's, which it could have put there -
+    /// is refused, never followed: read through it, a mark the work chose would be read wherever it leads, and taken for
+    /// none, the tree would be taken for a main checkout. Where no work writes the tree, the person's own repository with its
+    /// git directory kept elsewhere, it is followed as git follows it, and the mark read where it leads.
     /// </summary>
-    [Fact]
-    public void AGitThatIsALink_IsRefused_NeverFollowed()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AGitThatIsALink_IsRefusedWhereTheWorkWritesTheTree_AndFollowedWhereNoneDoes(bool written)
     {
         using var temp = new TempDirectory();
         var elsewhere = temp.Combine("elsewhere");
@@ -181,7 +188,14 @@ public sealed class AgentRepositoryMarkTests
         var link = Path.Combine(repository, ".git");
         TestLinks.DirectoryLink(link, elsewhere);
 
-        var refused = Assert.Throws<HarnessException>(() => AgentRepositoryMark.Read(Files(), repository));
+        if (!written)
+        {
+            Assert.Equal(new AgentRepositoryMark("/work/main", "o1/a1"), AgentRepositoryMark.Read(Files(), repository, _ => false));
+            NoGitAsked();
+            return;
+        }
+
+        var refused = Assert.Throws<HarnessException>(() => AgentRepositoryMark.Read(Files(), repository, Written));
 
         Assert.Equal(
             $"The configuration of the repository at '{repository}' could not be read: '{link}' is reached through the link '{link}', which the tool "
@@ -206,7 +220,7 @@ public sealed class AgentRepositoryMarkTests
         var configuration = Path.Combine(temp.Path, ".git", "config");
         var witness = TestLinks.Witnessed(configuration);
 
-        var refused = Assert.Throws<HarnessException>(() => AgentRepositoryMark.Read(Files(), temp.Path));
+        var refused = Assert.Throws<HarnessException>(() => AgentRepositoryMark.Read(Files(), temp.Path, Written));
 
         Assert.Equal(0, witness.Release());
         Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);

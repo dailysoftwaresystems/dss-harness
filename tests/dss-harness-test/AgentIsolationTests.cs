@@ -311,8 +311,9 @@ public sealed class AgentIsolationTests
             [claude],
             []);
 
-        // The lock an earlier git left of a place whose git directory is gone, and one of a place whose directory stands.
-        var locks = GitWorkRecords.LocksIn(AccountRoot(home.Path));
+        // The lock an earlier git left of a place whose git directory is gone, and one of a place whose directory stands - in
+        // the account's isolation directory an earlier launch made.
+        var locks = GitWorkRecords.LocksIn(Directory.CreateDirectory(AccountRoot(home.Path)).FullName);
         var gone = Path.Combine(temp.Path, "gone", GitMirrors.PlaceName);
         var standing = Path.Combine(temp.Path, GitMirrors.PlaceName);
 
@@ -888,7 +889,7 @@ public sealed class AgentIsolationTests
 
         Assert.Equal(
             (true,
-                "'side-task' is refused: agentPolicy.isolation is \"required\" and the lock every git of the tool's over a place holds has nowhere to be kept: the system keeps no home for the account this process runs as, and no variable names it, so no agent that may run a command starts here; run the tool as an account the system keeps a home for (its passwd entry's on Linux and macOS, its profile on Windows)"),
+                "'side-task' is refused: agentPolicy.isolation is \"required\" and the lock every git of the tool's over a place holds has nowhere to be kept: the system keeps no home that is there for the account this process runs as, and the tool takes it from the system alone, so no agent that may run a command starts here; run the tool as an account the system keeps a home for that is there (its passwd entry's on Linux and macOS, its profile on Windows)"),
             (isolated.Refused, isolated.Refusal("'side-task'")));
         Assert.Empty(Directory.EnumerateFileSystemEntries(home.Path));
     }
@@ -1187,6 +1188,30 @@ public sealed class AgentIsolationTests
         Assert.Equal(
             [Path.Combine(tree, ".git", "shared.config"), Path.Combine(tree, "team.config"), Path.Combine(home, "work.config"), whole],
             AgentIsolation.IncludeTargets(answered, tree, home));
+    }
+
+    /// <summary>
+    /// A tree spelt in another letter case than git names its top is that top where the system takes one case for another,
+    /// by the one rule of whether two paths are one place (<see cref="HeldDirectory.NamesCompared"/>) - the pins' and the
+    /// mirrors' - so its git directories are its own, as a launch whose ground names it so writes them.
+    /// </summary>
+    [Fact]
+    public async Task ATreeSpeltInAnotherCase_IsItsRepositorysTop_WhereTheSystemTakesOneCaseForAnother()
+    {
+        Assert.SkipUnless(HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
+
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var harness = new HarnessFactory();
+        var main = Directory.CreateDirectory(temp.Combine("main")).FullName;
+        await harness.InitializeGitRepositoryAsync(main, Token);
+        var respelt = temp.Combine("MAIN");
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), harness.GitClient, harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+
+        var places = await isolation.GitPlacesAsync([respelt], Token);
+
+        Assert.Null(places.Unread);
+        Assert.Equal([respelt], places.Directories.Select(directory => directory.Tree));
     }
 
     /// <summary>

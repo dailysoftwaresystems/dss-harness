@@ -1,3 +1,4 @@
+using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Platform;
@@ -172,24 +173,35 @@ public sealed class MirrorLockTests
     }
 
     /// <summary>
-    /// A take in an account whose home holds none of the directories on the way to the locks - a fresh account, no cache yet
-    /// - makes every one of them, each below the home, and holds the place's lock there.
+    /// A take makes the directory of locks alone, below the account's isolation directory, which a launch makes below the
+    /// account's home as it records what its work writes: where that is not there - an account whose home is not there
+    /// among it - nothing is made, the home least of all, and the take is refused, said; where it is, the directory of locks
+    /// is made in it and the place's lock held there.
     /// </summary>
     [Fact]
-    public async Task ATake_InAnAccountWithNoCacheYet_MakesEveryDirectoryOnTheWayToTheLocks()
+    public async Task ATake_MakesTheDirectoryOfLocksAlone_NothingAboveIt_ARemovedHomeLeftUnmade()
     {
         using var temp = new TempDirectory();
         var token = TestContext.Current.CancellationToken;
         var home = temp.Combine("home");
-        Directory.CreateDirectory(home);
-        var locks = Path.Combine(home, "cache", UserState.IsolationDirectoryName, GitWorkRecords.LocksName);
+        var isolation = Path.Combine(home, "cache", UserState.IsolationDirectoryName);
+        var locks = Path.Combine(isolation, GitWorkRecords.LocksName);
+        var place = temp.Combine("place");
 
-        using (var taken = await MirrorLock.TakeAsync(HeldDirectory.SystemNative, locks, temp.Combine("place"), shared: false, _ => { }, null, token))
+        var refused = await Assert.ThrowsAsync<DirectoryNotFoundException>(() => MirrorLock.TakeAsync(HeldDirectory.SystemNative, locks, place, shared: false, _ => { }, null, token));
+
+        Assert.Equal($"'{isolation}', which the mirrors' locks are kept in, is not there: a launch makes it below the account's home, and a lock's take makes nothing above its own directory", refused.Message);
+        Assert.False(Directory.Exists(home));
+
+        // The launch has made the account's isolation directory: the take makes the directory of locks in it.
+        Directory.CreateDirectory(isolation);
+
+        using (var taken = await MirrorLock.TakeAsync(HeldDirectory.SystemNative, locks, place, shared: false, _ => { }, null, token))
         {
             Assert.False(taken.Shared);
         }
 
-        Assert.Equal([MirrorLock.PathOf(locks, temp.Combine("place"))], Directory.GetFiles(locks));
+        Assert.Equal([MirrorLock.PathOf(locks, place)], Directory.GetFiles(locks));
     }
 
     /// <summary>One place, one lock: two spellings of a place name one file, and two places two.</summary>
@@ -245,6 +257,60 @@ public sealed class MirrorLockTests
             new[] { MirrorLock.PathOf(locks, standing), MirrorLock.PathOf(locks, held), other }.Order(StringComparer.Ordinal),
             Directory.GetFiles(locks).Order(StringComparer.Ordinal));
         Assert.Equal(1L, holding.Writes);
+    }
+
+    /// <summary>
+    /// A lock whose record is no whole path records no place, and a sweep removes it as it does one that records none, in the
+    /// same one pass that keeps the lock of a place whose directory stands: a torn record - its length written, its bytes
+    /// never, so NULs - one that is no whole path, and a whole one with a NUL in it, which read raw would name a directory
+    /// that stands.
+    /// </summary>
+    [Theory]
+    [InlineData("torn")]
+    [InlineData("relative")]
+    [InlineData("nul")]
+    public async Task ASweep_ReadsARecordThatIsNoWholePath_AsNoPlace_AndRemovesItsLock(string shape)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var locks = temp.Combine("locks");
+        var native = new LockOpensCounted();
+        var standing = temp.Combine("standing");
+        var kept = Path.Combine(standing, "place");
+        var torn = temp.Combine("standingX", "place");
+        Directory.CreateDirectory(standing);
+
+        foreach (var place in new[] { kept, torn })
+        {
+            using var holder = await MirrorLock.TakeAsync(native, locks, place, shared: false, _ => { }, null, token);
+            holder.Restamp(writes: true);
+        }
+
+        // The record is the file's last bytes, the place whole as its holder wrote it.
+        var path = MirrorLock.PathOf(locks, torn);
+        var bytes = File.ReadAllBytes(path);
+        var record = bytes.Length - Encoding.UTF8.GetByteCount(torn);
+
+        switch (shape)
+        {
+            case "torn":
+                bytes.AsSpan(record).Clear();
+                break;
+            case "relative":
+                bytes.AsSpan(record, Path.GetPathRoot(torn)!.Length).Fill((byte)'x');
+                break;
+            default:
+                bytes[record + Encoding.UTF8.GetByteCount(standing)] = 0;
+                break;
+        }
+
+        File.WriteAllBytes(path, bytes);
+        var opened = native.Opened;
+
+        MirrorLock.Sweep(native, locks);
+
+        Assert.Equal(2, native.Opened - opened);
+        Assert.Equal([MirrorLock.PathOf(locks, kept)], Directory.GetFiles(locks));
     }
 
     /// <summary>

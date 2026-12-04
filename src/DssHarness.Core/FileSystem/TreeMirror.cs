@@ -1796,16 +1796,20 @@ internal sealed partial class TreeMirror : IDisposable
 
         /// <summary>
         /// The <c>objects/info/alternates</c> of a git directory the mirror holds (<paramref name="level"/>'s, its file
-        /// <paramref name="name"/>), read as the configuration is (<see cref="Bytes(string)"/>) and as git reads it
-        /// (<see cref="GitAlternates.Named"/>), and kept as a copy made by the tool where each object directory it names - whole,
-        /// or from the git directory's <c>objects</c> - is a pinned repository's, or, in a git directory the isolation seals,
-        /// which the work cannot write the file of, one the work cannot write - a clone made with <c>--reference</c> keeps its
-        /// objects - and left out and said where any other is named, as git over the mirror would open whatever that holds.
-        /// No line of the copy names a real object directory any live launch's work may write: the tree's own is the mirror's
-        /// own objects, and another pinned repository's that the work may write (<see cref="GitObjectStore.Written"/>) the
-        /// mirror of it kept in the mirror's own place (<see cref="Borrowed"/>) - so a pipe the work put there is never opened,
-        /// and an object it put there is read as the mirror holds it. Every other line names its directory whole. Made again at
-        /// each sync, as the file can change with nothing of the directory's times.
+        /// <paramref name="name"/>), read as the configuration is (<see cref="Bytes(string, out string)"/>) and as git reads it
+        /// (<see cref="GitAlternates.Named"/>) - each line made whole from the object directory as the system names it, as git
+        /// resolves one - and kept as a copy made by the tool where each object directory it names is a pinned repository's,
+        /// or, in a git directory the isolation seals, which the work cannot write the file of, one the work cannot write - a
+        /// clone made with <c>--reference</c> keeps its objects - and left out and said where any other is named, as git over
+        /// the mirror would open whatever that holds. What git reads is the whole chain - each store's own alternates in turn
+        /// (<see cref="GitAlternates.Reached"/>), every store once, as deep as it goes - so no line of the copy names a real
+        /// object directory from which git would reach one any live launch's work may write: the tree's own is the mirror's
+        /// own objects; another pinned repository's that the work may write (<see cref="GitObjectStore.Written"/>), or whose
+        /// chain reaches one, the mirror of it kept in the mirror's own place (<see cref="Borrowed"/>), whose own alternates
+        /// are made by this same rule - so a pipe the work put there is never opened, and an object it put there is read as
+        /// the mirror holds it; and a line naming any other whose chain reaches one, or one whose alternates could not be read,
+        /// leaves the copy out, said. Every other line names its directory whole. Made again at each sync, as the file can
+        /// change with nothing of the directory's times.
         /// </summary>
         private void MadeAlternates(Level level, string name)
         {
@@ -1814,7 +1818,7 @@ internal sealed partial class TreeMirror : IDisposable
 
             try
             {
-                if (Bytes(path) is not { } bytes)
+                if (Bytes(path, out var information) is not { } bytes)
                 {
                     // Gone since it was listed: the mirror holds none.
                     Gone(level.Mirror, name);
@@ -1823,30 +1827,51 @@ internal sealed partial class TreeMirror : IDisposable
 
                 var stores = owner._objects();
                 var own = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.Join(owner._commonDirectory, "objects"));
+                var objects = System.IO.Path.GetDirectoryName(information!)!;
+
+                // The tree's own objects as the system names them too, where this is their file: a line made whole from there
+                // names them so.
+                var ownAsNamed = string.Equals(System.IO.Path.GetDirectoryName(level.Named), own, HeldDirectory.NamesCompared) ? objects : own;
+                bool IsOwn(string whole) => string.Equals(whole, own, HeldDirectory.NamesCompared) || string.Equals(whole, ownAsNamed, HeldDirectory.NamesCompared);
+                GitObjectStore? Pinned(string whole) => stores.FirstOrDefault(store => store.Names(whole));
+
+                var lines = GitAlternates.Named(bytes, objects);
+
+                // What git over the mirror reads along each line's chain, each store's own alternates read as this file is -
+                // never into a hidden place, never waiting on a pipe: in a git directory the work writes only a pinned
+                // repository's line is kept, so only those are followed.
+                var reached = GitAlternates.Reached(
+                    lines.Where(whole => !IsOwn(whole) && (!level.Own || Pinned(whole) is not null)),
+                    whole => Pinned(whole) is { } store ? store.Written : owner._workWrites(whole),
+                    store => Bytes(System.IO.Path.Join(store, GitAlternates.Information, GitAlternates.FileName), out var held) is { } read
+                        ? (read, System.IO.Path.GetDirectoryName(held!)!)
+                        : null);
                 var named = new StringBuilder();
 
-                foreach (var whole in GitAlternates.Named(bytes, System.IO.Path.GetDirectoryName(level.Named)!))
+                foreach (var whole in lines)
                 {
-                    if (string.Equals(whole, own, HeldDirectory.NamesCompared))
+                    if (IsOwn(whole))
                     {
                         named.Append(System.IO.Path.Join(owner.GitPath, "objects")).Append('\n');
                         continue;
                     }
 
-                    if (stores.FirstOrDefault(store => store.Names(whole)) is not { } store)
+                    var reach = reached.GetValueOrDefault(whole);
+
+                    if (Pinned(whole) is not { } store)
                     {
-                        if (level.Own || owner._workWrites(whole))
+                        if (level.Own || reach is not null)
                         {
                             throw new IOException(level.Own
                                 ? $"it names '{whole}', no pinned repository's object directory"
-                                : $"it names '{whole}', no pinned repository's object directory, and one the work may write");
+                                : $"it names '{whole}', no pinned repository's object directory, {reach!.SaidOf(whole)}");
                         }
 
                         named.Append(whole).Append('\n');
                         continue;
                     }
 
-                    named.Append(store.Written ? Borrowed(store) : whole).Append('\n');
+                    named.Append(reach is not null ? Borrowed(store) : whole).Append('\n');
                 }
 
                 Made(level, name, Encoding.UTF8.GetBytes(named.ToString()));
@@ -1858,12 +1883,16 @@ internal sealed partial class TreeMirror : IDisposable
         }
 
         /// <summary>
-        /// The mirror of <paramref name="store"/>, a pinned repository's object directory a live launch's work may write, kept
-        /// in the mirror's own place (<see cref="BorrowedRoot"/>) and synced now as the git directories are: held from its tree
-        /// by handles, never through a link, each regular file linked by its handle and kept only once told regular - a pipe,
-        /// a socket or a device left out and said - each directory stood since the last sync opened and not listed, and its
-        /// own alternates made by the same rule (<see cref="MadeAlternates"/>), the work's to write. Synced once a sync, however
-        /// many alternates name it - a chain of them that comes back to it among them. What a made alternates names in its stead.
+        /// The mirror of <paramref name="store"/>, a pinned repository's object directory a live launch's work may write - or
+        /// whose chain of alternates reaches one (<see cref="GitAlternates.Reached"/>) - kept in the mirror's own place
+        /// (<see cref="BorrowedRoot"/>) under a name made of it (<see cref="HeldDirectory.KeyOf"/>), one for every spelling
+        /// of it, and synced now as the git directories are: held by handles from the nearest place to it the work cannot
+        /// replace (<see cref="GitObjectStore.Anchor"/>), never through a link - one the work put on the way, its own place
+        /// among it, met and said, nothing of where it leads taken - each regular file linked by its handle and kept only once told regular - a pipe, a socket or a device left out and
+        /// said - each directory stood since the last sync opened and not listed, and its own alternates made by the same
+        /// rule (<see cref="MadeAlternates"/>) - the work's to write where it may write the store, else the person's, judged
+        /// as a sealed git directory's are. Synced once a sync, however many alternates name it - a chain of them that comes
+        /// back to it among them. What a made alternates names in its stead.
         /// </summary>
         /// <exception cref="IOException">The directory could not be held - a link on the way among it - or synced.</exception>
         private string Borrowed(GitObjectStore store)
@@ -1875,7 +1904,9 @@ internal sealed partial class TreeMirror : IDisposable
                 return kept;
             }
 
-            var at = System.IO.Path.Join(owner._place, BorrowedRoot, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(whole))));
+            // Named by the one rule of a name made of a place: every spelling of the store one mirror where the system takes one
+            // letter case for another.
+            var at = System.IO.Path.Join(owner._place, BorrowedRoot, HeldDirectory.KeyOf(whole));
             _borrowed[whole] = at;
 
             using var place = HeldDirectory.Hold(owner._native, owner._place, owner._place, make: false);
@@ -1886,7 +1917,7 @@ internal sealed partial class TreeMirror : IDisposable
             // What the syncs knew of it is no more until this one is done: one stopped part way lists every directory again.
             owner._knownBorrowed.Remove(whole);
 
-            var real = Anchored(owner._native, store.Tree, whole);
+            var real = Anchored(owner._native, store.Anchor, whole);
             string named;
 
             try
@@ -1899,7 +1930,7 @@ internal sealed partial class TreeMirror : IDisposable
                 throw;
             }
 
-            owner._knownBorrowed[whole] = Take(real, mirror, string.Empty, named, was, root: false, inGit: "objects", own: true);
+            owner._knownBorrowed[whole] = Take(real, mirror, string.Empty, named, was, root: false, inGit: "objects", own: store.Written);
 
             return at;
         }
