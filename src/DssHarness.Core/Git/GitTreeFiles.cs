@@ -8,25 +8,29 @@ namespace DssHarness.Core.Git;
 public static class GitTreeFiles
 {
     /// <summary>
-    /// The files git tracks and would add under <paramref name="directory"/> - untracked ones its ignore rules leave in -
-    /// relative to it, as git lists them; those under <paramref name="under"/> alone, where it is given.
+    /// The files git tracks and would add under <paramref name="directory"/> - untracked ones its ignore rules leave in, or
+    /// every untracked one where <paramref name="ignoredToo"/> - relative to it, as git lists them; those under
+    /// <paramref name="under"/> alone, where it is given. A repository of its own in it that git does not look into is listed
+    /// as itself, a separator after it.
     /// </summary>
     /// <param name="gitClient">Git.</param>
     /// <param name="directory">The directory git lists, inside a work tree.</param>
     /// <param name="under">A path below the directory the listing is held to; null for the whole directory.</param>
     /// <param name="cancellationToken">Cancels the git process.</param>
     /// <param name="nested">The repository in its work tree whose files are listed instead, by its own root and its own rules.</param>
+    /// <param name="ignoredToo">Whether those its ignore rules leave out are listed too, as a program that reads the tree finds them.</param>
     /// <exception cref="Results.HarnessException">git could not list them.</exception>
     public static Task<IReadOnlyList<GitName>> ListTreeFilesAsync(
         this IGitClient gitClient,
         string directory,
         string? under = null,
         CancellationToken cancellationToken = default,
-        NestedRepository? nested = null)
+        NestedRepository? nested = null,
+        bool ignoredToo = false)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
 
-        IReadOnlyList<string> arguments = ["ls-files", "-z", "--cached", "--others", .. Rules(nested)];
+        IReadOnlyList<string> arguments = ["ls-files", "-z", "--cached", "--others", .. ignoredToo ? [] : Rules(nested)];
 
         return gitClient.ListNamesAsync(directory, under is null ? arguments : [.. arguments, "--", under], cancellationToken, nested);
     }

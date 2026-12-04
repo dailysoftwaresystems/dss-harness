@@ -1476,7 +1476,7 @@ public sealed class TestService(
                 Files = _fileSystem,
                 Variable = name => environment.TryGetValue(name, out var set) ? set : Environment.GetEnvironmentVariable(name),
                 Variables = () => ProcessRunner.Sees(environment),
-                Listed = token => _gitClient.ListTreeFilesAsync(request.TreeRoot, cancellationToken: token),
+                Listed = token => _gitClient.ListTreeFilesAsync(request.TreeRoot, cancellationToken: token, ignoredToo: true),
             };
         }
 

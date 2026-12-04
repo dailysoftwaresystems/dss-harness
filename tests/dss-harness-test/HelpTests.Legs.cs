@@ -420,7 +420,8 @@ public sealed partial class HelpTests
                 + "for its tests binds pytest_plugins or any other name that begins pytest_, a hook's, at its top: one in each "
                 + "directory from each path it is given - its testpaths, or where it starts, where it is given none - up to its "
                 + "root directory, or past it up to where --confcutdir or its configuration file's directory stops it, and each "
-                + "below a directory it is given, as its tree's listing lists them. Every other leaves it untold, naming why: "
+                + "below a directory it is given, ignored or not, as its tree's listing lists them, but in a directory pytest passes "
+                + "by - its norecursedirs, a virtual environment, __pycache__. Every other leaves it untold, naming why: "
                 + string.Join(", ", untold)
                 + "; and where no one strategy serves a runner, nothing it defines is read. A leg whose run may have failed beyond the "
                 + "tests it named is never held as red before a work item's changes ('help workflows').",
@@ -433,8 +434,8 @@ public sealed partial class HelpTests
                 + "leaves it untold, naming what: pytest, by its exit code 1 where its run loads no plugin beyond pytest's own - its "
                 + "header names none, no `-p` loads one on its command line, in `PYTEST_ADDOPTS` or in its configuration file's "
                 + "`addopts`, `PYTEST_PLUGINS` is not set, and no `conftest.py` it may load for its tests - one in each directory up "
-                + "to its root directory from each path it is given, and each below a directory it is given - binds "
-                + "`pytest_plugins` or a hook at its top; Microsoft.Testing.Platform, by `dotnet test` ending 2, which it ends with only where each "
+                + "to its root directory from each path it is given, and each below a directory it is given, ignored or not, but "
+                + "in a directory pytest passes by - binds `pytest_plugins` or a hook at its top; Microsoft.Testing.Platform, by `dotnet test` ending 2, which it ends with only where each "
                 + "application that failed ended 2, where each test it was dealt reported an outcome - a leg run as one process "
                 + "lists none - nothing its applications read - their command line, their configuration file, their variables, "
                 + "their project's own - asks for a least count of tests, coverage or a deadline, and their builds register no "
@@ -469,11 +470,18 @@ public sealed partial class HelpTests
                 + "file; where it is given none, each of its `testpaths` where it starts in its root directory, and where it "
                 + "starts where it does not, or where none of them may be there - up to the highest of its root directory, its "
                 + "configuration file's directory and each `--confcutdir` names, where pytest stops at one of them; and every one "
-                + "below each directory it is given, as the tree's own listing lists them (`SplitTests.Listed`, the listing "
-                + "`GitTreeFiles.ListTreeFilesAsync` makes), of which pytest passes some by. A path the tree cannot place, a "
-                + "`conftest.py` not named in UTF-8, a tree whose files cannot be listed, `--pyargs` - with which pytest finds "
-                + "what it is given as modules where Python imports them - and a word that may be an option's value or a test "
-                + "beside it each leave it untold.",
+                + "below each directory it is given, ignored or not, as the tree's own listing lists them (`SplitTests.Listed`, "
+                + "the listing `GitTreeFiles.ListTreeFilesAsync` makes with what git ignores), but in a directory pytest passes "
+                + "by as it collects: one a pattern of its name matches in every `norecursedirs` it may read - pytest's own where "
+                + "its configuration file sets none, each `-o` sets, as fnmatch matches it on every system, letters' case as "
+                + "written and in lower case alike (`PytestNaming.FnmatchEverywhere`), a pattern of a path read past - a "
+                + "virtual environment unless `--collect-in-virtualenv` is given, and `__pycache__`; never one it is given or "
+                + "above one, nor below the plain part of a pattern, and the `conftest.py` of one right below a directory it is "
+                + "given whose name begins `test` read all the same, as pytest loads it before it collects. A path the tree "
+                + "cannot place, a `conftest.py` not named in UTF-8, a tree whose files cannot be listed, what its listing names "
+                + "as one entry that may be a directory pytest collects in - a repository of its own, a submodule, a link, a name "
+                + "not in UTF-8 - `--pyargs` - with which pytest finds what it is given as modules where Python imports them - "
+                + "and a word that may be an option's value or a test beside it each leave it untold.",
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(

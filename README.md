@@ -240,8 +240,8 @@ where the runner reads it, and anything unread leaves it untold, naming what: py
 code 1 where its run loads no plugin beyond pytest's own - its header names none, no `-p` loads one
 on its command line, in `PYTEST_ADDOPTS` or in its configuration file's `addopts`, `PYTEST_PLUGINS`
 is not set, and no `conftest.py` it may load for its tests - one in each directory up to its root
-directory from each path it is given, and each below a directory it is given - binds
-`pytest_plugins` or a hook at its top; Microsoft.Testing.Platform, by `dotnet test` ending 2, which
+directory from each path it is given, and each below a directory it is given, ignored or not, but
+in a directory pytest passes by - binds `pytest_plugins` or a hook at its top; Microsoft.Testing.Platform, by `dotnet test` ending 2, which
 it ends with only where each application that failed ended 2, where each test it was dealt reported
 an outcome - a leg run as one process lists none - nothing its applications read - their command
 line, their configuration file, their variables, their project's own - asks for a least count of

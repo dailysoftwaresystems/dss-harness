@@ -90,7 +90,7 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
 
         Assert.Equal(beyond.Length == 0 ? null : beyond, await _strategy.BeyondAsync(output == "unread" ? ended with { Output = new PhaseOutputTests.Unread() } : ended, TestContext.Current.CancellationToken));
         Assert.Equal(
-            "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where its run loads no plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its command line, in PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, PYTEST_PLUGINS is not set, and no conftest.py pytest may load for its tests binds pytest_plugins or any other name that begins pytest_, a hook's, at its top: one in each directory from each path it is given - its testpaths, or where it starts, where it is given none - up to its root directory, or past it up to where --confcutdir or its configuration file's directory stops it, and each below a directory it is given, as its tree's listing lists them",
+            "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where its run loads no plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its command line, in PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, PYTEST_PLUGINS is not set, and no conftest.py pytest may load for its tests binds pytest_plugins or any other name that begins pytest_, a hook's, at its top: one in each directory from each path it is given - its testpaths, or where it starts, where it is given none - up to its root directory, or past it up to where --confcutdir or its configuration file's directory stops it, and each below a directory it is given, ignored or not, as its tree's listing lists them, but in a directory pytest passes by - its norecursedirs, a virtual environment, __pycache__",
             _strategy.Tells);
         Assert.Null(((ITestShardStrategy)_strategy).Untold);
     }
@@ -187,15 +187,18 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     /// where it is given nothing, below each of its <c>testpaths</c>, and below where it starts where they are none, or
     /// one may not be there. One that cannot be read, or is not read whole - a bracket that never closes, a <c>*</c> import
     /// - leaves it unread, as one the listing names in another encoding than UTF-8 does, a listing that fails, a path given
-    /// outside its tree or one that may be an option's value, testpaths that never close, and what <c>--pyargs</c> finds as
-    /// modules.
+    /// outside its tree or one that may be an option's value, testpaths that never close, what <c>--pyargs</c> finds as
+    /// modules, and what the listing names below a directory it is given as one entry that may be a directory pytest collects
+    /// in - a repository of its own, a submodule or a link, or a file named in another encoding - but in a directory pytest
+    /// passes by.
     /// </summary>
     /// <param name="line">The run's command, its words parted by <c>|</c>.</param>
     /// <param name="config">What its pytest.ini holds.</param>
     /// <param name="conftest">Where a conftest.py is, from where its tests start; none where there is none.</param>
     /// <param name="code">
     /// What it holds; <c>held</c> where it cannot be read, <c>unlisted</c> where its tree cannot be listed, <c>latin</c> where
-    /// its listing names it in another encoding.
+    /// its listing names it in another encoding; <c>nested</c> where its listing names its directory alone as a repository of
+    /// its own, <c>linked</c> as one entry, and <c>latin-file</c> where it names a file in another encoding beside it alone.
     /// </param>
     /// <param name="beyond">Why its run may have failed beyond its red tests, after what pytest ends 1 for; empty where it may not.</param>
     [Theory]
@@ -216,6 +219,10 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     [InlineData("pytest|tests/", Ini, "tests/unit/conftest.py", Configure, "'tests/unit/conftest.py', which pytest may load for its tests, binds pytest_configure at its top" + Hook)]
     [InlineData("pytest|Tests", Ini, "tests/unit/conftest.py", Configure, "'tests/unit/conftest.py', which pytest may load for its tests, binds pytest_configure at its top" + Hook)]
     [InlineData("pytest|tests/test_cart.py", Ini, "tests/unit/conftest.py", "unlisted", "")]
+    [InlineData("pytest|tests", Ini, "tests/sub/conftest.py", "nested", "'tests/sub', below a directory it is given, is a repository of its own, whose files its tree's listing does not name, so which conftest.py files pytest loads in it is not read")]
+    [InlineData("pytest|tests", Ini, "tests/node_modules/conftest.py", "nested", "")]
+    [InlineData("pytest|tests", Ini, "tests/sub/conftest.py", "linked", "'tests/sub', below a directory it is given, is a directory its tree's listing names as one entry - a submodule, or a link - so which conftest.py files pytest loads in it is not read")]
+    [InlineData("pytest|tests", Ini, "tests/sub/conftest.py", "latin-file", "'tests/\\351.py', below a directory it is given, is not named in UTF-8, so whether pytest collects in it is not read")]
     [InlineData("pytest|tests/gone.py::test_x", Ini, "tests/unit/conftest.py", "unlisted", "")]
     [InlineData("pytest|tests", Ini, "other/conftest.py", Configure, "")]
     [InlineData("pytest|tests", Ini, "tests/unit/conftest.py", "unlisted", "its tree's files could not be listed, so which conftest.py files pytest loads below the directories it is given is not read: git could not list them")]
@@ -238,9 +245,9 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
         _temp.WriteFile("pytest.ini", config);
         _temp.WriteFile("tests/test_cart.py", "def test_adds():\n    pass\n");
 
-        if (conftest is not null && code is not ("unlisted" or "latin"))
+        if (conftest is not null && code is not ("unlisted" or "latin" or "nested" or "latin-file"))
         {
-            _temp.WriteFile(conftest, code == "held" ? Configure : code!);
+            _temp.WriteFile(conftest, code is "held" or "linked" ? Configure : code!);
         }
 
         var tests = Tests(line);
@@ -249,6 +256,9 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
         {
             "held" => tests with { Files = new Held(tests.Files, _temp.Combine(conftest!)) },
             "unlisted" => tests with { Listed = _ => throw new HarnessException(HarnessExit.CommandFailed, "git could not list them.") },
+            "nested" => tests with { Listed = _ => Task.FromResult<IReadOnlyList<Core.Git.GitName>>([new Core.Git.GitName(Path.GetDirectoryName(conftest)!.Replace('\\', '/') + "/", IsUtf8: true)]) },
+            "linked" => tests with { Listed = _ => Task.FromResult<IReadOnlyList<Core.Git.GitName>>([new Core.Git.GitName(Path.GetDirectoryName(conftest)!.Replace('\\', '/'), IsUtf8: true)]) },
+            "latin-file" => tests with { Listed = _ => Task.FromResult<IReadOnlyList<Core.Git.GitName>>([new Core.Git.GitName("tests/\uFFFD.py", IsUtf8: false) { Quoted = "tests/\\351.py" }]) },
             "latin" => tests with { Listed = _ => Task.FromResult<IReadOnlyList<Core.Git.GitName>>([new Core.Git.GitName("tests/�/conftest.py", IsUtf8: false) { Quoted = "tests/\\351/conftest.py" }]) },
             _ => tests,
         };
@@ -289,13 +299,19 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     /// stops it below its root directory leaving its root directory's read. One below where it starts is read where it is
     /// given nothing and starts elsewhere than its root directory, whose testpaths pytest reads only there, as where it has
     /// no configuration file to give it any, and where one of its testpaths is a pattern that may match nothing, wherever a
-    /// path it spells is.
+    /// path it spells is. Below a directory it is given, one in a directory pytest passes by as it collects is left out: one
+    /// its norecursedirs names by a pattern of its name - pytest's own where its configuration file sets none, even an empty
+    /// list of them set, or one that never closes; each -o sets one it may read; as fnmatch matches it on every system,
+    /// letters' case as written and in lower case alike; one of a path read past, a class's separator among them - a virtual
+    /// environment unless --collect-in-virtualenv is given, and __pycache__; but never one it is given or above one, in any
+    /// case, nor below the plain part of a pattern, one given whole there too, and the conftest.py of one right below a
+    /// directory it is given whose name begins test, never of one deeper.
     /// </summary>
     /// <param name="root">Its root directory, from where its tests start.</param>
     /// <param name="config">Its configuration file as its header names it, from its root directory; empty where it names none.</param>
     /// <param name="ini">What that file holds.</param>
     /// <param name="line">The run's command, its words parted by <c>|</c>.</param>
-    /// <param name="hooked">Each conftest.py that declares a hook, from where its tests start, parted by <c>|</c>.</param>
+    /// <param name="hooked">Each file it holds - each conftest.py one that declares a hook - from where its tests start, parted by <c>|</c>.</param>
     /// <param name="beyond">Each conftest.py that is said to bind one, parted by <c>|</c>; empty where none is.</param>
     [Theory]
     [InlineData("tests", "", "", Given, "conftest.py", "")]
@@ -306,6 +322,28 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     [InlineData("tests", "pytest.ini", "[pytest]\ntestpaths = tests\n", "pytest", "other/conftest.py", "other/conftest.py")]
     [InlineData("", "pytest.ini", "[pytest]\ntestpaths = tests\n", "pytest", "other/conftest.py", "")]
     [InlineData("", "", "", "pytest", "other/conftest.py", "other/conftest.py")]
+    [InlineData("", "", "", "pytest|tests", "tests/build/conftest.py", "")]
+    [InlineData("", "pytest.ini", Ini, "pytest|tests", "tests/build/conftest.py", "")]
+    [InlineData("", "", "", "pytest|tests", "tests/.venv/lib/conftest.py", "")]
+    [InlineData("", "pytest.ini", "[pytest]\nnorecursedirs = vendored\n", "pytest|tests", "tests/build/conftest.py|tests/vendored/conftest.py", "tests/build/conftest.py")]
+    [InlineData("", "pytest.ini", "[pytest]\nnorecursedirs =\n", "pytest|tests", "tests/build/conftest.py", "tests/build/conftest.py")]
+    [InlineData("", "pyproject.toml", "[tool.pytest.ini_options]\nnorecursedirs = []\n", "pytest|tests", "tests/build/conftest.py", "tests/build/conftest.py")]
+    [InlineData("", "", "", "pytest|-o|norecursedirs=other|tests", "tests/build/conftest.py", "tests/build/conftest.py")]
+    [InlineData("", "pytest.ini", "[pytest]\nnorecursedirs = Build\n", "pytest|tests", "tests/build/conftest.py", "tests/build/conftest.py")]
+    [InlineData("", "pytest.ini", "[pytest]\nnorecursedirs = [!b]uild\n", "pytest|tests", "tests/Build/conftest.py", "tests/Build/conftest.py")]
+    [InlineData("", "pytest.ini", "[pytest]\nnorecursedirs = 'build\n", "pytest|tests", "tests/build/conftest.py", "tests/build/conftest.py")]
+    [InlineData("", "pytest.ini", "[pytest]\nnorecursedirs = tests/build\n", "pytest|tests", "tests/build/conftest.py", "tests/build/conftest.py")]
+    [InlineData("", "pytest.ini", "[pytest]\nnorecursedirs = [/-9]*\n", "pytest|tests", "tests/2024/conftest.py", "tests/2024/conftest.py")]
+    [InlineData("", "", "", "pytest|tests", "tests/env/pyvenv.cfg|tests/env/lib/conftest.py", "")]
+    [InlineData("", "", "", "pytest|tests", "tests/env/conda-meta/history|tests/env/lib/conftest.py", "")]
+    [InlineData("", "", "", "pytest|--collect-in-virtualenv|tests", "tests/env/pyvenv.cfg|tests/env/lib/conftest.py", "tests/env/lib/conftest.py")]
+    [InlineData("", "", "", "pytest|tests", "tests/__pycache__/conftest.py", "")]
+    [InlineData("", "pytest.ini", "[pytest]\nnorecursedirs = test_data\n", "pytest|tests", "tests/test_data/conftest.py|tests/test_data/deep/conftest.py|tests/unit/test_data/conftest.py", "tests/test_data/conftest.py")]
+    [InlineData("", "", "", "pytest|tests|tests/build/unit", "tests/build/other/conftest.py", "tests/build/other/conftest.py")]
+    [InlineData("", "", "", "pytest|Tests|Tests/Build/unit", "tests/build/other/conftest.py", "tests/build/other/conftest.py")]
+    [InlineData("", "pytest.ini", "[pytest]\ntestpaths = tests/*\n", "pytest", "tests/build/conftest.py", "tests/build/conftest.py")]
+    [InlineData("", "pytest.ini", "[pytest]\ntestpaths = tests/* tests\n", "pytest", "tests/build/conftest.py", "tests/build/conftest.py")]
+    [InlineData("", "pytest.ini", "[pytest]\ntestpaths = tests/*/build tests/unit\n", "pytest", "tests/unit/build/conftest.py", "tests/unit/build/conftest.py")]
     [InlineData("", "pytest.ini", "[pytest]\ntestpaths = tests/[x]\n", "pytest", "tests/[x]/conftest.py|other/conftest.py", "other/conftest.py|tests/[x]/conftest.py")]
     public async Task AFailedRun_ReadsTheConftestsPytestMayLoad_UpToWhereItMayStop_AndWhereItMayCollect(string root, string config, string ini, string line, string hooked, string beyond)
     {

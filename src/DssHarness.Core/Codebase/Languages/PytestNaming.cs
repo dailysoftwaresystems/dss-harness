@@ -197,6 +197,21 @@ internal sealed class PytestNaming
         return Matches(text, pattern) || Matches(text.ToLowerInvariant(), pattern.ToLowerInvariant());
     }
 
+    /// <summary>
+    /// Whether <paramref name="text"/> matches <paramref name="pattern"/> as Python's <c>fnmatch.fnmatch</c> matches it on every
+    /// system, where neither holds a separator: letters' case as written (<see cref="Matches"/>), as on Linux and macOS, and each
+    /// side in lower case first, as on Windows.
+    /// </summary>
+    /// <param name="text">The name.</param>
+    /// <param name="pattern">The pattern.</param>
+    public static bool FnmatchEverywhere(string text, string pattern)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(pattern);
+
+        return Matches(text, pattern) && Matches(text.ToLowerInvariant(), pattern.ToLowerInvariant());
+    }
+
     /// <summary>What one run collects tests by: each setting as its configuration sets it, else pytest's default.</summary>
     /// <param name="Files">The patterns of its modules.</param>
     /// <param name="Classes">The prefixes and patterns of its classes.</param>

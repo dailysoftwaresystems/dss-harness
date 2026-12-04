@@ -183,7 +183,7 @@ public sealed class PytestShards : ITestShardStrategy
     /// plugin of its own, that loads others by its <c>pytest_plugins</c> or is one by a hook (<see cref="ConftestsAsync"/>).
     /// </para>
     /// </remarks>
-    public string? Tells => "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where its run loads no plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its command line, in PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, PYTEST_PLUGINS is not set, and no conftest.py pytest may load for its tests binds pytest_plugins or any other name that begins pytest_, a hook's, at its top: one in each directory from each path it is given - its testpaths, or where it starts, where it is given none - up to its root directory, or past it up to where --confcutdir or its configuration file's directory stops it, and each below a directory it is given, as its tree's listing lists them";
+    public string? Tells => "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where its run loads no plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its command line, in PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, PYTEST_PLUGINS is not set, and no conftest.py pytest may load for its tests binds pytest_plugins or any other name that begins pytest_, a hook's, at its top: one in each directory from each path it is given - its testpaths, or where it starts, where it is given none - up to its root directory, or past it up to where --confcutdir or its configuration file's directory stops it, and each below a directory it is given, ignored or not, as its tree's listing lists them, but in a directory pytest passes by - its norecursedirs, a virtual environment, __pycache__";
 
     /// <inheritdoc/>
     /// <remarks>
@@ -301,6 +301,33 @@ public sealed class PytestShards : ITestShardStrategy
     /// <summary>What a <see cref="TestPaths"/> entry holds that makes it a pattern, as Python's <c>glob</c> reads it.</summary>
     private static readonly char[] Pattern = ['*', '?', '['];
 
+    /// <summary>What parts a path pytest reads from its configuration - a <see cref="TestPaths"/> entry, a pattern of <see cref="NoRecursion"/> - on any system.</summary>
+    private static readonly char[] Separators = ['/', '\\'];
+
+    /// <summary>
+    /// The option of pytest's configuration whose patterns name the directories it passes by as it collects - each matched to a
+    /// directory's name where it holds no separator, to its whole path where it does.
+    /// </summary>
+    private const string NoRecursion = "norecursedirs";
+
+    /// <summary>pytest's own <see cref="NoRecursion"/>, where its configuration sets none (pytest 9.2.0's <c>main.py</c>).</summary>
+    private static readonly string[] Unrecursed = ["*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}"];
+
+    /// <summary>The directory pytest passes by wherever it is, as it collects: Python's cache of what it compiled.</summary>
+    private const string Caches = "__pycache__";
+
+    /// <summary>The files a virtual environment is known by in its directory, which pytest passes by as it collects (its <c>_in_venv</c>).</summary>
+    private static readonly string[] Environments = ["pyvenv.cfg", "conda-meta/history"];
+
+    /// <summary>The option that has pytest collect in a virtual environment too.</summary>
+    private const string InEnvironments = "--collect-in-virtualenv";
+
+    /// <summary>
+    /// What the name of a directory right below one pytest is given begins with whose <see cref="Conftest"/> it loads before it
+    /// collects, whether it collects in it or not, in any case on Windows (its <c>_try_load_conftest</c>).
+    /// </summary>
+    private const string LoadedFirst = "test";
+
     /// <summary>The reading of Python every <see cref="Conftest"/> is read by: the graph's.</summary>
     private static readonly Codebase.Languages.PythonExtractor Python = new();
 
@@ -311,7 +338,11 @@ public sealed class PytestShards : ITestShardStrategy
     /// What its <see cref="TestPaths"/> holds, as pytest reads it; none where it sets none, or it could not be read, which is
     /// said already; <see langword="null"/> where something in it never closes.
     /// </param>
-    private sealed record Configured(string Named, string Whole, List<string>? Testpaths);
+    /// <param name="Unrecursing">
+    /// What its <see cref="NoRecursion"/> holds, as pytest reads it; none where it could not be read, or something in it never
+    /// closes, so pytest may pass no directory by; <see langword="null"/> where it sets none, and pytest's own are read.
+    /// </param>
+    private sealed record Configured(string Named, string Whole, List<string>? Testpaths, List<string>? Unrecursing);
 
     /// <summary>
     /// The key of pytest's configuration a value given one of <see cref="Overrides"/> sets: what stands before its first
@@ -385,13 +416,16 @@ public sealed class PytestShards : ITestShardStrategy
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             why.Add($"its configuration file, '{file}', could not be read, so which plugins its {ConfiguredOptions} load is not read: {ex.Message.TrimEnd('.')}");
-            return (places, new Configured(file, whole, []));
+            return (places, new Configured(file, whole, [], []));
         }
 
         using var code = Codebase.CodeText.Of(text);
 
-        Add($"the {ConfiguredOptions} of '{file}', its configuration file,", Codebase.Languages.PyprojectExtractor.PytestArgs(Path.GetFileName(whole), code.Lines, ConfiguredOptions));
-        return (places, new Configured(file, whole, Codebase.Languages.PyprojectExtractor.PytestArgs(Path.GetFileName(whole), code.Lines, TestPaths)));
+        var called = Path.GetFileName(whole);
+        var unrecursing = Codebase.Languages.PyprojectExtractor.PytestArgs(called, code.Lines, NoRecursion, out var unrecurses);
+
+        Add($"the {ConfiguredOptions} of '{file}', its configuration file,", Codebase.Languages.PyprojectExtractor.PytestArgs(called, code.Lines, ConfiguredOptions, out _));
+        return (places, new Configured(file, whole, Codebase.Languages.PyprojectExtractor.PytestArgs(called, code.Lines, TestPaths, out _), unrecurses ? unrecursing ?? [] : null));
 
         void Add(string place, List<string>? words)
         {
@@ -415,9 +449,16 @@ public sealed class PytestShards : ITestShardStrategy
     /// reads its options (<paramref name="places"/>), a node id by its file - or, where it is given none, from each of its
     /// <see cref="TestPaths"/> where it starts in its root directory, and from where it starts where it does not, or none of
     /// them may be there; up to the first directory above its root directory, its configuration file's and each that
-    /// <see cref="ConftestCut"/> names - where pytest stops at one of them; and each below a directory it is given, as the
-    /// tree's own listing lists them (<see cref="SplitTests.Listed"/>), of which pytest may pass some by. One that cannot be
-    /// read, a path the tree's listing cannot place, and what pytest finds as a module (<see cref="Modules"/>) are not read.
+    /// <see cref="ConftestCut"/> names - where pytest stops at one of them; and each below a directory it is given, ignored or
+    /// not, as the tree's own listing lists them (<see cref="SplitTests.Listed"/>), but in a directory pytest passes by as it
+    /// collects - <see cref="Caches"/>, a virtual environment (<see cref="Environments"/>) unless <see cref="InEnvironments"/>
+    /// is given, and one each <see cref="NoRecursion"/> it may read names by a pattern of its name, as fnmatch matches it on
+    /// every system (<see cref="Codebase.Languages.PytestNaming.FnmatchEverywhere"/>), pytest's own (<see cref="Unrecursed"/>)
+    /// where its configuration file sets none - never one it is given or above one it is given, in any case, nor
+    /// below the plain part of a pattern, and its own <see cref="Conftest"/> read where it is right below one it is given and
+    /// its name begins <see cref="LoadedFirst"/>. One that cannot be read, a path the tree's listing cannot place, what the
+    /// listing names as one entry that may be a directory pytest collects in, and what pytest finds as a module
+    /// (<see cref="Modules"/>) are not read.
     /// </summary>
     /// <param name="ended">How the run ended.</param>
     /// <param name="root">Its root directory, whole, as its header names it.</param>
@@ -490,13 +531,14 @@ public sealed class PytestShards : ITestShardStrategy
             }
         }
 
-        // What it is given, a node id by its file; and where it is given none, what it collects then.
-        List<(string Path, bool Node, string Said)> given =
+        // What it is given, a node id by its file; and where it is given none, what it collects then: each whole, but the plain
+        // part of a pattern, below which pytest collects from what the pattern matches.
+        List<(string Path, bool Node, bool Whole, string Said)> given =
         [
             .. places.SelectMany(place => place.Words.Targets)
                 .Select(target => target.IndexOf(Separator, StringComparison.Ordinal) is var node and >= 0
-                    ? (target[..node], true, $"it is given '{target}'")
-                    : (target, false, $"it is given '{target}'")),
+                    ? (target[..node], true, true, $"it is given '{target}'")
+                    : (target, false, true, $"it is given '{target}'")),
         ];
 
         if (given.Count == 0)
@@ -512,9 +554,13 @@ public sealed class PytestShards : ITestShardStrategy
         // Each directory from each path up to where pytest may stop, a file's from its directory: each is added once, and a
         // walk up ends at the first it reaches that is, or that is above every directory it may stop at.
         var directories = new HashSet<string>(StringComparer.Ordinal);
-        var below = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var (path, node, said) in given)
+        // Each directory it is given, by whether it is given whole; and each it is given, or above one, which pytest never passes
+        // by - each wherever its case differs.
+        var below = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var held = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (path, node, whole, said) in given)
         {
             if (Placed(tests, path) is not { } placed)
             {
@@ -527,7 +573,7 @@ public sealed class PytestShards : ITestShardStrategy
 
             if (!file)
             {
-                below.Add(placed);
+                below[placed] = whole && below.GetValueOrDefault(placed, true);
             }
 
             for (var directory = file ? Codebase.CodeGraphIds.DirectoryOf(placed) : placed;
@@ -535,9 +581,24 @@ public sealed class PytestShards : ITestShardStrategy
                  directory = Codebase.CodeGraphIds.DirectoryOf(directory))
             {
             }
+
+            for (var up = placed; held.Add(up) && up.Length > 0; up = Codebase.CodeGraphIds.DirectoryOf(up))
+            {
+            }
         }
 
-        // Each below a directory it is given, as the tree's listing names them: a file of its, wherever its case differs.
+        // Each below a directory it is given, as the tree's listing names them - ignored or not - but in a directory pytest passes
+        // by (Reached): the patterns of each NoRecursion it may read, pytest's own where its configuration file sets none; whether
+        // it collects in a virtual environment; and the files the listing names, by which one is known.
+        var reached = new Dictionary<string, Reach>(StringComparer.Ordinal);
+        List<IReadOnlyList<string>> passing =
+        [
+            configured?.Unrecursing ?? [.. Unrecursed],
+            .. places.SelectMany(place => Overridden(place.Words, NoRecursion)).Select(value => (IReadOnlyList<string>)(Codebase.Languages.PyprojectExtractor.ShellWords(value) ?? [])),
+        ];
+        var inEnvironments = places.Any(place => place.Words.Gives(InEnvironments));
+        var files = new HashSet<string>(StringComparer.Ordinal);
+
         if (below.Count > 0)
         {
             IReadOnlyList<Git.GitName> listed;
@@ -552,22 +613,47 @@ public sealed class PytestShards : ITestShardStrategy
                 return;
             }
 
-            foreach (var name in listed.Where(name => Codebase.CodeGraphIds.FileName(name.Text) == Conftest))
-            {
-                var directory = Codebase.CodeGraphIds.DirectoryOf(name.Text);
+            files.UnionWith(listed.Where(entry => entry.IsUtf8).Select(entry => entry.Text));
 
-                if (!Within(directory))
+            foreach (var entry in listed)
+            {
+                // A repository of its own, which the listing does not look into, is named as a directory: a separator after it.
+                var repository = entry.Text.EndsWith('/');
+                var path = repository ? entry.Text[..^1] : entry.Text;
+                var reach = Reached(Codebase.CodeGraphIds.DirectoryOf(path));
+
+                if (reach is Reach.Outside or Reach.Passed)
                 {
                     continue;
                 }
 
-                if (name.IsUtf8)
+                if (!repository && Codebase.CodeGraphIds.FileName(path) == Conftest)
                 {
-                    directories.Add(directory);
+                    if (entry.IsUtf8)
+                    {
+                        directories.Add(Codebase.CodeGraphIds.DirectoryOf(path));
+                    }
+                    else
+                    {
+                        why.Add($"'{entry.Quoted}', which pytest may load for its tests, is not named in UTF-8, so whether it loads a plugin or is one is not read");
+                    }
                 }
-                else
+                else if (Reached(path) is not Reach.Passed)
                 {
-                    why.Add($"'{name.Quoted}', which pytest may load for its tests, is not named in UTF-8, so whether it loads a plugin or is one is not read");
+                    // What the listing names as one entry may be a directory pytest collects in: a repository of its own, a
+                    // submodule, or a link to a directory.
+                    if (repository)
+                    {
+                        why.Add($"'{path}', below a directory it is given, is a repository of its own, whose files its tree's listing does not name, so which {Conftest} files pytest loads in it is not read");
+                    }
+                    else if (!entry.IsUtf8)
+                    {
+                        why.Add($"'{entry.Quoted}', below a directory it is given, is not named in UTF-8, so whether pytest collects in it is not read");
+                    }
+                    else if (tests.Files.DirectoryExists(Path.Combine(tests.Tree, path)))
+                    {
+                        why.Add($"'{path}', below a directory it is given, is a directory its tree's listing names as one entry - a submodule, or a link - so which {Conftest} files pytest loads in it is not read");
+                    }
                 }
             }
         }
@@ -607,22 +693,62 @@ public sealed class PytestShards : ITestShardStrategy
             }
         }
 
-        // Whether a directory is one it is given, or below one.
-        bool Within(string directory)
+        // How far pytest may collect in a directory, by the nearest one it is given at or above it, once each.
+        Reach Reached(string directory)
         {
-            for (var at = directory; ; at = Codebase.CodeGraphIds.DirectoryOf(at))
+            if (reached.TryGetValue(directory, out var known))
             {
-                if (below.Contains(at))
-                {
-                    return true;
-                }
-
-                if (at.Length == 0)
-                {
-                    return false;
-                }
+                return known;
             }
+
+            var parent = directory.Length == 0 ? Reach.Outside : Reached(Codebase.CodeGraphIds.DirectoryOf(directory));
+            var reach = below.TryGetValue(directory, out var whole)
+                ? whole && parent != Reach.Unpruned ? Reach.Collected : Reach.Unpruned
+                : parent switch
+                {
+                    Reach.Outside => Reach.Outside,
+                    Reach.Passed or Reach.Own => Reach.Passed,
+                    Reach.Unpruned => Reach.Unpruned,
+                    _ => held.Contains(directory) || !Passes(directory) ? Reach.Collected
+                        : below.ContainsKey(Codebase.CodeGraphIds.DirectoryOf(directory))
+                            && Codebase.CodeGraphIds.FileName(directory).StartsWith(LoadedFirst, StringComparison.OrdinalIgnoreCase) ? Reach.Own
+                        : Reach.Passed,
+                };
+
+            reached[directory] = reach;
+            return reach;
         }
+
+        // Whether pytest passes the directory by as it collects: Python's cache; a virtual environment, unless it is told to
+        // collect in one; and one a pattern of a name matches in every NoRecursion it may read, as fnmatch matches it on every
+        // system - one of a path, which pytest matches to the path where it runs, each system's separators apart, is left to read.
+        bool Passes(string directory)
+        {
+            var name = Codebase.CodeGraphIds.FileName(directory);
+
+            return name == Caches
+                || (!inEnvironments && Environments.Any(marker => files.Contains(Codebase.CodeGraphIds.In(directory, marker))))
+                || passing.All(patterns => patterns.Any(pattern => pattern.IndexOfAny(Separators) < 0 && Codebase.Languages.PytestNaming.FnmatchEverywhere(name, pattern)));
+        }
+    }
+
+    /// <summary>How far pytest may collect in a directory, by the nearest one a run gives it at or above it.</summary>
+    private enum Reach
+    {
+        /// <summary>Below no directory it is given.</summary>
+        Outside,
+
+        /// <summary>Passed by as it collects, or below one passed by: nothing in it is collected.</summary>
+        Passed,
+
+        /// <summary>Passed by, but its <see cref="Conftest"/> loaded before pytest collects (<see cref="LoadedFirst"/>): nothing below it is collected.</summary>
+        Own,
+
+        /// <summary>Collected, below a directory it is given whole: a directory below it may be passed by.</summary>
+        Collected,
+
+        /// <summary>Collected, below the plain part of a pattern, where any directory may be one the pattern matches: none below it is passed by.</summary>
+        Unpruned,
     }
 
     /// <summary>
@@ -638,7 +764,7 @@ public sealed class PytestShards : ITestShardStrategy
     /// <param name="places">Its options, in each place pytest reads them (<see cref="Places"/>).</param>
     /// <param name="configured">The configuration file it read; none where it read none.</param>
     /// <param name="why">Why its failure may be beyond its red tests.</param>
-    private static List<(string Path, bool Node, string Said)>? Unnamed(
+    private static List<(string Path, bool Node, bool Whole, string Said)>? Unnamed(
         SplitTests tests,
         string rooted,
         string started,
@@ -646,7 +772,7 @@ public sealed class PytestShards : ITestShardStrategy
         Configured? configured,
         List<string> why)
     {
-        var collected = new List<(string Path, bool Node, string Said)>();
+        var collected = new List<(string Path, bool Node, bool Whole, string Said)>();
         var anywhere = true;
 
         // pytest reads its testpaths only where it starts in its root directory: two spellings of one directory are read as two
@@ -681,12 +807,12 @@ public sealed class PytestShards : ITestShardStrategy
 
                 foreach (var entry in paths!)
                 {
-                    var parts = entry.Split('/', '\\');
+                    var parts = entry.Split(Separators);
                     var plain = parts.TakeWhile(part => part.IndexOfAny(Pattern) < 0).ToList();
 
                     there |= plain.Count == parts.Length
                         && (tests.Files.FileExists(Path.Combine(tests.Start, entry)) || tests.Files.DirectoryExists(Path.Combine(tests.Start, entry)));
-                    collected.Add((string.Join('/', plain), false, $"its {TestPaths} give '{entry}'"));
+                    collected.Add((string.Join('/', plain), false, plain.Count == parts.Length, $"its {TestPaths} give '{entry}'"));
                 }
 
                 anywhere |= !there;
@@ -695,7 +821,7 @@ public sealed class PytestShards : ITestShardStrategy
 
         if (anywhere)
         {
-            collected.Add((string.Empty, false, $"it starts in '{tests.Start}'"));
+            collected.Add((string.Empty, false, true, $"it starts in '{tests.Start}'"));
         }
 
         return collected;

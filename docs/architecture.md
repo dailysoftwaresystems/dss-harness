@@ -15268,11 +15268,20 @@ one in each directory from each path it is given - a node id by its file; where 
 each of its `testpaths` where it starts in its root directory, and where it starts where it does
 not, or where none of them may be there - up to the highest of its root directory, its configuration
 file's directory and each `--confcutdir` names, where pytest stops at one of them; and every one
-below each directory it is given, as the tree's own listing lists them (`SplitTests.Listed`, the
-listing `GitTreeFiles.ListTreeFilesAsync` makes), of which pytest passes some by. A path the tree
-cannot place, a `conftest.py` not named in UTF-8, a tree whose files cannot be listed, `--pyargs` -
-with which pytest finds what it is given as modules where Python imports them - and a word that may
-be an option's value or a test beside it each leave it untold.
+below each directory it is given, ignored or not, as the tree's own listing lists them
+(`SplitTests.Listed`, the listing `GitTreeFiles.ListTreeFilesAsync` makes with what git ignores),
+but in a directory pytest passes by as it collects: one a pattern of its name matches in every
+`norecursedirs` it may read - pytest's own where its configuration file sets none, each `-o` sets,
+as fnmatch matches it on every system, letters' case as written and in lower case alike
+(`PytestNaming.FnmatchEverywhere`), a pattern of a path read past - a virtual environment unless
+`--collect-in-virtualenv` is given, and `__pycache__`; never one it is given or above one, nor below
+the plain part of a pattern, and the `conftest.py` of one right below a directory it is given whose
+name begins `test` read all the same, as pytest loads it before it collects. A path the tree cannot
+place, a `conftest.py` not named in UTF-8, a tree whose files cannot be listed, what its listing
+names as one entry that may be a directory pytest collects in - a repository of its own, a
+submodule, a link, a name not in UTF-8 - `--pyargs` - with which pytest finds what it is given as
+modules where Python imports them - and a word that may be an option's value or a test beside it
+each leave it untold.
 Microsoft.Testing.Platform ends 2 where a test failed before it
 asks whether its session was aborted, stopped at a deadline, ran fewer tests than its minimum or missed
 a coverage threshold (read of 1.9.1's and 2.5.1's own code), and `dotnet test` ends 2 only where each

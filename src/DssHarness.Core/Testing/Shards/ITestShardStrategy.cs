@@ -357,8 +357,9 @@ public sealed record SplitTests
 
     /// <summary>
     /// Lists the files of the leg's tree, by their paths from its root, as the tree's own listing names them - those git
-    /// tracks and those it would add, its ignore rules applied (<see cref="Git.GitTreeFiles.ListTreeFilesAsync"/>): what a
-    /// strategy reads of the files its runner may find below a directory it is given, which no command names. Not asked of
+    /// tracks and every other there, those its ignore rules leave out among them, a repository of its own as one entry
+    /// (<see cref="Git.GitTreeFiles.ListTreeFilesAsync"/>): what a strategy reads of the files its runner may find below a
+    /// directory it is given, which no command names, and which a runner finds whether git ignores them or not. Not asked of
     /// tests that are only recognized.
     /// </summary>
     /// <exception cref="HarnessException">The tree's files could not be listed.</exception>

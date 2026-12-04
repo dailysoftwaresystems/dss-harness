@@ -357,17 +357,20 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     private static List<string>? ArgsWords(Entry entry) => entry.Element ? [entry.Value] : ShellWords(entry.Value);
 
     /// <summary>
-    /// The words of the option <paramref name="option"/> - its <c>addopts</c> or its <c>testpaths</c> - pytest's configuration
-    /// in the file <paramref name="path"/> sets, whose lines are <paramref name="lines"/>, in the order it sets them: read as
-    /// <see cref="Extract"/> reads its options, in the tables pytest reads by the file's name (<see cref="PytestTables"/>) -
-    /// those of a file of any name a run is handed by <c>-c</c> among them - each element of an array as written, and each
-    /// word a string writes (<see cref="ArgsWords"/>); none where it sets none. <see langword="null"/> where a value of the
-    /// file never closes, or a quote of the option's, which pytest refuses: what it sets is then not read.
+    /// The words of the option <paramref name="option"/> - its <c>addopts</c>, its <c>testpaths</c> or its <c>norecursedirs</c> -
+    /// pytest's configuration in the file <paramref name="path"/> sets, whose lines are <paramref name="lines"/>, in the order it
+    /// sets them: read as <see cref="Extract"/> reads its options, in the tables pytest reads by the file's name
+    /// (<see cref="PytestTables"/>) - those of a file of any name a run is handed by <c>-c</c> among them - each element of an
+    /// array as written, and each word a string writes (<see cref="ArgsWords"/>); none where it sets none, which
+    /// <paramref name="set"/> tells from a value of no word - an empty string or an empty array - that it sets all the same.
+    /// <see langword="null"/> where a value of the file never closes, or a quote of the option's, which pytest refuses: what it
+    /// sets is then not read.
     /// </summary>
     /// <param name="path">The file's path, whose name says how pytest reads it.</param>
     /// <param name="lines">Its lines.</param>
     /// <param name="option">The option, as pytest names it.</param>
-    internal static List<string>? PytestArgs(string path, IReadOnlyList<string> lines, string option)
+    /// <param name="set">Whether the file sets the option, whatever it sets it to.</param>
+    internal static List<string>? PytestArgs(string path, IReadOnlyList<string> lines, string option, out bool set)
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(lines);
@@ -376,14 +379,18 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
         var claimed = CodeGraphIds.FileName(path).ToLowerInvariant();
         var tables = PytestTables(claimed);
         var unclosed = new List<ExtractDynamic>();
+        var assigned = new List<IReadOnlyList<string>>();
         var words = new List<string>();
+        set = false;
 
-        foreach (var entry in IniForm(claimed) ? Ini(lines, []) : Toml(lines, unclosed, []))
+        foreach (var entry in IniForm(claimed) ? Ini(lines, assigned) : Toml(lines, unclosed, assigned))
         {
             if (PytestOption(entry.Path, tables) != option)
             {
                 continue;
             }
+
+            set = true;
 
             if (ArgsWords(entry) is not { } written)
             {
@@ -393,6 +400,8 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
             words.AddRange(written);
         }
 
+        // An array that holds no string sets its option all the same, as the keys the file assigns say.
+        set |= assigned.Any(keys => PytestOption(keys, tables) == option);
         return unclosed.Count > 0 ? null : words;
     }
 
