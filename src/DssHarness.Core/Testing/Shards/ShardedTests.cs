@@ -39,6 +39,13 @@ internal sealed record ShardedLeg
     /// </summary>
     public required Func<TestCommand, IReadOnlyDictionary<string, string?>> Variables { get; init; }
 
+    /// <summary>
+    /// Each test application a process of the given phase started, with what MSBuild said, as it was about to start it,
+    /// that bears on how a session of it can end (<see cref="Build.MSBuildWitness.Applications"/>); <see langword="null"/>
+    /// where nothing of it is read, as of a leg whose build is not witnessed.
+    /// </summary>
+    public Func<string, IReadOnlyDictionary<string, BuiltApplication?>?> Started { get; init; } = _ => null;
+
     /// <summary>The phase's own results directory, which the listing's and each process's are under.</summary>
     public required string Results { get; init; }
 
@@ -1014,8 +1021,8 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         => new(process.Phase.ProgramExit, process.Phase.Output, process.Run.Command, leg.Tests)
         {
             Reported = reported,
-            Applications = leg.Applications,
             Variables = leg.Variables(process.Run.Command),
+            Started = leg.Started(PhaseOf(leg.Phase, process.Run.Results)),
         };
 
     /// <summary>

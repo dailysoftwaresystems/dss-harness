@@ -1038,28 +1038,35 @@ internal sealed partial class MSBuildWitness
     }
 
     /// <summary>
-    /// What the last build of the project said of each test application it made that bears on how a session of one can end
-    /// beside its tests, by its path, whole, as MSBuild said each project's that holds tests as its build ended: what its build
-    /// registers with Microsoft.Testing.Platform - each <c>TestingPlatformBuilderHook</c> item's type, where the entry point
-    /// the build generates registers them and nothing else; none read where its project's own entry point registers what its
-    /// code says - the names of the variables its project gives it, and the options its project gives it on its command line,
-    /// by their names: none read where they cannot be told option by option, or they name a file whose arguments or
-    /// configuration it reads, which is not read here. One whose record does not say what it registers - one an older
-    /// harness wrote, one not on the platform - is not here, and nothing is where what MSBuild said cannot be read.
+    /// Each test application the process of the leg's tests in <paramref name="phase"/> started, by its path, whole, with what
+    /// MSBuild said of it that bears on how a session of it can end beside its tests, as it was about to start it - in the
+    /// record that process wrote, which only a process of the tests writes these in: what its build registers with
+    /// Microsoft.Testing.Platform - each <c>TestingPlatformBuilderHook</c> item's type, where the entry point the platform's
+    /// MSBuild package generates registers them and nothing else; none read where its project's own entry point registers
+    /// what its code says - the names of the variables its project gives it, and the options its project gives it on its
+    /// command line, by their names: none read where they cannot be told option by option, or they name a file whose
+    /// arguments or configuration it reads, which is not read here. <see langword="null"/> for one whose record does not say
+    /// what it registers - one an older harness wrote, one not on the platform - and none at all where no process of the
+    /// phase said anything, or what MSBuild said cannot be read.
     /// </summary>
-    public IReadOnlyDictionary<string, Testing.Shards.BuiltApplication> Applications()
+    /// <param name="phase">The process's phase, as its record is named for it (<see cref="TestedArgument"/>).</param>
+    public IReadOnlyDictionary<string, Testing.Shards.BuiltApplication?>? Applications(string phase)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(phase);
+
         var paths = PathCase.In(_fileSystem, _buildDirectory);
-        var applications = new Dictionary<string, Testing.Shards.BuiltApplication>(paths);
+        var applications = new Dictionary<string, Testing.Shards.BuiltApplication?>(paths);
 
         try
         {
-            if (!_fileSystem.FileExists(Whole))
+            var record = Path.Combine(_directory, TestedBelow(_project, phase));
+
+            if (!_fileSystem.DirectoryExists(record))
             {
-                return applications;
+                return null;
             }
 
-            foreach (var said in Read(Made).Where(said => said.Tests && said.Path.Length > 0))
+            foreach (var said in Read(record).Where(said => said.Tests && said.Path.Length > 0))
             {
                 if (said.Hooks?.Split(' ', StringSplitOptions.RemoveEmptyEntries) is [var entry, .. var hooks])
                 {
@@ -1070,13 +1077,17 @@ internal sealed partial class MSBuildWitness
 
                     applications.TryAdd(said.Path, new Testing.Shards.BuiltApplication(entry == GeneratedEntryPoint ? hooks : null, said.Variables, options));
                 }
+                else
+                {
+                    applications.TryAdd(said.Path, null);
+                }
             }
 
             return applications;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return new Dictionary<string, Testing.Shards.BuiltApplication>(paths);
+            return null;
         }
     }
 

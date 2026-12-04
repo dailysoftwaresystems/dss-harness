@@ -45,8 +45,8 @@ public sealed partial class TestServiceTests
 
     /// <summary>
     /// The strategy that serves a dotnet test is told, of a part that failed naming red tests - a shard, or the leg's one
-    /// process - the test applications the leg's build made, what each registers and is given as its build said it, and the
-    /// variables its applications start with, the host's among them.
+    /// process - the test applications that part's process started, each with what it registers and is given as MSBuild said
+    /// it as that process was about to start it, and the variables its applications start with, the host's among them.
     /// </summary>
     /// <param name="split">Whether the leg runs in shards.</param>
     [Theory]
@@ -74,11 +74,14 @@ public sealed partial class TestServiceTests
             results: split ? null : ["{resultsDir}/junit.xml"]);
         var ended = Assert.Single(strategy.Ended);
 
+        string[] started = split
+            ? [$"{Output(temp, "T.dll")}: Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook"]
+            : [$"{Output(temp, "T.dll")}: Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook", $"{Output(temp, "U.dll")}: Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook"];
+
         Assert.Equal(LegVerdict.Failed, result.Verdict.Verdict);
-        Assert.Equal([Output(temp, "T.dll"), Output(temp, "U.dll")], ended.Applications.Order(StringComparer.Ordinal));
         Assert.Equal(
-            [$"{Output(temp, "T.dll")}: Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook", $"{Output(temp, "U.dll")}: Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook"],
-            ended.Tests.Built!.OrderBy(application => application.Key, StringComparer.Ordinal).Select(application => $"{application.Key}: {string.Join(' ', application.Value.Extensions!)}"));
+            started,
+            ended.Started!.OrderBy(application => application.Key, StringComparer.Ordinal).Select(application => $"{application.Key}: {string.Join(' ', application.Value!.Extensions!)}"));
         Assert.Equal("yes", ended.Variables["SAID_BY_HOST"]);
     }
 
@@ -361,7 +364,7 @@ public sealed partial class TestServiceTests
     /// <param name="selection">The option each shard's command is given to choose its tests; what a record of the platform then says its application was started with.</param>
     /// <param name="asks">How many times the listing is asked: once of every assembly, or twice, once of each.</param>
     /// <param name="handed">What a record of the platform says its application was started with after a shard's own selection.</param>
-    /// <param name="hooks">What the build's record of each application says it registers with the platform; nothing where <see langword="null"/>.</param>
+    /// <param name="hooks">What each process's record of each application says it registers with the platform; nothing where <see langword="null"/>.</param>
     private static SplitDotnet ASplitDotnet(
         TempDirectory temp,
         HarnessFactory factory,
@@ -374,7 +377,7 @@ public sealed partial class TestServiceTests
     {
         temp.WriteFile(Fixture, "fixture");
 
-        _ = Says(temp, factory, hooks, ["T.dll", "U.dll"]);
+        _ = Says(temp, factory, made: ["T.dll", "U.dll"]);
 
         // One listing ask says every assembly; two say one each, so a record is seen to keep what its first process said.
         IReadOnlyList<IReadOnlyList<(string Output, string Gives)>> listing;
@@ -388,7 +391,7 @@ public sealed partial class TestServiceTests
             listing = [.. new[] { "T.dll", "U.dll" }.Select(output => new[] { (output, listingGives ?? string.Empty) })];
         }
 
-        return new SplitDotnet(temp, factory, new Witnessing(temp, listing) { Shards = shards, Selection = selection, Handed = handed });
+        return new SplitDotnet(temp, factory, new Witnessing(temp, listing) { Shards = shards, Selection = selection, Handed = handed, Hooks = hooks });
     }
 
     /// <summary>A leg of a split dotnet test over its runner.</summary>
@@ -506,6 +509,9 @@ public sealed partial class TestServiceTests
         /// <summary>What a record of the platform says its application was started with after the shard's own selection; nothing where empty.</summary>
         public string Handed { get; init; } = string.Empty;
 
+        /// <summary>What each record says its application's build registers with the platform; nothing where <see langword="null"/>.</summary>
+        public string? Hooks { get; init; }
+
         /// <summary>What a shard's process says it ran, by the class of the tests it was given: each assembly with what its command line gives.</summary>
         public Func<string, IReadOnlyList<(string Output, string Gives)>> Shards { get; init; } = _ => [];
 
@@ -546,7 +552,10 @@ public sealed partial class TestServiceTests
                     TestServiceTests.Output(temp, output),
                     gives: gives,
                     platform: gives == PlatformArguments ? "true" : "",
-                    options: gives == PlatformArguments ? $"{Selection} _ {Handed}".TrimEnd() : "");
+                    options: gives == PlatformArguments ? $"{Selection} _ {Handed}".TrimEnd() : "",
+                    calibration: Hooks is null ? null : string.Empty,
+                    shown: Hooks is null ? null : string.Empty,
+                    hooks: Hooks);
 
             if (request.Arguments.Contains(Filtering.ListOption))
             {

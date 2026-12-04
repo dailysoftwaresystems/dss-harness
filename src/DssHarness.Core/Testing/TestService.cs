@@ -582,6 +582,7 @@ public sealed class TestService(
             Tests = tests,
             Applications = applications,
             Variables = Variables(request.HostEnvironment),
+            Started = witness is null ? _ => null : witness.Applications,
             Results = paths.ResultsDirectory!,
             Command = resultsIn,
             Cores = cores.Value,
@@ -807,8 +808,8 @@ public sealed class TestService(
                 reached.Verdict == LegVerdict.Failed,
                 () => new RedRunEnded(processes[0].Phase.ProgramExit, processes[0].Phase.Output, command, listed())
                 {
-                    Applications = applications,
                     Variables = Variables(request.HostEnvironment)(command),
+                    Started = witness?.Applications(request.PhaseName),
                 })
             : ((LegRed Red, IReadOnlyDictionary<string, string> Came)?)null;
         var redTests = reached.Verdict != LegVerdict.Failed ? null
@@ -1460,7 +1461,6 @@ public sealed class TestService(
                 Start = start,
                 ApplicationsStart = ApplicationsStart(WitnessOf(request, invocation), start),
                 ApplicationStarts = WitnessOf(request, invocation)?.ApplicationStarts(start),
-                Built = WitnessOf(request, invocation)?.Applications(),
                 Tree = request.TreeRoot,
                 Platform = request.PlatformKey,
                 Files = _fileSystem,

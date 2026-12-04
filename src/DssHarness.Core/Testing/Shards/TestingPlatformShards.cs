@@ -84,9 +84,12 @@ public sealed class TestingPlatformShards : ITestShardStrategy
         var why = new List<string>();
         var tests = ended.Tests;
 
-        if (ended.Applications.Count == 0)
+        // The applications it started, as MSBuild said each as it was about to start it.
+        IReadOnlyList<string> applications = ended.Started is { } started ? [.. started.Keys.Order(StringComparer.Ordinal)] : [];
+
+        if (applications.Count == 0)
         {
-            why.Add("which test applications it ran is not known, so what they read and register is not read");
+            why.Add("MSBuild said nothing of the test applications it was about to start, so what they read and register is not read");
         }
 
         if (tests.ApplicationsStart is null)
@@ -95,14 +98,14 @@ public sealed class TestingPlatformShards : ITestShardStrategy
         }
 
         // What its command line, a response file, a configuration file and a variable ask, and the variables its applications
-        // start with, as the platform reads each (DotnetTest.Reading); and what each application's project gives it, as its
-        // build said (MSBuildWitness.Applications).
+        // start with, as the platform reads each (DotnetTest.Reading); and what each application's project gives it, as
+        // MSBuild said as it was about to start it (MSBuildWitness.Applications).
         IReadOnlyList<(string Option, string Said)> asked = [];
         List<(string Name, string Said)> variables = [];
 
         try
         {
-            var (arguments, set) = DotnetTest.Reading(ended.Command.Arguments, tests.Files, tests.Start, tests.ApplicationsStart, tests.Tree, ended.Applications, ended.Variables, HarnessExit.CommandFailed);
+            var (arguments, set) = DotnetTest.Reading(ended.Command.Arguments, tests.Files, tests.Start, tests.ApplicationsStart, tests.Tree, applications, ended.Variables, HarnessExit.CommandFailed);
 
             asked = [.. arguments.Where(argument => DotnetTest.OptionName(argument.Text) is not null).Select(argument => (DotnetTest.OptionName(argument.Text)!, argument.Said))];
             variables = [.. set.Where(variable => variable.Value is { Length: > 0 }).Select(variable => (variable.Name, variable.Said))];
@@ -112,11 +115,11 @@ public sealed class TestingPlatformShards : ITestShardStrategy
             why.Add("a configuration file of its test applications could not be read, so what it asks is not read");
         }
 
-        foreach (var application in ended.Applications)
+        foreach (var application in applications)
         {
-            if (tests.Built?.GetValueOrDefault(application) is not { } built)
+            if (ended.Started![application] is not { } built)
             {
-                why.Add($"the leg's build did not say what '{application}' registers and is given by its project");
+                why.Add($"MSBuild did not say, as it was about to start '{application}', what it registers and is given by its project");
                 continue;
             }
 

@@ -2968,14 +2968,7 @@ public sealed partial class TestServiceTests
     /// Has the leg's build say it made each of <paramref name="made"/>, every one a test project's; and where its tests are
     /// to say what they run.
     /// </summary>
-    private static string Says(TempDirectory temp, HarnessFactory factory, params string[] made) => Says(temp, factory, null, made);
-
-    /// <summary>
-    /// Has the leg's build say it made <paramref name="made"/>, each registering <paramref name="hooks"/> with
-    /// Microsoft.Testing.Platform as its record says it (<see cref="MSBuildWords.Say"/>); its record says nothing of that
-    /// where <see langword="null"/>.
-    /// </summary>
-    private static string Says(TempDirectory temp, HarnessFactory factory, string? hooks, IReadOnlyList<string> made)
+    private static string Says(TempDirectory temp, HarnessFactory factory, params string[] made)
     {
         var directory = Output(temp);
         var witness = new MSBuildWitness(factory.FileSystem, temp.Path, directory, Built.Project);
@@ -2984,13 +2977,7 @@ public sealed partial class TestServiceTests
 
         foreach (var output in made)
         {
-            MSBuildWords.Say(
-                MSBuildWords.In(directory, witness.MadeArgument),
-                Path.GetFullPath("/tree/App.csproj"),
-                Output(temp, output),
-                calibration: hooks is null ? null : string.Empty,
-                shown: hooks is null ? null : string.Empty,
-                hooks: hooks);
+            MSBuildWords.Say(MSBuildWords.In(directory, witness.MadeArgument), Path.GetFullPath("/tree/App.csproj"), Output(temp, output));
         }
 
         witness.EndBuild();

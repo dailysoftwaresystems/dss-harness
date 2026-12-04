@@ -348,13 +348,6 @@ public sealed record SplitTests
     public required Func<IEnumerable<KeyValuePair<string, string?>>> Variables { get; init; }
 
     /// <summary>
-    /// What the leg's build said of each of its test applications that bears on how a session of one can end, by its path,
-    /// whole (<see cref="Build.MSBuildWitness.Applications"/>): one the build said nothing of so is not here;
-    /// <see langword="null"/> where nothing of the build is read.
-    /// </summary>
-    public IReadOnlyDictionary<string, BuiltApplication>? Built { get; init; }
-
-    /// <summary>
     /// Starts a command that runs no test, as the leg's tests start - in their environment and their directory - and
     /// answers once it has ended. Not asked before the leg is built.
     /// </summary>
@@ -403,14 +396,18 @@ public sealed record RedRunEnded(int? ExitCode, Execution.PhaseOutput Output, Te
     /// </summary>
     public bool? Reported { get; init; }
 
-    /// <summary>The test applications it ran, whole, as the leg's build said them; none where that is not known.</summary>
-    public IReadOnlyList<string> Applications { get; init; } = [];
-
     /// <summary>
     /// The variables its test applications start with, all of them, as they are told what they are asked
     /// (<see cref="DotnetTest.Asked"/>); one that is removed holds <see langword="null"/>.
     /// </summary>
     public IReadOnlyDictionary<string, string?> Variables { get; init; } = new Dictionary<string, string?>();
+
+    /// <summary>
+    /// Each test application it started, by its path, whole, with what MSBuild said, as it was about to start it, that bears
+    /// on how a session of it can end (<see cref="Build.MSBuildWitness.Applications"/>): <see langword="null"/> for one it
+    /// said nothing of so; none at all where nothing MSBuild said of the part is read.
+    /// </summary>
+    public IReadOnlyDictionary<string, BuiltApplication?>? Started { get; init; }
 }
 
 /// <summary>What a command that runs no test answered.</summary>

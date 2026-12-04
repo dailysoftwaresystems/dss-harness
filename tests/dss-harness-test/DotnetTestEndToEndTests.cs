@@ -726,8 +726,8 @@ public sealed class DotnetTestEndToEndTests
             Assert.Equal([its], await StartedAsync());
             Assert.Equal(
                 [(its, true)],
-                new MSBuildWitness(harness.FileSystem, temp.Path, built, temp.Combine("App.csproj")).Applications()
-                    .Select(application => (application.Key, application.Value.Extensions is null)));
+                new MSBuildWitness(harness.FileSystem, temp.Path, built, temp.Combine("App.csproj")).Applications(TestService.DefaultPhaseName)!
+                    .Select(application => (application.Key, application.Value is { Extensions: null })));
             Assert.Equal([its, its], await StartedAsync(args: "--no-build"));
             Assert.Equal([its, its], await StartedAsync("elsewhere", other, "--no-build"));
 

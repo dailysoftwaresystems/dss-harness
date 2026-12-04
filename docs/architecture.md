@@ -15248,7 +15248,8 @@ entry of the leg's red, never text in its digest. Only the strategy that serves 
 failure is theirs alone, by what the runner itself defines (`ITestShardStrategy.Tells`, and its
 `Beyond` given how the part ended, `RedRunEnded`: the code its program ended with, its output, what it
 was started as, whether each test it was dealt reported an outcome - not listed of a leg's one
-process - its test applications and the variables they start with), read of that run where the
+process - the variables its applications start with, and each application it started with what MSBuild
+said of it as it was about to start it), read of that run where the
 runner reads it, anything unread leaving it untold, naming what. pytest says it by its exit code 1,
 which it ends with only where tests it ran failed - 2 where its run was interrupted, 3 at an internal
 error, 4 at a usage error, 5 where it collected no test - where the header that run printed names no
@@ -15260,11 +15261,12 @@ application that did not end 0 ended 2 (read of the SDKs' own code), so it says 
 ended 2 and each of those is read as not asked for: no least count of tests, no coverage and no deadline,
 by an option or a variable, in what the applications read, each through its one owner
 (`DotnetTest.Reading`: the command line, a response file, the configuration file, the variables they
-start with and those that file sets) and in what each project gives its application, as the leg's build
-said it (`MSBuildWitness.Applications`, `SplitTests.Built`: its options, its variables); no extension
+start with and those that file sets) and in what each project gives its application, as MSBuild said it
+as the part's process was about to start it, in that process's own record (`MSBuildWitness.Applications`,
+`RedRunEnded.Started`: its options, its variables); no extension
 registered but those whose code shows they cannot end a session so (`Microsoft.Testing.Platform.MSBuild`,
-`Microsoft.Testing.Extensions.Telemetry`, `Microsoft.Testing.Extensions.TrxReport`), as each build's
-record says what the entry point it generates registers - each `TestingPlatformBuilderHook` item's type,
+`Microsoft.Testing.Extensions.Telemetry`, `Microsoft.Testing.Extensions.TrxReport`), as that record
+says what the entry point the build generates registers - each `TestingPlatformBuilderHook` item's type,
 where the platform's MSBuild package that generates it is there, as its own hook in the build says -
 and none is read of a project whose own entry point registers what its code says; and each test it was
 dealt reported. Every other strategy leaves it untold, naming why (`ITestShardStrategy.Untold`, or

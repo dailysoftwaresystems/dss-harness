@@ -53,8 +53,8 @@ public sealed class DotnetShardsTests : IDisposable
     /// that could have ended a session of it beside its tests is read and holds: nothing its applications read - their
     /// command line, their configuration file, the variables they start with, what their project gives them - asks for a
     /// least count of tests, coverage or a deadline, their builds register no extension but those shown harmless, by the
-    /// entry point the build generates, and each test they were dealt reported an outcome. Anything unread or set leaves it
-    /// untold, naming which.
+    /// entry point the build generates, as MSBuild said as it was about to start each, and each test they were dealt
+    /// reported an outcome. Anything unread or set leaves it untold, naming which.
     /// </summary>
     /// <param name="condition">What differs from a run of which all holds.</param>
     /// <param name="beyond">
@@ -74,9 +74,10 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("configured minimum", Session + "a least count of tests is asked by '--minimum-expected-tests' in '{config}'")]
     [InlineData("configured deadline", Session + "a deadline is given by TESTINGPLATFORM_DEADLINE in '{config}'")]
     [InlineData("configuration unread", Session + "a configuration file of its test applications could not be read, so what it asks is not read")]
-    [InlineData("no applications", Session + "which test applications it ran is not known, so what they read and register is not read")]
+    [InlineData("no applications", Session + "MSBuild said nothing of the test applications it was about to start, so what they read and register is not read")]
+    [InlineData("no record", Session + "MSBuild said nothing of the test applications it was about to start, so what they read and register is not read")]
     [InlineData("no start", Session + "where its test applications start is not known, so what they read of a file is not read")]
-    [InlineData("not built", Session + "the leg's build did not say what '{app}' registers and is given by its project")]
+    [InlineData("not built", Session + "MSBuild did not say, as it was about to start '{app}', what it registers and is given by its project")]
     [InlineData("own entry point", Session + "the entry point of '{app}' is its project's own, which registers what its code says")]
     [InlineData("hang dump", Session + "'{app}' registers Microsoft.Testing.Extensions.HangDump.TestingPlatformBuilderHook, which nothing here shows cannot end its session beside its tests")]
     [InlineData("project options untold", Session + "what the project of '{app}' gives it on its command line cannot be told option by option, or names a file that is not read")]
@@ -136,11 +137,9 @@ public sealed class DotnetShardsTests : IDisposable
             }) with
         {
             ApplicationsStart = condition == "no start" ? null : _temp.Path,
-            Built = condition == "not built" ? new Dictionary<string, BuiltApplication>() : new Dictionary<string, BuiltApplication> { [application] = built },
         };
         var ended = Shards.Ended(condition switch { "ended 1" => 1, "ended otherwise" => (int?)null, _ => 2 }, string.Empty, tests) with
         {
-            Applications = condition == "no applications" ? [] : [application],
             Variables = condition switch
             {
                 "deadline variable" => new Dictionary<string, string?> { ["TESTINGPLATFORM_DEADLINE"] = "600000" },
@@ -149,6 +148,13 @@ public sealed class DotnetShardsTests : IDisposable
                 _ => new Dictionary<string, string?>(),
             },
             Reported = condition switch { "unlisted" => (bool?)null, "unreported" or "several" => false, _ => true },
+            Started = condition switch
+            {
+                "no applications" => new Dictionary<string, BuiltApplication?>(),
+                "no record" => null,
+                "not built" => new Dictionary<string, BuiltApplication?> { [application] = null },
+                _ => new Dictionary<string, BuiltApplication?> { [application] = built },
+            },
         };
 
         Assert.Equal(

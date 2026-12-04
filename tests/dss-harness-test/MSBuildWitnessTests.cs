@@ -2393,20 +2393,20 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
-    /// What the last build said of each test application that bears on how a session of it can end beside its tests is what
-    /// its project's record said, by its path: each type its build registers with Microsoft.Testing.Platform where the entry
-    /// point the build generates registers them - none read where its project's own does - the names of the variables its
-    /// project gives it, and the options its project gives it on its command line, by their names: none read where they
-    /// cannot be told option by option, or name a file whose arguments or configuration it reads. One whose record does not
-    /// say what it registers - an older harness's, one not on the platform - and a project that is no test project are not
-    /// there.
+    /// What a process of the tests said of each test application it ran that bears on how a session of it can end beside its
+    /// tests is what its record of the application's project said, by its path: each type its build registers with
+    /// Microsoft.Testing.Platform where the entry point the build generates registers them - none read where its project's
+    /// own does - the names of the variables its project gives it, and the options its project gives it on its command line,
+    /// by their names: none read where they cannot be told option by option, or name a file whose arguments or
+    /// configuration it reads. One whose record does not say what it registers - an older harness's, one not on the
+    /// platform - is there saying nothing of it, a project that is no test project is not there, and nothing is of a phase
+    /// no process said.
     /// </summary>
     [Fact]
     public void WhatEachTestApplicationRegistersAndIsGiven_IsWhatItsProjectsRecordSaid()
     {
         using var leg = new Leg();
 
-        leg.Lists(("A", true), ("B", true), ("C", true), ("D", true), ("E", true), ("F", true), ("G", true), ("H", true), ("I", true));
         leg.Says(
             "A",
             "A.dll",
@@ -2415,30 +2415,38 @@ public sealed class MSBuildWitnessTests
             runs: "--report-trx",
             calibration: string.Empty,
             shown: string.Empty,
-            hooks: "generated Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook X.TestingPlatformBuilderHook");
-        leg.Says("B", "B.dll", calibration: string.Empty, shown: string.Empty, hooks: "own");
-        leg.Says("C", "C.dll", calibration: string.Empty, shown: string.Empty, hooks: "generated");
-        leg.Says("D", "D.dll", calibration: string.Empty, shown: string.Empty);
-        leg.Says("E", "E.dll", options: "!", calibration: string.Empty, shown: string.Empty, hooks: "generated");
-        leg.Says("F", "F.dll", starts: "--report-trx @args.rsp", calibration: string.Empty, shown: string.Empty, hooks: "generated");
-        leg.Says("G", "G.dll", runs: "--config-file x.json", calibration: string.Empty, shown: string.Empty, hooks: "generated");
-        leg.Says("H", "H.dll", tests: false, calibration: string.Empty, shown: string.Empty, hooks: "generated");
-        leg.Says("I", "I.dll", calibration: string.Empty, shown: string.Empty, hooks: string.Empty);
-        leg.Witness.EndBuild();
+            hooks: "generated Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook X.TestingPlatformBuilderHook",
+            directory: leg.TestedIn);
+        leg.Says("B", "B.dll", calibration: string.Empty, shown: string.Empty, hooks: "own", directory: leg.TestedIn);
+        leg.Says("C", "C.dll", calibration: string.Empty, shown: string.Empty, hooks: "generated", directory: leg.TestedIn);
+        leg.Says("D", "D.dll", calibration: string.Empty, shown: string.Empty, directory: leg.TestedIn);
+        leg.Says("E", "E.dll", options: "!", calibration: string.Empty, shown: string.Empty, hooks: "generated", directory: leg.TestedIn);
+        leg.Says("F", "F.dll", starts: "--report-trx @args.rsp", calibration: string.Empty, shown: string.Empty, hooks: "generated", directory: leg.TestedIn);
+        leg.Says("G", "G.dll", runs: "--config-file x.json", calibration: string.Empty, shown: string.Empty, hooks: "generated", directory: leg.TestedIn);
+        leg.Says("H", "H.dll", tests: false, calibration: string.Empty, shown: string.Empty, hooks: "generated", directory: leg.TestedIn);
+        leg.Says("I", "I.dll", calibration: string.Empty, shown: string.Empty, hooks: string.Empty, directory: leg.TestedIn);
+
+        // What the build said of them is no process's.
+        leg.Says("J", "J.dll", calibration: string.Empty, shown: string.Empty, hooks: "generated");
 
         Assert.Equal(
             [
                 "A.dll: Microsoft.Testing.Platform.MSBuild.TestingPlatformBuilderHook X.TestingPlatformBuilderHook | TESTINGPLATFORM_DEADLINE RETRIES | --timeout --report-trx",
                 "B.dll: - |  | ",
                 "C.dll:  |  | ",
+                "D.dll: unsaid",
                 "E.dll:  |  | -",
                 "F.dll:  |  | -",
                 "G.dll:  |  | -",
+                "I.dll: unsaid",
             ],
-            leg.Witness.Applications()
+            leg.Witness.Applications("test")!
                 .OrderBy(application => application.Key, StringComparer.Ordinal)
-                .Select(application => $"{Path.GetFileName(application.Key)}: {Words(application.Value.Extensions)} | {string.Join(' ', application.Value.Variables)} | {Words(application.Value.Options)}"));
-        Assert.Equal(leg.Output("A.dll"), leg.Witness.Applications().Keys.Order(StringComparer.Ordinal).First());
+                .Select(application => application.Value is { } said
+                    ? $"{Path.GetFileName(application.Key)}: {Words(said.Extensions)} | {string.Join(' ', said.Variables)} | {Words(said.Options)}"
+                    : $"{Path.GetFileName(application.Key)}: unsaid"));
+        Assert.Equal(leg.Output("A.dll"), leg.Witness.Applications("test")!.Keys.Order(StringComparer.Ordinal).First());
+        Assert.Null(leg.Witness.Applications("test.s1of2"));
 
         static string Words(IReadOnlyList<string>? words) => words is null ? "-" : string.Join(' ', words);
     }
