@@ -1502,7 +1502,7 @@ public sealed class CypressShards : ITestShardStrategy
         /// where it leads are no UTF-8, which Linux follows as they are (<see cref="LinkPaths.Resolve(string)"/>) - is raised,
         /// never read as one whose stat fails: the leg's system may follow it where this cannot, and what it finds there
         /// cannot be told (<see cref="Unseen"/>). So is an entry the directory read gave where the one ask of what is there
-        /// (<see cref="IFileSystem.KindOf"/>) finds nothing - a name this machine cannot look at again as it was read, as
+        /// (<see cref="IFileSystem.KindOf(string)"/>) finds nothing - a name this machine cannot look at again as it was read, as
         /// one whose bytes are no UTF-8 is on Linux, read with each such byte as U+FFFD, or one gone since: fast-glob lists a
         /// file by what the read said of it, stating no file, and the leg's system may hold one there.
         /// </summary>
@@ -1562,10 +1562,12 @@ public sealed class CypressShards : ITestShardStrategy
         /// Why a search is not read where, on a Windows leg, a link of <paramref name="followed"/>, followed on the way to what
         /// is at <paramref name="path"/> from where the tests start - its own, one it leads through, or one on the way of what
         /// one says - leads to a file or a directory of another kind than the link is, to end a sentence; null where none
-        /// does. Windows keeps a link a file's or a directory's, and its own <see cref="IFileSystem.DirectoryExists"/> answers
-        /// of the link alone there; what the stat Cypress's own search takes of such a link, or through one, answers on
-        /// Windows was not read, so the leg is refused, naming the first such link the walk ended following, wherever the
-        /// search would list or walk into what leads through it as either, look for it or walk from it. Node 22.12, asked,
+        /// does. Windows keeps a link a file's or a directory's, which the one look at what is there itself tells, never
+        /// followed (<see cref="IFileSystem.KindOf(string, bool)"/>) - under a held isolation as the directory held that the
+        /// link is in reads it, where whether a directory is there follows the link; one gone since it was followed is not
+        /// read. What the stat Cypress's own search takes of such a link, or through one, answers on Windows was not read, so
+        /// the leg is refused, naming the first such link the walk ended following, wherever the search would list or walk
+        /// into what leads through it as either, look for it or walk from it. Node 22.12, asked,
         /// answers that stat EPERM for a file's link to a directory and ENOENT for a directory's link to a file, which would
         /// pass both over as links whose stat fails; but that is not the Node Cypress bundles, whose answers were not read,
         /// so neither is passed over on its word. Outside Windows a link is of no kind of its own.
@@ -1580,9 +1582,21 @@ public sealed class CypressShards : ITestShardStrategy
             foreach (var (link, to) in followed)
             {
                 var led = tests.Files.FileExists(to) ? PathKind.File : tests.Files.DirectoryExists(to) ? PathKind.Directory : PathKind.None;
-                var own = tests.Files.DirectoryExists(link) ? PathKind.Directory : PathKind.File;
 
-                if (led == PathKind.None || own == led)
+                if (led == PathKind.None)
+                {
+                    continue;
+                }
+
+                var own = tests.Files.KindOf(link, linkKind: true);
+
+                if (own == PathKind.None)
+                {
+                    throw new IOException($"Nothing is at '{link}', a link the walk of links followed: it is gone since.");
+                }
+
+                // A link told as one is of no kind of its own on this machine.
+                if (own == PathKind.Link || own == led)
                 {
                     continue;
                 }
@@ -1656,7 +1670,7 @@ public sealed class CypressShards : ITestShardStrategy
         /// where the look ends) - or, outside Windows, below a file; and why it is not read where what is there, or where a
         /// link there leads, cannot be looked at or followed here (<see cref="Unseen"/>), or on a Windows leg a link there, or
         /// one it leads through, is of another kind than what it leads to (<see cref="Crossed"/>). Nothing is there only where
-        /// the one ask of what is there (<see cref="IFileSystem.KindOf"/>) says so: a path this process may not look at is no
+        /// the one ask of what is there (<see cref="IFileSystem.KindOf(string)"/>) says so: a path this process may not look at is no
         /// path not there, as fast-glob's error filter lets a path not there alone pass.
         /// </summary>
         private static (PathKind Kind, string? Fails) Followed(SplitTests tests, string path, bool onTheWay, bool windows)

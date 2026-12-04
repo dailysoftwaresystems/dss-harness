@@ -25,6 +25,18 @@ public interface IFileSystem
     PathKind KindOf(string path);
 
     /// <summary>
+    /// As <see cref="KindOf(string)"/>, the same one look at what is there itself, never followed; where
+    /// <paramref name="linkKind"/> is set, a link is told by the kind it is of itself: on Windows, which keeps a link a
+    /// file's or a directory's, a file or a directory - a junction a directory - as the link itself stands, whatever it
+    /// leads to or whether it leads anywhere; elsewhere, where a link is of no kind of its own, a link.
+    /// </summary>
+    /// <param name="path">The path to look at.</param>
+    /// <param name="linkKind">Whether a link is told by the kind it is of itself.</param>
+    /// <exception cref="IOException">What is there could not be asked.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not ask.</exception>
+    PathKind KindOf(string path, bool linkKind);
+
+    /// <summary>
     /// <paramref name="path"/> as an absolute path with every symbolic link and junction along it
     /// followed, the form git reports paths in. The part of the path that does not exist is kept
     /// as spelled.

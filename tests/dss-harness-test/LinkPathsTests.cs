@@ -5,7 +5,10 @@ using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Tests;
 
-/// <summary>The one walk of links a path's resolution takes: every link followed, each once, ended only by a cycle.</summary>
+/// <summary>
+/// The one walk of links a path's resolution takes: every link followed, each once, ended only by a cycle; and what a link
+/// is of itself.
+/// </summary>
 public sealed class LinkPathsTests
 {
     /// <summary>How many links the long chain is made of: more than Linux's forty, which once bounded the walk.</summary>
@@ -272,6 +275,48 @@ public sealed class LinkPathsTests
         Assert.Equal("Told.", thrown.Message);
         Assert.NotEmpty(native.Handed);
         Assert.All(native.Handed, handle => Assert.True(handle.IsClosed));
+    }
+
+    /// <summary>
+    /// The one look at what is there itself tells a link by the kind it is of itself where asked: on Windows a file's link
+    /// a file and a directory's link or a junction a directory, whatever each leads to; elsewhere, where a link is of no kind
+    /// of its own, a link. What is no link is what it is, and nothing is nothing; asked otherwise a link is a link. The same
+    /// with nothing held and under a held isolation, where the directory held that the link is in reads it.
+    /// </summary>
+    [Fact]
+    public void ALinksOwnKind_IsReadOfItItself_WithNothingHeldAndUnderAHeldIsolation()
+    {
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var files = new HarnessFactory().FileSystem;
+        string[] names = ["file-to-dir", "dir-to-file", "way", "f.txt", "dir", "none"];
+        PathKind[] own = OperatingSystem.IsWindows()
+            ? [PathKind.File, PathKind.Directory, PathKind.Directory, PathKind.File, PathKind.Directory, PathKind.None]
+            : [PathKind.Link, PathKind.Link, PathKind.Link, PathKind.File, PathKind.Directory, PathKind.None];
+
+        Directory.CreateDirectory(At("dir"));
+        File.WriteAllText(At("f.txt"), "f");
+        TestLinks.DirectoryLink(At("way"), At("dir"));
+        TestLinks.OrSkip(() =>
+        {
+            File.CreateSymbolicLink(At("file-to-dir"), At("dir"));
+            Directory.CreateSymbolicLink(At("dir-to-file"), At("f.txt"));
+        });
+
+        Asked();
+
+        using (TestIsolation.Hiding(At("secrets")))
+        {
+            Asked();
+        }
+
+        void Asked()
+        {
+            Assert.Equal(own, names.Select(name => files.KindOf(At(name), linkKind: true)));
+            Assert.Equal([PathKind.Link, PathKind.Link, PathKind.Link], names.Take(3).Select(name => files.KindOf(At(name), linkKind: false)));
+        }
+
+        string At(string name) => Path.Combine(real, name);
     }
 
     /// <summary>This system's way of acting on held directories, keeping each handle of a directory it opens.</summary>

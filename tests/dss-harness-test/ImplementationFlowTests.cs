@@ -1084,6 +1084,9 @@ public sealed class ImplementationFlowTests
         public PathKind KindOf(string path) => inner.KindOf(path);
 
         /// <inheritdoc/>
+        public PathKind KindOf(string path, bool linkKind) => inner.KindOf(path, linkKind);
+
+        /// <inheritdoc/>
         public string ResolveLinks(string path) => inner.ResolveLinks(path);
 
         /// <inheritdoc/>

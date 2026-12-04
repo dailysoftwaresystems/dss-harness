@@ -43,6 +43,14 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
     public PathKind KindOf(string path) => Asked(path, itself: true, whole.KindOf, reach => reach.Kind);
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Asked of what the one walk holds, as <see cref="KindOf(string)"/> is: a link's kind of its own is how the entry
+    /// stands itself, read by the directory held that it is in (<see cref="HeldReach.Standing"/>), never by its path again.
+    /// </remarks>
+    public PathKind KindOf(string path, bool linkKind)
+        => Asked(path, itself: true, one => whole.KindOf(one, linkKind), reach => linkKind && reach.Kind == PathKind.Link && OperatingSystem.IsWindows() ? OwnKind(reach) : reach.Kind);
+
+    /// <inheritdoc/>
     /// <remarks>Where the walk led, its links followed as far as a hidden place: from there on, as it is spelt.</remarks>
     public string ResolveLinks(string path) => Asked(path, itself: false, whole.ResolveLinks, reach => reach.Path);
 
@@ -407,6 +415,17 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
 
         return answer(reach);
     }
+
+    /// <summary>
+    /// The kind a link the walk reached as itself is of on Windows: a directory where the entry stands as one, else a file;
+    /// nothing where it is gone since.
+    /// </summary>
+    private static PathKind OwnKind(HeldReach reach) => reach.Standing() switch
+    {
+        null => PathKind.None,
+        { Directory: true } => PathKind.Directory,
+        _ => PathKind.File,
+    };
 
     /// <summary>Whether what <paramref name="path"/> leads to is what <paramref name="what"/> asks: nothing is where it cannot be told.</summary>
     private bool Is(string path, Func<string, bool> unheld, Func<HeldReach, bool> what)

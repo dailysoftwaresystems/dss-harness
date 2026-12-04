@@ -11046,7 +11046,9 @@ it. So:
     hidden place, nor another machine: a link swapped in is never followed. One walk for each
     question, each name opened once - on Windows once more from the root for each link followed, as
     the system follows a whole one - so what it costs grows as the path does and with the links in
-    it; a link met again in one walk is followed once. Whoever asks is told each link it follows, and
+    it; a link met again in one walk is followed once. What a link is of itself - on Windows a file's or a
+    directory's, a junction a directory's - is how the entry stands, read by the directory held that it is in
+    (`IsolatedFiles.KindOf(string, bool)`), never by its path again. Whoever asks is told each link it follows, and
     where that leads, from what the walk itself read, never by reading the link again by its name; and
     where what is told throws, every directory the walk held is let go before that rises, as where
     any step of the walk fails. A list is walked as a held tree is
@@ -13092,8 +13094,10 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   directory's, a link the search would list or walk into as either, look for or walk from is, or leads through, a file's
   link to a directory or a directory's link to a file - each link the one walk of links follows on the way told by it
   (`IFileSystem.ResolveLinks(string, Action<string, string>)`, `LinkWalk`, `HeldLinkWalk`), its own, one it leads
-  through and one on the way of what one says - what the stat its search takes of one answers there not read
-  (`CypressShards.Glob.Crossed`). Its configuration is the one of `cypress.config.ts`, `.mjs`, `.cjs`, `.js`, `.mts` and
+  through and one on the way of what one says, and the kind each is of itself the one look at it itself
+  (`IFileSystem.KindOf(string, bool)`), never whether a directory is there, which follows a link under a held isolation,
+  as a leg's work runs - what the stat its search takes of one answers there not read (`CypressShards.Glob.Crossed`).
+  Its configuration is the one of `cypress.config.ts`, `.mjs`, `.cjs`, `.js`, `.mts` and
   `.cts` there, looked for in that order (`CodeTestFrameworks.CypressConfigurations`, the one list of them, which the
   codebase graph looks for too); with more than one there Cypress stops its run (`CONFIG_FILES_LANGUAGE_CONFLICT`), and
   the leg is refused naming them. The block is read from the one object the configuration exports (`export default`,

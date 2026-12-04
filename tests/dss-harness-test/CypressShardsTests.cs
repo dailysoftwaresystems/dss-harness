@@ -1,5 +1,6 @@
 using System.Runtime.Versioning;
 using System.Text;
+using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
@@ -404,8 +405,9 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     /// walks into, whose reading fails fast-glob's search, a spec file it lists, a path it looks for or the path of an
     /// excluding pattern dir-glob looks at that cannot be looked at here, which is not there to the asks of whether a file
     /// or a directory is, as this machine answers for a path this process may not look at, an entry its directory read gives
-    /// that is not there to look at again, and a link it looks for, through - on its way too - or past that cannot be
-    /// followed here, where what the leg's system answers it cannot be told.
+    /// that is not there to look at again, a link it looks for, through - on its way too - or past that cannot be followed
+    /// here, and, on a Windows leg, a link whose own kind, asked once the walk of links followed it, is gone since: where
+    /// what the leg's system answers it cannot be told.
     /// </summary>
     [Theory]
     [InlineData(false, "'cypress/e2e/*/*.cy.js'", "directory", "cypress/e2e/sub", false, "its search cannot read the directory 'cypress/e2e/sub', and fails there")]
@@ -421,6 +423,7 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     [InlineData(false, "'cypress/e2e/*.cy.js'", "gone", "cypress/e2e/a.cy.js", false, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
     [InlineData(false, "'cypress/e2e/*.cy.js'", "gone", "cypress/e2e/a.cy.js", true, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
     [InlineData(false, "'cypress/e2e/*.cy.js'", "name", "cypress/e2e/sub", false, "what is at 'cypress/e2e/sub' cannot be looked at or followed here, so what Cypress's own search does there cannot be told", "'cypress/e2e/sub'")]
+    [InlineData(true, "'cypress/e2e/*.cy.js'", "own", "cypress/e2e/b.cy.js", true, "what is at 'cypress/e2e/b.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
     public async Task What_cannot_be_read_here_is_refused_naming_it(bool files, string specPattern, string what, string place, bool windows, string why, string? excludeSpecPattern = null)
     {
         if (files)
@@ -523,18 +526,27 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     /// walk into it as either: met by a walk, looked for, or the root of a walk; and so is a link that leads through one, or
     /// whose own target is on the way through one, naming the link it leads through: what the stat its search takes of such
     /// a link, or through one, answers there was not read. One the search would neither list nor walk into refuses nothing.
-    /// Symbolic links, which Windows without developer mode does not let this user make, where the test is skipped; outside
-    /// Windows a link is of no kind of its own.
+    /// Each the same with nothing held and under a held isolation, as a leg's work runs, where whether a directory is there
+    /// follows a link: a link's own kind is the one look at it itself, through the directory held that it is in. Symbolic
+    /// links, which Windows without developer mode does not let this user make, where the test is skipped; outside Windows a
+    /// link is of no kind of its own.
     /// </summary>
     [Theory]
-    [InlineData("'cypress/e2e/**/*.cy.js'", "the link 'cypress/e2e/shared' is a file link that leads to a directory")]
-    [InlineData("'cypress/e2e/*.cy.js'", "the link 'cypress/e2e/x.cy.js' is a directory link that leads to a file")]
-    [InlineData("'cypress/e2e/x.cy.js'", "the link 'cypress/e2e/x.cy.js' is a directory link that leads to a file")]
-    [InlineData("'cypress/e2e/shared/*.cy.js'", "the link 'cypress/e2e/shared' is a file link that leads to a directory")]
-    [InlineData("'cypress/e2e/chain/*.cy.js'", "the link 'cypress/e2e/chain' leads through the link 'mid', a file link that leads to a directory")]
-    [InlineData("'cypress/e2e/via/*.cy.js'", "the link 'cypress/e2e/via' leads through the link 'mid', a file link that leads to a directory")]
-    [InlineData("'cypress/e2e/a*.cy.js'", null)]
-    public async Task A_link_of_another_kind_than_what_it_leads_to_is_refused_on_a_windows_leg(string specPattern, string? why)
+    [InlineData("'cypress/e2e/**/*.cy.js'", false, "the link 'cypress/e2e/shared' is a file link that leads to a directory")]
+    [InlineData("'cypress/e2e/*.cy.js'", false, "the link 'cypress/e2e/x.cy.js' is a directory link that leads to a file")]
+    [InlineData("'cypress/e2e/x.cy.js'", false, "the link 'cypress/e2e/x.cy.js' is a directory link that leads to a file")]
+    [InlineData("'cypress/e2e/shared/*.cy.js'", false, "the link 'cypress/e2e/shared' is a file link that leads to a directory")]
+    [InlineData("'cypress/e2e/chain/*.cy.js'", false, "the link 'cypress/e2e/chain' leads through the link 'mid', a file link that leads to a directory")]
+    [InlineData("'cypress/e2e/via/*.cy.js'", false, "the link 'cypress/e2e/via' leads through the link 'mid', a file link that leads to a directory")]
+    [InlineData("'cypress/e2e/a*.cy.js'", false, null)]
+    [InlineData("'cypress/e2e/**/*.cy.js'", true, "the link 'cypress/e2e/shared' is a file link that leads to a directory")]
+    [InlineData("'cypress/e2e/*.cy.js'", true, "the link 'cypress/e2e/x.cy.js' is a directory link that leads to a file")]
+    [InlineData("'cypress/e2e/x.cy.js'", true, "the link 'cypress/e2e/x.cy.js' is a directory link that leads to a file")]
+    [InlineData("'cypress/e2e/shared/*.cy.js'", true, "the link 'cypress/e2e/shared' is a file link that leads to a directory")]
+    [InlineData("'cypress/e2e/chain/*.cy.js'", true, "the link 'cypress/e2e/chain' leads through the link 'mid', a file link that leads to a directory")]
+    [InlineData("'cypress/e2e/via/*.cy.js'", true, "the link 'cypress/e2e/via' leads through the link 'mid', a file link that leads to a directory")]
+    [InlineData("'cypress/e2e/a*.cy.js'", true, null)]
+    public async Task A_link_of_another_kind_than_what_it_leads_to_is_refused_on_a_windows_leg(string specPattern, bool held, string? why)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows keeps a link a file's or a directory's.");
 
@@ -553,7 +565,9 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
         });
         _temp.WriteFile("cypress.config.ts", $"module.exports = {{ e2e: {{ specPattern: {specPattern} }} }};\n");
 
-        var tests = Tests("cypress|run") with { Platform = PlatformNames.Windows };
+        var tests = Tests("cypress|run") with { Platform = PlatformNames.Windows, Files = new IsolatedFiles(new PhysicalFileSystem(FilePermissionsFactory.Create())) };
+
+        using var isolation = held ? TestIsolation.Hiding(_temp.Combine("hidden")) : null;
 
         if (why is null)
         {
@@ -1045,7 +1059,8 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     /// This machine's file system, but for <paramref name="place"/>, which cannot be read here as <paramref name="what"/>
     /// says: a directory's entries, what a name is - no file and no directory to the asks of whether one is there, as this
     /// machine answers them for a path this process may not look at - where a link leads, or, as <c>gone</c>, what an entry
-    /// its directory read gives is, which the one ask finds nothing at, as at a name this machine cannot look at again.
+    /// its directory read gives is, which the one ask finds nothing at, as at a name this machine cannot look at again, or,
+    /// as <c>own</c>, the kind a link is of itself, which the one look finds nothing at, as at a link gone since.
     /// </summary>
     private sealed class Unreadable(string what, string place) : PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create()))
     {
@@ -1059,6 +1074,8 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
 
         public override PathKind KindOf(string path) => Is("name", path) ? throw Denied(path) : Is("gone", path) ? PathKind.None : base.KindOf(path);
 
+        public override PathKind KindOf(string path, bool linkKind) => linkKind && IsOwn(path) ? PathKind.None : base.KindOf(path, linkKind);
+
         public override string ResolveLinks(string path) => Is("link", path) ? throw Denied(path) : base.ResolveLinks(path);
 
         public override string ResolveLinks(string path, Action<string, string> followed) => Is("link", path) ? throw Denied(path) : base.ResolveLinks(path, followed);
@@ -1067,6 +1084,11 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
             => string.Equals(what, kind, StringComparison.Ordinal) && string.Equals(Path.GetFullPath(path), Path.GetFullPath(place), StringComparison.Ordinal);
 
         private static UnauthorizedAccessException Denied(string path) => new($"Access to the path '{path}' is denied.");
+
+        /// <summary>Whether <paramref name="path"/> is the link at the place, as the walk of links names it: the directory it is in with every link along that followed.</summary>
+        private bool IsOwn(string path)
+            => string.Equals(what, "own", StringComparison.Ordinal)
+                && string.Equals(path, Path.Join(LinkPaths.Resolve(Path.GetDirectoryName(Path.GetFullPath(place))!), Path.GetFileName(place)), StringComparison.Ordinal);
     }
 
     private static IEnumerable<string> Named(IEnumerable<TestUnit> units) => units.Select(unit => unit.Name);

@@ -18,6 +18,8 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 
     public virtual PathKind KindOf(string path) => inner.KindOf(path);
 
+    public virtual PathKind KindOf(string path, bool linkKind) => inner.KindOf(path, linkKind);
+
     public virtual string ResolveLinks(string path) => inner.ResolveLinks(path);
 
     public virtual string ResolveLinks(string path, Action<string, string> followed) => inner.ResolveLinks(path, followed);
@@ -167,6 +169,8 @@ internal sealed class LooksThrough(IFileSystem inner, string link) : PassThrough
     public override FileStanding? StandingOf(string path) => base.StandingOf(Seen(path));
 
     public override PathKind KindOf(string path) => base.KindOf(Seen(path));
+
+    public override PathKind KindOf(string path, bool linkKind) => base.KindOf(Seen(path), linkKind);
 
     public override string ResolveLinks(string path) => base.ResolveLinks(Seen(path));
 
