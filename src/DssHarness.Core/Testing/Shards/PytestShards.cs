@@ -704,14 +704,14 @@ public sealed class PytestShards : ITestShardStrategy
     /// <summary>
     /// Where the directory <paramref name="path"/> names is in the leg's tree, from its root with <c>/</c> between - empty for
     /// the root itself - a relative path read from where its tests start, as the machine that holds them writes it;
-    /// <see langword="null"/> where it is not in it.
+    /// <see langword="null"/> where it is not in it. It is placed by a file named in it, as the reading of a path places a
+    /// file, each empty part between two slashes passed by.
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
-    /// <param name="path">The path, as it is written.</param>
+    /// <param name="path">The path, as it is written; empty for where its tests start.</param>
     private static string? Placed(SplitTests tests, string path)
     {
-        var trimmed = path.TrimEnd('/', '\\');
-        var conftest = path.Length == 0 ? Conftest : trimmed.Length == 0 ? path + Conftest : $"{trimmed}/{Conftest}";
+        var conftest = path.Length == 0 ? Conftest : $"{path}/{Conftest}";
 
         return Platform.PlatformPaths.RelativeAsWritten(tests.Tree, conftest, tests.Start) is { } placed ? Codebase.CodeGraphIds.DirectoryOf(placed) : null;
     }

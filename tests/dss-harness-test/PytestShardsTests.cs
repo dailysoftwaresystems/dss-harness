@@ -287,8 +287,9 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     /// its root directory, its configuration file's and each <c>--confcutdir</c> names - so one above its root directory is
     /// read where its configuration file, or <c>--confcutdir</c>, is above it too, and left out where neither is, one that
     /// stops it below its root directory leaving its root directory's read. One below where it starts is read where it is
-    /// given nothing and starts elsewhere than its root directory, whose testpaths pytest reads only there, as where one of
-    /// its testpaths is a pattern that may match nothing, wherever a path it spells is.
+    /// given nothing and starts elsewhere than its root directory, whose testpaths pytest reads only there, as where it has
+    /// no configuration file to give it any, and where one of its testpaths is a pattern that may match nothing, wherever a
+    /// path it spells is.
     /// </summary>
     /// <param name="root">Its root directory, from where its tests start.</param>
     /// <param name="config">Its configuration file as its header names it, from its root directory; empty where it names none.</param>
@@ -304,6 +305,7 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     [InlineData("tests", "", "", "pytest|--confcutdir=tests/unit|tests/test_cart.py::test_adds", "conftest.py|tests/conftest.py", "tests/conftest.py")]
     [InlineData("tests", "pytest.ini", "[pytest]\ntestpaths = tests\n", "pytest", "other/conftest.py", "other/conftest.py")]
     [InlineData("", "pytest.ini", "[pytest]\ntestpaths = tests\n", "pytest", "other/conftest.py", "")]
+    [InlineData("", "", "", "pytest", "other/conftest.py", "other/conftest.py")]
     [InlineData("", "pytest.ini", "[pytest]\ntestpaths = tests/[x]\n", "pytest", "tests/[x]/conftest.py|other/conftest.py", "other/conftest.py|tests/[x]/conftest.py")]
     public async Task AFailedRun_ReadsTheConftestsPytestMayLoad_UpToWhereItMayStop_AndWhereItMayCollect(string root, string config, string ini, string line, string hooked, string beyond)
     {
