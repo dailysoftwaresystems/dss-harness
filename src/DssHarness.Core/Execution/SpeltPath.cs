@@ -76,37 +76,66 @@ internal static class SpeltPath
     /// own - another entry, which can be a link that leads anywhere, or a device - and nothing asked so tells what is at
     /// that name. Told by making the path whole by the system's own rule, as it is asked for, and again with each name kept
     /// as it is spelt, as what asks by exact names does (Node): a <c>.</c> or a <c>..</c> is no name but a step, which both
-    /// take as it says. On Linux and macOS no name is taken for another.
+    /// take as it says. Nothing is read of where this process is: a path is told whole, or from a whole directory
+    /// (<see cref="TakesForAnother(string, string)"/>). On Linux and macOS no name is taken for another.
     /// </summary>
-    /// <param name="path">
-    /// A path, as a directory read gives an entry's, a path looked for is spelt or a link says one; on Windows one from the
-    /// root of no drive is from the root of this process's, and one from no root from where this process is.
-    /// </param>
-    /// <exception cref="ArgumentException">It can be no path.</exception>
+    /// <param name="path">A whole path, as a directory read gives an entry's or a walk makes a step.</param>
+    /// <exception cref="ArgumentException">On Windows, it is no whole path, or can be no path.</exception>
     /// <exception cref="IOException">It is too long to be one.</exception>
-    public static bool TakesForAnother(string path) => OperatingSystem.IsWindows() && TakesForAnother(path, spelt => ByName(spelt));
+    public static bool TakesForAnother(string path)
+        => OperatingSystem.IsWindows() && TakesForAnother(path, Path.GetPathRoot(Told(path, nameof(path)))!, ByName);
 
     /// <summary>
-    /// <see cref="TakesForAnother(string)"/> by <paramref name="whole"/>, which makes a path whole as the system does: the
-    /// one comparison, whatever reading of a name it is given.
+    /// <see cref="TakesForAnother(string)"/> of <paramref name="path"/> made whole from <paramref name="directory"/>, as a
+    /// walk makes what a link says whole from the link's own directory, and a search a path it looks for from where it
+    /// starts: one from the root of no drive is from that directory's root, and a whole one from none.
     /// </summary>
     /// <param name="path">The path, as it is spelt.</param>
-    /// <param name="whole">What makes a path whole by the system's rule, from where this process is.</param>
+    /// <param name="directory">The directory it is from, whole.</param>
+    /// <exception cref="ArgumentException">On Windows, the directory is no whole path, or either can be no path.</exception>
+    /// <exception cref="IOException">It is too long to be one.</exception>
+    public static bool TakesForAnother(string path, string directory)
+        => OperatingSystem.IsWindows() && TakesForAnother(path, Told(directory, nameof(directory)), ByName);
+
+    /// <summary>
+    /// <see cref="TakesForAnother(string, string)"/> by <paramref name="whole"/>, which makes a path whole from a directory as
+    /// the system does: the one comparison, whatever reading of a name it is given.
+    /// </summary>
+    /// <param name="path">The path, as it is spelt.</param>
+    /// <param name="directory">The directory it is from, whole.</param>
+    /// <param name="whole">What makes a path whole from a directory by the system's rule.</param>
     /// <exception cref="ArgumentException">It can be no path.</exception>
     /// <exception cref="IOException">It is too long to be one.</exception>
-    internal static bool TakesForAnother(string path, Func<string, string> whole)
+    internal static bool TakesForAnother(string path, string directory, Func<string, string, string> whole)
     {
-        var asked = whole(path);
+        var asked = whole(path, directory);
 
-        // Each name kept by a character that none of them has, before and after it: after it, so the system takes no dot
-        // or space off its end; before it, so it reads none as a device's, which it tells by the name up to its first dot,
-        // an extension and all. The root as the system takes it either way.
+        // Each name kept by a character that none of them has, nor the directory, before and after it: after it, so the
+        // system takes no dot or space off its end; before it, so it reads none as a device's, which it tells by the name
+        // up to its first dot, an extension and all. The root as the system takes it either way.
         var root = Path.GetPathRoot(path.AsSpan()).Length;
-        var keep = StandIn(path + Environment.CurrentDirectory);
+        var keep = StandIn(path + directory);
         var names = path[root..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
-        var spelt = whole(path[..root] + string.Join(Path.DirectorySeparatorChar, names.Select(name => name is "" or "." or ".." ? name : keep + name + keep)));
+        var kept = path[..root] + string.Join(Path.DirectorySeparatorChar, names.Select(name => name is "" or "." or ".." ? name : keep + name + keep));
 
-        return !string.Equals(asked, spelt.Replace(keep.ToString(), string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
+        return !string.Equals(asked, whole(kept, directory).Replace(keep.ToString(), string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// <paramref name="path"/>, which a name is told from, where it is whole; refused where it is not, as nothing is read of
+    /// where this process is.
+    /// </summary>
+    /// <param name="path">The path.</param>
+    /// <param name="name">The name of the parameter it was given as.</param>
+    /// <exception cref="ArgumentException">It is no whole path.</exception>
+    private static string Told(string path, string name)
+    {
+        if (!Path.IsPathFullyQualified(path))
+        {
+            throw new ArgumentException($"'{path}' is no whole path, and a name is told from no directory this process is in.", name);
+        }
+
+        return path;
     }
 
     /// <summary>A character that none of <paramref name="said"/> is, to stand in a path for one that the system would read.</summary>

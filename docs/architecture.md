@@ -201,10 +201,16 @@ Windows takes a `..` out before it follows anything. On Windows
 one reader says what a link says, of the link itself, and whether it is from where the link is
 (`WindowsLinks`), where .NET's own takes a junction's for a path whatever it is: a junction's never is,
 and one that says no drive, no share and no mounted volume, as another device, leads to no place, so
-it cannot be followed. So does one that says a stream of a file, or a name the system takes for
-another where a path is asked for (`SpeltPath.TakesForAnother`, the one rule of such a name): the
-system follows a link by what it says, and the walks ask for that by a path made whole by Windows'
-rule. Where the system itself follows a
+it cannot be followed: a whole one is read by Windows' own form of it - `\??\C:\` a drive's,
+`\??\UNC\machine\share` a share's, `\??\Volume{...}` a volume's, `\??\GLOBALROOT` and every other
+form no place. A symbolic link's that is from where it is holds names alone, or leads to no place:
+one Windows reads as a whole path wherever it is said - a share's by either separator, a device's by
+`\\?\` or `\\.\`, any form of the object manager's names (`\??\`) - is never opened from where the
+link is, and nor is a drive or a stream of a file. So does one that says a name the system takes
+for another where a path is asked for (`SpeltPath.TakesForAnother`, the one rule of such a name):
+the system follows a link by what it says, and the walks ask for that by a path made whole by
+Windows' rule. It is told where the walks make the path whole - names from the link's own
+directory, a drive's or a share's path from its root - never from where this process is. Where the system itself follows a
 path, its own bound on a chain of links is its fact, met there. On Linux and macOS what a link
 says is read by one reader (`UnixFiles.LinkBytesOf`), which takes the system's word on why it
 could not be read: none is there only where the system says so - nothing there, no link, or no
@@ -11261,7 +11267,9 @@ it. So:
     of by another (`SpeltPath.TakesForAnother`, the one rule of such a name: the path made whole by
     the system's rule, and with each name kept as it is spelt by a character none has before and after
     it - after, so no dot or space comes off, and before, so no name up to its first dot reads as a
-    device's - `.` and `..` steps in both). A link that says bytes that
+    device's - `.` and `..` steps in both; told of a whole path, or of one from a whole directory, and
+    never from where this process is, which a path that is not whole would read on Windows, so it is
+    refused). A link that says bytes that
     are no UTF-8, which Linux keeps, leads to no place: read as the runtime reads them, each such
     byte as U+FFFD, they spell a name the system does not follow.
     A link the walk cannot follow is no hidden place, as the system may still follow it: one that

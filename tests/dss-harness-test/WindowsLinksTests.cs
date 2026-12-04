@@ -19,6 +19,9 @@ public sealed class WindowsLinksTests
     /// <summary>The volume that some of these lead to, by a number no volume has.</summary>
     private const string Volume = @"\??\Volume{00000000-0000-0000-0000-000000000000}\";
 
+    /// <summary>A link that says a path from where it is, whole on Windows: what it says is told from its directory.</summary>
+    private const string Link = @"C:\links\way";
+
     /// <summary>
     /// A whole path on a drive or a share is that path, whichever kind of link says it, and a volume by its number is one
     /// to ask Windows about. Whatever else a whole one says is no place, whichever way it is spelt, and so is a name that
@@ -58,8 +61,10 @@ public sealed class WindowsLinksTests
     }
 
     /// <summary>
-    /// What a symbolic link says is a path from where it is only where its data says so, and where no drive, share or
-    /// stream is in it; what a junction says never is, whatever it reads as.
+    /// What a symbolic link says is a path from where it is only where its data says so, and where it is names alone: no
+    /// drive or stream, and nothing Windows reads as a whole path wherever it is said - a share, by either separator, a
+    /// device by <c>\\?\</c> or <c>\\.\</c>, or any form of the object manager's names (<c>\??\</c>) - each of which is
+    /// never opened from where the link is. What a junction says never is a path from where it is, whatever it reads as.
     /// </summary>
     [Theory]
     [InlineData(@"..\a", nameof(LinkTargetKind.Relative))]
@@ -67,14 +72,21 @@ public sealed class WindowsLinksTests
     [InlineData(@"\a", nameof(LinkTargetKind.Relative))]
     [InlineData("", nameof(LinkTargetKind.NoPlace))]
     [InlineData(@"\\machine.invalid\share", nameof(LinkTargetKind.NoPlace))]
+    [InlineData("//machine.invalid/share/a", nameof(LinkTargetKind.NoPlace))]
+    [InlineData(@"\\.\pipe\a", nameof(LinkTargetKind.NoPlace))]
+    [InlineData(@"\\?\C:\a", nameof(LinkTargetKind.NoPlace))]
     [InlineData(@"C:\a", nameof(LinkTargetKind.NoPlace))]
     [InlineData("C:a", nameof(LinkTargetKind.NoPlace))]
     [InlineData(@"\??\C:\a", nameof(LinkTargetKind.NoPlace))]
+    [InlineData(@"\??\UNC\machine.invalid\share\a", nameof(LinkTargetKind.NoPlace))]
+    [InlineData(Volume + "a", nameof(LinkTargetKind.NoPlace))]
+    [InlineData(@"\??\GLOBALROOT\Device\HarddiskVolume3\a", nameof(LinkTargetKind.NoPlace))]
+    [InlineData(@"\??\a", nameof(LinkTargetKind.NoPlace))]
     [InlineData("a.txt:stream", nameof(LinkTargetKind.NoPlace))]
     [InlineData("a/b:c", nameof(LinkTargetKind.NoPlace))]
     public void APathFromWhereTheLinkIs_IsSaidSoByTheLink_AndNeverByAJunction(string said, string kind)
     {
-        Assert.Equal(new LinkTarget(said, Enum.Parse<LinkTargetKind>(kind)), WindowsLinks.Parse(Data(SymbolicLink, said, flags: 1), "way"));
+        Assert.Equal(new LinkTarget(said, Enum.Parse<LinkTargetKind>(kind)), WindowsLinks.Parse(Data(SymbolicLink, said, flags: 1), Link));
 
         if (!said.StartsWith(@"\??\", StringComparison.Ordinal))
         {
@@ -105,7 +117,7 @@ public sealed class WindowsLinksTests
     {
         var taken = takenOnWindows && OperatingSystem.IsWindows();
 
-        Assert.Equal(new LinkTarget(names, taken ? LinkTargetKind.NoPlace : LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, names, flags: 1), "way"));
+        Assert.Equal(new LinkTarget(names, taken ? LinkTargetKind.NoPlace : LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, names, flags: 1), Link));
 
         foreach (var tag in new[] { Junction, SymbolicLink })
         {
@@ -120,6 +132,35 @@ public sealed class WindowsLinksTests
     }
 
     /// <summary>
+    /// The one rule of a name taken for another is asked of what a link says where the walks make it whole - what it says
+    /// from where it is from the link's own directory, a drive's or a share's path from its root - and never from where this
+    /// process is. Windows makes a path whole below a share as on a drive, and takes nothing off a name below a path given
+    /// as it is (<c>\\?\</c>), so on Windows a link there that says a name with a dot at its end leads to it.
+    /// </summary>
+    [Fact]
+    public void WhatALinkSays_IsToldWhereTheWalksMakeItWhole_NeverFromWhereThisProcessIs()
+    {
+        var windows = OperatingSystem.IsWindows();
+        var link = windows ? @"\\?\C:\links\way" : "/links/way";
+        var asked = new List<(string Names, string Directory)>();
+
+        bool Recorded(string names, string directory)
+        {
+            asked.Add((names, directory));
+            return false;
+        }
+
+        _ = WindowsLinks.Parse(Data(SymbolicLink, @"..\a.", flags: 1), link, Recorded);
+        _ = WindowsLinks.Parse(Data(SymbolicLink, @"\??\C:\a\b."), link, Recorded);
+        _ = WindowsLinks.Parse(Data(Junction, @"\??\UNC\machine.invalid\share\a\b."), link, Recorded);
+
+        Assert.Equal(new[] { (@"..\a.", windows ? @"\\?\C:\links" : "/links"), (@"a\b.", @"C:\"), (@"a\b.", @"\\machine.invalid\share") }, asked);
+
+        Assert.Equal(new LinkTarget("a.", windows ? LinkTargetKind.NoPlace : LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, "a.", flags: 1), @"\\machine.invalid\share\links\way"));
+        Assert.Equal(new LinkTarget("a.", LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, "a.", flags: 1), @"\\?\C:\links\way"));
+    }
+
+    /// <summary>
     /// The name Windows follows is read wherever the data says it is, and not the one it shows people; and what is kept on
     /// an entry that is neither kind of link is none.
     /// </summary>
@@ -128,8 +169,8 @@ public sealed class WindowsLinksTests
     {
         // A junction says a whole path as a symbolic link with a whole target does: the tag alone tells them apart, and is said.
         Assert.Equal(new LinkTarget(@"C:\a", LinkTargetKind.Whole) with { Junction = true }, WindowsLinks.Parse(Data(Junction, @"\??\C:\a", shown: @"D:\shown"), "way"));
-        Assert.Equal(new LinkTarget("a", LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, "a", flags: 1, shown: "shown", shownFirst: true), "way"));
-        Assert.Equal(new LinkTarget("a", LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, "a", flags: 0x8000_0001), "way"));
+        Assert.Equal(new LinkTarget("a", LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, "a", flags: 1, shown: "shown", shownFirst: true), Link));
+        Assert.Equal(new LinkTarget("a", LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, "a", flags: 0x8000_0001), Link));
 
         // Of a deduplicated file, of one a cloud service keeps, and of a link that only Linux follows.
         foreach (var tag in new[] { 0x80000013, 0x9000001A, 0xA000001D })

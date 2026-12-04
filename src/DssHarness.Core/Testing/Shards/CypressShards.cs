@@ -1734,8 +1734,8 @@ public sealed class CypressShards : ITestShardStrategy
         /// Node's look through one on the way to a name finds nothing there (asked of the installed Node: ENOENT, and ELOOP
         /// where the look ends) - or, outside Windows, below a file; and why it is not read where what is there, or where a
         /// link there leads, cannot be looked at or followed here (<see cref="Unseen"/>) - a name the system takes for another
-        /// where it is asked for among them (<see cref="SpeltPath.TakesForAnother(string)"/>), which a look here takes for
-        /// that other, and Node's look, by the whole name, does not - or on a Windows leg a link there, or
+        /// where it is asked for among them, told from where the tests start (<see cref="SpeltPath.TakesForAnother(string, string)"/>),
+        /// which a look here takes for that other, and Node's look, by the whole name, does not - or on a Windows leg a link there, or
         /// one it leads through, is of another kind than what it leads to (<see cref="Crossed"/>). Nothing is there only where
         /// the one ask of what is there (<see cref="IFileSystem.KindOf(string)"/>) says so: a path this process may not look at is no
         /// path not there, as fast-glob's error filter lets a path not there alone pass, and nor is one this machine hides, or
@@ -1752,8 +1752,9 @@ public sealed class CypressShards : ITestShardStrategy
 
             var at = Path.Combine(tests.Start, path);
 
-            // A name the system takes for another is looked at here as that other, and by Node's look as itself: asked of nothing.
-            if (SpeltPath.TakesForAnother(at))
+            // A name the system takes for another is looked at here as that other, and by Node's look as itself: asked of
+            // nothing. Told from where the tests start, as Node's look is, and never from where this process is.
+            if (SpeltPath.TakesForAnother(path, tests.Start))
             {
                 return (PathKind.None, Unseen(path));
             }
