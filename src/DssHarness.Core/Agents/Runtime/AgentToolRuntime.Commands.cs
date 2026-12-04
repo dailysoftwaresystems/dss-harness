@@ -107,7 +107,8 @@ public sealed partial class AgentToolRuntime
                     _run.Workspace.WorkingDirectory,
                     _host.Platform.PlatformKey,
                     _host.FileSystem,
-                    name => environment.TryGetValue(name, out var set) ? set : own.GetValueOrDefault(name)));
+                    name => environment.TryGetValue(name, out var set) ? set : own.GetValueOrDefault(name),
+                    () => own.Where(pair => !environment.ContainsKey(pair.Key)).Select(pair => new KeyValuePair<string, string?>(pair.Key, pair.Value)).Concat(environment)));
 
             if (runs.Mixed is { } mixed)
             {

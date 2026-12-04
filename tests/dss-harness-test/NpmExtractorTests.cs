@@ -301,7 +301,7 @@ public sealed class NpmExtractorTests : CodeGraphExtractorContractTests<NpmExtra
             "bun.lock", "bun.lockb", "bunfig.toml", ".node-version", ".nvmrc",
             "lerna.json", "nx.json", "turbo.json",
             .. Code("jest.config"), "jest.config.json", .. Code("vitest.config"), .. Code("vitest.workspace"), "vitest.workspace.json", .. Code("vite.config"), .. Code("playwright.config"),
-            "cypress.config.js", "cypress.config.cjs", "cypress.config.mjs", "cypress.config.ts", "cypress.json",
+            "cypress.config.ts", "cypress.config.mjs", "cypress.config.cjs", "cypress.config.js", "cypress.config.mts", "cypress.config.cts", "cypress.json",
             ".mocharc.js", ".mocharc.cjs", ".mocharc.mjs", ".mocharc.json", ".mocharc.jsonc", ".mocharc.yaml", ".mocharc.yml",
             "spec/support/jasmine.json", "spec/support/jasmine.js", "spec/support/jasmine.mjs",
             "spec/support/jasmine-browser.json", "spec/support/jasmine-browser.js", "spec/support/jasmine-browser.mjs",

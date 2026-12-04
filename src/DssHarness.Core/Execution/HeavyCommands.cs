@@ -19,7 +19,8 @@ namespace DssHarness.Core.Execution;
 /// <param name="Platform">The operating system it starts on, as a configuration names it.</param>
 /// <param name="Files">The file system its files are on.</param>
 /// <param name="Variable">What a variable of the environment it starts in holds; <see langword="null"/> where none sets it.</param>
-public sealed record CommandPlace(string Start, string Tree, string Platform, IFileSystem Files, Func<string, string?> Variable);
+/// <param name="Variables">Every variable of that environment, by its name as it is spelled there and what it holds.</param>
+public sealed record CommandPlace(string Start, string Tree, string Platform, IFileSystem Files, Func<string, string?> Variable, Func<IEnumerable<KeyValuePair<string, string?>>> Variables);
 
 /// <summary>What a command runs, as <see cref="HeavyCommands.Read"/> reads it.</summary>
 /// <param name="Heavy">
@@ -485,6 +486,7 @@ public static class HeavyCommands
             Platform = place.Platform,
             Files = place.Files,
             Variable = place.Variable,
+            Variables = place.Variables,
         };
     }
 }
