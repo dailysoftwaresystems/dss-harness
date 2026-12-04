@@ -45,7 +45,7 @@ public static partial class ResultFiles
 
             each(results is null
                 ? new ReportedTest(name, null, null, Ran: false) { Loaded = true }
-                : new ReportedTest(name, null, DoctestSeconds(results)));
+                : new ReportedTest(name, null, DoctestSeconds(results)) { Red = DoctestRed(results) });
         });
 
         return ran ? null : "it is a listing of tests, and names none that ran";
@@ -80,7 +80,10 @@ public static partial class ResultFiles
                     break;
 
                 case XmlNodeType.Element when reader.LocalName == "TestCase":
-                    each(new ReportedTest(string.Join('/', [.. suites.Skip(1), reader["name"] ?? string.Empty]), null, null, !string.Equals(reader["result"], "skipped", StringComparison.Ordinal)));
+                    each(new ReportedTest(string.Join('/', [.. suites.Skip(1), reader["name"] ?? string.Empty]), null, null, !string.Equals(reader["result"], "skipped", StringComparison.Ordinal))
+                    {
+                        Red = BoostRed(reader["result"]),
+                    });
                     break;
 
                 case XmlNodeType.EndElement when reader.LocalName == "TestSuite" && suites.Count > 0:
@@ -108,7 +111,7 @@ public static partial class ResultFiles
 
         JUnitReport.ElementsOf(reader, Take, test =>
         {
-            if (ran && test.Element("OverallResultsAsserts") is { } results && (string?)results.Attribute("test_case_success") == "false")
+            if (ran && test.Element("OverallResultsAsserts") is { } results && DoctestRed(results))
             {
                 into.Add(DoctestFailure(test, suite, results));
             }
@@ -127,6 +130,18 @@ public static partial class ResultFiles
             return reader.LocalName == "TestCase";
         }
     }
+
+    /// <summary>
+    /// Whether a test case of doctest's report that ran did not pass: its results say <c>test_case_success="false"</c>, so an
+    /// expected failure is none. The one rule its failures and its tests are both read by.
+    /// </summary>
+    private static bool DoctestRed(XElement results) => (string?)results.Attribute("test_case_success") == "false";
+
+    /// <summary>
+    /// Whether a test case of Boost.Test's report whose <c>result</c> is <paramref name="result"/> did not pass: it says a
+    /// result, and neither <c>passed</c> nor <c>skipped</c>. The one rule its failures and its tests are both read by.
+    /// </summary>
+    private static bool BoostRed(string? result) => result is { } said && said is not ("passed" or "skipped");
 
     /// <summary>What a test case of doctest's report took, in seconds, as its results say given <c>--duration=true</c>; null where they do not.</summary>
     private static double? DoctestSeconds(XElement results)
@@ -195,7 +210,9 @@ public static partial class ResultFiles
                     suites.Add(reader["name"] ?? string.Empty);
                     break;
 
-                case XmlNodeType.Element when reader.LocalName == "TestCase" && reader["result"] is { } result && result is not ("passed" or "skipped"):
+                case XmlNodeType.Element when reader.LocalName == "TestCase" && BoostRed(reader["result"]):
+                    var result = reader["result"];
+
                     into.Add(new TestFailure(
                         "boost",
                         string.Join('/', [.. suites.Skip(1), reader["name"] ?? string.Empty]),
@@ -281,22 +298,44 @@ public static partial class ResultFiles
     /// <summary>
     /// Mocha's JSON report: each test once by its full title, with its file; <c>tests</c> names them all, and <c>pending</c> and
     /// <c>failures</c> name again those that did not run and those that failed. A test did not run where the pending list names
-    /// one of its file and full title, as many of them as it names so; a failed one ran, and its failure is the run's to tell.
-    /// A report that breaks off after its tests names those, as far as its pending ones were read, and the break is said.
+    /// one of its file and full title, as many of them as it names so; it is red where the failures list - what its failures
+    /// are read from (<see cref="MochaFailures"/>) - names one of its file and full title, as many as it names so. A failure
+    /// it names no test by - a hook's, whose full title is the hook's - is told after the tests as a red failure of its file
+    /// that is no test (<see cref="ReportedTest.Loaded"/>), as jest's file that failed of itself is: the tests the hook stood
+    /// before ran not, and are not red, so nothing else says it. A report that breaks off after its tests names those, as far
+    /// as its pending and failed ones were read, and the break is said.
     /// </summary>
     /// <param name="tests">The tests, as <c>tests</c> lists them.</param>
     /// <param name="pending">The pending ones, as <c>pending</c> lists them.</param>
+    /// <param name="failures">The failed ones, as <c>failures</c> lists them.</param>
     /// <param name="each">Told each test.</param>
-    private static void MochaTests(IReadOnlyList<JsonNode> tests, IReadOnlyList<JsonNode> pending, Action<ReportedTest> each)
+    private static void MochaTests(IReadOnlyList<JsonNode> tests, IReadOnlyList<JsonNode> pending, IReadOnlyList<JsonNode> failures, Action<ReportedTest> each)
     {
         var told = tests.OfType<JsonObject>().ToList();
         var notRun = MochaNotRun(told, pending);
+
+        // Red where the failures list names it as the pending list names one that did not run - two alike, one failed, are
+        // one red and one not - counted among the tests that ran alone: one that did not run never failed.
+        var hooks = new List<JsonObject>();
+        var red = MochaNamed(told, failures, at => !notRun[at], hooks);
 
         for (var at = 0; at < told.Count; at++)
         {
             var seconds = NumberOf(Member(told[at], "duration")) / 1000 ?? (notRun[at] ? 0 : (double?)null);
 
-            each(new ReportedTest(TextOf(Member(told[at], "fullTitle")) ?? string.Empty, null, seconds, !notRun[at]) { Source = TextOf(Member(told[at], "file")) });
+            each(new ReportedTest(TextOf(Member(told[at], "fullTitle")) ?? string.Empty, null, seconds, !notRun[at]) { Source = TextOf(Member(told[at], "file")), Red = red[at] });
+        }
+
+        foreach (var hook in hooks)
+        {
+            var file = TextOf(Member(hook, "file"));
+
+            each(new ReportedTest(TextOf(Member(hook, "fullTitle")) ?? TextOf(Member(hook, "title")) ?? file ?? string.Empty, null, null, Ran: false)
+            {
+                Source = file,
+                Loaded = true,
+                Red = true,
+            });
         }
     }
 
@@ -304,24 +343,38 @@ public static partial class ResultFiles
     /// Which of Mocha's tests did not run, as its JSON says by its lists - a dry run's listing and a run's report alike: the
     /// one owner of that rule. A test did not run where the pending list names one of its file and full title, as many of
     /// them as it names so: two alike, one pending, are one run and one not, the first of them in the list's order the one
-    /// that did not.
+    /// that did not (<see cref="MochaNamed"/>).
     /// </summary>
     /// <param name="tests">The tests, as <c>tests</c> lists them.</param>
     /// <param name="pending">The pending ones, as <c>pending</c> lists them; an entry that is no object names none.</param>
     /// <returns>For each of <paramref name="tests"/>, in its order, whether it did not run.</returns>
     internal static IReadOnlyList<bool> MochaNotRun(IReadOnlyList<JsonNode?> tests, IEnumerable<JsonNode?> pending)
+        => MochaNamed(tests, pending, among: null);
+
+    /// <summary>
+    /// Which of Mocha's tests one of its lists names again - <c>pending</c>, <c>failures</c> - by its file and full title: as
+    /// many of them as the list names so, the first of them in the tests' order that may be named the ones that are. The
+    /// one reading of a list against the tests, which what did not run (<see cref="MochaNotRun"/>) and what is red
+    /// (<see cref="MochaTests"/>) both make.
+    /// </summary>
+    /// <param name="tests">The tests, as <c>tests</c> lists them.</param>
+    /// <param name="listed">The list that names some of them again; an entry that is no object names none.</param>
+    /// <param name="among">Which of the tests, by their place, the list may name; null for every one.</param>
+    /// <param name="unnamed">Gathers each entry of the list that names none of the tests, in the list's order, where given.</param>
+    /// <returns>For each of <paramref name="tests"/>, in its order, whether the list names it.</returns>
+    private static bool[] MochaNamed(IReadOnlyList<JsonNode?> tests, IEnumerable<JsonNode?> listed, Func<int, bool>? among, List<JsonObject>? unnamed = null)
     {
         ArgumentNullException.ThrowIfNull(tests);
-        ArgumentNullException.ThrowIfNull(pending);
+        ArgumentNullException.ThrowIfNull(listed);
 
-        // How many tests of each file and full title did not run.
-        var notRun = new Dictionary<(string File, string Full), int>();
+        // How many tests of each file and full title the list names.
+        var named = new Dictionary<(string File, string Full), int>();
 
-        foreach (var test in pending.OfType<JsonObject>())
+        foreach (var test in listed.OfType<JsonObject>())
         {
             var key = KeyOf(test);
 
-            notRun[key] = notRun.GetValueOrDefault(key) + 1;
+            named[key] = named.GetValueOrDefault(key) + 1;
         }
 
         var said = new bool[tests.Count];
@@ -330,10 +383,25 @@ public static partial class ResultFiles
         {
             var key = KeyOf(tests[at]);
 
-            if (notRun.TryGetValue(key, out var left) && left > 0)
+            if ((among is null || among(at)) && named.TryGetValue(key, out var left) && left > 0)
             {
-                notRun[key] = left - 1;
+                named[key] = left - 1;
                 said[at] = true;
+            }
+        }
+
+        // What is left of the list names no test: each entry of it, as many of one file and full title as are left.
+        if (unnamed is not null)
+        {
+            foreach (var entry in listed.OfType<JsonObject>())
+            {
+                var key = KeyOf(entry);
+
+                if (named.TryGetValue(key, out var left) && left > 0)
+                {
+                    named[key] = left - 1;
+                    unnamed.Add(entry);
+                }
             }
         }
 

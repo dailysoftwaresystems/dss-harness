@@ -44,8 +44,9 @@ public sealed partial class HelpTests
                 + "filterWhen switches the filter: where it reads "
                 + "false every test of its legs runs, as the shipped gate does where the run's input finalTests is all. Its affected keeps "
                 + "the units it runs in the run's affected-tests.json under the key it fills, before the step runs: a later step under "
-                + "that key replaces them, and one for a work item a plan update takes back, or one its when skips, removes them. "
-                + "run.affectedTests reads every unit kept, each once. The shipped verify steps take their filterFrom from the "
+                + "that key joins its units to them - a redo's and an undo's too, for an undo is still its work item's change - and "
+                + "one its when skips removes them. A work item's test step runs, beside its filter's units, each unit a check named "
+                + "for the item. run.affectedTests reads every unit kept, each once. The shipped verify steps take their filterFrom from the "
                 + "implementation workflow's input affectedFrom - changes, its default, named or both; a later round's items, a remedy's "
                 + "and a way to split tests' always both - and its gate says filterFrom items.",
             prose,
@@ -63,8 +64,17 @@ public sealed partial class HelpTests
             $"Such a step asks before any of its legs runs, keeping the ask in its directory ({OrchestratorLayout.AffectedAskFileName}); "
                 + "it ends skipped, saying its noTests, without building or listing, where its item's changes reach no test, leave none "
                 + "in doubt and no unit is named for it - a unit no test the graph knows is held by is caught wherever a leg is listed "
-                + $"anyway: an item step that runs, the gate, and CI; and what each leg chose is kept under its item in {OrchestratorLayout.AffectedTestsFileName}, never smaller - "
-                + "a unit once chosen stays, a leg once run whole stays whole - and a step of no work item runs every test, saying why.",
+                + "anyway: an item step that runs, the gate, and CI, and where every item's step was skipped the gate holds nothing and "
+                + $"only CI catches it; and what each leg chose is kept under its item in {OrchestratorLayout.AffectedTestsFileName}, never smaller - "
+                + "a unit once chosen stays, a leg once run whole stays whole, and a leg the newest visit did not choose on owed again "
+                + "until a later one does - and a step of no work item runs every test, saying why. The test service runs nothing of a "
+                + "leg given an ask that selects nothing, wherever it is asked: a step, the test command, the proof of affected tests. "
+                + "items gives no filter and no affected: each leg runs the units the items kept on it, found by their names in what its "
+                + "runner lists after its build, and the units given every leg - those of a step's filter, those named for an item - "
+                + "listed as an item step lists the units named for it, all of them given as a shard of them is and never as the "
+                + "runner's filter, which reads a unit's name in another language; every test where an item ran it whole, kept no "
+                + "choice on it, or owes it one for its newest changes - its line says which and why - and none where nothing was "
+                + "kept for it; a unit kept that its runner lists no more ran nowhere, which its line says.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(

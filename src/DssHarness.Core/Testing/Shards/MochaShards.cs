@@ -211,7 +211,8 @@ public sealed class MochaShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(test);
 
-        return [test.Name];
+        // A hook's failure is no test, and Mocha lists only tests.
+        return test.Loaded ? [] : [test.Name];
     }
 
     /// <inheritdoc/>
