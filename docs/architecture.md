@@ -8555,7 +8555,9 @@ generated code read one by, the steps it had and has no more; and, there and at 
 bases say how it may be found, the doubt it was and is no more, or is of other projects now; and, of the marks that may
 load or run any file of their projects, those each change met and meets no more - every one above a file no longer read,
 and, above one read still, each the batch took away whose tests the marks above the file then do not add, none of them
-naming no project and not all its projects named between them - each folder told once a batch. Each is kept once for all
+naming no project and not all its projects named between them - each folder told once a batch from the folder it is in,
+a taken-away mark the marks after cover dropped at the folder where they cover it and never looked at below it
+(`CodebaseAffected.WideGone`). Each is kept once for all
 the changes and what still holds is not, so it is as small as what they took away, and one thing taken out leads through
 another, taken out with it or after it, to what is left. The record names the build of the graph that made it - the
 linker's revision and the extractors' versions (`GraphBefore.Revision`, `Extractors`): one of another build is kept as
