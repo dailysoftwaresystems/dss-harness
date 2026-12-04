@@ -52,7 +52,7 @@ public sealed partial class TestServiceTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task ADotnetTestsStrategy_IsToldWhatTheLegsBuildMade_AndWhatEachApplicationRegistersAndIsGiven(bool split)
+    public async Task ADotnetTestsStrategy_IsToldWhichApplicationsAFailedPartStarted_AndWhatEachRegistersAndIsGiven(bool split)
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
