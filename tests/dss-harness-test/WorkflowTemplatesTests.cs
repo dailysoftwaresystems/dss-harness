@@ -1051,9 +1051,12 @@ public sealed class WorkflowTemplatesTests
             FoldToCheckpoint(rearm.Steps, "rearm-fold", "rearm-checkpoint"));
 
         static (string? When, string Gather, string Checks, string? Depends) Check(WorkflowStep check, string fold)
-            => (check.When, string.Join(",", check.Gather), string.Join(";", check.Steps.Select(step => $"{step.Name} {step.Type} {step.Base} {step.Rows?.Expression?.Replace(fold, "FOLD", StringComparison.Ordinal)} {step.Paths?.Expression?.Replace(fold, "FOLD", StringComparison.Ordinal)}")), string.Join(",", check.DependsOn).Replace(fold, "FOLD", StringComparison.Ordinal));
+            => (check.When, string.Join(",", check.Gather), string.Join(";", check.Steps.Select(step => $"{step.Name} {step.Type} {step.Base} {step.Rows?.Expression?.Replace(fold, "FOLD", StringComparison.Ordinal)} {step.AnchorPaths?.Expression?.Replace(fold, "FOLD", StringComparison.Ordinal)}")), string.Join(",", check.DependsOn).Replace(fold, "FOLD", StringComparison.Ordinal));
 
         Assert.Equal(Check(StepAt(revise.Steps, "recheck"), "refold"), Check(StepAt(rearm.Steps, "rearm-check"), "rearm-fold"));
+        Assert.Equal(
+            ("input.orient.anchors", "findings", "balance anchor-balance {input.orient.startCommit} FOLD.rows ;citations anchor-citations   FOLD.written", "FOLD"),
+            Check(StepAt(rearm.Steps, "rearm-check"), "rearm-fold"));
         Assert.Equal(["rearm-check"], StepAt(rearm.Steps, "rearm-checkpoint").DependsOn);
     }
 
