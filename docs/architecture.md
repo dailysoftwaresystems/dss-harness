@@ -7461,12 +7461,16 @@ the value its anchor names), the strings its
 give, however deep in their lists and objects, read by the one
 rule package.json's sections are (`NpmTools.Loaded`), so a change of a set-up file is one of the project - each from the
 root the object holding it gives as its runner reads one, by one rule every reader takes (`NpmTools.RootOf`,
-`NpmTools.Root`): Jest's `rootDir`, of its configuration or a project of it alone, a project that gives none named from
-the configuration's directory (jest-config 30.5.2's `readConfigFileAndSetRootDir` and `readInitialOptions`); Vitest's and
+`NpmTools.Root`): Jest's `rootDir`, of its configuration or a project of it alone, a `<rootDir>` it begins with the
+configuration's directory (`replaceRootDirInPath`), a project that gives none named from the configuration's directory
+(jest-config 30.5.2's `readConfigFileAndSetRootDir` and `readInitialOptions`); Vitest's and
 Vite's `root`, the nearest of that object and those around it, `test.root` before `root` (vitest 3.0.0's `resolveConfig`
 resolves `setupFiles` and `globalSetup` from the resolved root); none for Playwright's, Mocha's and Cypress's, named from
-the configuration's directory or the run's. Where an object on the way spreads another in, its loads are named from every
-root the file gives as well. A key of those inside what another loads is that one's alone, and each value is read once
+the configuration's directory or the run's. Where an object on the way spreads another in, or one held by no other gives
+no root in a file that gives one - which may place it under a root by a name - its loads are named from every root the
+file gives as well. A property of the root's name written alone (`{ root }`) gives a root the reader does not read; and a
+Vite configuration that loads nothing itself and gives a root but its own directory is marked at the root, for Vitest
+names what a configuration that merges it in loads from that root, which that configuration's reader does not see. A key of those inside what another loads is that one's alone, and each value is read once
 however many keys reach it - an anchor's among them. A value of them, or a root, the reader does not read - a root from
 the root of a disk among them - is marked `ProjectWide`, a doubt of every change below the project's folder - and so, in
 JSON and YAML (`NpmTools.LoadsOf`, `DataNodes.Wide`), is a value that is an alias whose anchor the file does not hold, a

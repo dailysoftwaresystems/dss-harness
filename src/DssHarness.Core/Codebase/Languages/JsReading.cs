@@ -1073,11 +1073,14 @@ internal sealed class JsReading
     /// imported for what loading it does alone, as <c>import './x'</c> is: a string, a list of them, or a path joined from
     /// <c>__dirname</c> and strings; <c>false</c>, <c>null</c> and <c>undefined</c> load nothing, and <c>require.resolve</c> of
     /// a string is imported where it is called. A key of that name inside what another loads is that one's alone. Where an
-    /// object on the way to the root spreads another in (<c>...base</c>), which may bring a root, its loads are named from every
+    /// object on the way to the root spreads another in (<c>...base</c>), which may bring a root - or is held by no other object
+    /// and gives no root in a file that gives one, which may place it under a root by a name - its loads are named from every
     /// root the file gives and from its directory. Any other value - a variable, a call, a template with a hole - and a root
-    /// given one, or a path from the root of a disk, where the file loads anything from it, is marked: what it loads may be any
-    /// file of the file's projects (<see cref="ExtractDynamic.ProjectWide"/>). Gone through once, a step a token, and each load's
-    /// value once.
+    /// given one - a property of the root's name written alone (<c>{ root }</c>) among them - or a path from the root of a disk,
+    /// where the file loads anything from it, is marked: what it loads may be any file of the file's projects
+    /// (<see cref="ExtractDynamic.ProjectWide"/>); and so is a root a Vite configuration that loads nothing itself gives but its
+    /// own directory, from which Vitest names what a configuration that merges it in loads. Gone through once, a step a token,
+    /// and each load's value once.
     /// </summary>
     private void RunnerLoads()
     {
@@ -1116,6 +1119,14 @@ internal sealed class JsReading
                 holder.Spreads = true;
             }
 
+            // A property of the root's name written alone - { root, test: ... } - gives the root a variable holds, which the
+            // reader does not read.
+            if (rule is { } shorthand && holder is not null && _scan.IsName(at) && _scan.Text(at) == shorthand.Key
+                && (_scan.Is(previous, "{") || _scan.Is(previous, ",")) && (_scan.Is(_scan.Next(at), ",") || _scan.Is(_scan.Next(at), "}")))
+            {
+                holder.Root = (RunnerRoot.Untold, _scan[at].Line);
+            }
+
             // A key of an object: a name or a string before a colon, where a brace or a comma begins the property.
             var key = _scan.IsName(at) ? _scan.Text(at) : NamedBy(_scan, at);
             var value = _scan.Next(_scan.Next(at));
@@ -1143,16 +1154,32 @@ internal sealed class JsReading
         }
 
         // The root each object's loads are named from, the outermost made first: its own; where a root reaches inside, the
-        // nearest around it; and whether an object on the way spreads another in.
+        // nearest around it; and whether an object on the way spreads another in - or, held by no other and giving no root in
+        // a file that gives one, may be placed under a root by a name (const test = { setupFiles }; export default { root,
+        // test }), as one spread in may bring a root.
+        var rootGiven = frames.Exists(frame => frame.Root is { Root.Given: true });
+
         foreach (var frame in frames)
         {
             var outer = rule is { Reaches: true } ? frame.Outer : null;
             frame.From = frame.Root is { Root.Given: true } own ? own : outer?.From;
-            frame.Spread = frame.Spreads || (frame.Root is not { Root.Given: true } && outer?.Spread == true);
+            frame.Spread = frame.Spreads || (frame.Root is not { Root.Given: true } && (outer?.Spread == true || (frame.Outer is null && rootGiven)));
         }
 
         // Every root the file gives, for an object that spreads another in, and its directory's, each once.
         var rooted = frames.Select(frame => frame.Root).OfType<(RunnerRoot Root, int Line)>().ToList();
+
+        // Vitest names what its own configuration loads from the root of a Vite configuration it merges in (mergeConfig, a
+        // spread), which the reader of its configuration does not see: a Vite configuration that loads nothing itself and gives
+        // a root but its own directory is a doubt of its projects' tests, at each line it gives one.
+        if (loads.Count == 0 && name.StartsWith("vite.config.", StringComparison.Ordinal))
+        {
+            foreach (var line in rooted.Where(root => root.Root.Unread || (root.Root.Directory is { } directory && CodeGraphIds.Clean(directory) != ".")).Select(root => root.Line).Distinct())
+            {
+                _extract.Dynamic(line, "a root, from which a test runner's configuration that merges this one in names what it loads, unseen by that one's reader", NpmTools.RunnerLoad, projectWide: true);
+            }
+        }
+
         List<string> every = [.. rooted.Select(root => root.Root.Directory).OfType<string>().Prepend(".").Distinct(StringComparer.Ordinal)];
         var marked = new HashSet<int>();
 

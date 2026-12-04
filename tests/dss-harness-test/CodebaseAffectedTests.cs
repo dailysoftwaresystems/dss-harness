@@ -1433,9 +1433,12 @@ public sealed class CodebaseAffectedTests
     /// What a runner's configuration has it load is named from the root its runner reads there: Vitest's and Vite's root,
     /// test.root before it, a workspace's project's own, a path joined to __dirname among them; Jest's rootDir, of the
     /// configuration or the project that gives it alone - a project that gives none named from the configuration's
-    /// directory, in code, JSON and a package's jest section alike. An object that spreads another in, which may bring a
-    /// root, is named from every root the file gives and its directory. A root given a value the reader does not read, or a
-    /// path from the root of a disk, is a doubt of the project's tests, never the file's directory taken for it.
+    /// directory, and a &lt;rootDir&gt; a project's begins with that directory, in code, JSON and a package's jest section alike.
+    /// An object that spreads another in, which may bring a root, and one no other holds in a file that gives a root, which
+    /// may place it under one by a name, are named from every root the file gives and its directory. A root given a value the
+    /// reader does not read - a property of its name written alone among them - or a path from the root of a disk, is a doubt
+    /// of the project's tests, never the file's directory taken for it; and so is a root a Vite configuration that loads
+    /// nothing itself gives, which a Vitest configuration that merges it in names its loads from.
     /// </summary>
     [Fact]
     public void WhatARunnersConfigurationLoads_IsNamedFromTheRootItsRunnerReads()
@@ -1471,7 +1474,26 @@ public sealed class CodebaseAffectedTests
             ("pk/package.json", "{ \"name\": \"pk\", \"jest\": { \"rootDir\": \"src\", \"projects\": [{ \"rootDir\": \"other\", \"setupFiles\": [\"<rootDir>/setup.js\"] }] } }\n"),
             ("pk/other/setup.js", "global.ready = true;\n"),
             ("pk/src/setup.js", "global.ready = true;\n"),
-            ("pk/test/pk.test.js", "test('packs', () => {});\n"));
+            ("pk/test/pk.test.js", "test('packs', () => {});\n"),
+            ("rd/package.json", "{ \"name\": \"rd\" }\n"),
+            ("rd/jest.config.js", "module.exports = {\n  projects: [{ displayName: 'client', rootDir: '<rootDir>/client', setupFiles: ['<rootDir>/setup.js'] }],\n};\n"),
+            ("rd/setup.js", "global.ready = true;\n"),
+            ("rd/client/setup.js", "global.ready = true;\n"),
+            ("rd/test/rd.test.js", "test('roots', () => {});\n"),
+            ("rj/package.json", "{ \"name\": \"rj\" }\n"),
+            ("rj/jest.config.json", "{ \"projects\": [{ \"rootDir\": \"<rootDir>/client\", \"setupFiles\": [\"<rootDir>/setup.js\"] }] }\n"),
+            ("rj/setup.js", "global.ready = true;\n"),
+            ("rj/client/setup.js", "global.ready = true;\n"),
+            ("rj/test/rj.test.js", "test('reads', () => {});\n"),
+            ("rp/package.json", "{ \"name\": \"rp\", \"jest\": { \"projects\": [{ \"rootDir\": \"<rootDir>/client\", \"setupFiles\": [\"<rootDir>/setup.js\"] }] } }\n"),
+            ("rp/setup.js", "global.ready = true;\n"),
+            ("rp/client/setup.js", "global.ready = true;\n"),
+            ("rp/test/rp.test.js", "test('sections', () => {});\n"),
+            ("vp/package.json", "{ \"name\": \"vp\" }\n"),
+            ("vp/vitest.config.ts", "const test = { setupFiles: ['./setup.ts'] };\nexport default { root: 'src', test };\n"),
+            ("vp/setup.ts", "export {};\n"),
+            ("vp/src/setup.ts", "export {};\n"),
+            ("vp/src/vp.test.ts", "import { test } from 'vitest';\ntest('placed', () => {});\n"));
 
         (string Changed, string? Test)[] reached =
         [
@@ -1481,6 +1503,10 @@ public sealed class CodebaseAffectedTests
             ("kit/setup.ts", "kit/src/kit.test.ts"), ("kit/src/setup.ts", "kit/src/kit.test.ts"),
             ("ws/pkg/setup.ts", "ws/pkg/one.test.ts"), ("ws/setup.ts", null),
             ("pk/other/setup.js", "pk/test/pk.test.js"), ("pk/src/setup.js", null),
+            ("rd/client/setup.js", "rd/test/rd.test.js"), ("rd/setup.js", null),
+            ("rj/client/setup.js", "rj/test/rj.test.js"), ("rj/setup.js", null),
+            ("rp/client/setup.js", "rp/test/rp.test.js"), ("rp/setup.js", null),
+            ("vp/src/setup.ts", "vp/src/vp.test.ts"), ("vp/setup.ts", "vp/src/vp.test.ts"),
         ];
 
         foreach (var (changed, test) in reached)
@@ -1492,11 +1518,14 @@ public sealed class CodebaseAffectedTests
         }
 
         // A root the reader cannot tell - a value it does not read, a path from the root of a disk, a jest section's that is no
-        // string - is a doubt of the project's tests, in code, JSON and a package's manifest alike.
+        // string, a property of its name written alone, a Vite configuration's that a Vitest one merges in - is a doubt of the
+        // project's tests, in code, JSON and a package's manifest alike.
         (string Path, string Text, string Changed, string Test)[] untold =
         [
             ("web/vitest.config.ts", "export default { root: process.env.ROOT, test: { setupFiles: ['./setup.ts'] } };\n", "web/src/setup.ts", "web/src/cart.test.ts"),
             ("web/vitest.config.ts", "export default { root: '/srv/web', test: { setupFiles: ['./setup.ts'] } };\n", "web/src/setup.ts", "web/src/cart.test.ts"),
+            ("web/vitest.config.ts", "const root = 'src';\nexport default { root, test: { setupFiles: ['./setup.ts'] } };\n", "web/src/setup.ts", "web/src/cart.test.ts"),
+            ("web/vite.config.ts", "export default { root: 'src' };\n", "web/setup.ts", "web/src/cart.test.ts"),
             ("ws/vitest.workspace.json", "[\n  { \"root\": 2, \"test\": { \"setupFiles\": [\"./setup.ts\"] } }\n]\n", "ws/pkg/setup.ts", "ws/pkg/one.test.ts"),
             ("pk/package.json", "{ \"name\": \"pk\", \"jest\": { \"rootDir\": [\"src\"], \"setupFiles\": [\"<rootDir>/setup.js\"] } }\n", "pk/src/setup.js", "pk/test/pk.test.js"),
         ];
