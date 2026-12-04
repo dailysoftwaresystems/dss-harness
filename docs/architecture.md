@@ -10360,13 +10360,21 @@ below a home by default, of the account's home as the system keeps it (`IHostPla
 passwd entry's on Linux and macOS, read through `getpwuid_r` of the effective user, so a process given another
 `HOME` still finds it; and the profile folder `SHGetKnownFolderPath` names by `FOLDERID_Profile` on Windows,
 by the very call `IHostPlatform.HomeDirectory` makes there, so on Windows the two are one home). No variable
-moves it - `DSSHARNESS_USER_STATE`, `XDG_CACHE_HOME`, `LOCALAPPDATA` and `HOME` among them - so two processes of the account given different
-state, a service's and the user's shell's, hold one lock for a place and read each other's records, and every
-launch hides that one directory of locks, whichever process launched it. `DSSHARNESS_USER_STATE` still moves
+moves it - `DSSHARNESS_USER_STATE`, `XDG_CACHE_HOME`, `LOCALAPPDATA` and `HOME` among them - so two
+processes of the account given different state, a service's and the user's shell's, hold one lock for a
+place and read each other's records, and every launch hides that one directory of locks, whichever process
+launched it. Two accounts hold two: a place two accounts work in at once - one repository each may write,
+the tool of each run over it - is guarded by no one lock of the tool's, so a mirror's place is held apart
+only among one account's processes, and neither reads the other's records. What guards the repository
+itself lives with it, so every account's process meets it: git's own lock files in the git directory,
+which the way back from a mirror takes as a git does (`TreeMirror.SyncBack`), and the run lock in the main
+checkout (`.harness-config/lock.json`, `RunLock`). `DSSHARNESS_USER_STATE` still moves
 everything else: the settings file, the heavy legs' records, the set-ups' holds and the isolation's caches,
 temporary directories and outside directories; where no variable moves those, the account's isolation
 directory is the process's own. A process whose account the system keeps no home for - names none, or names
-one that is not there (`HostPlatform.Standing`) - launches no isolated work (`AgentIsolation.AccountUnnamed`) and
+one that is not there (`HostPlatform.Standing`), or whose call for it the runtime cannot make, a native
+library or entry point it does not carry (`HostPlatform.AccountHomeOf`, as `ReadMachineId` beside it takes
+them, never a failure kept and thrown at every command that builds the records) - launches no isolated work (`AgentIsolation.AccountUnnamed`) and
 keeps no records, and the tool makes no home: nothing is made above an account's home that is there. A launch
 makes the account's isolation directory below it as it records what its work writes, before it pins any tree,
 and a lock's take makes only the directory of locks in it, refused and said where that is not there

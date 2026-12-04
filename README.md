@@ -2037,10 +2037,16 @@ cannot be kept starts no work. The records and the places' locks are the account
 system keeps it - the passwd entry's on Linux and macOS, the profile folder on Windows - which no
 variable moves, `DSSHARNESS_USER_STATE`, `XDG_CACHE_HOME`, `LOCALAPPDATA` and `HOME` among them, so a
 service and the user's shell given different state hold one lock for a place and read each other's
-records; `DSSHARNESS_USER_STATE` still moves everything else the tool keeps for its user - the settings
+records. Two accounts hold two: a place two accounts work in at once - one repository each may write,
+the tool of each run over it - is guarded by no one lock of the tool's, so a mirror's place is held
+apart only among one account's processes; what guards the repository itself lives with it, so every
+account meets it - git's own lock files in the git directory, which the way back from a mirror takes
+as a git does, and the run lock in the main checkout's `.harness-config/lock.json`.
+`DSSHARNESS_USER_STATE` still moves everything else the tool keeps for its user - the settings
 file, the heavy legs' records, the set-ups' holds and the isolation's caches and temporary directories.
-A process whose account the system keeps no home for - none, or one that is not there - launches no
-isolated work, and the tool makes no home, nor anything above one. Each records the trees it pins too, so a git of every other process
+A process whose account the system keeps no home for - none, or one that is not there, or one the
+runtime cannot ask the system for - launches no isolated work, and the tool makes no home, nor anything
+above one. Each records the trees it pins too, so a git of every other process
 of the tool's - one that launches nothing, the user's own in another terminal among them - meets a
 tree a running launch works over as the launching process's gits do, over its mirror, never as it
 stands. No git of the tool's starts in, or names, a place a running launch's work writes that no

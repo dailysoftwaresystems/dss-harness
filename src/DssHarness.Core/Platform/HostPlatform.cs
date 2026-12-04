@@ -9,8 +9,18 @@ public sealed class HostPlatform : IHostPlatform
     public const int WindowsMaxPath = 260;
 
     public HostPlatform()
+        : this(ReadAccountHome)
     {
+    }
+
+    /// <summary>This machine, the home the system keeps for its account read by <paramref name="readAccountHome"/>: the system's own call, or a test's in its place.</summary>
+    /// <param name="readAccountHome">Reads the account's home, once, when it is first asked for.</param>
+    internal HostPlatform(Func<string?> readAccountHome)
+    {
+        ArgumentNullException.ThrowIfNull(readAccountHome);
+
         Current = ResolveCurrent();
+        _accountHome = new(() => AccountHomeOf(readAccountHome));
     }
 
     public PlatformId Current { get; }
@@ -30,7 +40,7 @@ public sealed class HostPlatform : IHostPlatform
     /// <inheritdoc />
     public string? AccountHome => _accountHome.Value;
 
-    private readonly Lazy<string?> _accountHome = new(ReadAccountHome);
+    private readonly Lazy<string?> _accountHome;
 
     /// <inheritdoc />
     public bool IsPrivilegedProcess => Environment.IsPrivilegedProcess;
@@ -108,6 +118,26 @@ public sealed class HostPlatform : IHostPlatform
         }
 
         return new(Environment.MachineName, byName);
+    }
+
+    /// <summary>
+    /// The account's home <paramref name="read"/> gives; none where the system's call cannot be made - a native library or
+    /// an entry point the runtime does not carry, as <see cref="ReadMachineId"/> beside it takes them - for such a machine
+    /// is one the system keeps no home for here: an isolation alone answers it, refusing under "required"
+    /// (<c>AgentIsolation.AccountUnnamed</c>), and no other command that builds the records fails on it, nor on a failure
+    /// kept and thrown again at every ask.
+    /// </summary>
+    /// <param name="read">The system's own read of the account's home.</param>
+    internal static string? AccountHomeOf(Func<string?> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
     }
 
     /// <summary>ERANGE, the same number on Linux and macOS: the buffer is too short for the entry.</summary>

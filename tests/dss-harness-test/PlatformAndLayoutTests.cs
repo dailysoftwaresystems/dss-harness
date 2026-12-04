@@ -116,6 +116,24 @@ public sealed class HostPlatformTests
             (child.ExitCode, said));
     }
 
+    /// <summary>
+    /// A system call the runtime cannot make - its native library, or its entry point, not there - answers no account home,
+    /// as the machine's identifier beside it answers the machine's name, at every ask: the isolation alone refuses then,
+    /// and no command that only builds the records fails on it. Any other failure is not taken for one.
+    /// </summary>
+    [Fact]
+    public void ASystemCallThatCannotBeMade_AnswersNoAccountHome_AtEveryAsk()
+    {
+        using var temp = new TempDirectory();
+        var unloaded = new HostPlatform(() => throw new DllNotFoundException("libSystem.Native"));
+        var unexported = new HostPlatform(() => throw new EntryPointNotFoundException("SystemNative_GetPwUidR"));
+
+        Assert.Equal(
+            ((string?)null, (string?)null, (string?)null, (string?)null, (string?)temp.Path),
+            (unloaded.AccountHome, unloaded.AccountHome, unexported.AccountHome, unexported.AccountHome, new HostPlatform(() => temp.Path).AccountHome));
+        Assert.Equal("broken", Assert.Throws<InvalidOperationException>(() => new HostPlatform(() => throw new InvalidOperationException("broken")).AccountHome).Message);
+    }
+
     /// <summary>The mode of the child <see cref="AccountHomeFromInside"/> runs as.</summary>
     internal const string AccountHomeChild = "account-home";
 
