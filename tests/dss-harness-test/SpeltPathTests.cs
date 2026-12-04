@@ -136,7 +136,8 @@ public sealed class SpeltPathTests
 
     /// <summary>
     /// A path Windows is given as it is, by <c>\\?\</c>, takes no name for another, and one on a share does as one on a
-    /// drive. Pins this system's own reading; on Linux and macOS each is a name.
+    /// drive; one from a root its text cannot place takes every name for another, given whole or from a directory, as
+    /// nothing tells what is there. Pins this system's own reading; on Linux and macOS each is a name.
     /// </summary>
     [Fact]
     public void APathGivenAsItIs_TakesNoNameForAnother_AndOneOnAShareDoesAsOnADrive()
@@ -146,6 +147,8 @@ public sealed class SpeltPathTests
 
         Assert.False(SpeltPath.TakesForAnother(@"\\?\" + Path.Combine(whole, "x.")));
         Assert.Equal(OperatingSystem.IsWindows(), SpeltPath.TakesForAnother($@"\\localhost\{whole[0]}${whole[2..]}\x."));
+        Assert.Equal(OperatingSystem.IsWindows(), SpeltPath.TakesForAnother(@"\\?\GLOBALROOT\Device\HarddiskVolume3\x"));
+        Assert.Equal(OperatingSystem.IsWindows(), SpeltPath.TakesForAnother(@"\\?\GLOBALROOT\Device\HarddiskVolume3\x", whole));
     }
 
     /// <summary>
@@ -168,7 +171,8 @@ public sealed class SpeltPathTests
 
     /// <summary>
     /// What another machine's share or a device is spelt by is told with either separator, and each way Windows takes to
-    /// spell a share is that share. Any other device is what it is called, though a share can be reached through it. A
+    /// spell a share is that share. A drive or a volume by a device's prefix is that device, by its root; a path from a root
+    /// its text cannot place - any other device, though a share can be reached through it - is its own whole spelling. A
     /// drive of this machine, and what is from where it is said, are none of them.
     /// </summary>
     [Theory]
@@ -182,10 +186,14 @@ public sealed class SpeltPathTests
     [InlineData("/??/UNC/machine.invalid/share/a", @"\\machine.invalid\share")]
     [InlineData(@"\\?\unc\machine.invalid\share\a", @"\\machine.invalid\share")]
     [InlineData(@"\\.\uNc\machine.invalid\share\a", @"\\machine.invalid\share")]
-    [InlineData(@"\\?\Mup\machine.invalid\share\a", @"\\?\Mup\")]
-    [InlineData(@"\??\Mup\machine.invalid\share\a", @"\??\Mup\")]
-    [InlineData(@"\\?\GLOBALROOT\Device\Mup\machine.invalid\share\a", @"\\?\GLOBALROOT\")]
+    [InlineData(@"\\?\Mup\machine.invalid\share\a", @"\\?\Mup\machine.invalid\share\a")]
+    [InlineData(@"\??\Mup\machine.invalid\share\a", @"\??\Mup\machine.invalid\share\a")]
+    [InlineData("//?/Mup/machine.invalid/share/a", @"\\?\Mup\machine.invalid\share\a")]
+    [InlineData(@"\\?\GLOBALROOT\Device\Mup\machine.invalid\share\a", @"\\?\GLOBALROOT\Device\Mup\machine.invalid\share\a")]
+    [InlineData(@"\\.\pipe\a", @"\\.\pipe\a")]
+    [InlineData(@"\?a", @"\?a")]
     [InlineData(@"\\?\C:\a", @"\\?\C:\")]
+    [InlineData(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\a", @"\\?\Volume{00000000-0000-0000-0000-000000000000}\")]
     [InlineData(@"\\.\PhysicalDrive0", @"\\.\PhysicalDrive0")]
     [InlineData(@"C:\a", null)]
     [InlineData("C:a", null)]
@@ -318,7 +326,9 @@ public sealed class SpeltPathTests
 
     /// <summary>
     /// A path is in a directory, and is said from it, by what each says alone, in the letter case that paths are compared
-    /// in there: the directory itself is, and one whose name only begins with its name is not.
+    /// in there: the directory itself is, and one whose name only begins with its name is not. Their roots are read as
+    /// every root is - a share by a device's prefix and UNC in any case - and one from a root its text cannot place is said
+    /// as it is.
     /// </summary>
     [Fact]
     public void APathIsInADirectory_AndSaidFromIt_ByWhatEachSays()
@@ -353,6 +363,12 @@ public sealed class SpeltPathTests
                 Assert.False(SpeltPath.Holds(@"C:\tree", elsewhere, StringComparison.OrdinalIgnoreCase));
                 Assert.Equal(elsewhere, SpeltPath.Relative(@"C:\tree", elsewhere, StringComparison.OrdinalIgnoreCase));
             }
+
+            // Said from a directory of the same device, a path from a root its text cannot place is itself still.
+            const string Device = @"\\?\GLOBALROOT\Device\HarddiskVolume3\tree";
+
+            Assert.Equal(Device + @"\a", SpeltPath.Relative(Device, Device + @"\a", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal("a", SpeltPath.Relative(@"\\?\unc\machine.invalid\share\tree", @"\\?\UNC\machine.invalid\share\tree\a", StringComparison.OrdinalIgnoreCase));
         }
     }
 

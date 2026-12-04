@@ -80,7 +80,8 @@ internal static class Win32Files
     /// <paramref name="path"/> as Windows reads it past 260 characters, as the runtime's own calls write it: a
     /// worktree's build directory holds paths that long. A drive path and a UNC path are given the prefix each
     /// takes; a path that already names a device, as either prefix and Windows' own form do by either separator
-    /// (<see cref="PlatformPaths.HasWindowsDevicePrefix"/>), is left as it is.
+    /// (<see cref="PlatformPaths.HasWindowsDevicePrefix"/>), and one from a root its text cannot place
+    /// (<see cref="PlatformPaths.WindowsRoot"/>), are left as they are.
     /// </summary>
     /// <param name="path">A fully qualified path.</param>
     /// <remarks>
@@ -97,7 +98,12 @@ internal static class Win32Files
             return path;
         }
 
-        var root = Path.GetPathRoot(path) ?? string.Empty;
+        // The root as Windows reads it, the one reading of one (PlatformPaths.WindowsRoot).
+        if (PlatformPaths.WindowsRoot(path) is not { } root)
+        {
+            return path;
+        }
+
         var parts = new List<string>();
 
         foreach (var part in path[root.Length..].Split('\\', '/'))

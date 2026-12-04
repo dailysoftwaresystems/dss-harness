@@ -1,4 +1,5 @@
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 
 namespace DssHarness.Core.Agents.Policy;
@@ -258,14 +259,24 @@ public sealed partial class AgentPolicy
         }
         catch (Exception exception) when (Undecidable(exception))
         {
-            return new Placed(path, Anchor: path, 0, 0, 1, 0, 0, 0, string.Empty);
+            return Apart(path);
         }
     }
 
-    /// <summary>Where <paramref name="path"/> stands (<see cref="Placed"/>), read from its root a segment at a time.</summary>
+    /// <summary><paramref name="path"/>'s own text, standing apart from every other: where no place can be told of it.</summary>
+    private static Placed Apart(string path) => new(path, Anchor: path, 0, 0, 1, 0, 0, 0, string.Empty);
+
+    /// <summary>
+    /// Where <paramref name="path"/> stands (<see cref="Placed"/>), read from its root as this system reads it
+    /// (<see cref="PlatformPaths.Root"/>) a segment at a time; apart from every other where its text cannot place that root.
+    /// </summary>
     private Placed Classified(string path)
     {
-        var root = Path.GetPathRoot(path) ?? string.Empty;
+        if (PlatformPaths.Root(path) is not { } root)
+        {
+            return Apart(path);
+        }
+
         var placed = new Placed(root, null, 0, 0, 0, 0, 0, 0, string.Empty);
         var at = root.Length;
 

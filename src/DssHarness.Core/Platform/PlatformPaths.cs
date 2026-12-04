@@ -135,8 +135,9 @@ public static class PlatformPaths
     /// a device's or the object manager's prefix (<c>\\?\C:\</c>, <c>\\.\C:\</c>, <c>\??\C:\</c>,
     /// <c>\\?\UNC\machine\share</c>, <c>\??\UNC\machine\share</c>), a volume by its number by such a prefix
     /// (<c>\\?\Volume{...}\</c>), or the separator a path rooted on no drive begins with; empty where it is relative. The
-    /// one reading of a Windows path's root, as .NET's own reads it there (<see cref="Path.GetPathRoot(string)"/>), with the
-    /// object manager's prefix by either separator too, as <see cref="IsWindowsAbsolute"/> reads such a path whole.
+    /// one reading of a Windows path's root, on every system (<see cref="Root"/> on Windows itself), with <c>UNC</c> in any
+    /// case and the object manager's prefix by either separator too, as <see cref="IsWindowsAbsolute"/> reads such a path
+    /// whole.
     /// </summary>
     /// <returns>
     /// The root as <paramref name="path"/> spells it; null where its text cannot place it - a prefix naming any other device
@@ -168,6 +169,22 @@ public static class PlatformPaths
 
         // The separator after the device's name is the root's, where one is there.
         return IsDriveName(name) || IsVolumeName(name) ? path[..Math.Min(4 + name.Length + 1, path.Length)] : null;
+    }
+
+    /// <summary>
+    /// The root of <paramref name="path"/> as this machine's system reads it from its text: on Windows
+    /// <see cref="WindowsRoot"/>'s, null where its text cannot place it; elsewhere <c>/</c> where it begins with one, and
+    /// empty where it does not. The one reading of a root on this machine - where a walk of a path's names begins, and
+    /// what two paths are compared by before their names - which .NET's own does not give
+    /// (<see cref="Path.GetPathRoot(string)"/>): it reads a share by a device's prefix only by <c>UNC</c> in upper case,
+    /// and any other device as rooted at its first name.
+    /// </summary>
+    /// <param name="path">The path as it is spelt.</param>
+    public static string? Root(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        return OperatingSystem.IsWindows() ? WindowsRoot(path) : path.StartsWith('/') ? "/" : string.Empty;
     }
 
     /// <summary>

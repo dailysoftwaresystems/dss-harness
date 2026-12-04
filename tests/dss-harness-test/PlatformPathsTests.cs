@@ -123,6 +123,23 @@ public sealed class PlatformPathsTests
     }
 
     /// <summary>
+    /// A path's root on this machine is one reading of its text: on Windows its Windows root - a share by a device's prefix
+    /// and UNC in any case, and none known where its text cannot place one - and elsewhere '/' where it begins with one,
+    /// and none where it does not.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\x", @"C:\", "")]
+    [InlineData("/x/y", "/", "/")]
+    [InlineData("//machine/share/x", "//machine/share", "/")]
+    [InlineData(@"\\?\unc\machine\share\x", @"\\?\unc\machine\share", "")]
+    [InlineData(@"\\?\GLOBALROOT\Device\HarddiskVolume3\x", null, "")]
+    [InlineData(@"\\.\pipe\x", null, "")]
+    [InlineData("x/y", "", "")]
+    [InlineData("", "", "")]
+    public void APathsRootHere_IsTheOneReadingOfItsText_OnThisMachinesSystem(string path, string? windows, string elsewhere)
+        => Assert.Equal(OperatingSystem.IsWindows() ? windows : elsewhere, PlatformPaths.Root(path));
+
+    /// <summary>
     /// A device's prefix is its four characters by either separator: two separators and a '?' or a '.', or a separator and
     /// two '?' - then a separator; nothing shorter, and no share by two separators alone.
     /// </summary>

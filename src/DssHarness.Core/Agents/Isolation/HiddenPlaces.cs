@@ -1,5 +1,6 @@
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 
 namespace DssHarness.Core.Agents.Isolation;
@@ -130,10 +131,13 @@ public sealed class HiddenPlaces(IFileSystem fileSystem, IReadOnlyList<IsolatedP
         => _spelt.Value.Keys.Any(place => Path.GetDirectoryName(place) is { } holder && string.Equals(holder, Compared(directory), StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// Whether <paramref name="step"/> names something by no place of its own: a stream of a file, or a file by its number.
+    /// Whether <paramref name="step"/> names something by no place of its own: a stream of a file, a file by its number, or
+    /// whatever is from a root its text cannot place (<see cref="PlatformPaths.Root"/>).
     /// </summary>
     private static bool IsByNoPlace(string step)
-        => (Path.GetPathRoot(step) is { } root && root != "/" && step.IndexOf(':', root.Length) >= 0) || step.StartsWith(ByNumber, StringComparison.Ordinal);
+        => PlatformPaths.Root(step) is not { } root
+            || (root != "/" && step.IndexOf(':', root.Length) >= 0)
+            || step.StartsWith(ByNumber, StringComparison.Ordinal);
 
     /// <summary>The walk of the links along a path, by handles, as far as a hidden place.</summary>
     private sealed class Walk(HiddenPlaces places, IFileSystem fileSystem) : HeldLinkWalk

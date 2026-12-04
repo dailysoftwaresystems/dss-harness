@@ -215,6 +215,43 @@ public sealed class UnfollowedFilesTests
         Assert.False(File.Exists(elsewhere.Combine("a-directory-named-long", "x", "a.txt")));
     }
 
+    /// <summary>
+    /// A file is read with no link followed from the tree where it is in it, and from its own root as the system reads it
+    /// where it is not; one from a root its text cannot place - the object manager's own, on Windows - is refused by its
+    /// path, nothing on it walked.
+    /// </summary>
+    [Fact]
+    public void AFileIsReadFromItsTree_OrItsRoot_AndNoneFromARootItsTextCannotPlace()
+    {
+        using var tree = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var inside = Path.Combine(LinkPaths.Resolve(tree.Path), "a.json");
+        var outside = Path.Combine(LinkPaths.Resolve(elsewhere.Path), "a.json");
+
+        File.WriteAllText(inside, "inside");
+        File.WriteAllText(outside, "outside");
+
+        Assert.Equal("inside", ReadFrom(files, Path.GetDirectoryName(inside)!, inside));
+        Assert.Equal("outside", ReadFrom(files, Path.GetDirectoryName(inside)!, outside));
+
+        if (OperatingSystem.IsWindows())
+        {
+            const string Device = @"\\?\GLOBALROOT\Device\HarddiskVolume3\a.json";
+
+            Assert.Equal(
+                $"'{Device}' is from a root its text cannot place, so it is not read",
+                Assert.Throws<IOException>(() => ReadFrom(files, Path.GetDirectoryName(inside)!, Device)).Message);
+        }
+
+        static string ReadFrom(IFileSystem files, string tree, string path)
+        {
+            using var reader = new StreamReader(UnfollowedFiles.OpenReadFrom(files, tree, path, StringComparison.Ordinal));
+
+            return reader.ReadToEnd();
+        }
+    }
+
     /// <summary>Swaps <paramref name="x"/> between the directory and the link, back and forth, until stopped.</summary>
     internal static void Swap(string x, string real, string link, CancellationToken stop)
     {

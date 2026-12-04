@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Runtime.Versioning;
+using DssHarness.Core.Platform;
 using Microsoft.Mxc.Sdk.V1;
 
 namespace DssHarness.Core.Processes;
@@ -134,7 +135,7 @@ public static class IsolateExec
     /// <summary>The root of every fixed drive of this machine, the system's among them.</summary>
     private static IReadOnlyList<string> Drives()
     {
-        var system = Path.GetPathRoot(Environment.SystemDirectory);
+        var system = PlatformPaths.Root(Environment.SystemDirectory);
 
         return [.. DriveInfo.GetDrives()
             .Where(drive => drive.DriveType == DriveType.Fixed)

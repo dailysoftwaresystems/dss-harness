@@ -1,3 +1,5 @@
+using DssHarness.Core.Platform;
+
 namespace DssHarness.Core.FileSystem;
 
 /// <summary>
@@ -222,13 +224,20 @@ internal class LinkWalk(IDictionary<string, LinkWalk.Place> known, Action<string
 
         Put(target.Path, rest);
 
-        return target.Kind == LinkTargetKind.Whole ? Root(Path.GetPathRoot(target.Path)!) : at;
+        // A whole target begins at the root, '/', on Linux and macOS (PlatformPaths.Root), which never fails to place one.
+        return target.Kind == LinkTargetKind.Whole ? Root(PlatformPaths.Root(target.Path)!) : at;
     }
 
-    /// <summary>The root of <paramref name="whole"/>, the names below it put before the rest.</summary>
+    /// <summary>
+    /// The root of <paramref name="whole"/>, as this system reads it (<see cref="PlatformPaths.Root"/>), the names below it put
+    /// before the rest; one from a root its text cannot place is hidden whole, for nothing on it can be walked.
+    /// </summary>
     private Place Begin(string whole, Stack<(string Name, string? Followed)> rest)
     {
-        var root = Path.GetPathRoot(whole)!;
+        if (PlatformPaths.Root(whole) is not { } root)
+        {
+            return new Place(whole, whole, Hidden: true);
+        }
 
         Put(whole[root.Length..], rest);
 

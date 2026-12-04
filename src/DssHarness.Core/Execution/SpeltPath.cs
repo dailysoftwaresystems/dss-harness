@@ -75,13 +75,15 @@ internal static class SpeltPath
     /// that name. Told by making the path whole by the system's own rule, as it is asked for, and again with each name kept
     /// as it is spelt, as what asks by exact names does (Node): a <c>.</c> or a <c>..</c> is no name but a step, which both
     /// take as it says. Nothing is read of where this process is: a path is told whole, or from a whole directory
-    /// (<see cref="TakesForAnother(string, string)"/>). On Linux and macOS no name is taken for another.
+    /// (<see cref="TakesForAnother(string, string)"/>). On Linux and macOS no name is taken for another; on Windows every name
+    /// of a path from a root its text cannot place is (<see cref="PlatformPaths.Root"/>), as nothing tells what is there.
     /// </summary>
     /// <param name="path">A whole path, as a directory read gives an entry's or a walk makes a step.</param>
     /// <exception cref="ArgumentException">On Windows, it is no whole path, or can be no path.</exception>
     /// <exception cref="IOException">It is too long to be one.</exception>
     public static bool TakesForAnother(string path)
-        => OperatingSystem.IsWindows() && TakesForAnother(path, Path.GetPathRoot(Told(path, nameof(path)))!, ByName);
+        => OperatingSystem.IsWindows()
+            && (PlatformPaths.Root(Told(path, nameof(path))) is not { } root || TakesForAnother(path, root, ByName));
 
     /// <summary>
     /// <see cref="TakesForAnother(string)"/> of <paramref name="path"/> made whole from <paramref name="directory"/>, as a
@@ -97,7 +99,9 @@ internal static class SpeltPath
 
     /// <summary>
     /// <see cref="TakesForAnother(string, string)"/> by <paramref name="whole"/>, which makes a path whole from a directory as
-    /// the system does: the one comparison, whatever reading of a name it is given.
+    /// the system does: the one comparison, whatever reading of a name it is given. Each name past the path's root as this
+    /// system reads it (<see cref="PlatformPaths.Root"/>) is compared; every one is taken for another where its text cannot
+    /// place that root.
     /// </summary>
     /// <param name="path">The path, as it is spelt.</param>
     /// <param name="directory">The directory it is from, whole.</param>
@@ -106,12 +110,17 @@ internal static class SpeltPath
     /// <exception cref="IOException">It is too long to be one.</exception>
     internal static bool TakesForAnother(string path, string directory, Func<string, string, string> whole)
     {
+        // The root as the system takes it either way, as every root is read.
+        if (PlatformPaths.Root(path)?.Length is not { } root)
+        {
+            return true;
+        }
+
         var asked = whole(path, directory);
 
         // Each name kept by a character that none of them has, nor the directory, before and after it: after it, so the
         // system takes no dot or space off its end; before it, so it reads none as a device's, which it tells by the name
-        // up to its first dot, an extension and all. The root as the system takes it either way.
-        var root = Path.GetPathRoot(path.AsSpan()).Length;
+        // up to its first dot, an extension and all.
         var keep = StandIn(path + directory);
         var names = path[root..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
         var kept = path[..root] + string.Join(Path.DirectorySeparatorChar, names.Select(name => name is "" or "." or ".." ? name : keep + name + keep));
@@ -166,20 +175,21 @@ internal static class SpeltPath
     /// <summary>
     /// <paramref name="path"/> from <paramref name="directory"/>, by what each says alone, as
     /// <see cref="Path.GetRelativePath(string, string)"/> says it: <c>.</c> where they are the same, and itself where they
-    /// are on different drives or machines.
+    /// are on different drives or machines, their roots read as this system reads every root
+    /// (<see cref="PlatformPaths.Root"/>) - or where the text of either cannot place its root.
     /// </summary>
     /// <param name="directory">The directory, whole, as <see cref="Whole"/> makes one.</param>
     /// <param name="path">The path, whole, as <see cref="Whole"/> makes one.</param>
     /// <param name="comparison">How paths are compared where they are.</param>
     public static string Relative(string directory, string path, StringComparison comparison)
     {
-        if (!string.Equals(Path.GetPathRoot(directory), Path.GetPathRoot(path), comparison))
+        if (PlatformPaths.Root(directory) is not { } root || !string.Equals(root, PlatformPaths.Root(path), comparison))
         {
             return path;
         }
 
-        var from = Names(directory);
-        var to = Names(path);
+        var from = Names(directory, root.Length);
+        var to = Names(path, root.Length);
         var shared = 0;
 
         while (shared < from.Length && shared < to.Length && string.Equals(from[shared], to[shared], comparison))
@@ -191,8 +201,8 @@ internal static class SpeltPath
 
         return names.Length == 0 ? "." : string.Join(Path.DirectorySeparatorChar, names);
 
-        static string[] Names(string whole)
-            => whole[Path.GetPathRoot(whole)!.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        static string[] Names(string whole, int root)
+            => whole[root..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
     }
 
     /// <summary>
@@ -249,7 +259,7 @@ internal static class SpeltPath
         // device prefix is (PlatformPaths.WindowsUndeviced).
         if (PlatformPaths.HasWindowsDevicePrefix(device)
             && PlatformPaths.WindowsUndeviced(device) is { } substituted
-            && Path.GetPathRoot(substituted) is [>= 'A' and <= 'Z' or >= 'a' and <= 'z', ':', ..] other
+            && PlatformPaths.WindowsRoot(substituted) is [>= 'A' and <= 'Z' or >= 'a' and <= 'z', ':', ..] other
             && asked.Add(letter))
         {
             var told = DriveOf(other[..2], dosDevice, asked);
@@ -280,7 +290,7 @@ internal static class SpeltPath
         foreach (var place in places)
         {
             if (place is not null
-                && Path.GetPathRoot(place.Replace('/', '\\')) is [>= 'A' and <= 'Z' or >= 'a' and <= 'z', ':', ..] root
+                && PlatformPaths.Root(place) is [>= 'A' and <= 'Z' or >= 'a' and <= 'z', ':', ..] root
                 && DriveOf(root[..2], dosDevice) is { Disk: false, Share: null } told)
             {
                 return (place, told);
@@ -300,8 +310,10 @@ internal static class SpeltPath
     /// as a path from it is. A drive letter is this machine's only where its device is a disk's as Windows names one, or a
     /// directory of such a one's that another letter stands for (<see cref="DriveOf(string, Func{string, string})"/>); every
     /// other device is another machine's - a redirector's of any name, by the share it names where it names one, so a place
-    /// is the same machine's whichever way it is spelt; and a device this tool cannot tell, by what it is called. Any other
-    /// device is what it is called too, even one through which a share can be reached.
+    /// is the same machine's whichever way it is spelt; and a device this tool cannot tell, by what it is called. A drive or
+    /// a volume by a device's prefix is that device, by its root. A path from a root its text cannot place
+    /// (<see cref="PlatformPaths.Root"/>) - any other device, even one through which a share can be reached - is its own whole
+    /// spelling, so no other path is ever on the same machine as it.
     /// </remarks>
     /// <param name="path">The path, as it is spelt.</param>
     public static string? Machine(string path) => Machine(path, DosDeviceOf);
@@ -323,22 +335,30 @@ internal static class SpeltPath
             return Kernel.First(place => path == place || path.StartsWith(place + "/", StringComparison.Ordinal));
         }
 
-        var spelt = path.Replace('/', '\\');
-        var root = Path.GetPathRoot(spelt);
-
-        if (root is null)
+        // Only Windows spells another machine, or a device, in a path.
+        if (!OperatingSystem.IsWindows())
         {
             return null;
+        }
+
+        // The root as every root is read (PlatformPaths.Root): a path from one its text cannot place - a device that is no
+        // drive, share or volume - is its own, so nothing else is ever on the same machine as it, and it names nothing.
+        var spelt = path.Replace('/', '\\');
+
+        if (PlatformPaths.Root(spelt) is not { } root)
+        {
+            return spelt;
         }
 
         if (root.Length > 2 && root[0] == '\\')
         {
             // A share is spelled as the runtime spells the root of a path below it, with no separator at its end, whichever way
             // it is named - by its own two separators, or by a device's prefix and UNC in any case, as the one reader of a
-            // device's prefix reads it (PlatformPaths.WindowsUndeviced); any other device keeps its own.
+            // device's prefix reads it (PlatformPaths.WindowsUndeviced); a drive or a volume by a device's prefix keeps its own.
             return !PlatformPaths.HasWindowsDevicePrefix(spelt) ? Path.TrimEndingDirectorySeparator(root)
                 : PlatformPaths.WindowsUndeviced(spelt) is { } undeviced && PlatformPaths.NamesAShare(undeviced)
-                    ? Path.TrimEndingDirectorySeparator(Path.GetPathRoot(undeviced)!)
+                    && PlatformPaths.Root(undeviced) is { } share
+                    ? Path.TrimEndingDirectorySeparator(share)
                     : root;
         }
 

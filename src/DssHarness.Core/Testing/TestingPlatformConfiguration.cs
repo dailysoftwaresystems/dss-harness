@@ -1,5 +1,4 @@
 using System.Text.Json;
-using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 
@@ -59,7 +58,10 @@ internal static class TestingPlatformConfiguration
     /// <param name="tree">The tree of the leg whose tests it configures.</param>
     /// <param name="file">The file, whole.</param>
     /// <param name="comparison">How paths compare where the tree is.</param>
-    /// <exception cref="IOException">A link stands on the way to it or at it, or it is not there, or is no regular file.</exception>
+    /// <exception cref="IOException">
+    /// A link stands on the way to it or at it, or it is not there, is no regular file, or is from a root its text cannot
+    /// place (<see cref="UnfollowedFiles.OpenReadFrom"/>).
+    /// </exception>
     /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
     public static byte[] Read(IFileSystem fileSystem, string tree, string file, StringComparison comparison)
     {
@@ -69,7 +71,7 @@ internal static class TestingPlatformConfiguration
 
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(tree));
 
-        using var stream = UnfollowedFiles.OpenRead(fileSystem, SpeltPath.Holds(root, file, comparison) ? root : Path.GetPathRoot(file)!, file);
+        using var stream = UnfollowedFiles.OpenReadFrom(fileSystem, root, file, comparison);
         using var copy = new MemoryStream();
 
         stream.CopyTo(copy);
