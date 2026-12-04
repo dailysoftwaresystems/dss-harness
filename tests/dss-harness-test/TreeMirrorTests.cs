@@ -1665,7 +1665,7 @@ public sealed class TreeMirrorTests
     [UnsupportedOSPlatform("windows")]
     public async Task AGitAskedOverTheMirror_NeverOpensTheRealTree_ThroughADotGitFileOrALink()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "The hangs were measured on Linux's git, and the mirror's tests with the real git are asked there; on Windows no mirror is made, and nothing has run on macOS.");
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
 
         using var temp = new TempDirectory();
         var tree = temp.Combine("tree");
@@ -1720,7 +1720,7 @@ public sealed class TreeMirrorTests
     [UnsupportedOSPlatform("windows")]
     public async Task ATargetSwappedForAPipeAfterTheSync_HoldsTheInodeTheMirrorLinked_SoGitOverTheMirrorNeverWaits()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "The hangs were measured on Linux's git, and the mirror's tests with the real git are asked there; on Windows no mirror is made, and nothing has run on macOS.");
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
 
         using var temp = new TempDirectory();
         var tree = temp.Combine("tree");
