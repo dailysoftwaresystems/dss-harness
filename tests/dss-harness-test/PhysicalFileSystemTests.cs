@@ -737,6 +737,15 @@ public sealed class PhysicalFileSystemTests
     /// handles with the anchor's. Made and removed in a child on a small stack, so a removal that recursed once a level
     /// would end that child, never this run.
     /// </summary>
+    /// <remarks>
+    /// Seconds on Linux, minutes on macOS and Windows - the systems' own, measured by
+    /// <see cref="ADeepTree_HowLongItsMakingAndRemovalTake_IsMeasured"/>: the held directories make the same calls of the
+    /// system at every depth (a listing, an identity, a check for a mount, a directory made, one opened above and one removed
+    /// a level) and take as long as those calls made alone, which there take longer than the depth grows. Made, then removed,
+    /// 2,500 / 5,000 / 10,000 deep, in seconds (2026-12-04): macOS 7.5 + 15.7 / 35.8 + 74.9 / 155 + 323 held, 7.4 + 15.6 /
+    /// 35.7 + 75.0 / 155 + 326 by the calls alone; Windows 5.6 + 4.5 / 24 + 35 / 179 + 149 held, 5.4 + 4.2 / 30 + 35 /
+    /// 171 + 148 by the calls alone. So no time bounds it.
+    /// </remarks>
     [Fact]
     public async Task ATenThousandDeepTree_IsDeletedOneHandleAtATime()
     {
