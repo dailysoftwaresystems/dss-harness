@@ -2426,7 +2426,10 @@ public sealed class CodebaseAffectedTests
     /// no project, or ones that name each of its projects between them. Each folder is told once a batch: as many runner
     /// configurations no project holds that stop reading, half of them mended by the batch, and as many documents changed in
     /// folders of their own take work linear in them (each step counted, by <see cref="LinearWork.Holds"/>), never the marks
-    /// times the changes.
+    /// times the changes - and so do as many of one project's, its other half naming it still, whose changed marks above its
+    /// folder are told once for every document below it, and as many documents taken out, each in a folder below the last
+    /// one's, whose marks above are told once a folder from the folder above it; and a document changed deep below as many
+    /// marks the batch took away, which the folders between keep whole.
     /// </summary>
     [Fact]
     public void WhatABatchTookAwayOfTheMarksOfAnyFile_IsKeptWithEachChangeThatMetIt_UnlessStillCovered()
@@ -2475,6 +2478,57 @@ public sealed class CodebaseAffectedTests
             },
             20,
             "runner configurations that stop, half of them mended, and documents changed in folders of their own");
+
+        static (AffectedTree Before, AffectedTree After, GraphAffecting[] Changes) Within(int many)
+        {
+            var before = AffectedTree.Of([("web/package.json", "{ \"name\": \"web\" }\n"), .. Enumerable.Range(0, many).SelectMany(at => new[] { ($"web/cfg{at}/.mocharc.json", Stops), ($"web/docs{at}/a.md", $"# A {at}\n") })]);
+            var after = before.With([.. Enumerable.Range(0, many / 2).Select(at => ($"web/cfg{at}/.mocharc.json", Mended))]);
+
+            return (before, after, [.. Enumerable.Range(0, many).Select(at => new GraphAffecting($"web/docs{at}/a.md"))]);
+        }
+
+        LinearWork.Holds(
+            many =>
+            {
+                var (was, now, changes) = Within(many);
+                return () => Assert.All(was.Before(now, changes).Changes, one => Assert.Empty(one.Doubts));
+            },
+            20,
+            "a project's runner configurations that stop, half of them mended, and documents changed in folders of their own below it");
+
+        static (AffectedTree Before, AffectedTree After, GraphAffecting[] Changes) Deep(int many)
+        {
+            List<string> documents = [.. Enumerable.Range(0, many).Select(at => string.Join('/', Enumerable.Range(0, at + 1).Select(one => $"d{one}")) + "/a.md")];
+            var before = AffectedTree.Of([("cfg/.mocharc.json", Stops), .. documents.Select(path => (path, $"# {path}\n"))]);
+
+            return (before, before.Without([.. documents]), [.. documents.Select(path => new GraphAffecting(path))]);
+        }
+
+        LinearWork.Holds(
+            many =>
+            {
+                var (was, now, changes) = Deep(many);
+                return () => Assert.All(was.Before(now, changes).Changes, one => Assert.Equal(["cfg/.mocharc.json"], one.Doubts.Select(doubt => doubt.Path)));
+            },
+            20,
+            "documents taken out, each in a folder below the last one's, under a runner configuration no project holds");
+
+        static (AffectedTree Before, AffectedTree After, GraphAffecting[] Changes) Below(int many)
+        {
+            var document = string.Join('/', Enumerable.Range(0, many).Select(at => $"d{at}")) + "/a.md";
+            var before = AffectedTree.Of([(document, "# A\n"), .. Enumerable.Range(0, many).Select(at => ($"cfg{at}/.mocharc.json", Stops))]);
+
+            return (before, before.With([.. Enumerable.Range(0, many).Select(at => ($"cfg{at}/.mocharc.json", Mended))]), [new GraphAffecting(document)]);
+        }
+
+        LinearWork.Holds(
+            many =>
+            {
+                var (was, now, changes) = Below(many);
+                return () => Assert.Equal(many, Assert.Single(was.Before(now, changes).Changes).Doubts.Count);
+            },
+            20,
+            "runner configurations that stop, all mended, and a document changed as many folders deep");
     }
 
     /// <summary>

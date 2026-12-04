@@ -853,10 +853,11 @@ public sealed class CodebaseAffected
     /// file, at the same folders, of no fewer projects - whose tests the marks above the file then do not add: none of them
     /// names no project, and they do not name each of its projects between them. What is above a folder is told once a folder,
     /// from what is above the folder it is in - each view's marks at a folder gone through once the batch - and what is gone
-    /// once for each folder of the changes and whether the view after reads the file. So the work is a step for each folder
-    /// walked and each mark there, and each changed mark for each folder of the changes below it where no mark of the view
-    /// after names no project, never the marks above a folder for each folder; a batch that changed no such mark costs a step
-    /// a mark, however many changes it holds.
+    /// once for each folder of the changes and whether the view after reads the file. The changed marks the view after does
+    /// not cover above a folder are those above the folder it is in, looked at again only where the view after names more
+    /// there, and those at the folder: so the work is a step for each folder walked and each mark there, each mark a folder
+    /// gives, and each changed mark still kept above a folder where the view after names more, never the changed marks above
+    /// a folder for each folder below it; a batch that changed no such mark costs a step a mark, however many changes it holds.
     /// </summary>
     private sealed class WideGone
     {
@@ -871,8 +872,8 @@ public sealed class CodebaseAffected
         /// <summary>Of each folder walked, every mark of the view before above a file of it, its nearest folder's first: those at the folder on those above it.</summary>
         private readonly Dictionary<string, ImmutableStack<WideMark>> _every = new(StringComparer.Ordinal);
 
-        /// <summary>Of each folder walked, the changed marks above a file of it, its nearest folder's first: those at the folder on those above it.</summary>
-        private readonly Dictionary<string, ImmutableStack<WideMark>> _changedAbove = new(StringComparer.Ordinal);
+        /// <summary>Of each folder walked, the changed marks above a file of it the view after does not cover there (<see cref="Uncovered"/>), its nearest folder's first.</summary>
+        private readonly Dictionary<string, ImmutableStack<WideMark>> _uncovered = new(StringComparer.Ordinal);
 
         /// <summary>Of each folder walked, what the view after names above a file of it: whether a mark there names no project, and each project the others name.</summary>
         private readonly Dictionary<string, (bool Every, ImmutableHashSet<string> Projects)> _still = new(StringComparer.Ordinal);
@@ -920,16 +921,28 @@ public sealed class CodebaseAffected
 
             return _gone[key] = still.Every
                 ? []
-                : [.. Work.Each(Told(_changedAbove, key.Folder, ImmutableStack<WideMark>.Empty, ChangedAbove)).Distinct<WideMark>(ReferenceEqualityComparer.Instance).Where(mark => !Covered(still, mark)).Select(Doubt)];
+                : [.. Work.Each(Told(_uncovered, key.Folder, ImmutableStack<WideMark>.Empty, Uncovered)).Distinct<WideMark>(ReferenceEqualityComparer.Instance).Select(Doubt)];
         }
 
         /// <summary>Every mark of the view before above a file of <paramref name="folder"/>: those there, on <paramref name="above"/>, those above the folder.</summary>
         private ImmutableStack<WideMark> Every(ImmutableStack<WideMark> above, string folder)
             => _before.Affecting.WideAt(folder).Reverse().Aggregate(above, (marks, mark) => marks.Push(mark));
 
-        /// <summary>The changed marks above a file of <paramref name="folder"/>: those there, on <paramref name="above"/>, those above the folder.</summary>
-        private ImmutableStack<WideMark> ChangedAbove(ImmutableStack<WideMark> above, string folder)
-            => _before.Affecting.WideAt(folder).Where(_changed.Contains).Reverse().Aggregate(above, (marks, mark) => marks.Push(mark));
+        /// <summary>
+        /// The changed marks above a file of <paramref name="folder"/> the marks of the view after above it do not cover
+        /// (<see cref="Covered"/>): those there, on <paramref name="above"/> - those of the folder it is in - kept whole where the
+        /// view after names no more at the folder than above it, and each looked at again where it names more, for what the
+        /// view after names only grows below a folder. What it names above each folder walked is told first (<see cref="Of"/>).
+        /// </summary>
+        private ImmutableStack<WideMark> Uncovered(ImmutableStack<WideMark> above, string folder)
+        {
+            var still = _still[folder];
+            var kept = folder.Length > 0 && _still[CodeGraphIds.DirectoryOf(folder)].Equals(still)
+                ? above
+                : Work.Each(above).Where(mark => !Covered(still, mark)).Reverse().Aggregate(ImmutableStack<WideMark>.Empty, (marks, mark) => marks.Push(mark));
+
+            return _before.Affecting.WideAt(folder).Where(mark => _changed.Contains(mark) && !Covered(still, mark)).Reverse().Aggregate(kept, (marks, mark) => marks.Push(mark));
+        }
 
         /// <summary>What the view after names above a file of <paramref name="folder"/>: what its marks there name, with <paramref name="above"/>, what those above the folder name.</summary>
         private (bool Every, ImmutableHashSet<string> Projects) Still((bool Every, ImmutableHashSet<string> Projects) above, string folder)
