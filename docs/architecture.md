@@ -5137,8 +5137,10 @@ the stamp the file records its place, and at each launch's start the lock of eve
 an agent's repository taken back with its tree - is swept (`MirrorLock.Sweep`), as the caches of scopes gone are: one
 pass over the locks, each removed only while it is held alone at once and its name still holds the very file held, so a
 taker that opened it before finds the name gone or another file there once it holds it, lets it go, and takes the one
-the name holds then; a lock that records no place holds no stamp either, and is swept too, and one whose place's
-directory cannot be told gone is kept. No
+the name holds then - each retry needs a sweep between its open and its hold; a lock that records no place is swept
+too - one never stamped, which holds no stamp either, as a file just made is until its first exclusive holder stamps
+it, and one whose record is no whole path (`MirrorLock.PlaceIn`: its bytes never written, a NUL among them, a later
+format's), which names no directory to tell gone - and one whose place's directory cannot be told gone is kept. No
 hook ever runs over a mirror: the one git of the tool's that runs the repository's hooks, a run's commit and push, runs inside the isolation
 over the tree itself, and every other runs none.
 On Windows no open waits (`IHeldNative.WaitsOnOpens`), and a git of the tool's meets a pinned tree as it stands - below

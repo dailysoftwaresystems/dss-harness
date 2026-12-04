@@ -1,3 +1,4 @@
+using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Platform;
@@ -256,6 +257,60 @@ public sealed class MirrorLockTests
             new[] { MirrorLock.PathOf(locks, standing), MirrorLock.PathOf(locks, held), other }.Order(StringComparer.Ordinal),
             Directory.GetFiles(locks).Order(StringComparer.Ordinal));
         Assert.Equal(1L, holding.Writes);
+    }
+
+    /// <summary>
+    /// A lock whose record is no whole path records no place, and a sweep removes it as it does one that records none, in the
+    /// same one pass that keeps the lock of a place whose directory stands: a torn record - its length written, its bytes
+    /// never, so NULs - one that is no whole path, and a whole one with a NUL in it, which read raw would name a directory
+    /// that stands.
+    /// </summary>
+    [Theory]
+    [InlineData("torn")]
+    [InlineData("relative")]
+    [InlineData("nul")]
+    public async Task ASweep_ReadsARecordThatIsNoWholePath_AsNoPlace_AndRemovesItsLock(string shape)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var locks = temp.Combine("locks");
+        var native = new LockOpensCounted();
+        var standing = temp.Combine("standing");
+        var kept = Path.Combine(standing, "place");
+        var torn = temp.Combine("standingX", "place");
+        Directory.CreateDirectory(standing);
+
+        foreach (var place in new[] { kept, torn })
+        {
+            using var holder = await MirrorLock.TakeAsync(native, locks, place, shared: false, _ => { }, null, token);
+            holder.Restamp(writes: true);
+        }
+
+        // The record is the file's last bytes, the place whole as its holder wrote it.
+        var path = MirrorLock.PathOf(locks, torn);
+        var bytes = File.ReadAllBytes(path);
+        var record = bytes.Length - Encoding.UTF8.GetByteCount(torn);
+
+        switch (shape)
+        {
+            case "torn":
+                bytes.AsSpan(record).Clear();
+                break;
+            case "relative":
+                bytes.AsSpan(record, Path.GetPathRoot(torn)!.Length).Fill((byte)'x');
+                break;
+            default:
+                bytes[record + Encoding.UTF8.GetByteCount(standing)] = 0;
+                break;
+        }
+
+        File.WriteAllBytes(path, bytes);
+        var opened = native.Opened;
+
+        MirrorLock.Sweep(native, locks);
+
+        Assert.Equal(2, native.Opened - opened);
+        Assert.Equal([MirrorLock.PathOf(locks, kept)], Directory.GetFiles(locks));
     }
 
     /// <summary>

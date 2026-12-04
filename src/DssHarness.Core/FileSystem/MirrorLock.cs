@@ -23,7 +23,8 @@ namespace DssHarness.Core.FileSystem;
 /// again, a git that writes - so a git that reads, between its sync and its read, tells a holder that only synced after
 /// it, whose mirror is as fresh as its own, from one whose writes it would read unsynced. A wait for another's hold is said
 /// as it begins and every so often while it lasts (<see cref="Waits.ForAsync"/>). After the stamp the file records the
-/// place it is the lock of, so the lock of a place whose directory is gone is swept (<see cref="Sweep"/>): removed while
+/// place it is the lock of, so the lock of a place whose directory is gone, and one that records no place, is swept
+/// (<see cref="Sweep"/>): removed while
 /// held, and a taker that opened it before finds its name gone or another file there once it holds it, lets it go and
 /// takes the one the name holds now - the standard way of removing a lock's file.
 /// </summary>
@@ -80,7 +81,9 @@ internal sealed class MirrorLock : IDisposable
     /// waited for, on a thread of its own, for as long as its holders hold it - a holder that ends lets go by the system's own
     /// hand. The token ends the wait, never a hold taken: one taken after it is let go at once. A file swept between its open
     /// and its hold (<see cref="Sweep"/>) - its name gone, or another file there - is let go once held, and the one the name
-    /// holds then taken, as many times as a sweep comes between: each needs the place's directory gone.
+    /// holds then taken, as many times as a sweep comes between: each needs a sweep between its open and its hold, and a sweep
+    /// removes a file whose place's directory is gone or that records no place - as a file just made does until its first
+    /// exclusive holder stamps it (<see cref="Restamp"/>), and one a holder never stamps.
     /// </summary>
     /// <param name="native">How the directory and the file are acted on.</param>
     /// <param name="locks">The directory every place's lock is kept in, which the isolation hides from every launch.</param>
@@ -292,7 +295,8 @@ internal sealed class MirrorLock : IDisposable
     /// <summary>
     /// Removes, in one pass over <paramref name="locks"/>, the lock of every place whose directory is gone - the git
     /// directory a mirror's place is named in (<see cref="Git.GitMirrors.LockOf"/>), an agent's repository taken back with
-    /// its tree - and every lock that records no place, which holds no stamp either: each file taken alone at once, and left
+    /// its tree - and every lock that records no place whole (<see cref="PlaceIn"/>) - one never stamped, which holds no stamp
+    /// either, or one whose record is torn or foreign: each file taken alone at once, and left
     /// where another holds it; removed only while held, where its name still holds the very file held, so a taker that
     /// opened it before lets it go once it holds it and takes the one the name holds then (<see cref="TakeAsync"/>). A place
     /// whose directory cannot be told gone is kept, and what cannot be read or removed is left for the next sweep: one lock
@@ -427,7 +431,11 @@ internal sealed class MirrorLock : IDisposable
         }
     }
 
-    /// <summary>The place the file's last exclusive holder recorded (<see cref="Restamp"/>); null where it records none whole.</summary>
+    /// <summary>
+    /// The place the file's last exclusive holder recorded (<see cref="Restamp"/>); null where it records none whole - none
+    /// written, one cut short, or one that is no whole path: its bytes never written, a NUL among them, a later format's -
+    /// which names no directory to tell gone, so the lock is one that records no place.
+    /// </summary>
     private static string? PlaceIn(SafeFileHandle file)
     {
         var length = new byte[sizeof(int)];
@@ -446,7 +454,9 @@ internal sealed class MirrorLock : IDisposable
 
         var bytes = new byte[count];
 
-        return ReadAll(file, bytes, RecordAt) ? Encoding.UTF8.GetString(bytes) : null;
+        return ReadAll(file, bytes, RecordAt) && Encoding.UTF8.GetString(bytes) is var place && !place.Contains('\0') && Path.IsPathFullyQualified(place)
+            ? place
+            : null;
     }
 
     /// <summary>Reads <paramref name="into"/> whole from <paramref name="at"/>; false where the file ends first.</summary>
