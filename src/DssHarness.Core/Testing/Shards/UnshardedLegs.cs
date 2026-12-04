@@ -149,6 +149,7 @@ public static class UnshardedLegs
             Platform = leg.Os.ToLowerInvariant(),
             Files = files,
             Variable = name => invocation.Env.TryGetValue(name, out var set) ? set : null,
+            Variables = () => invocation.Env.Select(pair => new KeyValuePair<string, string?>(pair.Key, pair.Value)),
         };
 
     /// <summary>

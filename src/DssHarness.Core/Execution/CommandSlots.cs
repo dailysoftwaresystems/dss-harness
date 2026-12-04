@@ -1,6 +1,7 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Processes;
 
 namespace DssHarness.Core.Execution;
 
@@ -47,7 +48,7 @@ public sealed class CommandSlots(
     /// <param name="tree">The tree it starts at the root of, and works in.</param>
     /// <param name="platform">The operating system it starts on, as a configuration names it.</param>
     internal CommandsRun Read(IReadOnlyList<string> argv, string tree, string platform)
-        => HeavyCommands.Read(argv, new CommandPlace(tree, tree, platform, _files, Environment.GetEnvironmentVariable));
+        => HeavyCommands.Read(argv, new CommandPlace(tree, tree, platform, _files, Environment.GetEnvironmentVariable, () => ProcessRunner.Sees(new Dictionary<string, string?>())));
 
     /// <summary>
     /// Takes the slot, waiting for it as long as the rule allows - or, where it does not wait, only where one is free at

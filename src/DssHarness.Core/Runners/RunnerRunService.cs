@@ -880,7 +880,7 @@ public sealed class RunnerRunService(
 
     /// <summary>Where a step starts, read as <see cref="HeavyCommands"/> reads a command: in <paramref name="working"/>, in the leg's tree, with <paramref name="environment"/>.</summary>
     private CommandPlace Place(RunnerRunRequest request, string working, IReadOnlyDictionary<string, string?> environment)
-        => new(working, request.TreeRoot, _platform.PlatformKey, _fileSystem, name => environment.GetValueOrDefault(name));
+        => new(working, request.TreeRoot, _platform.PlatformKey, _fileSystem, name => environment.GetValueOrDefault(name), () => environment);
 
     /// <summary>What <see cref="VetStepsAsync"/> found of a runner's steps on one leg.</summary>
     /// <param name="Declared">The action file as read, every step in it; <see langword="null"/> for a runner of phases.</param>

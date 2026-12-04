@@ -589,7 +589,13 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
     /// confinement's empty directory where there is one, else the leg's tree, with the leg's environment.
     /// </summary>
     private CommandPlace Place(PlacedLeg leg, SetUpConfinement? confinement)
-        => new(confinement?.Directory ?? leg.HostTreeRoot, leg.HostTreeRoot, leg.Os, _files, name => leg.Environment.GetValueOrDefault(name));
+        => new(
+            confinement?.Directory ?? leg.HostTreeRoot,
+            leg.HostTreeRoot,
+            leg.Os,
+            _files,
+            name => leg.Environment.GetValueOrDefault(name),
+            () => leg.Environment.Select(pair => new KeyValuePair<string, string?>(pair.Key, pair.Value)));
 
     /// <summary>
     /// Where a line that did not pass under <paramref name="confinement"/> ran, and what is not there: a line that needs a

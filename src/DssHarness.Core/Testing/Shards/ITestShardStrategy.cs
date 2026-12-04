@@ -316,6 +316,13 @@ public sealed record SplitTests
     public required Func<string, string?> Variable { get; init; }
 
     /// <summary>
+    /// Every variable of the environment its processes start in - the one <see cref="Variable"/> answers of - by its name as
+    /// it is spelled there and what it holds: what a runner that reads a variable by a name it makes of the one it is set
+    /// under is read by, which no question of one name can tell.
+    /// </summary>
+    public required Func<IEnumerable<KeyValuePair<string, string?>>> Variables { get; init; }
+
+    /// <summary>
     /// Starts a command that runs no test, as the leg's tests start - in their environment and their directory - and
     /// answers once it has ended. Not asked before the leg is built.
     /// </summary>

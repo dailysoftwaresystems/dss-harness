@@ -127,7 +127,7 @@ internal static class NpmTools
             .. Each("jest.config", [.. Code, "json"]),
             .. Each("vitest.config", Code), .. Each("vitest.workspace", [.. Code, "json"]), .. Each("vite.config", Code),
             .. Each("playwright.config", Code),
-            .. Each("cypress.config", "js", "cjs", "mjs", "ts"), "cypress.json",
+            .. CodeTestFrameworks.CypressConfigurations, "cypress.json",
             .. Each(".mocharc", "js", "cjs", "mjs", "json", "jsonc", "yaml", "yml"),
             .. Each("spec/support/jasmine", "json", "js", "mjs"), .. Each("spec/support/jasmine-browser", "json", "js", "mjs"),
             .. Each("karma.conf", "js", "cjs", "mjs", "ts", "coffee"), .. Each(".config/karma.conf", "js", "cjs", "mjs", "ts", "coffee"),
