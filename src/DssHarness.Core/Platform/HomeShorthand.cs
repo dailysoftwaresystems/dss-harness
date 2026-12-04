@@ -120,8 +120,10 @@ public sealed class HomeShorthand
     /// <paramref name="platformKey"/>.
     /// </summary>
     /// <param name="homes">
-    /// The home's spellings. One that is empty, is not absolute on that platform, or is a filesystem's root is
-    /// left out: shortening it would rewrite text that names no home, or every path there is.
+    /// The home's spellings. One that is empty, is not absolute on that platform, or is a filesystem's root - on
+    /// Windows in any spelling it reads as whole, a share's or by a device's prefix too
+    /// (<see cref="PlatformPaths.NamesAWindowsRoot"/>) - is left out: shortening it would rewrite text that names no
+    /// home, or every path there is.
     /// </param>
     /// <param name="platformKey">
     /// The platform the home is on, which decides how its text is read (see <see cref="PlatformPaths"/>): on
@@ -137,7 +139,7 @@ public sealed class HomeShorthand
             .OfType<string>()
             .Where(home => PlatformPaths.IsAbsoluteOn(home, platformKey))
             .Select(home => home.TrimEnd(windows ? WindowsSeparators : Separators))
-            .Where(home => home.Length > 0 && !(windows && home.Length == 2 && PlatformPaths.NamesADrive(home)))
+            .Where(home => home.Length > 0 && !(windows && PlatformPaths.NamesAWindowsRoot(home)))
             .Distinct(windows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
             .OrderByDescending(home => home.Length)
             .ToList();

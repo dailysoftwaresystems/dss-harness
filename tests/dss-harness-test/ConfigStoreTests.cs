@@ -552,6 +552,12 @@ public sealed class ConfigStoreTests
     [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "~/" } } } }""", "is a home or root directory")]
     [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "/" } } } }""", "is a home or root directory")]
     [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "C:\\" } } } }""", "is a home or root directory")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\??\\C:\\" } } } }""", "is a home or root directory")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\??\\C:" } } } }""", "is a home or root directory")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\\\?\\C:\\" } } } }""", "is a home or root directory")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\??\\UNC\\machine.invalid\\share" } } } }""", "is a home or root directory")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\\\machine.invalid\\share\\" } } } }""", "is a home or root directory")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\" } } } }""", "is a home or root directory")]
     [InlineData("""{ "hosts": { "wsl": { "Ubuntu": { "repositoryPath": "C:\\src\\repo" } } } }""", "start with ~/ for the home directory inside the distribution")]
     [InlineData("""{ "hosts": { "ssh": { "-oProxyCommand=x": { "repositoryPath": "/r" } } } }""", "is not a usable name")]
     [InlineData("""{ "hosts": { "wsl": { "my distro": { "repositoryPath": "/r" } } } }""", "is not a usable name")]
@@ -569,6 +575,7 @@ public sealed class ConfigStoreTests
     [InlineData("~/src/repo")]
     [InlineData("C:\\\\src\\\\repo")]
     [InlineData("D:/src/repo")]
+    [InlineData("\\\\\\\\?\\\\C:\\\\src\\\\repo")]
     public void Load_AcceptsAnSshRepositoryPath_ThatNamesItsDirectory(string path)
     {
         var config = LoadValid($$"""{ "sshItems": ["vps"], "hosts": { "ssh": { "vps": { "repositoryPath": "{{path}}" } } } }""");

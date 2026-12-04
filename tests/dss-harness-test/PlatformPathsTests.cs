@@ -36,6 +36,42 @@ public sealed class PlatformPathsTests
         => Assert.Equal(absolute, PlatformPaths.IsAbsoluteOn(path, platform));
 
     /// <summary>
+    /// A Windows path's root is one reading of its text, in every spelling Windows reads as whole and by either separator:
+    /// a drive's, a share's, either of them by a device's or the object manager's prefix, and the device such a prefix
+    /// names otherwise - a volume by its number; a separator alone where no drive is named, and none where it is relative.
+    /// A path names a root alone where nothing but separators follows it.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\", @"C:\", true)]
+    [InlineData("C:", "C:", true)]
+    [InlineData("c:/x", "c:/", false)]
+    [InlineData("C:x", "C:", false)]
+    [InlineData(@"\\server\share", @"\\server\share", true)]
+    [InlineData(@"\\server\share\\", @"\\server\share", true)]
+    [InlineData("//server/share/x", "//server/share", false)]
+    [InlineData(@"\\server", @"\\server", true)]
+    [InlineData(@"\\?\C:\", @"\\?\C:\", true)]
+    [InlineData(@"\\?\C:", @"\\?\C:", true)]
+    [InlineData(@"\\.\C:\x", @"\\.\C:\", false)]
+    [InlineData(@"\??\C:\", @"\??\C:\", true)]
+    [InlineData(@"\??\C:", @"\??\C:", true)]
+    [InlineData("/??/C:/", "/??/C:/", true)]
+    [InlineData("//?/C:/x", "//?/C:/", false)]
+    [InlineData(@"\\?\UNC\server\share", @"\\?\UNC\server\share", true)]
+    [InlineData(@"\??\unc\server\share\x", @"\??\unc\server\share", false)]
+    [InlineData(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\", @"\\?\Volume{00000000-0000-0000-0000-000000000000}\", true)]
+    [InlineData(@"\??\Volume{00000000-0000-0000-0000-000000000000}\x", @"\??\Volume{00000000-0000-0000-0000-000000000000}\", false)]
+    [InlineData(@"\", @"\", true)]
+    [InlineData(@"\x", @"\", false)]
+    [InlineData("x", "", false)]
+    [InlineData("", "", false)]
+    public void AWindowsPathsRoot_IsOneReading_InEverySpellingWindowsReadsAsWhole(string path, string root, bool alone)
+    {
+        Assert.Equal(root, PlatformPaths.WindowsRoot(path));
+        Assert.Equal(alone, PlatformPaths.NamesAWindowsRoot(path));
+    }
+
+    /// <summary>
     /// Absolute somewhere is absolute on one platform or the other: what a setting read on any
     /// machine, for a machine it cannot tell, may be. '~/' is the home of whoever reads it, and only
     /// with its slash.
@@ -92,6 +128,7 @@ public sealed class PlatformPathsTests
     [InlineData(@"C:\work\tree", "file:///C:/work/tree/src/a%20b.cs", true)]
     [InlineData(@"\\server\share\tree", "//server/share/tree/a.cs", true)]
     [InlineData(@"\\server\share\tree", @"\\server\share\..\tree\a.cs", true)]
+    [InlineData(@"\\?\UNC\server\share\tree", @"\\?\UNC\server\share\..\..\tree\a.cs", true)]
     [InlineData("/home/u/tree", "/home/u/tree/src/a.c", true)]
     [InlineData("/home/u/tree", "/home/u/Tree/src/a.c", false)]
     [InlineData("/home/u/tree", "/home/u/tree/../other/a.c", false)]

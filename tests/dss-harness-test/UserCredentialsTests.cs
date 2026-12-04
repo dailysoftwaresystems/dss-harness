@@ -184,8 +184,9 @@ public sealed class UserCredentialsTests
 
     /// <summary>
     /// agentPolicy.hiddenPlaces is refused given empty - leaving it out adds none - and each entry that names no one place
-    /// from the root, a drive or the home, climbs with '..', holds a pattern, or is a root or the home itself, by its whole
-    /// sentence; each whole place, under ~/ or from a root or a drive, reads.
+    /// from the root, a drive or the home, climbs with '..', holds a pattern, or is a root or the home itself - a Windows
+    /// root in every spelling it reads as whole, a share's and by a device's prefix too - by its whole sentence; each whole
+    /// place, under ~/ or from a root or a drive, reads.
     /// </summary>
     [Fact]
     public void TheKey_IsRefusedGivenEmpty_AndEachEntryThatNamesNoOnePlace()
@@ -206,8 +207,10 @@ public sealed class UserCredentialsTests
                 "agentPolicy.hiddenPlaces[5] '~/' is the home itself, which holds the trees an agent works in: name the places inside it that hold credentials",
                 "agentPolicy.hiddenPlaces[6] '/' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
                 @"agentPolicy.hiddenPlaces[7] 'C:\' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
+                @"agentPolicy.hiddenPlaces[8] '\\.\C:\' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
+                @"agentPolicy.hiddenPlaces[9] '\\machine.invalid\share' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
             ],
-            UserCredentials.Problems(new AgentPolicyConfig { HiddenPlaces = ["secrets/token", string.Empty, "~vault", "~/../other/.netrc", "~/.config/*/token", "~/", "/", @"C:\"] }));
+            UserCredentials.Problems(new AgentPolicyConfig { HiddenPlaces = ["secrets/token", string.Empty, "~vault", "~/../other/.netrc", "~/.config/*/token", "~/", "/", @"C:\", @"\\.\C:\", @"\\machine.invalid\share"] }));
     }
 
     /// <summary>

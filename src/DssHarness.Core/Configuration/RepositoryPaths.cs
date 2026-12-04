@@ -9,7 +9,8 @@ namespace DssHarness.Core.Configuration;
 /// <remarks>
 /// It is named absolutely, or from the home directory of the user the host is reached as: a relative path would resolve
 /// against whatever directory a transport happens to start in. A home or root directory itself is refused, because the copy
-/// is kept identical to the repository, and everything else in the directory would have to go.
+/// is kept identical to the repository, and everything else in the directory would have to go - a root in every spelling
+/// Windows reads as whole (<see cref="PlatformPaths.NamesAWindowsRoot"/>), a drive's or a share's by a device's prefix too.
 /// </remarks>
 public static class RepositoryPaths
 {
@@ -26,7 +27,9 @@ public static class RepositoryPaths
 
         var trimmed = path.TrimEnd('/', '\\');
         var isHome = trimmed == "~";
-        var isRoot = trimmed.Length == 0 || (trimmed.Length == 2 && PlatformPaths.NamesADrive(trimmed));
+        // A root in every spelling Windows reads as whole, where the host may run Windows: by a device's or the object
+        // manager's prefix too, \\?\C:\ and \??\C:\ being C:\ itself.
+        var isRoot = trimmed.Length == 0 || (allowWindowsPaths && PlatformPaths.NamesAWindowsRoot(path));
 
         // A POSIX path, or one from the home directory - or, where the host may run Windows, a drive
         // or a share.

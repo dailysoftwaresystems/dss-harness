@@ -130,6 +130,81 @@ public static class PlatformPaths
     }
 
     /// <summary>
+    /// The root of <paramref name="path"/> as Windows reads it from its text, either separator in every spelling: a
+    /// drive's (<c>C:\</c>, or <c>C:</c> where no separator follows), a share's (<c>\\machine\share</c>), either of those by
+    /// a device's or the object manager's prefix (<c>\\?\C:\</c>, <c>\\.\C:\</c>, <c>\??\C:\</c>,
+    /// <c>\\?\UNC\machine\share</c>, <c>\??\UNC\machine\share</c>), the device such a prefix names otherwise
+    /// (<c>\\?\Volume{...}\</c>), or the separator a path rooted on no drive begins with; empty where it is relative. The
+    /// one reading of a Windows path's root, as .NET's own reads it there (<see cref="Path.GetPathRoot(string)"/>), with the
+    /// object manager's prefix by either separator too, as <see cref="IsWindowsAbsolute"/> reads such a path whole.
+    /// </summary>
+    /// <param name="path">The path as it is spelt.</param>
+    public static string WindowsRoot(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        var device = path.Length >= 4 && IsSeparator(path[0]) && IsSeparator(path[3])
+            && ((IsSeparator(path[1]) && path[2] is '?' or '.') || (path[1] == '?' && path[2] == '?'));
+
+        if (device && path.Length >= 8 && path.AsSpan(4, 3).Equals("UNC", StringComparison.OrdinalIgnoreCase) && IsSeparator(path[7]))
+        {
+            return path[..ShareEnd(path, 8)];
+        }
+
+        if (device)
+        {
+            var end = 4;
+
+            while (end < path.Length && !IsSeparator(path[end]))
+            {
+                end++;
+            }
+
+            // The separator after the device's name is the root's, where a name is there.
+            return path[..(end < path.Length && end > 4 ? end + 1 : end)];
+        }
+
+        return NamesAShare(path) ? path[..ShareEnd(path, 2)]
+            : NamesADrive(path) ? path[..(path.Length > 2 && IsSeparator(path[2]) ? 3 : 2)]
+            : path.Length > 0 && IsSeparator(path[0]) ? path[..1]
+            : string.Empty;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="path"/> names a root alone as Windows reads its text (<see cref="WindowsRoot"/>), with
+    /// nothing but separators after it: a drive's, a share's, or either of them, or a volume, by a device's or the object
+    /// manager's prefix - whichever spelling Windows reads as whole names it.
+    /// </summary>
+    /// <param name="path">The path as it is spelt.</param>
+    public static bool NamesAWindowsRoot(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        var root = WindowsRoot(path).Length;
+
+        return root > 0 && !path.AsSpan(root).ContainsAnyExcept('\\', '/');
+    }
+
+    /// <summary>Where a share's root ends in <paramref name="path"/>: at the separator after its share's name, which <paramref name="from"/> is where its machine's begins, or at the end.</summary>
+    private static int ShareEnd(string path, int from)
+    {
+        var separators = 0;
+
+        for (var at = from; at < path.Length; at++)
+        {
+            if (IsSeparator(path[at]) && ++separators == 2)
+            {
+                return at;
+            }
+        }
+
+        return path.Length;
+    }
+
+    /// <summary>Whether <paramref name="character"/> separates the names of a Windows path: either slash.</summary>
+    private static bool IsSeparator(char character) => character is '\\' or '/';
+
+    /// <summary>
     /// Where <paramref name="path"/>, read in the form its own text is written in, is strictly inside
     /// <paramref name="root"/>, read the same way: its parts below the root's, <c>.</c> and <c>..</c> resolved, joined by
     /// <c>/</c> - the one spelling of a place in the tree on every machine - or <see langword="null"/> where it is not
@@ -315,7 +390,8 @@ public static class PlatformPaths
 
     /// <summary>
     /// The parts of <paramref name="path"/>, <c>.</c> and empty ones dropped and each <c>..</c> taking the part before it
-    /// away - at a rooted path's root, its drive or its share's server and share, as every form reads it, taking nothing -
+    /// away - at a rooted path's root, its drive or its share's server and share, as every form reads it, taking nothing
+    /// (Windows' root in any spelling as <see cref="WindowsRoot"/> reads it, a device's prefix and all) -
     /// or <see langword="null"/> where a relative path's parts climb out of where it starts. Windows' form, and a relative
     /// path whose form its text cannot tell, are parted at either slash; the POSIX form at <c>/</c> alone.
     /// </summary>
@@ -325,7 +401,7 @@ public static class PlatformPaths
     private static List<string>? Resolved(string path, bool windows, bool relative)
     {
         var parts = new List<string>();
-        var kept = !windows || relative ? 0 : NamesADrive(path) ? 1 : 2;
+        var kept = !windows || relative ? 0 : WindowsRoot(path).Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries).Length;
 
         foreach (var part in windows ? path.Split('/', '\\') : path.Split('/'))
         {
