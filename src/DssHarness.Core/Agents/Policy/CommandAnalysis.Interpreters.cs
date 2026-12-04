@@ -43,7 +43,7 @@ public static partial class CommandAnalysis
     /// interpreter (<see cref="InterpreterReadings"/>), and what a command that starts one of Python's modules is read past
     /// (<see cref="PythonValued"/>, <see cref="PythonFlags"/>).
     /// </summary>
-    private static readonly WrapperReading PythonReading = new(
+    private static readonly WrapperReading PythonOptions = new(
         "cmWX",
         ["--check-hash-based-pycs"],
         "bBdEhiIOPqRsSuvVx?",
@@ -393,12 +393,12 @@ public static partial class CommandAnalysis
     /// </summary>
     private static readonly InterpreterReading[] InterpreterReadings =
     [
-        new(["python", "pythonw", "pypy"], PythonReading, ["-c"], Hands.Script, Named: PythonNamed),
+        new(["python", "pythonw", "pypy"], PythonOptions, ["-c"], Hands.Script, Named: PythonNamed),
 
         // The Windows launcher: its own -3, -3.12, -3.12-64, -V:3.12 and -0 choose or list the Pythons it hands the rest to.
         new(
             ["py"],
-            PythonReading with { Optional = "023V", LongFlags = [.. PythonReading.LongFlags, "--list", "--list-paths"] },
+            PythonOptions with { Optional = "023V", LongFlags = [.. PythonOptions.LongFlags, "--list", "--list-paths"] },
             ["-c"],
             Hands.Script,
             Named: [.. PythonNamed, ("-V", Hands.Configured), ("-2", Hands.Configured), ("-3", Hands.Configured)]),
@@ -978,11 +978,11 @@ public static partial class CommandAnalysis
         Configured,
     }
 
-    /// <summary>Python's own options that take a value, each spelled whole (<c>-W</c>, <c>--check-hash-based-pycs</c>), as its one owner reads them (<see cref="PythonReading"/>).</summary>
-    internal static IReadOnlyList<string> PythonValued => [.. PythonReading.Valued.Select(letter => $"-{letter}"), .. PythonReading.LongValued];
+    /// <summary>Python's own options that take a value, each spelled whole (<c>-W</c>, <c>--check-hash-based-pycs</c>), as its one owner reads them (<see cref="PythonOptions"/>).</summary>
+    internal static IReadOnlyList<string> PythonValued => [.. PythonOptions.Valued.Select(letter => $"-{letter}"), .. PythonOptions.LongValued];
 
-    /// <summary>Python's own options that take none, each spelled whole (<c>-B</c>, <c>--version</c>), as its one owner reads them (<see cref="PythonReading"/>).</summary>
-    internal static IReadOnlyList<string> PythonFlags => [.. PythonReading.Flags.Select(letter => $"-{letter}"), .. PythonReading.LongFlags];
+    /// <summary>Python's own options that take none, each spelled whole (<c>-B</c>, <c>--version</c>), as its one owner reads them (<see cref="PythonOptions"/>).</summary>
+    internal static IReadOnlyList<string> PythonFlags => [.. PythonOptions.Flags.Select(letter => $"-{letter}"), .. PythonOptions.LongFlags];
 
     /// <summary>Every row of the one table of interpreters and package runners (<see cref="InterpreterReadings"/>), as help lists them.</summary>
     internal static string InterpretersSaid => string.Join("; ", InterpreterReadings.Select(reading => reading.Said));

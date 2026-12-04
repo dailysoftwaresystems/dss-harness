@@ -2343,7 +2343,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var denied = Assert.Single(_events.All.OfType<PermissionDenied>());
         Assert.Equal((AgentTools.CreateFile, AgentTools.CreateFile, DssHarness.Core.Orchestration.MainTreeWriteLock.Rule, said), (denied.Tool, denied.Subject, denied.Rule, denied.Reason));
         Assert.Equal(
-            "the main tree's lock, which a side-task's write or command holds for its duration, could not be taken: The lock 'x' belongs to another user on this machine",
+            "the main tree's lock, which a side-task's write or leg holds for its duration, could not be taken: The lock 'x' belongs to another user on this machine",
             said);
 
         failing = false;
