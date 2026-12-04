@@ -98,11 +98,20 @@ public static class UserCredentials
     ];
 
     /// <summary>
+    /// What a launch or an execution of the agents' work refused over a place no reader can tell
+    /// (<see cref="HiddenPlace.Unplaced"/>) is told to do.
+    /// </summary>
+    public const string UnplacedRemedy = "set the variable to the place on a drive or a share, or unset it, before this tool starts";
+
+    /// <summary>
     /// Every place hidden on this machine, each once: each declared one of this system's - where its variable names one, the
-    /// place it names - then each <c>agentPolicy.hiddenPlaces</c> names: <c>~/</c> in the home, a whole path as it is - on
-    /// Windows one by a device's prefix as the place on a drive or a share it names (<see cref="PlatformPaths.WindowsUndeviced"/>),
-    /// so every reader is handed that one place - one spelt ending with a separator a directory, any other a file; one whole
-    /// on another system alone is none of this one's.
+    /// place it names - then each <c>agentPolicy.hiddenPlaces</c> names: <c>~/</c> in the home, a whole path as it is. Each
+    /// is made whole as this machine's system makes it from its text (<see cref="PlatformPaths.MadeWhole"/>) - on Windows
+    /// one by a device's prefix the place on a drive or a share it names, and a last part Windows trims trimmed - so every
+    /// reader is handed that one place, the one <see cref="Problems"/> judges; a configured one spelt ending with a
+    /// separator is a directory, any other a file, and one whole on another system alone is none of this one's. A place a
+    /// variable names on a device that is no drive and no share is one no reader can tell (<see cref="HiddenPlace.Unplaced"/>),
+    /// naming that variable, which every launch and execution that would hide it is refused over.
     /// Whether each is there is the isolation's to see as it builds a profile.
     /// </summary>
     /// <param name="config">The configuration, whose <c>agentPolicy.hiddenPlaces</c> adds places.</param>
@@ -115,31 +124,19 @@ public static class UserCredentials
         ArgumentException.ThrowIfNullOrWhiteSpace(home);
         ArgumentNullException.ThrowIfNull(environment);
 
+        var windows = OperatingSystem.IsWindows();
         var places = new List<HiddenPlace>();
 
         foreach (var credential in Declared.Where(credential => credential.Only is null || credential.Only == platform))
         {
-            foreach (var path in Paths(credential, home, environment))
-            {
-                places.Add(new HiddenPlace(path, credential.Directory) { Readable = [.. credential.Readable.Select(name => Path.Combine(path, name))] });
-            }
+            places.AddRange(Places(credential, home, windows, environment));
         }
 
         foreach (var spelled in config.AgentPolicy?.HiddenPlaces ?? [])
         {
-            var directory = spelled.EndsWith('/') || spelled.EndsWith('\\');
-
-            // On Windows a place by a device's prefix is the place on a drive or a share it names, as the words policy, the
-            // isolation and Claude Code's own rules each read it; one naming no such place the configuration refuses.
-            var path = PlatformPaths.IsHomeRelative(spelled)
-                ? Path.Combine([home, .. spelled[2..].Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)])
-                : !Path.IsPathFullyQualified(spelled) ? null
-                : platform == PlatformId.Windows ? PlatformPaths.WindowsUndeviced(spelled) ?? spelled
-                : spelled;
-
-            if (path is not null)
+            if (Placed(spelled, home, windows) is { } path)
             {
-                places.Add(new HiddenPlace(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)), directory));
+                places.Add(new HiddenPlace(path, Directory: spelled.EndsWith('/') || spelled.EndsWith('\\')));
             }
         }
 
@@ -150,10 +147,12 @@ public static class UserCredentials
     /// Why <paramref name="policy"/>'s <c>hiddenPlaces</c> does not read, each by its entry: the list given empty - leaving
     /// it out adds none - or an entry that names no one place from the root, a drive or the home, climbs with <c>..</c>,
     /// holds a pattern, names a device that is no drive and no share - a volume by its number, a pipe, the object manager's
-    /// own tree - whose place its text cannot tell (<see cref="PlatformPaths.WindowsUndeviced"/>, as <see cref="Of"/> and the
-    /// words policy read every entry), or names a root or the home itself, which hold the trees an agent works in, its
-    /// <c>.</c> parts read as nothing (<see cref="PlatformPaths.StaysWhereItStarts"/>) - on Windows a root in any spelling
-    /// it reads as whole, a share's or by a device's prefix too (<see cref="PlatformPaths.MayNameAWindowsRoot"/>).
+    /// own tree - whose place its text cannot tell (<see cref="PlatformPaths.WindowsUndeviced"/>), or names a root or the
+    /// home itself, which hold the trees an agent works in. That last is judged of the place <see cref="Of"/> hands every
+    /// reader, made whole by each system that reads the entry whole (<see cref="PlatformPaths.MadeWhole"/>) - an entry under
+    /// <c>~/</c> by both, its home read as a root, so nothing of the home but what the entry adds is read - never of its
+    /// text: <c>~/.</c>, <c>C:\.</c> and, as Windows trims a path's last part, <c>~/...</c>, <c>C:\ </c> and
+    /// <c>\\machine\share\...</c> are each the place they start from, where <c>~/.../</c> is a directory in the home.
     /// </summary>
     /// <param name="policy">The configuration's <c>agentPolicy</c>; null where it has none.</param>
     public static IReadOnlyList<string> Problems(AgentPolicyConfig? policy)
@@ -192,7 +191,7 @@ public static class UserCredentials
                 // Read on Windows as the place on a drive or a share it names, as every reader of it reads it, or not at all.
                 problems.Add($"{named} names a device that is no drive and no share, whose place its text cannot tell: name the place from a drive, a share or the root");
             }
-            else if (home ? PlatformPaths.StaysWhereItStarts(place[2..]) : PlatformPaths.MayNameAWindowsRoot(place))
+            else if (Systems.Any(windows => Placed(place, RootOf(windows), windows) is { } whole && IsRoot(whole, windows)))
             {
                 problems.Add($"{named} is {(home ? "the home" : "a root")} itself, which holds the trees an agent works in: name the places inside it that hold credentials");
             }
@@ -201,30 +200,68 @@ public static class UserCredentials
         return problems;
     }
 
+    /// <summary>The systems a place is made whole by: Windows', and Linux's and macOS'.</summary>
+    private static readonly bool[] Systems = [true, false];
+
     /// <summary>
-    /// Each place <paramref name="credential"/> names on this machine, whole: none where its variable names none, and of a
-    /// list each whole entry, split as this machine splits its PATH.
+    /// The place <paramref name="spelled"/>, an entry of <c>agentPolicy.hiddenPlaces</c>, names, made whole as the system
+    /// <paramref name="windows"/> says makes it (<see cref="PlatformPaths.MadeWhole"/>): one under <c>~/</c> in
+    /// <paramref name="home"/>, either separator its own, the separator it ends with kept - so a name a system trims at a
+    /// path's end and keeps before a separator, <c>~/.../</c>, stays the directory it names; any other as it is spelt. Null
+    /// where it is whole in no form that system reads. The one reading of an entry: <see cref="Of"/> hands it to every
+    /// reader and <see cref="Problems"/> judges it.
     /// </summary>
-    private static IEnumerable<string> Paths(UserCredential credential, string home, Func<string, string?> environment)
+    private static string? Placed(string spelled, string home, bool windows)
+        => PlatformPaths.MadeWhole(
+            PlatformPaths.IsHomeRelative(spelled)
+                ? windows ? home + '\\' + spelled[2..] : home + '/' + spelled[2..].Replace('\\', '/')
+                : spelled,
+            windows);
+
+    /// <summary>A root of the system <paramref name="windows"/> says, which the door reads the home as.</summary>
+    private static string RootOf(bool windows) => windows ? @"C:\" : "/";
+
+    /// <summary>Whether <paramref name="whole"/>, made whole by the system <paramref name="windows"/> says, is a root of it alone.</summary>
+    private static bool IsRoot(string whole, bool windows)
+        => windows ? string.Equals(PlatformPaths.WindowsRoot(whole), whole, StringComparison.Ordinal) : whole == "/";
+
+    /// <summary>
+    /// Each place <paramref name="credential"/> names on this machine, made whole as its system makes it
+    /// (<see cref="PlatformPaths.MadeWhole"/>), the files inside it that stay read with it: none where its variable names
+    /// none, and of a list each whole entry, split as this machine splits its PATH. A variable's place on a device that is no
+    /// drive and no share is given as it is spelt, with why no reader can tell it (<see cref="HiddenPlace.Unplaced"/>).
+    /// </summary>
+    private static IEnumerable<HiddenPlace> Places(UserCredential credential, string home, bool windows, Func<string, string?> environment)
     {
         var cut = credential.Spelled.IndexOf('/', StringComparison.Ordinal);
         var head = cut < 0 ? credential.Spelled : credential.Spelled[..cut];
         string[] rest = cut < 0 ? [] : credential.Spelled[(cut + 1)..].Split('/');
 
-        IEnumerable<string> bases = head switch
+        IEnumerable<(string At, string? Variable)> bases = head switch
         {
-            "~" => [home],
-            "%APPDATA%" => [Whole(environment(AppDataVariable)) ?? Path.Combine(home, "AppData", "Roaming")],
-            "$" + ConfigHomeVariable => [Whole(environment(ConfigHomeVariable)) ?? Path.Combine(home, ".config")],
+            "~" => [(home, null)],
+            "%APPDATA%" => [Whole(environment(AppDataVariable)) is { } appData ? (appData, AppDataVariable) : (Path.Combine(home, "AppData", "Roaming"), null)],
+            "$" + ConfigHomeVariable => [Whole(environment(ConfigHomeVariable)) is { } config ? (config, ConfigHomeVariable) : (Path.Combine(home, ".config"), null)],
             _ when head.StartsWith('$') && credential.Listed => (environment(head[1..]) ?? string.Empty)
                 .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
                 .Select(Whole)
-                .OfType<string>(),
-            _ when head.StartsWith('$') => Whole(environment(head[1..])) is { } named ? [named] : [],
+                .OfType<string>()
+                .Select(at => (at, (string?)head[1..])),
+            _ when head.StartsWith('$') => Whole(environment(head[1..])) is { } named ? [(named, head[1..])] : [],
             _ => throw new InvalidOperationException($"'{credential.Spelled}' begins with none of ~/, $NAME or %APPDATA%"),
         };
 
-        return bases.Select(at => Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine([at, .. rest]))));
+        foreach (var (at, variable) in bases)
+        {
+            var spelt = Path.Combine([at, .. rest]);
+
+            yield return PlatformPaths.MadeWhole(spelt, windows) is { } path
+                ? new HiddenPlace(path, credential.Directory) { Readable = [.. credential.Readable.Select(name => Path.Combine(path, name))] }
+                : new HiddenPlace(spelt, credential.Directory)
+                {
+                    Unplaced = $"{(variable is null ? "the home is" : variable + " names")} '{at}', on a device that is no drive and no share, whose place its text cannot tell, so {credential.Holds} there cannot be hidden",
+                };
+        }
     }
 
     /// <summary><paramref name="value"/> where it is a whole path; null where it is none.</summary>
@@ -262,4 +299,12 @@ public sealed record HiddenPlace(string Path, bool Directory)
 {
     /// <summary>The files inside it that stay read, each whole: what a program reads there by itself.</summary>
     public IReadOnlyList<string> Readable { get; init; } = [];
+    /// <summary>
+    /// Why no reader can tell where it is, in words that name the variable naming it: that variable's value is on a device
+    /// that is no drive and no share, whose place its text cannot tell (<see cref="PlatformPaths.MadeWhole"/>); null where
+    /// it is placed. Its <see cref="Path"/> is then the place as it is spelt, which no policy reads nor writes a rule of and
+    /// no isolation hides: every launch and execution of the agents' work that would hide it is refused, in these words and
+    /// <see cref="UserCredentials.UnplacedRemedy"/>'s.
+    /// </summary>
+    public string? Unplaced { get; init; }
 }

@@ -43,7 +43,10 @@ namespace DssHarness.Core.Agents;
 /// policy's own refusal (<see cref="AgentPolicy.RefusedWhileElevated"/>), for every rule of that policy assumes a user's
 /// powers. So is where a step whose policy resolves the agent's paths from another directory than the one it starts in -
 /// or from one that cannot be compared with it, blank or holding a character no path does - is recorded
-/// <see cref="AgentNotStartedBecause.ConfigurationWrong"/>: that policy would decide for places it is not asked about.
+/// <see cref="AgentNotStartedBecause.ConfigurationWrong"/>: that policy would decide for places it is not asked about. And
+/// so is one whose ground holds a place the user keeps credentials in that no reader can tell - a variable naming it on a
+/// device that is no drive and no share (<see cref="Isolation.HiddenPlace.Unplaced"/>) - in those words, naming the
+/// variable: no action could be kept from it.
 /// </para>
 /// <para>
 /// A result is what <c>result.json</c> says and what the engine reads: one a client answers that does not hold together
@@ -315,6 +318,17 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                 AgentNotStartedBecause.ConfigurationWrong,
                 Model: step.Model,
                 Error: elsewhere),
+                null);
+        }
+
+        if (step.Ground?.CredentialPlaces.Select(place => place.Unplaced).OfType<string>().FirstOrDefault() is { } unplaced)
+        {
+            // Never begun: a place the user keeps credentials in that no reader can tell could be hidden from no action.
+            return (new AgentRunResult(
+                AgentRunStatus.NotStarted,
+                AgentNotStartedBecause.ConfigurationWrong,
+                Model: step.Model,
+                Error: $"The step's agent was not started: {unplaced}: {Isolation.UserCredentials.UnplacedRemedy}."),
                 null);
         }
 

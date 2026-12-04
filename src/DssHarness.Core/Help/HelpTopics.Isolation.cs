@@ -401,7 +401,9 @@ public static partial class HelpTopics
         var leftOut = Agents.Isolation.UserCredentials.LeftOut.GroupBy(place => place.Why, StringComparer.Ordinal).Select(group => $"{string.Join(" and ", group.Select(place => place.Spelled))}, for {group.Key}");
 
         return "Hidden too, from every execution of the agents' work and a claude-code launch's own process alike, are the places the user "
-            + $"keeps credentials in: {string.Join(", ", declared)} - $NAME where this tool's own environment names one, "
+            + $"keeps credentials in: {string.Join(", ", declared)} - $NAME where this tool's own environment names one "
+            + "(on Windows a value by a device's prefix the place on a drive or a share it names, and one on a device that is "
+            + "no drive and no share refusing every launch and execution that would hide it, naming the variable), "
             + $"$XDG_CONFIG_HOME ~/.config where it names none, %APPDATA% AppData\\Roaming in the home where it names none. ssh's "
             + "known_hosts and config are read again, for ssh reads them itself to reach a host - but under MXC's container, "
             + "which grants nothing beneath a denial, where ssh's directory is hidden whole. agentPolicy.hiddenPlaces adds "

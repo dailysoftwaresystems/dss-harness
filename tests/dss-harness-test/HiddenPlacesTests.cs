@@ -559,6 +559,22 @@ public sealed class HiddenPlacesTests
     }
 
     /// <summary>
+    /// A '..' at a share the walk holds stays there, the share read as every root is read: this machine's own by a device's
+    /// prefix and 'unc' in lower case, which .NET's own reading takes for the directory a machine's name is in, where the
+    /// isolation's own places are on it.
+    /// </summary>
+    [Fact]
+    public void ADotDotAtAShareHeld_StaysAtThatShare()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows spells a share by a device's prefix.");
+        Assert.SkipUnless(Directory.Exists(@"\\localhost\C$"), "This machine shares no drive by its own name.");
+
+        var places = new HiddenPlaces(new HarnessFactory().FileSystem, [], [@"\\localhost\C$\tree"]);
+
+        Assert.Equal((@"\\?\unc\localhost\C$", false), places.Of(@"\\?\unc\localhost\C$\..", itself: true));
+    }
+
+    /// <summary>
     /// On Windows a drive letter is another machine's unless its device is a disk's as Windows names one: a letter the user
     /// mapped to a share, one behind a device the tool cannot tell, and one with no device. A path by it is hidden as it is
     /// spelt, and its root is never held. The share a mapped one names is the machine's as its own name is, so the isolation's

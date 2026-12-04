@@ -1056,6 +1056,28 @@ public sealed class AgentRunnerTests
     }
 
     /// <summary>
+    /// A step whose ground holds a place the user keeps credentials in that no reader can tell - a variable naming it on a
+    /// device that is no drive and no share - is never begun: no action could be kept from it. No client is taken, and the
+    /// record says why, naming the variable, and what to do.
+    /// </summary>
+    [Fact]
+    public async Task AStepWhoseGroundHoldsAPlaceNoReaderCanTell_IsNeverStarted()
+    {
+        using var temp = new TempDirectory();
+        var client = new FakeClient();
+        const string Why = @"GNUPGHOME names '\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg', on a device that is no drive and no share, whose place its text cannot tell, so GnuPG's private keys there cannot be hidden";
+        var unplaced = new DssHarness.Core.Agents.Isolation.HiddenPlace(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg\secring.gpg", Directory: false) { Unplaced = Why };
+        var step = Step(temp) with { Ground = PolicyGrounds.Of(WorkDirectory(temp), [], [WorkDirectory(temp)], [], [], [], credentialPlaces: [unplaced]) };
+
+        var result = await Runner(client).RunAsync(step, events: null, TestContext.Current.CancellationToken);
+
+        var said = $"The step's agent was not started: {Why}: set the variable to the place on a drive or a share, or unset it, before this tool starts.";
+        Assert.Equal((AgentRunStatus.NotStarted, AgentNotStartedBecause.ConfigurationWrong, said), (result.Status, result.NotStartedBecause, result.Error));
+        Assert.Null(client.Run);
+        Assert.Equal((AgentRunStatus.NotStarted, said), (ReadResult(temp).Status, ReadResult(temp).Error));
+    }
+
+    /// <summary>
     /// Whether the policy's directory is the one the agent starts in is asked as the file system there compares names,
     /// whatever the machine's own rule: the directory spelt in another case is the same where that volume finds a name in
     /// any case - the step is begun - and another where it tells cases apart - never begun.

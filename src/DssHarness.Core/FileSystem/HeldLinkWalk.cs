@@ -429,8 +429,9 @@ internal abstract class HeldLinkWalk
                 return at;
             }
 
-            var above = Path.GetDirectoryName(at.Path) ?? at.Path;
-            var spelt = Path.GetDirectoryName(at.Named) ?? at.Named;
+            // Read from the root as every root is read (PlatformPaths.DirectoryAbove): at a root it stays.
+            var above = PlatformPaths.DirectoryAbove(at.Path) ?? at.Path;
+            var spelt = PlatformPaths.DirectoryAbove(at.Named) ?? at.Named;
             HeldDirectory up;
 
             try

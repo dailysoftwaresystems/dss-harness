@@ -1575,9 +1575,15 @@ public sealed class AgentIsolation(
             heldAbsent.Add(pointer);
         }
 
-        // A place the user keeps credentials in that holds a tree or a place written would hide it with them.
+        // A place the user keeps credentials in that no reader can tell can be hidden nowhere; one that holds a tree or a place
+        // written would hide it with them.
         foreach (var credential in ground.CredentialPlaces)
         {
+            if (credential.Unplaced is { } unplaced)
+            {
+                return (IsolationProfile.Nothing, IsolationProfile.Nothing, (unplaced, UserCredentials.UnplacedRemedy));
+            }
+
             var real = Real(credential.Path);
 
             if (ground.Trees.Select(Real).Concat(written).Concat(open.Temp is { } own ? [own] : []).FirstOrDefault(root => IsolationProfile.Covers(real, root)) is { } held)

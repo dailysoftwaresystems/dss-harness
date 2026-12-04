@@ -208,9 +208,10 @@ public static class PlatformPaths
 
     /// <summary>
     /// Whether <paramref name="path"/> may name a root alone as Windows reads its text (<see cref="WindowsRoot"/>): its
-    /// root with nothing after it but what names that root itself (<see cref="StaysWhereItStarts"/>: separators, <c>.</c>
-    /// parts, <c>..</c> parts taking back what came before them) - a drive's, a share's, or either of them, or a volume, by
-    /// a device's or the object manager's prefix, whichever spelling Windows reads as whole names it, <c>C:\.</c> and
+    /// root with nothing after it but what Windows reads as that root itself (<see cref="StaysWhereItStarts"/> as Windows
+    /// reads it: separators, <c>.</c> parts, <c>..</c> parts taking back what came before them, and a last part of dots and
+    /// spaces alone, which Windows trims away) - a drive's, a share's, or either of them, or a volume, by a device's or the
+    /// object manager's prefix, whichever spelling Windows reads as whole names it, <c>C:\.</c>, <c>C:\...</c> and
     /// <c>\\machine\share\x\..</c> as much as <c>C:\</c> - or a root its text cannot place, which may be one. The one test
     /// every check that refuses a root asks, erring to refusing what cannot be told.
     /// </summary>
@@ -219,21 +220,87 @@ public static class PlatformPaths
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        return WindowsRoot(path) is not { } root || (root.Length > 0 && StaysWhereItStarts(path[root.Length..]));
+        return WindowsRoot(path) is not { } root || (root.Length > 0 && StaysWhereItStarts(path[root.Length..], windows: true));
     }
 
     /// <summary>
-    /// Whether <paramref name="path"/>, read from where it starts, names that place itself: its parts, at either separator,
-    /// <c>.</c> dropped and each <c>..</c> taking the part before it away - none where there is none, as at a root - leave
-    /// none, as <c>.</c>, <c>x/..</c> and nothing at all do. The one reading of what a path's <c>.</c> and <c>..</c> parts
-    /// leave that every check of a root or a home asks, as <see cref="RelativeAsWritten"/> resolves them.
+    /// Whether <paramref name="path"/>, read from where it starts, names that place itself as a system takes its parts
+    /// making a whole path of it (<see cref="PartsBelow"/>): they leave none, as <c>.</c>, <c>x/..</c> and nothing at all
+    /// do - and, as Windows reads it, <c>...</c> and <c>. </c> too, which it trims away at a path's end, where
+    /// <c>.../</c> keeps the name. The one reading of what a path's parts leave that every check of a root or a home asks.
     /// </summary>
     /// <param name="path">The path, from where it starts, as it is spelt.</param>
-    public static bool StaysWhereItStarts(string path)
+    /// <param name="windows">Whether it is read as Windows reads it, at either separator; else as Linux and macOS read it, at <c>/</c>.</param>
+    public static bool StaysWhereItStarts(string path, bool windows)
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        return Walked(path.Split('/', '\\'), kept: 0, relative: false) is [];
+        return PartsBelow(path, windows) is [];
+    }
+
+    /// <summary>
+    /// <paramref name="path"/> made whole as a system makes a whole path of its text: on Windows
+    /// (<paramref name="windows"/>) from its root - a drive's with its separator or a share's, a device's prefix naming
+    /// either read as the place it names (<see cref="WindowsUndeviced"/>) - each separator a backslash and its parts as
+    /// Windows takes them (<see cref="PartsBelow"/>), as <see cref="Path.GetFullPath(string)"/> answers there; on Linux and
+    /// macOS from <c>/</c>, its parts as they take them. No separator at its end but a drive's root's. Null where it is not
+    /// whole in that form - relative, rooted at no drive, from a drive with no separator but by a device's prefix, which is
+    /// never read from a current directory (<c>\\.\C:</c> is <c>C:\</c>) - or names a device that is no drive and no
+    /// share. The one reading of a place the user keeps credentials in, configured or named by a variable,
+    /// that every reader is handed and every check of one judges, on whichever machine reads it.
+    /// </summary>
+    /// <param name="path">The path as it is spelt.</param>
+    /// <param name="windows">Whether it is made whole as Windows makes one; else as Linux and macOS do.</param>
+    public static string? MadeWhole(string path, bool windows)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        if (!windows)
+        {
+            return path.StartsWith('/') ? "/" + string.Join('/', PartsBelow(path, windows: false)) : null;
+        }
+
+        if (WindowsUndeviced(path) is not { } plain || WindowsRoot(plain) is not { } root)
+        {
+            return null;
+        }
+
+        // A drive by a device's prefix is read from its root, never from a current directory on it: \\.\C: is C:\.
+        var drive = NamesADrive(root) && (root.Length == 3 || (root.Length == plain.Length && !ReferenceEquals(plain, path)));
+
+        if (!NamesAShare(plain) && !drive)
+        {
+            return null;
+        }
+
+        var parts = PartsBelow(plain[root.Length..], windows: true);
+        var whole = drive ? root[..2] + '\\' : root.Replace('/', '\\');
+
+        return parts.Count == 0 ? whole : whole.TrimEnd('\\') + '\\' + string.Join('\\', parts);
+    }
+
+    /// <summary>
+    /// The directory <paramref name="path"/> is in, read from its root as this machine reads it (<see cref="Root"/>): the
+    /// path up to its last separator, never shorter than its root - a drive's keeping its separator, <c>C:\</c>; null at a
+    /// root itself - a share's by a device's prefix and <c>unc</c> in any case among them - and where its text cannot place
+    /// one. The one reading of the place above a path that every walk of its names steps up to, never above where it began.
+    /// </summary>
+    /// <param name="path">The path as it is spelt.</param>
+    public static string? DirectoryAbove(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        ReadOnlySpan<char> separators = OperatingSystem.IsWindows() ? ['\\', '/'] : ['/'];
+
+        // A root and separators alone is that root.
+        if (Root(path) is not { } root || path.AsSpan(root.Length).TrimStart(separators).IsEmpty)
+        {
+            return null;
+        }
+
+        var last = path.AsSpan().LastIndexOfAny(separators);
+
+        return last < root.Length ? root : path[..last];
     }
 
     /// <summary>
@@ -526,6 +593,54 @@ public static class PlatformPaths
             else if (relative)
             {
                 return null;
+            }
+        }
+
+        return parts;
+    }
+
+    /// <summary>
+    /// The parts of <paramref name="path"/> below where it starts as a system takes them making a whole path of its text:
+    /// <c>.</c> and empty ones dropped and each <c>..</c> taking the part before it away, never past where it starts
+    /// (<see cref="Walked"/>); and on Windows, read at either separator, its own tidying first and last - a part a separator
+    /// follows that ends in one dot after anything but another loses that dot (<c>a.\b</c> is <c>a\b</c>, <c>a..\b</c>
+    /// stays), and where no separator ends the path the last part left loses its trailing dots and spaces, none left where
+    /// that is all it is (<c>x\...</c> and <c>x\. </c> are <c>x</c>, <c>x\...\</c> keeps it). The one reading of a path's
+    /// parts every check of a root or a home asks (<see cref="StaysWhereItStarts"/>) and every place is made whole by
+    /// (<see cref="MadeWhole"/>).
+    /// </summary>
+    /// <param name="path">The path, from where it starts, as it is spelt.</param>
+    /// <param name="windows">Whether it is read as Windows reads it; else as Linux and macOS read it, at <c>/</c>.</param>
+    private static List<string> PartsBelow(string path, bool windows)
+    {
+        if (!windows)
+        {
+            return Walked(path.Split('/'), kept: 0, relative: false)!;
+        }
+
+        var names = path.Split('/', '\\');
+
+        for (var at = 0; at < names.Length - 1; at++)
+        {
+            if (names[at] is [.., not '.', '.'])
+            {
+                names[at] = names[at][..^1];
+            }
+        }
+
+        var parts = Walked(names, kept: 0, relative: false)!;
+
+        if (names[^1].Length > 0 && parts.Count > 0)
+        {
+            var last = parts[^1].TrimEnd('.', ' ');
+
+            if (last.Length > 0)
+            {
+                parts[^1] = last;
+            }
+            else
+            {
+                parts.RemoveAt(parts.Count - 1);
             }
         }
 

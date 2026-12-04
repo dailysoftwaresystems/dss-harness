@@ -1689,6 +1689,38 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
+    /// A tool's variable that names a place the user keeps credentials in on a device that is no drive and no share - whose
+    /// place no reader can tell - keeps a launch and an execution from any isolation, for that place could be hidden nowhere:
+    /// saying the variable, what it holds, and the remedy.
+    /// </summary>
+    [Fact]
+    public async Task AVariableNamingAPlaceOnADeviceNoReaderCanTell_LeavesNoIsolation()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reads a device prefix.");
+
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var layout = new HarnessLayout(kit.Main, kit.Main);
+        string? Variable(string name) => name == "GNUPGHOME" ? @"\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg" : null;
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), Variable);
+        var ground = SideTaskPolicy.Ground(layout, config, [], UserCredentials.Of(config, home.Path, new HostPlatform().Current, Variable));
+
+        using var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
+        using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
+        var refused = (true,
+            @"GNUPGHOME names '\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg', on a device that is no drive and no share, whose place its text cannot tell, so GnuPG's private keys there cannot be hidden",
+            "set the variable to the place on a drive or a share, or unset it, before this tool starts");
+
+        Assert.Equal(refused, (isolated.Mechanism is null, isolated.Record.None, isolated.Remedy));
+        Assert.Equal(refused, (legs.Mechanism is null, legs.Without, legs.Remedy));
+
+        // Nor is it handed to what hides places from the tool's own reads, which could not tell it either.
+        Assert.DoesNotContain(isolation.Hidden(config, kit.Main), place => place.Path.StartsWith(@"\\?\Volume", StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// The tool's executions of the agents' work are kept from the places the user keeps credentials in as a launch is -
     /// found in its own home and where a tool's variable moves one - and a push over ssh reaches the user's SSH agent
     /// inside ssh's hidden directory, named to it at its real spelling, while an execution that reaches no agent is named

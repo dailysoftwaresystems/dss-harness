@@ -345,6 +345,27 @@ public sealed class LinkPathsTests
     }
 
     /// <summary>
+    /// A '..' at a root stays there, the root read as every root is read: a share's by a device's prefix and 'unc' in lower
+    /// case, which .NET's own reading takes for the directory a machine's name is in, among them. Walked where every name is
+    /// a directory, so nothing is asked of the share; and of this machine's own share by its name, where it has one.
+    /// </summary>
+    [Fact]
+    public void ADotDotAtARoot_StaysAtThatRoot_AShareByADevicesPrefixAmongThem()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows spells a share by a device's prefix.");
+
+        const string Share = @"\\?\unc\machine.invalid\share";
+
+        Assert.Equal(new LinkWalk.Place(Share, Share, Hidden: false), new AllDirectories().To(Share + @"\.."));
+        Assert.Equal(new LinkWalk.Place(Share, Share, Hidden: false), new AllDirectories().To(Share + @"\..\.."));
+
+        const string Own = @"\\?\unc\localhost\C$";
+
+        Assert.SkipUnless(Directory.Exists(Own), "This machine shares no drive by its own name.");
+        Assert.Equal(Own, LinkPaths.Resolve(Own + @"\.."));
+    }
+
+    /// <summary>
     /// The one look at what is there itself tells a link by the kind it is of itself where asked: on Windows a file's link
     /// a file and a directory's link or a junction a directory, whatever each leads to; elsewhere, where a link is of no kind
     /// of its own, a link. What is no link is what it is, and nothing is nothing; asked as itself, with no kind of its own
@@ -454,5 +475,11 @@ public sealed class LinkPathsTests
 
             return opened;
         }
+    }
+
+    /// <summary>The walk of the links along a path, taking every name for a directory and asking nothing of what is there.</summary>
+    private sealed class AllDirectories() : LinkWalk(new Dictionary<string, LinkWalk.Place>(StringComparer.Ordinal))
+    {
+        protected override bool IsDirectory(string path) => true;
     }
 }

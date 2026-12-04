@@ -198,7 +198,7 @@ public static class ClaudeSettings
 
     /// <summary>
     /// The deny rules of one ground: a read of each credential slot and Claude Code directory, and of
-    /// each place the user keeps credentials in - all a directory holds, a file itself - and
+    /// each place the user keeps credentials in that a reader can tell - all a directory holds, a file itself - and
     /// each restriction as Claude Code spells its own - a path rule absolute once for each root of
     /// the launch, but where its pattern there would
     /// cover a root the launch writes, a <c>Write</c> rule as an <c>Edit</c> rule, a <c>Web</c> rule a <c>WebFetch</c> domain rule and, where it
@@ -225,7 +225,8 @@ public static class ClaudeSettings
             yield return $"Read({Absolute(place)}/**)";
         }
 
-        foreach (var place in ground.CredentialPlaces.DistinctBy(place => place.Path, StringComparer.Ordinal))
+        // One no reader can tell is no rule's: a launch whose ground holds one is never begun (HiddenPlace.Unplaced).
+        foreach (var place in ground.CredentialPlaces.Where(place => place.Unplaced is null).DistinctBy(place => place.Path, StringComparer.Ordinal))
         {
             yield return place.Directory ? $"Read({Absolute(place.Path.Replace('\\', '/'))}/**)" : $"Read({Absolute(place.Path.Replace('\\', '/'))})";
         }

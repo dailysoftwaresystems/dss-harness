@@ -157,8 +157,9 @@ public sealed class UserCredentialsTests
 
     /// <summary>
     /// The places agentPolicy.hiddenPlaces names are added after the declared ones, never taking one away: under ~/ in the
-    /// home, a whole path as it is, a directory where it ends with a separator, else a file; one whole on another system
-    /// alone is none of this machine's.
+    /// home, a whole path as it is, a directory where it ends with a separator, else a file - a name Windows trims at a
+    /// path's end kept before the separator it ends with, so '~/.../' is that directory in the home and never the home
+    /// itself; one whole on another system alone is none of this machine's.
     /// </summary>
     [Fact]
     public void TheConfiguredPlaces_AreAddedAfterTheDeclaredOnes_NeverTakingOneAway()
@@ -166,7 +167,7 @@ public sealed class UserCredentialsTests
         using var home = new TempDirectory();
         using var elsewhere = new TempDirectory();
         var other = OperatingSystem.IsWindows() ? "/etc/vault/token" : @"C:\vault\token";
-        var config = new HarnessConfig { AgentPolicy = new AgentPolicyConfig { HiddenPlaces = ["~/.vault-token", "~/.config/sops/", elsewhere.Path + Path.DirectorySeparatorChar, Path.Combine(elsewhere.Path, "token"), other] } };
+        var config = new HarnessConfig { AgentPolicy = new AgentPolicyConfig { HiddenPlaces = ["~/.vault-token", "~/.config/sops/", "~/.../", elsewhere.Path + Path.DirectorySeparatorChar, Path.Combine(elsewhere.Path, "token"), other] } };
 
         var places = UserCredentials.Of(config, home.Path, PlatformId.Linux, _ => null);
         var declared = UserCredentials.Of(new HarnessConfig(), home.Path, PlatformId.Linux, _ => null);
@@ -176,6 +177,7 @@ public sealed class UserCredentialsTests
             [
                 (Path.Combine(home.Path, ".vault-token"), false),
                 (Path.Combine(home.Path, ".config", "sops"), true),
+                (Path.Combine(home.Path, "..."), true),
                 (elsewhere.Path, true),
                 (Path.Combine(elsewhere.Path, "token"), false),
             ],
@@ -206,12 +208,40 @@ public sealed class UserCredentialsTests
     }
 
     /// <summary>
+    /// On Windows a place a tool's variable names by a device's prefix is the place on the drive or the share it names, as
+    /// one configured is; one it names on a device that is no drive and no share is handed as it is spelt, no reader able to
+    /// tell it, with why in words that name the variable.
+    /// </summary>
+    [Fact]
+    public void OnWindows_AVariablesPlaceByADevicesPrefix_IsThePlaceItNames_AndOneOnNoDriveNorShareIsUnplaced()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reads a device prefix.");
+
+        using var home = new TempDirectory();
+        const string Volume = @"\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg";
+        const string Why = @"GNUPGHOME names '\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg', on a device that is no drive and no share, whose place its text cannot tell, so GnuPG's private keys there cannot be hidden";
+        var variables = new Dictionary<string, string>(StringComparer.Ordinal) { ["CARGO_HOME"] = @"\\?\C:\x", ["GNUPGHOME"] = Volume };
+
+        var places = UserCredentials.Of(new HarnessConfig(), home.Path, PlatformId.Windows, name => variables.GetValueOrDefault(name));
+
+        Assert.Equal(
+            [
+                (Volume + @"\private-keys-v1.d", true, Why),
+                (Volume + @"\secring.gpg", false, Why),
+                (@"C:\x\credentials.toml", false, (string?)null),
+                (@"C:\x\credentials", false, (string?)null),
+            ],
+            places.Where(place => !place.Path.StartsWith(home.Path, StringComparison.Ordinal)).Select(place => (place.Path, place.Directory, place.Unplaced)));
+    }
+
+    /// <summary>
     /// agentPolicy.hiddenPlaces is refused given empty - leaving it out adds none - and each entry that names no one place
     /// from the root, a drive or the home, climbs with '..', holds a pattern, names a device that is no drive and no share -
     /// a volume by its number, a pipe, the object manager's own tree - whose place the words policy could not tell, or is a
-    /// root or the home itself, its '.' parts read as nothing - a Windows root in every spelling it reads as whole, a share's
-    /// and by a device's prefix too - by its whole sentence; each whole place, under ~/ or from a root or a drive, by a
-    /// device's prefix or not, reads.
+    /// root or the home itself as each system makes it whole, its '.' parts read as nothing and its last part as Windows
+    /// trims it of dots and spaces - a Windows root in every spelling it reads as whole, a share's and by a device's prefix
+    /// too - by its whole sentence; each whole place, under ~/ or from a root or a drive, by a device's prefix or not,
+    /// reads, '~/.../' a directory in the home.
     /// </summary>
     [Fact]
     public void TheKey_IsRefusedGivenEmpty_AndEachEntryThatNamesNoOnePlace()
@@ -220,7 +250,7 @@ public sealed class UserCredentialsTests
         Assert.Empty(UserCredentials.Problems(new AgentPolicyConfig()));
         Assert.Empty(UserCredentials.Problems(new AgentPolicyConfig
         {
-            HiddenPlaces = ["~/.vault-token", "~/./.netrc", "/etc/secrets/", @"C:\secrets\token", @"\\.\C:\secrets\token", @"\\.\UNC\machine.invalid\share\token"],
+            HiddenPlaces = ["~/.vault-token", "~/./.netrc", "~/.../", "/etc/secrets/", @"C:\secrets\token", @"\\.\C:\secrets\token", @"\\.\UNC\machine.invalid\share\token"],
         }));
         Assert.Equal(
             ["agentPolicy.hiddenPlaces is given empty: leave the key out to hide no place but the declared ones"],
@@ -246,6 +276,13 @@ public sealed class UserCredentialsTests
                 @"agentPolicy.hiddenPlaces[16] 'C:\.' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
                 @"agentPolicy.hiddenPlaces[17] '\\.\C:\.' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
                 @"agentPolicy.hiddenPlaces[18] '\\machine.invalid\share\.' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
+                @"agentPolicy.hiddenPlaces[19] 'C:\ ' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
+                @"agentPolicy.hiddenPlaces[20] 'C:\...' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
+                @"agentPolicy.hiddenPlaces[21] '\\.\C:\...' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
+                @"agentPolicy.hiddenPlaces[22] '\\machine.invalid\share\ ' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
+                "agentPolicy.hiddenPlaces[23] '~/...' is the home itself, which holds the trees an agent works in: name the places inside it that hold credentials",
+                "agentPolicy.hiddenPlaces[24] '~/. ' is the home itself, which holds the trees an agent works in: name the places inside it that hold credentials",
+                @"agentPolicy.hiddenPlaces[25] '\\.\C:' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
             ],
             UserCredentials.Problems(new AgentPolicyConfig
             {
@@ -254,6 +291,7 @@ public sealed class UserCredentialsTests
                     "secrets/token", string.Empty, "~vault", "~/../other/.netrc", "~/.config/*/token", "~/", "/", @"C:\", @"\\.\C:\", @"\\machine.invalid\share",
                     @"\\.\pipe\secret", "//./GLOBALROOT/Device/HarddiskVolume3/secret", @"\\.\Volume{00000000-0000-0000-0000-000000000000}\secrets",
                     "~/.", "~/./", "/.", @"C:\.", @"\\.\C:\.", @"\\machine.invalid\share\.",
+                    @"C:\ ", @"C:\...", @"\\.\C:\...", @"\\machine.invalid\share\ ", "~/...", "~/. ", @"\\.\C:",
                 ],
             }));
     }

@@ -89,6 +89,23 @@ public sealed partial class AgentPolicyTests
         Assert.Equal(new AgentPolicyAnswer.Denied(Rule, AgentPolicySource.Builtin, $"'{credentials}' lies in a place the user keeps credentials in: no file tool of an agent reads or writes one"), policy.Write(credentials));
     }
 
+    /// <summary>
+    /// A place the user keeps credentials in that no reader can tell - a variable naming it on a device that is no drive and
+    /// no share - leaves the policy made, never thrown, and every path a file tool asks about refused in its words, naming
+    /// the variable: none could be told to lie outside it.
+    /// </summary>
+    [Fact]
+    public void APlaceTheUserKeepsCredentialsInThatNoReaderCanTell_RefusesEveryPath_NamingItsVariable()
+    {
+        using var ground = Ground();
+        const string Why = @"GNUPGHOME names '\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg', on a device that is no drive and no share, whose place its text cannot tell, so GnuPG's private keys there cannot be hidden";
+        var policy = ground.Policy(credentialPlaces: [new HiddenPlace(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg\secring.gpg", Directory: false) { Unplaced = Why }]);
+        var denied = new AgentPolicyAnswer.Denied("the user's credentials", AgentPolicySource.Builtin, Why);
+
+        Assert.Equal(denied, policy.Read(Path.Combine(ground.Worktree, "README.md")));
+        Assert.Equal(denied, policy.Write(Path.Combine(ground.Worktree, "README.md")));
+    }
+
     [Fact]
     public void AWriteOutsideTheWritableRootsIsRefused_NamingThem()
     {
