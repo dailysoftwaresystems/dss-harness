@@ -31,7 +31,7 @@ namespace DssHarness.Core.Git;
 /// <param name="records">The records every process's launches keep; none where left out, and then a pin says what this process's launches pinned alone.</param>
 public sealed class GitDirectoryPins(GitWorkRecords? records = null)
 {
-    private readonly ConcurrentDictionary<string, GitDirectoryPin> _pins = new(HeldDirectory.NamesComparer);
+    private readonly ConcurrentDictionary<string, GitDirectoryPin> _pins = new(PathCase.Comparer);
 
     /// <summary>The records every process's launches keep (<see cref="GitWorkRecords"/>); null where none is kept.</summary>
     public GitWorkRecords? Records { get; } = records;
@@ -71,11 +71,11 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
         _pins.AddOrUpdate(
             key,
             pinned,
-            (_, was) => string.Equals(was.GitDirectory, gitDirectory, HeldDirectory.NamesCompared) && string.Equals(was.CommonDirectory, commonDirectory, HeldDirectory.NamesCompared)
+            (_, was) => string.Equals(was.GitDirectory, gitDirectory, PathCase.Compared) && string.Equals(was.CommonDirectory, commonDirectory, PathCase.Compared)
                 ? pinned with
                 {
                     GitMirrored = writesGitDirectory || was.GitMirrored,
-                    Written = was.Written is { } before && written is not null ? [.. before.Union(written, HeldDirectory.NamesComparer)] : null,
+                    Written = was.Written is { } before && written is not null ? [.. before.Union(written, PathCase.Comparer)] : null,
                 }
                 : pinned);
     }
@@ -283,7 +283,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
 
     /// <summary>Whether the path <paramref name="key"/> is <paramref name="directory"/> or below it, both as <see cref="Key"/> spells them, as the system compares names.</summary>
     private static bool AtOrBelow(string directory, string key)
-        => Key(directory) is var root && (string.Equals(root, key, HeldDirectory.NamesCompared) || key.StartsWith(root + Path.DirectorySeparatorChar, HeldDirectory.NamesCompared));
+        => Key(directory) is var root && (string.Equals(root, key, PathCase.Compared) || key.StartsWith(root + Path.DirectorySeparatorChar, PathCase.Compared));
 
     /// <summary>
     /// Whether <paramref name="gitDirectory"/> is a submodule's git directory strictly inside the modules directory of a
@@ -303,7 +303,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     /// </summary>
     private static bool InModules(GitDirectoryPin pin, string whole)
         => new[] { Path.Join(pin.GitDirectory, Modules), Path.Join(pin.CommonDirectory, Modules) }
-            .Any(modules => PathContainment.IsBelow(modules, whole, HeldDirectory.NamesCompared));
+            .Any(modules => PathContainment.IsBelow(modules, whole, PathCase.Compared));
 
     /// <summary>The deepest tree of <paramref name="pinned"/> <paramref name="key"/> is below, by what the paths say alone; null where none.</summary>
     private static GitDirectoryPin? Deepest(IReadOnlyDictionary<string, GitDirectoryPin> pinned, string key)
@@ -312,7 +312,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
 
         foreach (var pin in pinned.Values)
         {
-            if (key.StartsWith(pin.Tree + Path.DirectorySeparatorChar, HeldDirectory.NamesCompared)
+            if (key.StartsWith(pin.Tree + Path.DirectorySeparatorChar, PathCase.Compared)
                 && (below is null || pin.Tree.Length > below.Tree.Length))
             {
                 below = pin;
@@ -425,8 +425,8 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
 
         var worktrees = Path.Join(pin.CommonDirectory, Worktrees);
 
-        if (PathContainment.IsBelow(worktrees, whole, HeldDirectory.NamesCompared)
-            && string.Equals(Path.GetDirectoryName(whole), worktrees, HeldDirectory.NamesCompared))
+        if (PathContainment.IsBelow(worktrees, whole, PathCase.Compared)
+            && string.Equals(Path.GetDirectoryName(whole), worktrees, PathCase.Compared))
         {
             return new GitPinnedAt(new GitDirectoryPin(at, whole, pin.CommonDirectory) { Hidden = pin.Hidden, Written = pin.Written, From = from }, null);
         }
@@ -459,13 +459,13 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
         get
         {
             var pins = Pinned().Values.Select(Recorded).ToList();
-            var mirrored = pins.Where(pin => pin.GitMirrored).SelectMany(pin => new[] { Key(pin.GitDirectory), Key(pin.CommonDirectory) }).Distinct(HeldDirectory.NamesComparer).ToList();
+            var mirrored = pins.Where(pin => pin.GitMirrored).SelectMany(pin => new[] { Key(pin.GitDirectory), Key(pin.CommonDirectory) }).Distinct(PathCase.Comparer).ToList();
 
             // Whether the work may write in a directory: a place it writes holding it, or a git directory of its own.
             bool Writes(string directory) => WorkWrites(directory) || (Key(directory) is var key && mirrored.Any(git => AtOrBelow(git, key)));
 
             return [.. pins
-                .GroupBy(pin => Path.Join(pin.CommonDirectory, "objects"), HeldDirectory.NamesComparer)
+                .GroupBy(pin => Path.Join(pin.CommonDirectory, "objects"), PathCase.Comparer)
                 .Select(one => one.Select(pin => Path.Join(pin.CommonDirectory, "objects")).Min(StringComparer.Ordinal)!)
                 .Order(StringComparer.Ordinal)
                 .Select(objects => new GitObjectStore(objects, AnchorOf(objects, Writes), Writes(objects)))];
@@ -556,7 +556,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     /// makes of a repository of its own carries whole (<see cref="FileSystem.TreeMirror"/>).
     /// </summary>
     internal IReadOnlyList<string> SealedConfigurations
-        => [.. Pinned().Values.Select(Recorded).Where(pin => !pin.GitMirrored).Select(pin => Path.Join(pin.CommonDirectory, "config")).Distinct(HeldDirectory.NamesComparer)];
+        => [.. Pinned().Values.Select(Recorded).Where(pin => !pin.GitMirrored).Select(pin => Path.Join(pin.CommonDirectory, "config")).Distinct(PathCase.Comparer)];
 
     /// <summary>
     /// Every pin in force, by its tree's key: this process's own, and each tree a live launch of another process of the tool's
@@ -570,7 +570,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
             return _pins;
         }
 
-        var pinned = new Dictionary<string, GitDirectoryPin>(_pins, HeldDirectory.NamesComparer);
+        var pinned = new Dictionary<string, GitDirectoryPin>(_pins, PathCase.Comparer);
 
         foreach (var pin in recorded)
         {
@@ -581,7 +581,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
         return pinned;
     }
 
-    /// <summary>A directory as the pins are kept by: whole, with no separator at its end - compared as the system compares names (<see cref="HeldDirectory.NamesCompared"/>), the one rule the mirrors and their locks keep too.</summary>
+    /// <summary>A directory as the pins are kept by: whole, with no separator at its end - compared as the system compares names (<see cref="PathCase.Compared"/>), the one rule the mirrors and their locks keep too.</summary>
     private static string Key(string directory) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
 }
 
@@ -596,7 +596,7 @@ internal sealed record GitObjectStore(string Objects, string Anchor, bool Writte
 {
     /// <summary>
     /// <paramref name="stores"/>, each by its object directory whole with no separator at its end, by the one rule of whether
-    /// two paths are one place (<see cref="HeldDirectory.NamesComparer"/>): what a directory a line of alternates names is
+    /// two paths are one place (<see cref="PathCase.Comparer"/>): what a directory a line of alternates names is
     /// looked up in at one step, never by a scan of them - the first of the stores where two spell one place.
     /// </summary>
     /// <param name="stores">The stores.</param>
@@ -604,7 +604,7 @@ internal sealed record GitObjectStore(string Objects, string Anchor, bool Writte
     {
         ArgumentNullException.ThrowIfNull(stores);
 
-        var byObjects = new Dictionary<string, GitObjectStore>(HeldDirectory.NamesComparer);
+        var byObjects = new Dictionary<string, GitObjectStore>(PathCase.Comparer);
 
         foreach (var store in stores)
         {

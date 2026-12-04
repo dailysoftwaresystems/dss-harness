@@ -126,7 +126,7 @@ public sealed class HeldDirectory : IDisposable
 
         foreach (var from in new[] { given, System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(anchor)) }.Distinct(StringComparer.Ordinal))
         {
-            var relative = SpeltPath.Relative(from, whole, NamesCompared);
+            var relative = SpeltPath.Relative(from, whole, PathCase.Compared);
 
             if (relative == ".")
             {
@@ -143,24 +143,7 @@ public sealed class HeldDirectory : IDisposable
     }
 
     /// <summary>
-    /// How names are compared wherever the tool asks whether two paths are one place, or one inside another - a path told
-    /// below an anchor, the pins, the mirrors and their locks, the agents' repositories inside the main checkout, the places a
-    /// launch's isolation names: in any letter case where the system takes one for another, as Windows and macOS do, and on
-    /// any system whose rule the tool does not know, where taking two spellings for one place errs safe; letter by letter on
-    /// Linux alone. The one rule of it: the agents' repositories, the main checkout a mark names and the trees an engine's
-    /// session keeps ask it, and so does the machine's comparison of paths (<see cref="Platform.IHostPlatform.PathComparison"/>),
-    /// which answers it - never another rule beside it.
-    /// </summary>
-    internal static readonly StringComparison NamesCompared = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-
-    /// <summary>
-    /// The same rule as a comparer (<see cref="NamesCompared"/>): what a set or a dictionary of places is keyed by, so one
-    /// place spelt in two cases is one key where the system takes one for the other.
-    /// </summary>
-    internal static readonly StringComparer NamesComparer = StringComparer.FromComparison(NamesCompared);
-
-    /// <summary>
-    /// <paramref name="name"/> spelt one way for every spelling the system takes for it (<see cref="NamesCompared"/>): in
+    /// <paramref name="name"/> spelt one way for every spelling the system takes for it (<see cref="PathCase.Compared"/>): in
     /// capitals where it takes any letter case for another, as that comparison compares, else as it is - what a name made of
     /// a place, a lock's or a mirror's, is made from, so every spelling of the place makes the one name.
     /// </summary>
@@ -169,7 +152,7 @@ public sealed class HeldDirectory : IDisposable
     {
         ArgumentNullException.ThrowIfNull(name);
 
-        return NamesCompared == StringComparison.OrdinalIgnoreCase ? name.ToUpperInvariant() : name;
+        return PathCase.Compared == StringComparison.OrdinalIgnoreCase ? name.ToUpperInvariant() : name;
     }
 
     /// <summary>

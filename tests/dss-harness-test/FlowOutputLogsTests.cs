@@ -777,14 +777,14 @@ public sealed class FlowOutputLogsTests
 
     /// <summary>
     /// Where the system takes one letter case for another, a path spelt in another case is in the run's places, by the one
-    /// rule of whether two paths are one place (<see cref="HeldDirectory.NamesCompared"/>): one inside the repository's
+    /// rule of whether two paths are one place (<see cref="PathCase.Compared"/>): one inside the repository's
     /// orchestrators is refused, and an agent's tree whose mark names the run's main checkout in another case is the
     /// run's, a path in it that it does not ignore refused.
     /// </summary>
     [Fact]
     public async Task APathSpeltInAnotherCase_IsInTheRunsPlaces_WhereTheSystemTakesOneCaseForAnother()
     {
-        Assert.SkipUnless(HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
+        Assert.SkipUnless(PathCase.Compared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
 
         var (repository, _) = await FlowServiceTests.RepositoryAsync(Paused);
         using var disposed = repository;

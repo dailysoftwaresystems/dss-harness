@@ -75,7 +75,7 @@ public sealed partial class AgentPolicy
         .. _rules.Where(pair => pair.Rule.PathPattern is not null && pair.Rule.Verb is AgentRuleVerb.Write)
             .SelectMany(pair => _allRoots.Select(root => (pair.Rule.PathPattern!, root, Refusals))),
         .. _worktreePolicyWrites.Concat(_protectedPaths).SelectMany(pair => _allRoots.Select(root => (pair.Pattern, root, Refusals))),
-        .. _writes.SelectMany(pair => _allRoots.Append(_workingRoot).Select(root => (pair.Pattern, root, _platform.PathComparison))),
+        .. _writes.SelectMany(pair => _allRoots.Append(_workingRoot).Select(root => (pair.Pattern, root, Permits(root)))),
     ];
 
     /// <summary>

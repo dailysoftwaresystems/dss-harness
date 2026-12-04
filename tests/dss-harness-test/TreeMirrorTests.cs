@@ -871,7 +871,7 @@ public sealed class TreeMirrorTests
     [Fact]
     public void AStoreSpeltInTwoCases_IsOneMirror_WhereTheSystemTakesOneCaseForAnother()
     {
-        Assert.SkipUnless(HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, WhyCases);
+        Assert.SkipUnless(PathCase.Compared == StringComparison.OrdinalIgnoreCase, WhyCases);
 
         using var temp = new TempDirectory();
         var (tree, place) = Scene(temp);

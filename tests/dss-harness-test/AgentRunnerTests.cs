@@ -69,16 +69,16 @@ public sealed class AgentRunnerTests
     }
 
     /// <summary>
-    /// A launch the engine decided runs with no isolation of the operating system's says so at its start, in its own
-    /// stream, right after the run starts; the client is handed what a Claude Code launch's whole process runs under, never
+    /// A Claude Code launch the engine decided runs with no isolation of the operating system's says so as Claude Code
+    /// starts, in its own stream, right after the run starts; the client is handed what its whole process runs under, never
     /// the decision its asker releases; and the result records the isolation the launch ran under - one that runs under a
-    /// mechanism says no notice and records the mechanism.
+    /// mechanism says no notice and records the mechanism, and so does one whose client throws, its process started.
     /// </summary>
     [Fact]
     public async Task ALaunchWithoutIsolation_SaysSoAtItsStart_AndItsResultRecordsWhatItRanUnder()
     {
         using var temp = new TempDirectory();
-        var client = new FakeClient { Script = (run, _, _) => Task.FromResult(Completed(run)) };
+        var client = new FakeClient { Name = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient.ClientName, Script = (run, _, _) => Task.FromResult(Completed(run)) };
         var without = new DssHarness.Core.Agents.Isolation.LaunchIsolation("preferred", null, "bubblewrap is not here", "install it");
         var seen = new List<AgentEvent>();
 
@@ -98,6 +98,11 @@ public sealed class AgentRunnerTests
         Assert.Equal(under.ForClaudeCode, client.Run!.Isolation);
         Assert.Same(under.Mechanism, client.Run.Isolation!.Mechanism);
         Assert.Equal(new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { Mechanism = "bubblewrap", Version = "0.9.0" }, isolated.Isolation);
+
+        var throwing = new FakeClient { Name = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient.ClientName, Script = (_, _, _) => throw new HarnessException(HarnessExit.CommandFailed, "the client failed") };
+
+        await Assert.ThrowsAsync<HarnessException>(() => Runner(throwing).RunAsync(Step(temp) with { Isolation = under, Attempt = 3 }, events: null, TestContext.Current.CancellationToken));
+        Assert.Equal(new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { Mechanism = "bubblewrap", Version = "0.9.0" }, ReadResult(temp).Isolation);
     }
 
     /// <summary>
@@ -109,7 +114,7 @@ public sealed class AgentRunnerTests
     public async Task ALaunchOverALegacyLinkedWorktree_SaysSoAtItsStart()
     {
         using var temp = new TempDirectory();
-        var client = new FakeClient { Script = (run, _, _) => Task.FromResult(Completed(run)) };
+        var client = new FakeClient { Name = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient.ClientName, Script = (run, _, _) => Task.FromResult(Completed(run)) };
         var isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0"), null, null)
         {
             LegacyWorktrees = [$"'{Path.Combine(temp.Path, "wt")}' is a linked worktree an earlier version made: git add and fetch fail there; delete-agent and a new agent give it a repository of its own"],
@@ -131,7 +136,7 @@ public sealed class AgentRunnerTests
     public async Task ALaunchUnderAMechanismThatLeavesSomething_SaysIt_AndOneThatMadeAPointer_Fails()
     {
         using var temp = new TempDirectory();
-        var client = new FakeClient { Script = (run, _, _) => Task.FromResult(Completed(run)) };
+        var client = new FakeClient { Name = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient.ClientName, Script = (run, _, _) => Task.FromResult(Completed(run)) };
         const string Made = "'x' was made while it ran";
         var leaving = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0") { Leaves = "abstract Unix sockets" }, null, null)
         {
@@ -1048,6 +1053,39 @@ public sealed class AgentRunnerTests
             TestContext.Current.CancellationToken);
 
         Assert.NotEqual(AgentRunStatus.NotStarted, same.Status);
+    }
+
+    /// <summary>
+    /// Whether the policy's directory is the one the agent starts in is asked as the file system there compares names,
+    /// whatever the machine's own rule: the directory spelt in another case is the same where that volume finds a name in
+    /// any case - the step is begun - and another where it tells cases apart - never begun.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ThePolicysDirectory_IsTheAgentsAsItsVolumeComparesNames(bool folds)
+    {
+        using var temp = new TempDirectory();
+        var starts = WorkDirectory(temp);
+        Directory.CreateDirectory(starts);
+        var otherCase = PathCase.OtherCase(starts)!;
+        var client = new FakeClient();
+        var step = Step(temp) with { Ground = PolicyGrounds.Of(otherCase, [], [starts], [], [], []) };
+
+        var result = await new AgentRunner([client], new CaseOf(Disk(), starts, folds), Elevation.User, TimeProvider.System)
+            .RunAsync(step, events: null, TestContext.Current.CancellationToken);
+
+        if (folds)
+        {
+            Assert.NotEqual(AgentRunStatus.NotStarted, result.Status);
+        }
+        else
+        {
+            Assert.Equal(
+                (AgentRunStatus.NotStarted, AgentNotStartedBecause.ConfigurationWrong, $"The step's policy resolves the agent's paths from '{otherCase}', but the agent starts in '{starts}'."),
+                (result.Status, result.NotStartedBecause, result.Error));
+            Assert.Null(client.Run);
+        }
     }
 
     /// <summary>

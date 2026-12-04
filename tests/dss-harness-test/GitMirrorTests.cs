@@ -1817,7 +1817,10 @@ public sealed class GitMirrorTests
     /// group's remotes, every remote for --all, the remote a push goes to by default, and the path a word spells only where
     /// git has no remote by it - none of the tree for a fetch, a listing or a reading of origin's. As it stands, a
     /// repository git reaches in a place the work writes - the tree among them - is refused, said as over a mirror; and a
-    /// command whose repositories are not known is refused both ways.
+    /// command whose repositories are not known is refused both ways. A repository's path is placed as git places it: read
+    /// from the tree's top, wherever git is asked; a file:// URL's escapes decoded and its host passed over - on Windows a
+    /// share, which cannot be placed; a '~' as git's home, and a user's home by name refused; each place git's opening of a
+    /// repository tries, its .git file followed.
     /// </summary>
     [Fact]
     public void TheNamesAVerbsCommandLineGives_AreWeighed_ThoseInTheTreeMet_ThoseItCannotMeetRefused()
@@ -1830,7 +1833,13 @@ public sealed class GitMirrorTests
         var team = Path.Combine(written, "team");
         var inTree = Path.Combine(tree, "x.cfg");
         var idx = Path.Combine(written, "p.idx");
-        bool Writes(string place) => PathContainment.IsInsideOrSame(written, place, HeldDirectory.NamesCompared) || PathContainment.IsInsideOrSame(tree, place, HeldDirectory.NamesCompared);
+        var bare = temp.Combine("bare");
+        var linked = temp.Combine("linked");
+        Directory.CreateDirectory(linked);
+        File.WriteAllText(Path.Combine(linked, ".git"), $"gitdir: {Path.Combine(written, "g")}\n");
+        var placing = new GitPlacing(temp.Path, GitMirrors.FollowedOn(new PhysicalFileSystem(FilePermissionsFactory.Create())));
+        bool Writes(string place) => PathContainment.IsInsideOrSame(written, place, PathCase.Compared) || PathContainment.IsInsideOrSame(tree, place, PathCase.Compared)
+            || PathContainment.IsInsideOrSame(bare + ".git", place, PathCase.Compared);
         var listed = ConfigListed(
             ("remote.origin.url", "https://example.invalid/r.git"),
             ("remote.inside.url", "sub/r"),
@@ -1843,14 +1852,33 @@ public sealed class GitMirrorTests
             ("branch.main.remote", "origin"));
         string OutOf(string named, string whole) => $"{named}, which leads to '{whole}', out of the tree from where it is asked, and git runs over the tree's mirror, where that name leads elsewhere - a name out of the tree is given whole";
         string WrittenBy(string named) => $"{named}, a place an isolated agent's work writes, which git would open as it stands - a file of the tree is named from where git is asked, so git opens it over the tree's mirror";
-        var other = OutOf("it names '../other'", temp.Combine("other"));
-        var up = OutOf("it names 'up', a remote whose address is '../up'", temp.Combine("up"));
-        var upOfG = OutOf("it names 'g', a group that holds 'up', a remote whose address is '../up'", temp.Combine("up"));
+        string Out(string named, string whole) => $"{named}, which leads to '{whole}', out of the tree from its top, where git reads a path it reaches, and git runs over the tree's mirror, where that path leads elsewhere - a path out of the tree is given whole";
+        string Unplaced(string address, string why) => $"it names '{address}', which git opens at a place the tool cannot work out: {why}";
+        var other = Out("it names '../other'", temp.Combine("other"));
+        var up = Out("it names 'up', a remote whose address is '../up'", temp.Combine("up"));
+        var upOfG = Out("it names 'g', a group that holds 'up', a remote whose address is '../up'", temp.Combine("up"));
         var teamUp = Opened($"it names 'team/up', a remote whose address is '{team}'");
         var writtenAddress = Opened($"it names 'file://{written}'");
+        var escaped = $"file://{written[..^"written".Length]}%77ritten";
+        var slashed = "file:///" + written.Replace('\\', '/');
+        var user = Unplaced("~nobody/x", "git reads '~nobody' as that user's home, which the tool does not look up");
 
-        foreach (var (arguments, directory, meets, refused, standing) in new (string[], string, bool, string?, string?)[]
+        // A share on a host, where the system reads one (Windows): placed nowhere, refused; elsewhere a host git passes over.
+        const string Share = @"\\localhost\share\x";
+        var hosted = written.StartsWith('/') ? "file://localhost" + written : null;
+        (string[], string, bool, string?, string?)[] systems = hosted is null
+            ? [(["ls-remote", Share], tree, false, Unplaced(Share, $"it names a share on a host, '{Share}', which the tool cannot tell from a place on this machine"), Unplaced(Share, $"it names a share on a host, '{Share}', which the tool cannot tell from a place on this machine"))]
+            : [(["ls-remote", hosted], tree, false, Opened($"it names '{hosted}'"), Opened($"it names '{hosted}'"))];
+
+        foreach (var (arguments, directory, meets, refused, standing) in systems.Concat(new (string[], string, bool, string?, string?)[]
         {
+            (["fetch", "--", "../other"], below, false, other, null),
+            (["ls-remote", escaped], tree, false, Opened($"it names '{escaped}'"), Opened($"it names '{escaped}'")),
+            (["ls-remote", slashed], tree, false, Opened($"it names '{slashed}'"), Opened($"it names '{slashed}'")),
+            (["ls-remote", "~/written"], tree, false, Opened("it names '~/written'"), Opened("it names '~/written'")),
+            (["ls-remote", "~nobody/x"], tree, false, user, user),
+            (["ls-remote", bare], tree, false, Opened($"it names '{bare}'"), Opened($"it names '{bare}'")),
+            (["ls-remote", linked], tree, false, Opened($"it names '{linked}'"), Opened($"it names '{linked}'")),
             (["tag", "-F", "NOTES.md", "v1"], tree, true, null, null),
             (["tag", "-FNOTES.md", "v1"], tree, true, null, null),
             (["tag", "-aF", "NOTES.md", "v1"], tree, true, null, null),
@@ -1886,33 +1914,44 @@ public sealed class GitMirrorTests
             (["rev-parse", "HEAD"], tree, false, null, null),
             (["status", "--", "../x"], tree, false, null, null),
             (["config", "--file", "../x.cfg", "--list"], tree, false, OutOf("its option '--file' names '../x.cfg'", temp.Combine("x.cfg")), null),
-            (["push", "--repo=../other", "main"], tree, true, OutOf("its option '--repo' names '../other'", temp.Combine("other")), Opened("it names 'main'")),
+            (["push", "--repo=../other", "main"], tree, true, Out("its option '--repo' names '../other'", temp.Combine("other")), Opened("it names 'main'")),
             (["fetch", "--", "../other"], tree, false, other, null),
             (["fetch", "--depth", "1", "../other"], tree, false, other, null),
             (["fetch", "--fil", "blob:none", "../other"], tree, false, other, null),
             (["fetch", "up"], tree, false, up, null),
             (["remote", "show", "-n", "up"], tree, false, up, null),
-            (["remote", "add", "-t", "main", "up2", "../up2"], tree, false, OutOf("it names '../up2'", temp.Combine("up2")), null),
-            (["push"], tree, false, OutOf("it names no repository, and git pushes to 'up', a remote whose address is '../up'", temp.Combine("up")), null),
+            (["remote", "add", "-t", "main", "up2", "../up2"], tree, false, Out("it names '../up2'", temp.Combine("up2")), null),
+            (["push"], tree, false, Out("it names no repository, and git pushes to 'up', a remote whose address is '../up'", temp.Combine("up")), null),
             (["fetch", "--multiple", "g"], tree, false, upOfG, null),
+            (["fetch", "--multiple", "--no-multiple", written], tree, false, Opened($"it names '{written}'"), Opened($"it names '{written}'")),
             (["fetch", "g"], tree, true, upOfG, Opened("it names 'g'")),
-            (["fetch", "--all"], tree, true, OutOf("its option '--all' reaches 'up', a remote whose address is '../up'", temp.Combine("up")), Opened("its option '--all' reaches 'inside', a remote whose address is 'sub/r'")),
+            (["fetch", "--all"], tree, true, Out("its option '--all' reaches 'up', a remote whose address is '../up'", temp.Combine("up")), Opened("its option '--all' reaches 'inside', a remote whose address is 'sub/r'")),
             (["fetch", "team/up"], tree, false, teamUp, teamUp),
             (["maintenance", "register", "--config-file", "../c"], tree, false, OutOf("its option '--config-file' names '../c'", temp.Combine("c")), null),
             (["config", "-f", inTree, "--list"], tree, false, WrittenBy($"its option '-f' names '{inTree}'"), null),
             (["index-pack", "-o", idx, outside], tree, false, WrittenBy($"its option '-o' names '{idx}'"), null),
             (["ls-remote", "file://" + written], tree, false, writtenAddress, writtenAddress),
             (["fast-import", "--allow-unsafe-features"], tree, false, "its option '--allow-unsafe-features' lets its input name the files it opens, which the tool cannot weigh", null),
-        })
+        }))
         {
-            Assert.Equal((meets, refused, standing), GitMirrors.Naming(arguments, directory, tree, Writes, ReachOf(arguments, listed)));
+            Assert.Equal((meets, refused, standing), GitMirrors.Naming(arguments, directory, tree, Writes, ReachOf(arguments, listed), placing));
+        }
+
+        // No word, and one remote, not origin: git reaches it, so it is weighed.
+        var alone = ConfigListed(("remote.up.url", written));
+
+        foreach (var (verb, goes) in new[] { ("push", "pushes to"), ("fetch", "reaches"), ("ls-remote", "reaches") })
+        {
+            var opened = Opened($"it names no repository, and git {goes} 'up', its one remote, a remote whose address is '{written}'");
+
+            Assert.Equal((false, opened, opened), GitMirrors.Naming([verb], tree, tree, Writes, ReachOf([verb], alone), placing));
         }
 
         const string Unlisted = "git could not list its configuration (fatal: bad config line 1 in file x)";
 
-        Assert.Equal((false, $"which repositories it reaches is not known: {Unlisted}", $"which repositories it reaches is not known: {Unlisted}"), GitMirrors.Naming(["fetch", "origin"], tree, tree, Writes, GitRemoteReach.NotKnown(Unlisted)));
-        Assert.Equal((false, "which repositories it reaches is not known: git was not asked", "which repositories it reaches is not known: git was not asked"), GitMirrors.Naming(["push"], tree, tree, Writes, null));
-        Assert.Equal((false, null, null), GitMirrors.Naming(["remote", "get-url", "origin"], tree, tree, Writes, null));
+        Assert.Equal((false, $"which repositories it reaches is not known: {Unlisted}", $"which repositories it reaches is not known: {Unlisted}"), GitMirrors.Naming(["fetch", "origin"], tree, tree, Writes, GitRemoteReach.NotKnown(Unlisted), placing));
+        Assert.Equal((false, "which repositories it reaches is not known: git was not asked", "which repositories it reaches is not known: git was not asked"), GitMirrors.Naming(["push"], tree, tree, Writes, null, placing));
+        Assert.Equal((false, null, null), GitMirrors.Naming(["remote", "get-url", "origin"], tree, tree, Writes, null, placing));
     }
 
     /// <summary>
@@ -1923,10 +1962,11 @@ public sealed class GitMirrorTests
     /// empty address clears those before it for a newer git, which then reads the name, and an older git keeps them, so both
     /// are weighed; a remote with no address to fetch from reads a legacy file, then its name; a push reaches those it pushes
     /// to besides; a group's remotes are each looked up in turn, every group once, a cycle among them; --multiple reaches
-    /// configured remotes, a legacy file's among them, and groups alone; --all and a remote update every remote the skip
-    /// settings of any git leave, skipDefaultUpdate alone among them; no word, the branch's
-    /// remote or origin, fetch.all's remotes too, and for a push its push remote, remote.pushDefault, its remote or origin,
-    /// a group's remotes as a word's; a remote update with no word the group default where one is set, and with a last word
+    /// configured remotes, a legacy file's among them, and groups alone, the last of it and --no-multiple winning, by a whole
+    /// name or a start; --all and a remote update every remote the skip settings of any git leave, skipDefaultUpdate alone
+    /// among them, the last of --all and --no-all winning; no word, the branch's remote, else the sole remote where git
+    /// has one alone, as a newer git picks it, and origin, as an older git does, fetch.all's remotes too, and for a push
+    /// its push remote, remote.pushDefault, its remote, else so, a group's remotes as a word's; a remote update with no word the group default where one is set, and with a last word
     /// default where none is, every remote; a remote added, its address, a remote's name among them; a pull as a fetch, an
     /// option whose value one git takes from the next word and another only glued (its -j) weighing every word after it;
     /// and a fetch's newer options' values never taken for its repository. A legacy file that
@@ -1995,17 +2035,24 @@ public sealed class GitMirrorTests
             (a, ["fetch", "--multiple", "x", "a"], "main", [("../a", Of("it names 'a'", "../a"))]),
             (a, ["fetch", "-m", "x"], "main", []),
             (a, ["fetch", "x", "a", "--multiple"], "main", [("../a", Of("it names 'a'", "../a"))]),
+            (a, ["fetch", "--multiple", "--no-multiple", "../w"], "main", [("../w", "it names '../w'")]),
+            (a, ["fetch", "-m", "--no-mul", "../w"], "main", [("../w", "it names '../w'")]),
+            (a, ["fetch", "--no-multiple", "--multiple", "x", "a"], "main", [("../a", Of("it names 'a'", "../a"))]),
+            (skips, ["fetch", "--all", "--no-al"], "main", []),
+            (skips, ["fetch", "--no-all", "--all"], "main", [("../a", Of("its option '--all' reaches 'a'", "../a")), ("../h", Of("its option '--all' reaches 'h'", "../h")), ("../t", Of("its option '--all' reaches 't'", "../t"))]),
             (skips, ["fetch", "--all"], "main", [("../a", Of("its option '--all' reaches 'a'", "../a")), ("../h", Of("its option '--all' reaches 'h'", "../h")), ("../t", Of("its option '--all' reaches 't'", "../t"))]),
             (skips, ["remote", "update"], "main", [("../a", Of("it names no remote, and git reaches 'a'", "../a")), ("../h", Of("it names no remote, and git reaches 'h'", "../h")), ("../t", Of("it names no remote, and git reaches 't'", "../t"))]),
             (defaults, ["fetch"], "main", [("../u", Of("it names no repository, and git reaches 'up'", "../u"))]),
             (defaults, ["fetch"], null, [("../o", Of("it names no repository, and git reaches 'origin'", "../o"))]),
-            (a, ["fetch"], "main", []),
+            (a, ["fetch"], "main", [("../a", Of("it names no repository, and git reaches 'a', its one remote", "../a"))]),
+            (a, ["push"], "main", [("../a", Of("it names no repository, and git pushes to 'a', its one remote", "../a"))]),
+            (ConfigListed(("remote.origin.url", "../o")), ["fetch"], "main", [("../o", Of("it names no repository, and git reaches 'origin'", "../o"))]),
             (ConfigListed(("branch.main.remote", "nowhere")), ["ls-remote"], "main", [("nowhere", "it names no repository, and git reaches 'nowhere'")]),
-            (a + ConfigListed(("fetch.all", "true")), ["fetch"], "main", [("../a", Of("it names no repository, and git's fetch.all reaches 'a'", "../a"))]),
-            (a + ConfigListed(("fetch.all", "maybe")), ["fetch"], "main", [("../a", Of("it names no repository, and git's fetch.all reaches 'a'", "../a"))]),
-            (a + ConfigListed(("fetch.all", "false")), ["fetch"], "main", []),
+            (a + ConfigListed(("fetch.all", "true")), ["fetch"], "main", [("../a", Of("it names no repository, and git reaches 'a', its one remote", "../a")), ("../a", Of("it names no repository, and git's fetch.all reaches 'a'", "../a"))]),
+            (a + ConfigListed(("fetch.all", "maybe")), ["fetch"], "main", [("../a", Of("it names no repository, and git reaches 'a', its one remote", "../a")), ("../a", Of("it names no repository, and git's fetch.all reaches 'a'", "../a"))]),
+            (a + ConfigListed(("fetch.all", "false")), ["fetch"], "main", [("../a", Of("it names no repository, and git reaches 'a', its one remote", "../a"))]),
             (a + ConfigListed(("fetch.all", "true")), ["fetch", "a"], "main", [("../a", Of("it names 'a'", "../a"))]),
-            (a + ConfigListed(("fetch.all", "true")), ["ls-remote"], "main", []),
+            (a + ConfigListed(("fetch.all", "true")), ["ls-remote"], "main", [("../a", Of("it names no repository, and git reaches 'a', its one remote", "../a"))]),
             (pushes, ["push"], "main", [("../pr", Of("it names no repository, and git pushes to 'pr'", "../pr"))]),
             (pushes, ["push"], "other", [("../pd", Of("it names no repository, and git pushes to 'pd'", "../pd"))]),
             (ConfigListed(("branch.main.remote", "br"), ("remote.br.url", "../br")), ["push"], "main", [("../br", Of("it names no repository, and git pushes to 'br'", "../br"))]),
@@ -2038,6 +2085,14 @@ public sealed class GitMirrorTests
 
         Assert.Empty(lost.Addresses);
         Assert.Equal("a legacy file git keeps the remote 'lost' in could not be read", lost.Unknown);
+
+        // The sole remote a newer git picks and the origin git 2.30 picks, each weighed: here a legacy file keeps origin.
+        var both = ReachOf(["fetch"], a, "main", name => name == "origin" ? new GitLegacyRemote(true, ["../lo"]) : new GitLegacyRemote(false, []))!;
+
+        Assert.Equal(
+            [("../a", Of("it names no repository, and git reaches 'a', its one remote", "../a")), ("../lo", Of("it names no repository, and git reaches 'origin'", "../lo"))],
+            both.Addresses);
+        Assert.Null(both.Unknown);
 
         // git's own options before the verb, every question's; no question where the command line asks none of git's remotes.
         Assert.Equal(["-c", "remote.x.url=../x", "--no-pager"], GitMirrors.RemotesAsked(["-c", "remote.x.url=../x", "--no-pager", "fetch", "x"])!.Global);
@@ -2311,8 +2366,8 @@ public sealed class GitMirrorTests
         {
             Assert.Equal(
                 (128, $"'git fetch rel' is refused in '{tree}', a tree an isolated agent works over: it names 'rel', a remote whose address is '../rel', which leads "
-                    + $"to '{Path.GetFullPath("../rel", tree)}', out of the tree from where it is asked, and git runs over the tree's mirror, where that name leads "
-                    + "elsewhere - a name out of the tree is given whole"),
+                    + $"to '{Path.GetFullPath("../rel", tree)}', out of the tree from its top, where git reads a path it reaches, and git runs over the tree's "
+                    + "mirror, where that path leads elsewhere - a path out of the tree is given whole"),
                 (outOfTheTree.ExitCode, outOfTheTree.StandardError));
             Assert.Equal([["fetch", "team/in"], ["fetch", "safe"]], runner.Reached);
         }
@@ -3468,7 +3523,7 @@ public sealed class GitMirrorTests
 
     /// <summary>
     /// Where the system takes one letter case for another, one place spelt in two cases is one place to the pins, the mirrors
-    /// and the lock alike (<see cref="HeldDirectory.NamesCompared"/>): a tree another process's live launch pinned as it spells
+    /// and the lock alike (<see cref="PathCase.Compared"/>): a tree another process's live launch pinned as it spells
     /// it is this process's pin under the other spelling, and once this process pins it too, its own pin is the one met under
     /// either; a git over it under the second spelling meets the mirror the first made - the same place, never a second one -
     /// with the stamp it wrote, so nothing is made again (a file left in the place stays); and the place has one lock.
@@ -3481,7 +3536,7 @@ public sealed class GitMirrorTests
     [InlineData(true)]
     public async Task OnePlaceSpeltInTwoCases_IsOnePin_OneMirror_OneStamp_AndOneLock_WhereTheSystemTakesOneCaseForAnother(bool spellingKept)
     {
-        Assert.SkipUnless(HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, "Only where the system takes one letter case for another is one place spelt in two.");
+        Assert.SkipUnless(PathCase.Compared == StringComparison.OrdinalIgnoreCase, "Only where the system takes one letter case for another is one place spelt in two.");
 
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();

@@ -74,13 +74,13 @@ public sealed class RepositoryLocatorTests
     /// <summary>
     /// An agent's repository git names its own main checkout in another letter case than its root is spelt is that
     /// checkout where the system takes one case for another, by the one rule of whether two paths are one place
-    /// (<see cref="HeldDirectory.NamesCompared"/>): its mark is read, and the tree is placed under the main checkout the
+    /// (<see cref="PathCase.Compared"/>): its mark is read, and the tree is placed under the main checkout the
     /// mark names, never under itself.
     /// </summary>
     [Fact]
     public async Task AnAgentsRepositoryGitSpellsInAnotherCase_IsPlacedUnderItsMarksMainCheckout_WhereTheSystemTakesOneCaseForAnother()
     {
-        Assert.SkipUnless(HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
+        Assert.SkipUnless(PathCase.Compared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
 
         using var temp = new TempDirectory();
         var main = Directory.CreateDirectory(temp.Combine("main")).FullName.Replace('\\', '/');
@@ -279,13 +279,13 @@ public sealed class AgentRepositoryMarkTests
     /// <summary>
     /// A mark whose main checkout is spelt in another letter case than git spells that checkout's top, of a repository
     /// that borrows the objects git names in its own spelling, is lent them where the system takes one case for another:
-    /// the mark asks the one rule of whether two paths are one place (<see cref="HeldDirectory.NamesCompared"/>), as the
+    /// the mark asks the one rule of whether two paths are one place (<see cref="PathCase.Compared"/>), as the
     /// agents' repositories that reuse it do.
     /// </summary>
     [Fact]
     public async Task AMarksMainCheckoutSpeltInAnotherCase_IsLentItsObjects_WhereTheSystemTakesOneCaseForAnother()
     {
-        Assert.SkipUnless(HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
+        Assert.SkipUnless(PathCase.Compared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
 
         using var temp = new TempDirectory();
         var main = Directory.CreateDirectory(temp.Combine("main")).FullName;

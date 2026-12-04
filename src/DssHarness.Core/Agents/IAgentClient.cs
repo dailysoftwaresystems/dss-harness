@@ -663,8 +663,9 @@ public sealed record AgentStepRequest(
     public Action<AgentCodebaseGiven>? CodebaseGiven { get; init; }
 
     /// <summary>
-    /// The operating system's isolation the launch runs under - the mechanism and what it denies Claude Code's own process,
-    /// or why there is none - as the engine decided it from the ground; null where none was decided.
+    /// The operating system's isolation an attempt of the launch that starts Claude Code's process runs under - the
+    /// mechanism and what it denies that process, or why there is none - as the engine decided it from the ground: said,
+    /// handed and recorded by that attempt alone, never by one an API client serves; null where none was decided.
     /// </summary>
     public Isolation.LaunchIsolation? Isolation { get; init; }
 

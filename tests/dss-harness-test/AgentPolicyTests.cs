@@ -104,6 +104,34 @@ public sealed partial class AgentPolicyTests
             denied.Reason);
     }
 
+    /// <summary>
+    /// A write is let through a writable root as the root's own volume compares names, whatever the system's rule: the root
+    /// spelt in another case is another place on a volume that tells cases apart - refused, though macOS takes the two for
+    /// one - and the root itself on one that finds a name in any case - let through, though Linux tells the two apart.
+    /// </summary>
+    [Theory]
+    [InlineData(PlatformId.MacOs, false)]
+    [InlineData(PlatformId.Linux, true)]
+    public void AWriteInAWritableRoot_IsLetThroughAsTheRootsVolumeComparesNames(PlatformId platform, bool folds)
+    {
+        using var ground = Ground(platform);
+        var disk = new PhysicalFileSystem(FilePermissionsFactory.Create());
+        var root = disk.ResolveLinks(Path.GetFullPath(ground.Worktree));
+        var policy = ground.Policy(files: inner => new CaseOf(inner, root, folds));
+        var asked = Path.Combine(PathCase.OtherCase(root)!, "made.txt");
+
+        var answer = policy.Write(asked);
+
+        Assert.Equal(
+            folds
+                ? AgentPolicyAnswer.Allow
+                : new AgentPolicyAnswer.Denied(
+                    "the writable roots",
+                    AgentPolicySource.Builtin,
+                    $"'{disk.ResolveLinks(asked)}' is outside the writable roots of this agent: {root}, {disk.ResolveLinks(Path.GetFullPath(ground.WorkDirectory))}"),
+            answer);
+    }
+
     [Fact]
     public void WriteAndReadRulesMatchThePathAsItStandsUnderEachRoot()
     {
@@ -1157,9 +1185,10 @@ public sealed partial class AgentPolicyTests
             string? workDirectory = null,
             IReadOnlyList<HiddenPlace>? credentialPlaces = null,
             AgentStepStart? stepStart = null,
-            TreeDirectories? writesTree = null)
+            TreeDirectories? writesTree = null,
+            Func<IFileSystem, IFileSystem>? files = null)
             => new(
-                new PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create())),
+                (files ?? (inner => new PassThroughFileSystem(inner)))(new PhysicalFileSystem(FilePermissionsFactory.Create())),
                 HostDoubles.Platform(platform, home: home),
                 PolicyGrounds.Of(
                     worktree ?? Worktree,

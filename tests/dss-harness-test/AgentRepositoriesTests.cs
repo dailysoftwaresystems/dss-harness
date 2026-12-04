@@ -737,7 +737,7 @@ public sealed class AgentRepositoriesTests
     /// <summary>
     /// A way inside the main checkout spelt in another letter case - a worktrees root configured so - is inside it where the
     /// system takes one case for another, by the one rule of whether two paths are one place
-    /// (<see cref="HeldDirectory.NamesCompared"/>): a link on the way refuses the making, and one made on it after the look
+    /// (<see cref="PathCase.Compared"/>): a link on the way refuses the making, and one made on it after the look
     /// is never followed by the making nor the take-back - the directory made by handles held from the main checkout's root -
     /// so nothing is made where either leads.
     /// </summary>
@@ -746,7 +746,7 @@ public sealed class AgentRepositoriesTests
     [InlineData(true)]
     public async Task AWayInsideTheMainCheckoutSpeltInAnotherCase_KeepsItsLinkChecks_WhereTheSystemTakesOneCaseForAnother(bool linkedAfterTheLook)
     {
-        Assert.SkipUnless(HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
+        Assert.SkipUnless(PathCase.Compared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
 
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();

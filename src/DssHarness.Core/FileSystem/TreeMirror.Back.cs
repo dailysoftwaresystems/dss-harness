@@ -1825,7 +1825,7 @@ internal readonly record struct BackRoots(string Tree, string Work, string? Comm
     /// How a path of the common directory is said from the tree: after the tree's <c>.git</c> where the common directory is
     /// that, else after the common directory whole (<see cref="TreeMirror"/>).
     /// </summary>
-    public string GitSaid => Common is { } common && string.Equals(System.IO.Path.TrimEndingDirectorySeparator(common), System.IO.Path.Join(Tree, GitFile.Name), HeldDirectory.NamesCompared)
+    public string GitSaid => Common is { } common && string.Equals(System.IO.Path.TrimEndingDirectorySeparator(common), System.IO.Path.Join(Tree, GitFile.Name), PathCase.Compared)
         ? GitFile.Name
         : Common ?? GitFile.Name;
 }
