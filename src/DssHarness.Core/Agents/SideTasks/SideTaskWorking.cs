@@ -766,7 +766,11 @@ internal sealed class Working
         return launch.Post(line);
     }
 
-    /// <summary>The turn's record, from the run's result: when it began, what it ran on and how it ended.</summary>
+    /// <summary>
+    /// The turn's record, from the run's result: when it began, what it ran on, how it ended and the isolation the runner
+    /// recorded of it - the mechanism where an attempt started a process of the agent's, else that none was needed; none
+    /// where the turn was stopped before the runner gave its result, which says it beside the run.
+    /// </summary>
     private SideTaskTurn TurnOf(AgentRunResult result, DateTimeOffset began)
         => new(
             began,
@@ -780,7 +784,7 @@ internal sealed class Working
             result.Status,
             SideTaskPolicy.Said)
         {
-            Isolation = _now.Isolation.Record,
+            Isolation = result.Isolation,
         };
 
     /// <summary>

@@ -197,8 +197,15 @@ public sealed partial class HelpTests
 
     /// <summary>
     /// The runners topic says where an input's value comes from, in which order, that a secret never
-    /// gives it one, what becomes of one with none, what --input refuses, and that a secret does not
-    /// go there.
+    /// gives it one, what becomes of one with none, what --input refuses, that a secret does not
+    /// go there, and that an agent's call never gives a value a shell would read as commands, one an
+    /// interpreter would run as code, or one standing where the line names what runs - a shell's script
+    /// file, fish's and csh's too, a variable's name and each value the table of the variables that
+    /// choose what runs names, each listed with the families it does not, each package an install takes,
+    /// each file a test runner runs, where an interpreter takes its code from, each of the one table of
+    /// interpreters and package runners listed, and what a program a package runner runs runs in turn -
+    /// nor one after a program a value names, nor one in a line read only in part, unless its input
+    /// declares a pattern, which a person's --input is not held to.
     /// </summary>
     [Fact]
     public async Task RunnersTopic_SaysWhereAnInputsValueComesFrom()
@@ -216,6 +223,46 @@ public sealed partial class HelpTests
             "--input takes one name=value each time it is given",
             "an empty value and a name given twice",
             "a secret stays in",
+            "so is a value a step's line splices into the script it hands a shell - sh -c's and the words after it, which the script may "
+                + "run, cmd /c's, pwsh -Command's, the command line ssh hands the remote shell: each script the reader of heavy commands "
+                + "reads - or into the code it hands an interpreter on its command line, or one standing where the line names what runs: "
+                + "the program a command runs, the script file it hands a shell - fish's and csh's script and script file too, whose grammar "
+                + "it does not read, and those of a shell a runner starts, setsid bash x.sh - a variable's name, and the value of each "
+                + "variable that chooses what runs, by the shell's own table and the cited table of them, in any case - "
+                + $"{CommandAnalysis.VariablesSaid}, whose meaning to the program that reads it the table does not tell, so one there is "
+                + "refused as unread - and the code, script, module, package, command, program or loaded file an interpreter or a package "
+                + "runner is given, each package an install takes, each file a test runner runs, and where it takes the code it runs from - "
+                + "php -c and -d, node --env-file, deno --config and --import-map, the categories python -W imports - by the one table of "
+                + $"them - {CommandAnalysis.InterpretersSaid}, each name also with its version after it, python3.12 - and what a program a "
+                + "package runner runs by its name runs in turn, each wrapper and shell among it read as the command's own, npx env FOO=1 "
+                + "node x.js - or one after a program another input's value names, which reads it by a grammar of its own, or names "
+                + "anywhere in a line that reader cannot read whole, an option of a wrapper's, a runner's or an interpreter's that it does "
+                + "not read, or a command it does not name of one whose commands it reads whole, among what leaves a line unread, unless "
+                + "the input declares a pattern, the person's own word on what its value may be;",
+
+            // Each place the one table reads, by its own words: Python's warnings' categories and the settings its code is chosen
+            // by, PHP's settings files, the files node --test runs, the packages npm installs, deno test's files.
+            "by the one table of them - python/pythonw/pypy -c -m -W -X --check-hash-based-pycs, its script; py -c -m -W -X "
+                + "--check-hash-based-pycs -V -2 -3, its script; node/nodejs -e --eval -p --print -pe -r --require --import --loader "
+                + "--experimental-loader --run --env-file --env-file-if-exists --experimental-config-file --snapshot-blob --openssl-config -C "
+                + "--conditions --test-reporter --experimental-sea-config --build-snapshot-config, its script, each word after --test; perl "
+                + "-e -E -M -m -I -d -F -x, its script; ruby -e -r -I -C -x, its script; php -r -B -R -E --run --process-begin --process-code "
+                + "--process-end -f --file -F --process-file -z --zend-extension -c --php-ini -d --define -t --docroot, its script;",
+            "deno eval repl run/serve task test/bench install/i/add/cache/upgrade/outdated compile init; bun",
+            "npm --package --prefix --registry --cache --userconfig --workspace -w, its command, npm exec/x run/run-script/rum/urn "
+                + "install/i/in/ins/inst/insta/instal/isnt/isnta/isntal/isntall/add/update/up/upgrade/udpate/link/ln/rebuild/rb/install-test/it "
+                + "pack/publish init/create explore config/c (set get/delete/list/ls/edit/fix) set;",
+            "pip -r --requirement -c --constraint -e --editable -i --index-url",
+
+            // The variables: the shell's own table first, then the cited one, then each family it does not name.
+            "LD_PRELOAD, LD_AUDIT, DYLD_INSERT_LIBRARIES, SHELLOPTS, BASH_FUNC_*, GIT_CONFIG_KEY_*, GIT_CONFIG_VALUE_*, GIT_CONFIG_COUNT, "
+                + "GIT_CONFIG_PARAMETERS, LD_LIBRARY_PATH, DYLD_LIBRARY_PATH,",
+            "PYTHONPATH, PYTHONHOME, PYTHONSTARTUP, PYTHONWARNINGS,",
+            "and any other name of LD_*, DYLD_*, PYTHON*, NODE_*, PERL*, RUBY*, JAVA*, JDK_*, DOTNET_*, CORECLR_*, COR_*, NUGET_*, "
+                + "MSBUILD*, NPM_CONFIG_*, YARN_*, PNPM_*, BUN_*, DENO_*, UV_*, PIP_*, PIPX_*, GEM_*, CARGO_*, RUST*, CGO_*, PHP*, R_*, "
+                + "whose meaning",
+            $"Each is refused naming the input, and a line that splices it with its step. A host running one of the call's legs is told "
+                + $"the values are an agent's and holds them so by its own values. A person's own {CommandLineInputs.Option} is held to none of these.",
         })
         {
             Assert.Contains(text, words, StringComparison.Ordinal);

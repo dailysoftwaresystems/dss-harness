@@ -1,4 +1,6 @@
 using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
+using System.Text;
 using DssHarness.Core.Execution;
 using Microsoft.Win32.SafeHandles;
 
@@ -124,7 +126,7 @@ public sealed class HeldDirectory : IDisposable
 
         foreach (var from in new[] { given, System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(anchor)) }.Distinct(StringComparer.Ordinal))
         {
-            var relative = SpeltPath.Relative(from, whole, NamesCompared);
+            var relative = SpeltPath.Relative(from, whole, PathCase.Compared);
 
             if (relative == ".")
             {
@@ -140,8 +142,25 @@ public sealed class HeldDirectory : IDisposable
         throw new ArgumentException($"'{path}' is not below '{anchor}'.", nameof(path));
     }
 
-    /// <summary>How names are compared where a path is told below an anchor: in any letter case where the system takes one for another, as Windows and macOS do.</summary>
-    internal static readonly StringComparison NamesCompared = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+    /// <summary>
+    /// <paramref name="name"/> spelt one way for every spelling the system takes for it (<see cref="PathCase.Compared"/>): in
+    /// capitals where it takes any letter case for another, as that comparison compares, else as it is - what a name made of
+    /// a place, a lock's or a mirror's, is made from, so every spelling of the place makes the one name.
+    /// </summary>
+    /// <param name="name">A name or a path.</param>
+    internal static string Folded(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+
+        return PathCase.Compared == StringComparison.OrdinalIgnoreCase ? name.ToUpperInvariant() : name;
+    }
+
+    /// <summary>
+    /// A name made of the place <paramref name="place"/>, whole: the SHA-256 of its spelling folded as the system compares
+    /// names (<see cref="Folded"/>), in hexadecimal - one name for every spelling of the place, and never one of another.
+    /// </summary>
+    /// <param name="place">The place, whole.</param>
+    internal static string KeyOf(string place) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Folded(place))));
 
     /// <summary>
     /// The directory <paramref name="name"/> in this one, held: opened as itself, a link refused, made where it is not there
@@ -236,7 +255,19 @@ public sealed class HeldDirectory : IDisposable
     /// <param name="name">One name.</param>
     /// <exception cref="UnauthorizedAccessException">This process may not read it, so where it leads cannot be told.</exception>
     /// <exception cref="IOException">It could not be read.</exception>
-    internal LinkTarget? LinkOf(string name) => _native.LinkAt(_handle, Checked(name), Child(name));
+    internal LinkTarget? LinkOf(string name) => LinkOf(name, Child(name));
+
+    /// <summary>
+    /// <see cref="LinkOf(string)"/>, the link spelt <paramref name="path"/>: what it says from where it is is told from the
+    /// directory that path is in (<see cref="WindowsLinks.Parse(ReadOnlySpan{byte}, string)"/>). So a walk that spells a
+    /// directory otherwise than it holds it - below a volume it reached by its number, held by that number and spelt by the
+    /// name the system gives the volume - has what a link there says told where it makes that whole.
+    /// </summary>
+    /// <param name="name">One name.</param>
+    /// <param name="path">The link, whole, as the caller spells it.</param>
+    /// <exception cref="UnauthorizedAccessException">This process may not read it, so where it leads cannot be told.</exception>
+    /// <exception cref="IOException">It could not be read.</exception>
+    internal LinkTarget? LinkOf(string name, string path) => _native.LinkAt(_handle, Checked(name), path);
 
     /// <summary>How the entry <paramref name="name"/> of this directory stands itself, a link as the link; null where nothing is there.</summary>
     /// <param name="name">One name.</param>
@@ -284,7 +315,7 @@ public sealed class HeldDirectory : IDisposable
     /// read, a pipe never waited on.
     /// </summary>
     /// <param name="name">One name.</param>
-    /// <returns>The file, opened to read; a <see cref="FileStream"/>, whose handle tells its mode (<see cref="CopyInto(string, HeldDirectory, string)"/>).</returns>
+    /// <returns>The file, opened to read; a <see cref="FileStream"/>, whose handle tells its mode (<see cref="CopyInto(string, HeldDirectory, string, DateTime?)"/>).</returns>
     /// <exception cref="LinkOnTheWayException">It is a link.</exception>
     /// <exception cref="FileNotFoundException">Nothing is there.</exception>
     /// <exception cref="IOException">It is no regular file, or could not be opened.</exception>
@@ -317,7 +348,11 @@ public sealed class HeldDirectory : IDisposable
     /// Whether the file is to outlive a machine that stops once this returns: its bytes made durable before it is put in
     /// place, and this directory's entries after (<see cref="IHeldNative.Synced"/>) - as a journal is, before what it plans.
     /// </param>
-    public void Write(string name, Action<Stream> write, Func<UnixFileMode, UnixFileMode>? mode = null, Action<Stream>? check = null, bool durable = false)
+    /// <param name="written">
+    /// The time the file is given as its last write once written, in UTC - a copy's source's, so a write in place since,
+    /// which the system gives the time it is made at, moves it; null for the time the system gives it.
+    /// </param>
+    public void Write(string name, Action<Stream> write, Func<UnixFileMode, UnixFileMode>? mode = null, Action<Stream>? check = null, bool durable = false, DateTime? written = null)
     {
         ArgumentNullException.ThrowIfNull(write);
 
@@ -330,6 +365,11 @@ public sealed class HeldDirectory : IDisposable
         {
             write(stream);
             stream.Flush();
+
+            if (written is { } at)
+            {
+                File.SetLastWriteTimeUtc(stream.SafeFileHandle, at);
+            }
 
             if (durable)
             {
@@ -942,19 +982,37 @@ public sealed class HeldDirectory : IDisposable
     /// <param name="name">One name in this directory, a regular file.</param>
     /// <param name="into">The directory the copy is made in.</param>
     /// <param name="newName">Its name there.</param>
+    /// <param name="written">The time the copy is given as its last write (<see cref="Write"/>); null for the time the system gives it.</param>
+    /// <returns>What the copy holds, by its SHA-256, taken from the bytes as they were copied: read once.</returns>
     /// <exception cref="LinkOnTheWayException">A link stands at <paramref name="name"/>.</exception>
     /// <exception cref="FileNotFoundException">Nothing is there.</exception>
     /// <exception cref="IOException">It is no regular file, or could not be read or copied.</exception>
-    internal void CopyInto(string name, HeldDirectory into, string newName)
+    internal byte[] CopyInto(string name, HeldDirectory into, string newName, DateTime? written = null)
     {
         ArgumentNullException.ThrowIfNull(into);
 
         using var opened = OpenRead(name);
+        using var digest = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
 
         // The mode is read through the handle where the system keeps one; Write asks for it on those systems alone.
         UnixFileMode? mode = OperatingSystem.IsWindows() ? null : File.GetUnixFileMode(opened.SafeFileHandle);
 
-        into.Write(newName, stream => opened.CopyTo(stream), mode: mode is { } kept ? _ => kept : null);
+        into.Write(newName, stream => Copied(opened, stream, digest), mode: mode is { } kept ? _ => kept : null, written: written);
+
+        return digest.GetHashAndReset();
+    }
+
+    /// <summary>Copies <paramref name="from"/> into <paramref name="to"/> to its end, each piece added to <paramref name="digest"/> as it goes.</summary>
+    private static void Copied(Stream from, Stream to, System.Security.Cryptography.IncrementalHash digest)
+    {
+        var buffer = new byte[81920];
+        int read;
+
+        while ((read = from.Read(buffer)) > 0)
+        {
+            digest.AppendData(buffer.AsSpan(0, read));
+            to.Write(buffer.AsSpan(0, read));
+        }
     }
 
     /// <summary>Removes a file begun and not put in place; one that cannot be is left, and never hides why it was not placed.</summary>
@@ -1052,13 +1110,13 @@ public sealed class HeldDirectory : IDisposable
         CopyLink(entry.Name, into, newName);
     }
 
-    /// <summary>What the link named by bytes that are no UTF-8 says, byte for byte; null where no link is there. A told name's link is read by <see cref="LinkOf"/>.</summary>
+    /// <summary>What the link named by bytes that are no UTF-8 says, byte for byte; null where no link is there. A told name's link is read by <see cref="LinkOf(string)"/>.</summary>
     /// <param name="entry">The entry, in this directory, named by bytes that are no UTF-8.</param>
     /// <exception cref="ArgumentException">Its name is told.</exception>
     internal byte[]? LinkSays(HeldName entry)
         => entry.Bytes is { } bytes ? _native.LinkSays(_handle, bytes, Child(entry)) : throw new ArgumentException($"'{entry.Name}' is a told name, whose link is read as it says where it leads.", nameof(entry));
 
-    /// <summary><see cref="CopyInto(string, HeldDirectory, string)"/> of a regular file by the name a listing gave it: its bytes where those are no UTF-8.</summary>
+    /// <summary><see cref="CopyInto(string, HeldDirectory, string, DateTime?)"/> of a regular file by the name a listing gave it: its bytes where those are no UTF-8.</summary>
     /// <param name="entry">The file, in this directory.</param>
     /// <param name="into">The directory the copy is made in.</param>
     /// <param name="newName">Its name there, told.</param>
@@ -1346,14 +1404,23 @@ internal interface IHeldNative
     SafeFileHandle OpenLock(SafeFileHandle parent, string name, string path);
 
     /// <summary>
-    /// Takes the lock of the file <paramref name="file"/> holds, <paramref name="shared"/> or exclusive, for as long as that
-    /// handle is open: each handle opened of the file is a holder of its own, in this process as in another, so two opens
-    /// exclude each other as two processes do; and a process that ends lets go of what it held by the system's own hand.
+    /// Takes the lock of the file <paramref name="file"/> holds, <paramref name="shared"/> or exclusive, until it is let go
+    /// (<see cref="Unlock"/>) or the handle and every copy of it are closed: each handle opened of the file is a holder of
+    /// its own, in this process as in another, so two opens exclude each other as two processes do; and a process that ends
+    /// lets go of what it held by the system's own hand.
     /// Where <paramref name="wait"/>, it waits for the holders it cannot be held beside; else it answers false at once where one
     /// holds the file so.
     /// </summary>
     /// <exception cref="IOException">The system could not take the lock.</exception>
     bool Lock(SafeFileHandle file, bool shared, bool wait, string path);
+
+    /// <summary>
+    /// Lets go of the lock <see cref="Lock"/> took through <paramref name="file"/>, for every copy of the handle at once: a
+    /// program this process starts holds a copy of each handle it has open from its start until it runs its own code (on Linux
+    /// and macOS, from its fork to its exec), and closing the handle alone lets go only once the last copy is closed.
+    /// </summary>
+    /// <exception cref="IOException">The system could not let it go.</exception>
+    void Unlock(SafeFileHandle file, string path);
 
     /// <summary>Renames an entry as itself from one held directory into another, replacing only where asked.</summary>
     void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, string from, string to);
@@ -1371,8 +1438,10 @@ internal interface IHeldNative
     bool IsMountedOn(SafeFileHandle parent, SafeFileHandle child, string path);
 
     /// <summary>
-    /// What tells the directory <paramref name="directory"/> holds from every other this machine holds or held, read by its
-    /// handle, so it can be held again as itself once its handle is let go (<see cref="OpenAbove"/>) - on Linux its device,
+    /// What tells the directory <paramref name="directory"/> holds - or the file, as a mirror's lock asks of its own
+    /// (<see cref="MirrorLock"/>) - from every other this machine holds or held, read by its handle, so it can be held again
+    /// as itself once its handle is let go (<see cref="OpenAbove"/>), and told from what an entry's name holds
+    /// (<see cref="EntryIdentityOf(SafeFileHandle, string, string)"/>) - on Linux its device,
     /// its inode and the handle its file system names it by, which tells one given an inode another had; null where this
     /// system cannot tell it, and its handle is then kept.
     /// </summary>
@@ -1458,6 +1527,13 @@ internal interface IHeldNative
     /// Linux and macOS; Windows keeps none, so nothing waits there and no mirror is made (<see cref="TreeMirror"/>).
     /// </summary>
     bool WaitsOnOpens { get; }
+
+    /// <summary>
+    /// Whether a link keeps a kind of its own apart from where it leads, a file's or a directory's, told by how it stands
+    /// itself: so on Windows, where a link is made as one or the other and a junction is a directory; on Linux and macOS a
+    /// link is of no kind but a link's (<see cref="IFileSystem.KindOf(string, bool)"/>).
+    /// </summary>
+    bool LinksKeepAKind { get; }
 
     /// <summary>
     /// Hard-links the entry <paramref name="name"/> of <paramref name="parent"/> as <paramref name="newName"/> in

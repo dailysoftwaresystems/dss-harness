@@ -354,15 +354,17 @@ public interface IGitClient
     /// <param name="paths">The files the index is to hold, relative to <paramref name="directory"/>, with forward separators.</param>
     /// <param name="cancellationToken">Cancels the git processes.</param>
     /// <exception cref="HarnessException">
-    /// <paramref name="directory"/> is not the top of a repository of its own, or git could not read the
-    /// files or write the index.
+    /// <paramref name="directory"/> is not the top of a repository of its own, git could not read the files or
+    /// write the index, or a lock on the index is there that is not provably one this tool's own sync left.
     /// </exception>
     /// <remarks>
     /// For a tree whose files some other process placed, and whose index is its record of which files
     /// are its own: a copy a sync made has its files written and none of them staged, and everything that
     /// reads "the files git tracks" there then reads none. The bytes are read through no filter and no
-    /// line-ending conversion, and the index is built whole beside the one git reads and then put in its
-    /// place, so neither a filter the machine cannot run nor a lock a stopped git left behind stops it.
+    /// line-ending conversion, so a filter the machine cannot run stops nothing, and the index is built whole
+    /// beside the one git reads and put in its place by git's own lock protocol: a lock another git holds, or
+    /// may, is refused naming it - git records no holder, so none is proved stopped - and one a sync of this
+    /// tool's own left between its two renames, proved its own by the record it wrote first, is let go.
     /// </remarks>
     Task IndexExactlyAsync(string directory, IReadOnlyCollection<string> paths, CancellationToken cancellationToken = default);
 

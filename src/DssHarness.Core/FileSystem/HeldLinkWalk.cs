@@ -12,7 +12,13 @@ namespace DssHarness.Core.FileSystem;
 /// <para>
 /// A link is followed as <see cref="LinkWalk"/> follows one, taking what a path and a link say the same way
 /// (<see cref="LinkWalk.Put"/>): on Linux and macOS a name at a time from the directory the link is in, a <c>..</c> the
-/// directory the one held stands in now; on Windows whole, by what it says alone, from the root.
+/// directory the one held stands in now; on Windows whole, by what it says alone, from the root. One it cannot follow is
+/// no hidden place, which the system may still follow. One that says what is no path here it raises as the walk by paths
+/// does (<see cref="LinkWalk.Nowhere"/>, the one owner); and so it raises one gone or no longer a link since it was
+/// opened, which only a walk by handles meets, and one whose target its reader says this process may not read - which
+/// the reader by paths says only where whether a link is there cannot be told, a step that walk takes for no link, as
+/// this one finds nothing at a step in a directory it may not pass through. A link that is there whose target cannot be
+/// read otherwise each walk raises as its reader does, naming the link.
 /// </para>
 /// <para>
 /// One walk of a path for each question, each name opened once: what was asked before stands for nothing now. A link met
@@ -63,13 +69,17 @@ internal abstract class HeldLinkWalk
     /// </summary>
     /// <param name="path">The path.</param>
     /// <param name="itself">Whether what is at it is asked about, a link as itself, and not what that leads to.</param>
-    /// <exception cref="IOException">A link on the way could not be read, or they lead round to each other.</exception>
-    public HeldReach To(string path, bool itself)
+    /// <param name="telling">
+    /// Told each link the walk follows, as <see cref="LinkWalk"/> tells it: once, as it ends following it, by where the link
+    /// is and where it leads; none where nobody asks.
+    /// </param>
+    /// <exception cref="IOException">A link on the way could not be read or followed, or they lead round to each other.</exception>
+    public HeldReach To(string path, bool itself, Action<string, string>? telling = null)
     {
         ArgumentNullException.ThrowIfNull(path);
 
         var rest = new Stack<(string Name, string? Followed)>();
-        var walk = new Walking(this, path, itself, rest, borrowed: null);
+        var walk = new Walking(this, path, itself, rest, borrowed: null, telling);
 
         return walk.Run(walk.Begin(IsElsewhere(path) ? path : Whole(path, null)));
     }
@@ -82,7 +92,7 @@ internal abstract class HeldLinkWalk
     /// <param name="path">Its path, as the walk reached it.</param>
     /// <param name="named">Its path, as the system names it.</param>
     /// <param name="name">One name in it.</param>
-    /// <exception cref="IOException">A link on the way could not be read, or they lead round to each other.</exception>
+    /// <exception cref="IOException">A link on the way could not be read or followed, or they lead round to each other.</exception>
     public HeldReach From(HeldDirectory directory, string path, string named, string name)
     {
         ArgumentNullException.ThrowIfNull(directory);
@@ -106,8 +116,11 @@ internal abstract class HeldLinkWalk
     /// <param name="Name">The entry's name there.</param>
     private sealed record Place(string Path, string Named, bool Hidden, PathKind Kind, HeldDirectory? Directory = null, HeldDirectory? Parent = null, string? Name = null);
 
-    /// <summary>One walk: what is still to be walked, the links being followed, and what each link followed led to, held.</summary>
-    private sealed class Walking(HeldLinkWalk walk, string path, bool itself, Stack<(string Name, string? Followed)> rest, HeldDirectory? borrowed)
+    /// <summary>
+    /// One walk: what is still to be walked, the links being followed, and what each link followed led to, held; each link
+    /// followed told to <paramref name="telling"/>, where something asks.
+    /// </summary>
+    private sealed class Walking(HeldLinkWalk walk, string path, bool itself, Stack<(string Name, string? Followed)> rest, HeldDirectory? borrowed, Action<string, string>? telling = null)
     {
         private readonly HashSet<string> _following = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Place> _known = new(StringComparer.Ordinal);
@@ -140,6 +153,7 @@ internal abstract class HeldLinkWalk
                     {
                         _following.Remove(followed);
                         _known[followed] = at;
+                        telling?.Invoke(followed, at.Path);
                         Keep(at.Directory);
                         Keep(at.Parent);
                         continue;
@@ -259,12 +273,14 @@ internal abstract class HeldLinkWalk
 
             try
             {
-                // One no longer there, or no longer a link, was put there since it was opened: nothing can be told of it.
-                target = parent.LinkOf(name) ?? new LinkTarget(step, LinkTargetKind.NoPlace);
+                // Read as the walk spells it, as what it says from where it is is made whole from there: below a volume reached
+                // by its number the directory held is spelt by that number, by which Windows takes nothing off a name. One no
+                // longer there, or no longer a link, was put there since it was opened: where it leads cannot be told.
+                target = parent.LinkOf(name, step) ?? new LinkTarget(step, LinkTargetKind.NoPlace);
             }
             catch (UnauthorizedAccessException)
             {
-                // The system can still follow it, so what it leads to is as unknown as one that leads to no place.
+                // The system can still follow it, so where it leads is as unknown as where one this walk cannot follow does.
                 target = new LinkTarget(step, LinkTargetKind.NoPlace);
             }
 
@@ -278,9 +294,11 @@ internal abstract class HeldLinkWalk
                 return new Place(step, named, Hidden: false, PathKind.Link, Parent: parent, Name: name);
             }
 
+            // One this walk cannot follow is no hidden place, which the system may follow: raised by the one owner of what
+            // both walks raise at a link that says what is no path here, where a cycle is, so every directory held is let go.
             if (target.Kind == LinkTargetKind.NoPlace)
             {
-                return new Place(step, named, Hidden: true, PathKind.None);
+                throw LinkWalk.Nowhere(step);
             }
 
             if (!_following.Add(step))

@@ -5,18 +5,18 @@ using DssHarness.Core.Platform;
 namespace DssHarness.Core.Orchestration;
 
 /// <summary>
-/// The lock that keeps the engine's writes to a repository's main tree and a side-task's writes and commands apart:
-/// one at a time, whichever of the two is writing.
+/// The lock that keeps the engine's writes to a repository's main tree and a side-task's writes and legs apart: one at a
+/// time, whichever of the two is writing.
 /// </summary>
 /// <remarks>
 /// <para>
 /// Every write the engine makes in the main tree - a fold, a deletion that folds, a refresh, a rebase, a commit step -
-/// takes it, from the measure its write is weighed by to its last write, and so does every write tool and every command
-/// of a side-task's agent, for the duration of the one write or command, and each leg of a side-task's leg tool call
-/// that works in the main tree, once its machine admits it, for its work - never while it waits for its slot, so a wait
-/// in the machine's queue never holds the folds back (<see cref="Runs.LegRunRequest.TreeHold"/>). A fold never weighs or writes a file a running
-/// write or command is part way through, and a side-task's write waits while a fold applies; a long command holds the
-/// folds back for as long as it runs, and each side waits out the other rather than refusing, for neither can tell how
+/// takes it, from the measure its write is weighed by to its last write, and so does every write tool of a side-task's
+/// agent, for the duration of the one write, and each leg of a side-task's leg tool call that works in the main tree,
+/// once its machine admits it, for its work - never while it waits for its slot, so a wait in the machine's queue never
+/// holds the folds back (<see cref="Runs.LegRunRequest.TreeHold"/>). A fold never weighs or writes a file a running
+/// write or leg is part way through, and a side-task's write waits while a fold applies; a long leg holds the folds back
+/// for as long as it runs, and each side waits out the other rather than refusing, for neither can tell how
 /// long the other's work is, and both end. The engine's wait ends with the command's or the step's own stop, nothing
 /// weighed or written; once held, its work is never interrupted. A holder that ended holding it - a process killed part
 /// way - leaves the tree as it stopped, and the next holder takes the lock all the same (<see cref="MachineWideMutex.Wait(Mutex, TimeSpan)"/>).
@@ -37,7 +37,7 @@ public static class MainTreeWriteLock
     public const string Prefix = "main-tree";
 
     /// <summary>What the engine's side of the lock names the other holder, as the step's record says it.</summary>
-    public const string WaitedOutOn = "a side-task's write or command";
+    public const string WaitedOutOn = "a side-task's write or leg";
 
     /// <summary>What a side-task's side of the lock names the other holder, as its chat says it.</summary>
     public const string WaitedOutOnFromSideTask = "a run writing the main tree";
@@ -46,14 +46,13 @@ public static class MainTreeWriteLock
     public const string WaitedMember = "waited";
 
     /// <summary>
-    /// The rule a side-task's write or command is refused by where the lock cannot hold it for its duration, on every
-    /// client: a lock that could not be taken (<see cref="Refusal"/>) and a command that leaves a process running after
-    /// it ends (<see cref="LeftBehind"/>).
+    /// The rule a side-task's write or leg is refused by where the lock could not be taken for it (<see cref="Refusal"/>),
+    /// on every client.
     /// </summary>
     public const string Rule = "the main tree's lock";
 
     /// <summary>
-    /// What a side-task's write or command is refused with where the lock could not be taken for it - the mutex not
+    /// What a side-task's write or leg is refused with where the lock could not be taken for it - the mutex not
     /// opened, as <see cref="MachineWideMutex.Open(string, string)"/> refuses: the lock's own words, so the agent reads
     /// why and its run goes on.
     /// </summary>
@@ -65,23 +64,7 @@ public static class MainTreeWriteLock
         return new(
             Rule,
             Agents.Policy.AgentPolicySource.Builtin,
-            $"the main tree's lock, which a side-task's write or command holds for its duration, could not be taken: {fault.Message.TrimEnd('.')}");
-    }
-
-    /// <summary>
-    /// What a side-task's command is refused with where it leaves a process running after it ends - one run in the
-    /// background, or by a program that starts it apart (<see cref="Agents.Policy.CommandAnalysis.LeavesAProcessBehind"/>):
-    /// the lock is held for the command's duration and goes with its end, and what it left would write the tree outside it.
-    /// </summary>
-    /// <param name="command">The command that leaves one, as it is read.</param>
-    public static Agents.Policy.AgentPolicyAnswer.Denied LeftBehind(string command)
-    {
-        ArgumentNullException.ThrowIfNull(command);
-
-        return new(
-            Rule,
-            Agents.Policy.AgentPolicySource.Builtin,
-            $"'{command}' leaves a process running after it ends, and a side-task's command holds the main tree's lock for its duration alone: run what it starts in the foreground, and wait for it");
+            $"the main tree's lock, which a side-task's write or leg holds for its duration, could not be taken: {fault.Message.TrimEnd('.')}");
     }
 
     /// <summary>One mutex per main tree, however its path is spelled.</summary>
@@ -89,13 +72,13 @@ public static class MainTreeWriteLock
         => MachineWideMutex.NameFor(Prefix, [mainCheckoutRoot], ignoreCase: true);
 
     /// <summary>
-    /// Takes the tree's lock for one write or command, waiting as long as <paramref name="cancellationToken"/> leaves
-    /// it: a side-task's command can run long, and the engine's fold waits it out, as the engine's fold can.
+    /// Takes the tree's lock for one write or leg, waiting as long as <paramref name="cancellationToken"/> leaves it: a
+    /// side-task's leg can run long, and the engine's fold waits it out, as the engine's fold can.
     /// </summary>
     /// <param name="mainCheckoutRoot">The tree the lock is named for.</param>
     /// <param name="cancellationToken">Ends the wait where the lock was not taken.</param>
     /// <returns>
-    /// The hold, which says how long it waited; disposed, the write or command is alone in the tree. Null where the
+    /// The hold, which says how long it waited; disposed, the write or leg is alone in the tree. Null where the
     /// token ended the wait: nothing else ends it.
     /// </returns>
     /// <exception cref="Results.HarnessException">The mutex could not be opened, as <see cref="MachineWideMutex.Open(string, string)"/> says.</exception>
@@ -121,7 +104,7 @@ public static class MainTreeWriteLock
         => await HoldAsync(mainCheckoutRoot, cancellationToken).ConfigureAwait(false) ?? throw new OperationCanceledException(cancellationToken);
 
     /// <summary>
-    /// What a side-task's chat says of its write's or command's wait for the lock, where it waited - the one form of it on
+    /// What a side-task's chat says of its write's or leg's wait for the lock, where it waited - the one form of it on
     /// every client: the seconds to a tenth, in the invariant culture, or "a moment" for a wait shorter than a tenth would
     /// show; null where it did not wait.
     /// </summary>

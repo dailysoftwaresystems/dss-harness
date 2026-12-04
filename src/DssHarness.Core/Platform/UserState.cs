@@ -57,12 +57,13 @@ public static class UserState
         => Given(environment) ?? Path.Combine(ApplicationData(), ToolPackage.Command);
 
     /// <summary>
-    /// The isolation's own directory on this machine, which holds the caches of what runs inside it, each launch's
-    /// temporary directory, the directories a leg's work starts what runs outside it from and the record of what each
-    /// launch's work writes of the git directories (<see cref="Git.GitWorkRecords"/>): under the directory
+    /// The isolation's own directory of this process on this machine, which holds the caches of what runs inside it, each
+    /// launch's temporary directory and the directories a leg's work starts what runs outside it from: under the directory
     /// <see cref="Variable"/> names, where it names one, on every system; else under the user's cache directory - on
     /// Windows <c>LOCALAPPDATA</c> where it names one whole, else <c>AppData\Local</c> in the home; elsewhere
-    /// <c>XDG_CACHE_HOME</c> where it names one whole, else the home's own cache directory, macOS's the Library's.
+    /// <c>XDG_CACHE_HOME</c> where it names one whole, else the home's own cache directory, macOS's the Library's. What every
+    /// process of the account must share - the lock of every mirror's place and the record of what each launch's work
+    /// writes - is kept in the account's instead (<see cref="AccountIsolationDirectory"/>), which no variable moves.
     /// </summary>
     /// <param name="home">The user's home.</param>
     /// <param name="platform">This machine's system.</param>
@@ -78,17 +79,38 @@ public static class UserState
             return Path.Combine(given, IsolationDirectoryName);
         }
 
-        string? Named(string variable) => environment(variable) is { Length: > 0 } named && Path.IsPathFullyQualified(named) ? named : null;
+        var named = environment(platform == PlatformId.Windows ? "LOCALAPPDATA" : "XDG_CACHE_HOME");
 
-        var cache = platform switch
-        {
-            PlatformId.Windows => Named("LOCALAPPDATA") ?? Path.Combine(home, "AppData", "Local"),
-            PlatformId.MacOs => Named("XDG_CACHE_HOME") ?? Path.Combine(home, "Library", "Caches"),
-            _ => Named("XDG_CACHE_HOME") ?? Path.Combine(home, ".cache"),
-        };
-
-        return Path.Combine(cache, IsolationDirectoryName);
+        return Path.Combine(named is { Length: > 0 } && Path.IsPathFullyQualified(named) ? named : CacheBelow(home, platform), IsolationDirectoryName);
     }
+
+    /// <summary>
+    /// The isolation's own directory as the account this process runs as places it, which no variable moves: in the cache
+    /// directory each system keeps below a home by default - <c>AppData\Local</c> on Windows, <c>Library/Caches</c> on
+    /// macOS, <c>.cache</c> elsewhere - of the account's home as the system keeps it (<see cref="IHostPlatform.AccountHome"/>),
+    /// never <see cref="Variable"/>, <c>XDG_CACHE_HOME</c>, <c>LOCALAPPDATA</c> or <c>HOME</c>, which each process is given
+    /// its own of. Every process of the account finds the same one, whatever environment it was started with, so what they
+    /// must share is kept in it: the lock of every mirror's place and the record of what each launch's work writes
+    /// (<see cref="Git.GitWorkRecords"/>). It is <see cref="IsolationDirectory"/> where no variable moves that one.
+    /// <see langword="null"/> where the system keeps no home for the account.
+    /// </summary>
+    /// <param name="host">This machine: the account's home and its system.</param>
+    public static string? AccountIsolationDirectory(IHostPlatform host)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+
+        return host.AccountHome is { } home && Path.IsPathFullyQualified(home)
+            ? Path.Combine(CacheBelow(home, host.Current), IsolationDirectoryName)
+            : null;
+    }
+
+    /// <summary>The cache directory <paramref name="platform"/> keeps below the home <paramref name="home"/> by default.</summary>
+    private static string CacheBelow(string home, PlatformId platform) => platform switch
+    {
+        PlatformId.Windows => Path.Combine(home, "AppData", "Local"),
+        PlatformId.MacOs => Path.Combine(home, "Library", "Caches"),
+        _ => Path.Combine(home, ".cache"),
+    };
 
     /// <summary>The file <paramref name="name"/> in this user's own directory for this tool.</summary>
     /// <param name="name">The file's name.</param>

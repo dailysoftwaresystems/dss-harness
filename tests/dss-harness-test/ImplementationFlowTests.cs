@@ -1123,7 +1123,13 @@ public sealed class ImplementationFlowTests
         public PathKind KindOf(string path) => inner.KindOf(path);
 
         /// <inheritdoc/>
+        public PathKind KindOf(string path, bool linkKind) => inner.KindOf(path, linkKind);
+
+        /// <inheritdoc/>
         public string ResolveLinks(string path) => inner.ResolveLinks(path);
+
+        /// <inheritdoc/>
+        public string ResolveLinks(string path, Action<string, string> followed) => inner.ResolveLinks(path, followed);
 
         /// <inheritdoc/>
         public void CreateDirectory(string path) => inner.CreateDirectory(path);
@@ -1169,6 +1175,9 @@ public sealed class ImplementationFlowTests
 
         /// <inheritdoc/>
         public IEnumerable<string> EnumerateFiles(string path, bool recursive) => inner.EnumerateFiles(path, recursive);
+
+        /// <inheritdoc/>
+        public IEnumerable<string> EnumerateFiles(string path, bool recursive, Action<string> hidden) => inner.EnumerateFiles(path, recursive, hidden);
 
         /// <inheritdoc/>
         public IEnumerable<string> EnumerateReachableFiles(string path, Action<string, Exception> unread) => inner.EnumerateReachableFiles(path, unread);

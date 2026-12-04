@@ -1,6 +1,5 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.ClaudeCode;
-using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Agents.SideTasks;
 using DssHarness.Core.Hosts;
@@ -97,7 +96,7 @@ public sealed class ToolsDocumentTests
             [
                 .. HarnessReadVerbs.LeftOut.Select(left => $"`{left.Verb}`: {left.Why};"),
                 $"`{SideTaskService.RunCommand}`: {SideTaskService.NoAgentStartsOne};",
-                $"every other verb the tool has: {HarnessReadVerbs.WhyNot(AgentPolicy.SlotOrStateVerbs[0])}.",
+                $"every other verb the tool has: {HarnessReadVerbs.WhyNot(HarnessReadVerbs.SlotOrStateVerbs[0])}.",
             ],
             ListUnder(lines, "- **Refuses:**"));
         Assert.NotEmpty(withheld);
@@ -129,10 +128,13 @@ public sealed class ToolsDocumentTests
         var sections = Sections(RetiredChapter);
 
         Assert.Equal(AgentTools.RetiredTools.Select(tool => tool.Name), sections.Select(section => section.Name));
-        Assert.All(AgentTools.RetiredTools, tool => Assert.Contains(
-            $"**Refused with:** {tool.Refusal}",
-            sections.Single(section => section.Name == tool.Name).Words,
-            StringComparison.Ordinal));
+        Assert.All(AgentTools.RetiredTools, tool =>
+        {
+            var words = sections.Single(section => section.Name == tool.Name).Words;
+
+            Assert.Contains($"**Refused with:** {tool.Name} is retired: {tool.Gone}; then each part of its work whose tool the step is given - ", words, StringComparison.Ordinal);
+            Assert.Contains($" - {string.Join(", ", tool.DoneBy.Select(job => job.Said))} - and where the step is given none of them, the tools it is given.", words, StringComparison.Ordinal);
+        });
 
         var lines = Page.ReplaceLineEndings("\n").Split('\n');
         var start = Array.IndexOf(lines, $"## {RetiredChapter}");

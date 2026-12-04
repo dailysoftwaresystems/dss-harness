@@ -5,6 +5,7 @@ using DssHarness.Core.Build;
 using DssHarness.Core.Ci;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
@@ -105,6 +106,60 @@ public sealed class ExecutionIsolationTests
     }
 
     /// <summary>
+    /// The lock of every mirror's place is the account's: a leg's work launched by a process given a state, a cache and a
+    /// home of its own - as a service is beside the user's shell - is hidden the directory of the locks below the account's
+    /// home as the system keeps it, the one every other process of the account holds its places' locks in, and the launch
+    /// sweeps the locks of places gone there; never one of the process's own, which no other process would hold its locks
+    /// in. The tool's variable still moves the process's own caches.
+    /// </summary>
+    [Fact]
+    public async Task ALegsWork_IsHiddenTheAccountsLocks_WhateverStateCacheOrHomeItsProcessWasGiven()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var account = new TempDirectory();
+        using var given = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("a1");
+        var copy = Path.Combine(worktree, HarnessLayout.LegsDirectoryName, "linux-x64-debug");
+        Directory.CreateDirectory(copy);
+        var cache = OperatingSystem.IsWindows() ? Path.Combine("AppData", "Local") : OperatingSystem.IsMacOS() ? Path.Combine("Library", "Caches") : ".cache";
+        var locks = Path.Combine(account.Path, cache, UserState.IsolationDirectoryName, GitWorkRecords.LocksName);
+
+        string? Given(string name) => name switch
+        {
+            UserState.Variable => given.Combine("state"),
+            "XDG_CACHE_HOME" => given.Combine("cache"),
+            "LOCALAPPDATA" => given.Combine("local"),
+            _ => null,
+        };
+
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path, account.Path), Given);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var ground = ExecutionGrounds.OfLeg(config, kit.Main, worktree, copy, []);
+
+        // The lock an earlier git of the account's left of a place whose git directory is gone; its take makes the account's
+        // directory of locks, which nothing had made, in the account's isolation directory an earlier launch made.
+        var gone = Path.Combine(temp.Path, "gone", GitMirrors.PlaceName);
+        Directory.CreateDirectory(Path.GetDirectoryName(locks)!);
+
+        using (var left = await MirrorLock.TakeAsync(HeldDirectory.SystemNative, locks, gone, shared: false, _ => { }, null, Token))
+        {
+            left.Restamp(writes: true);
+        }
+
+        using var isolated = await isolation.ForExecutionAsync(config, ground, kit.Main, Token);
+
+        Assert.Equal(
+            [new IsolatedPath(locks, Directory: true)],
+            isolated.Profile!.Hidden.Where(place => !ground.Trees.Any(tree => IsolationProfile.Covers(tree, place.Path))));
+        Assert.False(File.Exists(MirrorLock.PathOf(locks, gone)));
+        Assert.Contains(
+            Path.Combine(given.Combine("state"), UserState.IsolationDirectoryName, IsolationCaches.Directory, IsolationCaches.ScopeName([copy], [])),
+            isolated.Profile.Writes.Where(write => write.Writable).Select(write => write.Path));
+    }
+
+    /// <summary>
     /// A leg's ground over a linked worktree an earlier version of this tool made carries what the leg's line says as its
     /// work starts: inside the isolation the work writes the tree's own git directory alone, so git add and git fetch fail
     /// there, the remedy naming the verbs that give the agent a repository of its own - the same sentence a launch over one
@@ -184,7 +239,7 @@ public sealed class ExecutionIsolationTests
             var ground = AgentStepGround.Of(config, definition: null, new WorkflowStep { Name = "think", Type = "reason" }, new AgentWorkspace(worktree, work, kit.Main, [], worktree, kit.Layout.Directory), webSearchGiven: false, [], []);
             using var launched = await isolation.ForLaunchAsync(config, ground, kit.Main, Path.Combine(kit.Layout.Directory, "steps", agent), Token);
 
-            return Caches(launched.Commands!);
+            return Caches(launched.ClaudeCode!);
         }
 
         async Task<string> ExecutionCachesAsync(ExecutionGround ground)

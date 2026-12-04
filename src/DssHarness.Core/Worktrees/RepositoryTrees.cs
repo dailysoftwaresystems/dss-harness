@@ -173,7 +173,7 @@ public sealed class RepositoryTrees(IGitClient gitClient, LocalSyncTransport loc
         try
         {
             listed = await _gitClient.ListWorktreesAsync(context.Layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false);
-            agents = await new AgentRepositories(_gitClient, _fileSystem, _platform).ListUnderAsync(context.Layout.MainCheckoutRoot, worktreesDirectory, cancellationToken).ConfigureAwait(false);
+            agents = await new AgentRepositories(_gitClient, _fileSystem).ListUnderAsync(context.Layout.MainCheckoutRoot, worktreesDirectory, cancellationToken).ConfigureAwait(false);
         }
         catch (HarnessException ex)
         {

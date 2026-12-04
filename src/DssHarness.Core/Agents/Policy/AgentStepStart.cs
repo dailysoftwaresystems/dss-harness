@@ -9,10 +9,10 @@ namespace DssHarness.Core.Agents.Policy;
 /// <summary>
 /// What a step's worktree held untracked as the step's run began - each file git listed there that it neither tracks nor
 /// ignores - by which a delete tells the step's own making apart: a path of the worktree git does not track, where this
-/// record holds neither it nor anything beneath it, was made since, by the step's own commands, and the step may take it
+/// record holds neither it nor anything beneath it, was made since, by the step's own work, and the step may take it
 /// back whatever its <c>writes</c> say (<see cref="AgentPolicy.Delete"/>). Taken once, as the step first starts, and kept in
 /// the step's own directory (<see cref="OrchestratorLayout.StepUntrackedFileName"/>), so every later attempt, answer and
-/// resume of the step reads the record its first start took - never one taken after its commands ran.
+/// resume of the step reads the record its first start took - never one taken after its work began.
 /// </summary>
 /// <remarks>
 /// A path is held without regard to case on every system: the record only ever keeps a path from being taken back, and a

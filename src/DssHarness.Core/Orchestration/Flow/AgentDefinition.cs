@@ -65,11 +65,18 @@ public static class AgentDefinitionParser
     /// </summary>
     /// <param name="text">The file's whole text.</param>
     /// <param name="agent">The agent's name, as a step names it: the file's name, which the definition must say again.</param>
+    /// <param name="reading">
+    /// How the file is read: as one a person edits now, a retired rule refused; or as one an earlier release kept beside a
+    /// run - a remote workflow's, read from the run's own copy - each dropped and kept in what the reading says it dropped
+    /// (<see cref="DefinitionReading.Dropped"/>). <see cref="DefinitionReading.Edited"/> where none is given.
+    /// </param>
     /// <returns>The definition, or null where the file does not read; and every problem, each with its line.</returns>
-    public static (AgentDefinition? Definition, IReadOnlyList<string> Problems) Parse(string text, string agent)
+    public static (AgentDefinition? Definition, IReadOnlyList<string> Problems) Parse(string text, string agent, DefinitionReading? reading = null)
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentException.ThrowIfNullOrWhiteSpace(agent);
+
+        reading ??= DefinitionReading.Edited;
 
         var problems = new List<string>();
         var split = Frontmatter.Of(text);
@@ -164,7 +171,7 @@ public static class AgentDefinitionParser
                     break;
 
                 case "restrictions":
-                    restrictions.AddRange(ListOf(value, "restrictions", null, problems, Agents.Policy.AgentRule.Problem));
+                    restrictions.AddRange(reading.Rules([.. ListOf(value, "restrictions", null, problems, reading.RuleProblem)], $"agent '{agent}'"));
                     break;
             }
         }

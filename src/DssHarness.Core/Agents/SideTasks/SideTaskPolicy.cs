@@ -10,8 +10,8 @@ namespace DssHarness.Core.Agents.SideTasks;
 /// <summary>
 /// What a side-task's agent runs under: every limit of a run's dropped - no restriction list, no allow list of pages, the main checkout its writable root, the worktree
 /// rules and the protected paths off, every capability - and the built-in refusals kept, as they are kept for every
-/// agent: the root actions, every credential slot and every place the user keeps credentials in, the tool's own state (written by its verbs alone, and the verbs are
-/// open to it), <c>Write(.git/**)</c>, and <c>run-side-task</c>. The one builder of a side-task's ground and its web
+/// agent: every credential slot and every place the user keeps credentials in, the tool's own state (written by its verbs alone),
+/// <c>Write(.git/**)</c>, and <c>run-side-task</c>. The one builder of a side-task's ground and its web
 /// search, beside the policy that decides by one.
 /// </summary>
 public static class SideTaskPolicy
@@ -33,9 +33,10 @@ public static class SideTaskPolicy
     /// <param name="claudeDirectories">Every Claude Code directory a client of the side-task uses, and the tool's own.</param>
     /// <param name="credentialPlaces">Every place the user keeps credentials in on this machine (<see cref="Isolation.UserCredentials.Of"/>).</param>
     /// <param name="liveRun">
-    /// The name of the run whose owner is live over the tree, asked where the policy holds the agent off the git state
-    /// the run works over (<see cref="AgentPolicy.LiveRunHeld"/>); null where the tree tells of none. Checked at each
-    /// call, so a run that starts while the chat is open is held to from its first step, and one that ends releases it.
+    /// The name of the run whose owner is live over the tree, asked where a file tool of the agent's wrote the
+    /// configuration the run's steps read (<see cref="Runtime.AfterWrites.ConfigurationNotice"/>); null where the tree
+    /// tells of none. Asked at each write, so a run that starts while the chat is open is told of from its first step,
+    /// and one that ends no more.
     /// </param>
     public static AgentPolicyGround Ground(
         HarnessLayout layout,

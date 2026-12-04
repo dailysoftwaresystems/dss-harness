@@ -14,7 +14,7 @@ namespace DssHarness.Tests;
 /// The operating system's isolation run for real, as this machine's mechanism gives it: the probe's mechanism - the test
 /// skipped where the mechanism is not this system's, and where none proves itself here, saying why and the remedy, or
 /// failed instead where the machine says it holds every build tool - and a step's launch over a real repository, a
-/// credential slot holding a canary, its commands' isolation built by the one owner of a profile.
+/// credential slot holding a canary, the isolation of the agents' work over its tree built by the one owner of a profile.
 /// </summary>
 internal static class RealIsolation
 {
@@ -57,9 +57,10 @@ internal static class RealIsolation
 
     /// <summary>
     /// A step's launch in its worktree over a real repository: a canary in a credential slot of the main checkout, a Claude
-    /// Code directory in <paramref name="home"/> holding a canary of its own, the launch's own directory, and the isolation
-    /// its commands run inside and the one a Claude Code launch's whole process runs inside - where the mechanism holds one -
-    /// built by the one owner of a profile with the mechanism <paramref name="platform"/> proved.
+    /// Code directory in <paramref name="home"/> holding a canary of its own, the launch's own directory, the isolation the
+    /// step's leg work over its worktree runs inside and the one a Claude Code launch's whole process runs inside, with what
+    /// the launch's records say of it, each built by the one owner of a profile with the mechanism
+    /// <paramref name="platform"/> proved.
     /// </summary>
     /// <param name="temp">Where the repository is made.</param>
     /// <param name="home">The home the user's git configuration is read under.</param>
@@ -84,25 +85,30 @@ internal static class RealIsolation
             webSearchGiven: false,
             [claude],
             UserCredentials.Of(config, home.Path, new HostPlatform().Current, _ => null));
-        var isolated = await new AgentIsolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path))
-            .ForLaunchAsync(config, ground, kit.Main, launch, Token);
+        var isolation = new AgentIsolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path));
+        var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, launch, Token);
 
-        // The launch's client makes Claude Code's own temporary directory, as its other pre-makes are, where the outer
-        // layer holds its process - in the run's temp, beside the launch's commands'.
-        if (isolated.ForClaudeCode is { Profile.Outer: true } outer)
+        // The launch's client makes Claude Code's own temporary directory, as its other pre-makes are, wherever a mechanism
+        // holds its process - in the run's temp, named for the launch.
+        if (isolated.ForClaudeCode is { } claudeCode)
         {
-            Directory.CreateDirectory(outer.Profile.Temp!);
+            Directory.CreateDirectory(claudeCode.Profile.Temp!);
         }
 
-        return new StepLaunch(kit, worktree, canary, launch, Assert.IsType<ProcessIsolation>(isolated.ForCommands)) { ClaudeCode = isolated.ForClaudeCode, Claude = claude };
+        // What the step's leg tools run over its worktree - the repository's own build, tests and runs - is the tool's own
+        // execution of the agents' work, held by its own decision.
+        var work = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, worktree), kit.Main, Token);
+
+        return new StepLaunch(kit, worktree, canary, launch, Assert.IsType<ProcessIsolation>(work.ForProcess)) { ClaudeCode = isolated.ForClaudeCode, Claude = claude, Record = isolated.Record };
     }
 
     /// <summary>
-    /// A home of a test's own where an isolated child reads it as it reads the user's: beside this build's own program,
-    /// outside the system's temporary directory, which bubblewrap gives each launch its own of - its name short, so a Unix
-    /// socket in it fits the system's bound on a socket's path.
+    /// A home of a test's own where an isolated child reads it as it reads the user's. On Linux in <c>/var/tmp</c>: outside
+    /// the system's temporary directory, which bubblewrap gives each launch its own of, and short wherever the build is, so
+    /// a Unix socket in it - an SSH agent's in its <c>.ssh</c> - fits the system's bound on a socket's path (107 bytes),
+    /// which a home beside a build several directories deep does not. Elsewhere beside this build's own program.
     /// </summary>
-    public static TempDirectory Home() => new(AppContext.BaseDirectory, "h");
+    public static TempDirectory Home() => new(OperatingSystem.IsLinux() ? "/var/tmp" : AppContext.BaseDirectory, "h");
 
     /// <summary>
     /// The places a user keeps credentials in, written in <paramref name="home"/> as a user has them: ssh's key beside its
@@ -152,12 +158,15 @@ internal static class RealIsolation
     /// <param name="Kit">The repository.</param>
     /// <param name="Worktree">The step's worktree.</param>
     /// <param name="Canary">The canary in a credential slot of the main checkout.</param>
-    /// <param name="Directory">The launch's own directory.</param>
-    /// <param name="Commands">The isolation its commands run inside.</param>
-    public sealed record StepLaunch(OrchestrationKit Kit, string Worktree, string Canary, string Directory, ProcessIsolation Commands)
+    /// <param name="Directory">The launch's own directory, among the run's records.</param>
+    /// <param name="Work">The isolation the step's leg work over its worktree runs inside.</param>
+    public sealed record StepLaunch(OrchestrationKit Kit, string Worktree, string Canary, string Directory, ProcessIsolation Work)
     {
-        /// <summary>The isolation a Claude Code launch's whole process runs inside; null where it runs outside every layer.</summary>
+        /// <summary>The isolation a Claude Code launch's whole process runs inside; null where there is none.</summary>
         public ProcessIsolation? ClaudeCode { get; init; }
+
+        /// <summary>What the launch's records say of the isolation it ran under.</summary>
+        public AgentIsolationRecord? Record { get; init; }
 
         /// <summary>The Claude Code directory, holding a canary of its own.</summary>
         public string Claude { get; init; } = string.Empty;

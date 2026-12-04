@@ -3,7 +3,7 @@ namespace DssHarness.Core.FileSystem;
 /// <summary>
 /// The one walk of the links along a path, a name at a time: each link replaced by where it leads, worked out once and
 /// kept, so one met again, through another that leads through it, is never followed twice. A link met while where it leads
-/// is still being worked out leads back to itself: the cycle the walk ends at. <see cref="LinkPaths.Resolve"/> is the walk
+/// is still being worked out leads back to itself: the cycle the walk ends at. <see cref="LinkPaths.Resolve(string)"/> is the walk
 /// as it is, by paths; what hides places walks by handles (<see cref="HeldLinkWalk"/>), taking what a path and a link say
 /// the same way (<see cref="Put"/>, <see cref="Cycle"/>).
 /// </summary>
@@ -27,7 +27,12 @@ namespace DssHarness.Core.FileSystem;
 /// Where each link and each directory met leads, by its path, for one walk: so one met again on the way, through another link,
 /// is not asked about twice. With each one in it are the directories above where that leads.
 /// </param>
-internal class LinkWalk(IDictionary<string, LinkWalk.Place> known)
+/// <param name="telling">
+/// Told each link the walk follows, once, as it ends following it: by where the link is, with no link on the way to it, and
+/// where it leads, every link after it followed too - so a link that one leads through, or that is on the way of what one
+/// says, is told before it. None where nobody asks.
+/// </param>
+internal class LinkWalk(IDictionary<string, LinkWalk.Place> known, Action<string, string>? telling = null)
 {
     /// <summary>The name of the directory above.</summary>
     private const string Above = "..";
@@ -53,6 +58,7 @@ internal class LinkWalk(IDictionary<string, LinkWalk.Place> known)
             {
                 following.Remove(followed);
                 known[followed] = at;
+                telling?.Invoke(followed, at.Path);
                 continue;
             }
 
@@ -92,7 +98,7 @@ internal class LinkWalk(IDictionary<string, LinkWalk.Place> known)
                 }
                 else if (target.Kind == LinkTargetKind.NoPlace)
                 {
-                    led = Nowhere(step, named);
+                    throw Nowhere(step);
                 }
                 else if (!following.Add(step))
                 {
@@ -177,12 +183,18 @@ internal class LinkWalk(IDictionary<string, LinkWalk.Place> known)
         return new Place(step, named, Hidden: false);
     }
 
-    /// <summary>What a step comes to whose link leads to no place that can be followed (<see cref="LinkTargetKind.NoPlace"/>).</summary>
-    /// <param name="step">The step, with no link on the way to it.</param>
-    /// <param name="named">The step, in the directory above it as the system names that.</param>
-    /// <exception cref="IOException">It comes to nothing, so the path leads nowhere.</exception>
-    protected virtual Place Nowhere(string step, string named)
-        => throw new IOException($"The link at '{step}' leads to no place that can be followed.");
+    /// <summary>
+    /// What a walk of the links along a path raises where the link at <paramref name="step"/> leads to no place this walk
+    /// can follow (<see cref="LinkTargetKind.NoPlace"/>): the one answer of both walks (<see cref="HeldLinkWalk"/> too), by
+    /// the link's own path alone, nothing past it read - never taken for a place that is not there, nor for a hidden one,
+    /// as the system may still follow it. The walk by handles raises it too where a link it opened is gone or no longer a
+    /// link since - this walk opens nothing, and finds no link where none is there as it reads - and where its reader says
+    /// this process may not read where a link leads;
+    /// this walk's reader says it may not look only where whether a link is there cannot be told (<see cref="Unseen"/>).
+    /// </summary>
+    /// <param name="step">The link, with no link on the way to it.</param>
+    internal static IOException Nowhere(string step)
+        => new($"The link at '{step}' leads to no place that can be followed.");
 
     /// <summary>Whether a directory is at <paramref name="path"/>.</summary>
     /// <param name="path">A path with no link on the way, which is not hidden.</param>

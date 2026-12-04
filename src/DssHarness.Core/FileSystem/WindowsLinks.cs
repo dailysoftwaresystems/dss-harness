@@ -3,6 +3,8 @@ using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using DssHarness.Core.Execution;
+using DssHarness.Core.Platform;
 using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Core.FileSystem;
@@ -104,15 +106,39 @@ internal static class WindowsLinks
     /// junction.
     /// </summary>
     /// <remarks>
-    /// A drive, a share and a volume by its number are the whole paths this tool can follow. Anything else a whole one
-    /// says - a device, whichever way it is spelt - is no place, and so is what reads as a path that Windows is not given:
-    /// a drive or a share in one from where the link is, a stream of a file, and a name that ends in a dot or a space,
-    /// which Windows takes off a name it is asked for and not off one that a link says.
+    /// A drive, a share and a volume by its number are the whole paths this tool can follow, each read by Windows' own
+    /// form of it - <c>\??\C:\</c>, <c>\??\UNC\machine\share</c>, <c>\??\Volume{...}</c>. Anything else a whole one says -
+    /// a device, <c>\??\GLOBALROOT</c> or any other form, whichever way it is spelt - is no place. What a symbolic link says
+    /// from where it is is names alone or no place: one Windows reads as a whole path wherever it is said
+    /// (<see cref="PlatformPaths.IsWindowsAbsolute"/>, the one reading of that from a path's text, on every system, as what
+    /// a link keeps is Windows' wherever it is read) - a drive, a share, a device, any form of the object manager's names -
+    /// is never opened from where the link is, and nor is a drive's place by its own directory or a stream of a file, by
+    /// their colon. So is a name the system takes for another where a path is asked for
+    /// (<see cref="SpeltPath.TakesForAnother(string, string)"/>, the one rule of such a name) - a dot or a space at its end,
+    /// a device's name where it does so - as the walks here ask for what a link says by a path, and the system follows the
+    /// link by what it says. It is told where the walks make that whole: what a link says from
+    /// where it is from the directory of <paramref name="path"/>, which each walk gives as it spells the link, the directory
+    /// it makes what the link says whole from - below a volume reached by its number, the name the system gives that volume,
+    /// never the number the walk by handles holds it by, by which Windows takes nothing off a name - and a drive's or a
+    /// share's path from its root; never from where this process is.
     /// </remarks>
     /// <param name="data">What is kept on the entry.</param>
-    /// <param name="path">The entry, as a refusal says it.</param>
+    /// <param name="path">
+    /// The entry, whole, as a refusal says it and as the caller spells it: what it says from where it is is told from its
+    /// directory.
+    /// </param>
     /// <exception cref="IOException">It is cut short, or says what can be no path.</exception>
-    internal static LinkTarget? Parse(ReadOnlySpan<byte> data, string path)
+    /// <exception cref="ArgumentException">On Windows, the entry's directory is no whole path.</exception>
+    internal static LinkTarget? Parse(ReadOnlySpan<byte> data, string path) => Parse(data, path, SpeltPath.TakesForAnother);
+
+    /// <summary>
+    /// <see cref="Parse(ReadOnlySpan{byte}, string)"/>, the names a link says judged by <paramref name="takenForAnother"/>.
+    /// </summary>
+    /// <param name="data">What is kept on the entry.</param>
+    /// <param name="path">The entry, whole, as a refusal says it.</param>
+    /// <param name="takenForAnother">The rule of a name taken for another, asked of names from a whole directory.</param>
+    /// <exception cref="IOException">It is cut short, or says what can be no path.</exception>
+    internal static LinkTarget? Parse(ReadOnlySpan<byte> data, string path, Func<string, string, bool> takenForAnother)
     {
         if (data.Length < sizeof(uint))
         {
@@ -151,8 +177,10 @@ internal static class WindowsLinks
 
         // A junction says a whole path too, as a symbolic link with a whole target does: the tag alone tells them apart, and is read here alone.
         return tag == SymbolicLinkTag && (BinaryPrimitives.ReadUInt32LittleEndian(data[16..]) & RelativeFlag) != 0
-            ? new LinkTarget(said, said.Length > 0 && !said.StartsWith(@"\\", StringComparison.Ordinal) && AreNames(said) ? LinkTargetKind.Relative : LinkTargetKind.NoPlace)
-            : Whole(said) with { Junction = tag == MountPointTag };
+            ? new LinkTarget(said, said.Length > 0 && !PlatformPaths.IsWindowsAbsolute(said) && Path.GetDirectoryName(path) is { } directory && AreNames(said, directory, takenForAnother)
+                ? LinkTargetKind.Relative
+                : LinkTargetKind.NoPlace)
+            : Whole(said, takenForAnother) with { Junction = tag == MountPointTag };
     }
 
     /// <summary>
@@ -182,22 +210,34 @@ internal static class WindowsLinks
         throw new IOException($"The link at '{path}' could not be read: {new Win32Exception(error).Message}");
     }
 
-    /// <summary>What a whole path, in Windows' own form, leads to.</summary>
-    private static LinkTarget Whole(string said)
+    /// <summary>What a whole path, in Windows' own form, leads to: each name it says judged by <paramref name="takenForAnother"/>.</summary>
+    private static LinkTarget Whole(string said, Func<string, string, bool> takenForAnother)
     {
         var from = said.StartsWith(WholePrefix, StringComparison.Ordinal) ? said[WholePrefix.Length..] : string.Empty;
 
         return from.StartsWith(VolumePrefix, StringComparison.OrdinalIgnoreCase) ? new LinkTarget(said, LinkTargetKind.MountedVolume)
-            : from.Length > 2 && char.IsAsciiLetter(from[0]) && from[1..3] == @":\" && AreNames(from[3..]) ? new LinkTarget(from, LinkTargetKind.Whole)
-            : from.StartsWith(SharePrefix, StringComparison.OrdinalIgnoreCase) && IsShare(from[SharePrefix.Length..]) ? new LinkTarget(@"\\" + from[SharePrefix.Length..], LinkTargetKind.Whole)
+            : from.Length > 2 && char.IsAsciiLetter(from[0]) && from[1..3] == @":\" && AreNames(from[3..], from[..3], takenForAnother) ? new LinkTarget(from, LinkTargetKind.Whole)
+            : from.StartsWith(SharePrefix, StringComparison.OrdinalIgnoreCase) && IsShare(from[SharePrefix.Length..], takenForAnother) ? new LinkTarget(@"\\" + from[SharePrefix.Length..], LinkTargetKind.Whole)
             : new LinkTarget(said, LinkTargetKind.NoPlace);
     }
 
-    /// <summary>Whether <paramref name="path"/> starts with a machine and a share of it: one called <c>?</c> or <c>.</c> would read as a device.</summary>
-    private static bool IsShare(string path)
-        => path.Split('\\') is [{ Length: > 0 } machine, { Length: > 0 }, ..] && machine is not ("?" or ".") && AreNames(path);
+    /// <summary>
+    /// Whether <paramref name="path"/> starts with a machine and a share of it, each a name, and says names below it: a
+    /// machine called <c>?</c> or <c>.</c> would read as a device.
+    /// </summary>
+    private static bool IsShare(string path, Func<string, string, bool> takenForAnother)
+        => path.Split('\\') is [{ Length: > 0 } machine, { Length: > 0 } share, .. var below]
+            && machine is not ("?" or ".")
+            && !(machine + share).Contains(':', StringComparison.Ordinal)
+            && AreNames(string.Join('\\', below), $@"\\{machine}\{share}", takenForAnother);
 
-    /// <summary>Whether Windows, asked for what <paramref name="path"/> says, is given each name in it as it is.</summary>
-    private static bool AreNames(string path)
-        => path.Split('\\', '/').All(name => name is "" or "." or ".." || (!name.Contains(':', StringComparison.Ordinal) && name[^1] is not ('.' or ' ')));
+    /// <summary>
+    /// Whether Windows, asked for <paramref name="names"/> from <paramref name="directory"/>, is given each name as it is:
+    /// none is a drive's or a stream of a file, and the system takes none for another (<paramref name="takenForAnother"/>).
+    /// </summary>
+    /// <param name="names">What a link says below a directory.</param>
+    /// <param name="directory">The directory it says them from, whole, as the walks make them whole from it.</param>
+    /// <param name="takenForAnother">The rule of a name taken for another.</param>
+    private static bool AreNames(string names, string directory, Func<string, string, bool> takenForAnother)
+        => !names.Contains(':', StringComparison.Ordinal) && !takenForAnother(names, directory);
 }

@@ -84,7 +84,7 @@ public sealed record SideTaskCall(
 /// <param name="ProgramVersion">Its version, where it was made ready.</param>
 /// <param name="Ground">What the agent works under.</param>
 /// <param name="RunsOn">What the person asked, which a <c>--resume</c> goes on with.</param>
-/// <param name="Isolation">The operating system's isolation the agent's commands run under, or why none.</param>
+/// <param name="Isolation">The operating system's isolation the agent's launch runs under, or why none.</param>
 internal sealed record SideTaskSetUp(
     AgentResolution Resolution,
     IReadOnlyList<AgentRunEntry> Order,
@@ -627,7 +627,7 @@ public sealed class SideTaskService(
     /// <param name="task">The side-task's name, as Claude Code's readiness names what needs it.</param>
     /// <param name="form">How the person gives a level of a model's own, as a refusal's remedy says it: <c>--effort</c>, or the chat's <c>/effort</c>.</param>
     /// <param name="cancellationToken">Stops the setting up.</param>
-    /// <returns>The set-up, or why there is none: a usage error (10), the configuration (12), an update of the program refused (13), the program missing or no isolation where it is required (14).</returns>
+    /// <returns>The set-up, or why there is none: a usage error (10), the configuration (12), an update of the program refused (13), the program missing (14).</returns>
     private async Task<(SideTaskSetUp? SetUp, CommandOutcome? Refused)> SetUpAsync(SideTaskCommon common, SideTaskRunsOn runsOn, string task, string form, CancellationToken cancellationToken)
     {
         try
@@ -699,23 +699,20 @@ public sealed class SideTaskService(
             _launch.CredentialPlaces(common.Context.Config),
             liveRun: () => LiveRunOf(layout));
 
-        // The operating system's isolation the agent's commands run under: where agentPolicy.isolation is required and this
-        // machine has none, the side-task is refused (14), saying why and what would give it one.
-        var isolated = await _launch.IsolationAsync(common.Context.Config, ground, layout, SideTaskLayout.Of(layout, task).Directory, cancellationToken).ConfigureAwait(false);
-
-        if (isolated.Refusal($"'{RunCommand}'") is { } unisolated)
-        {
-            return (null, CommandOutcome.Failed(HarnessExit.ToolMissing, $"{unisolated}. Nothing was started."));
-        }
+        // The operating system's isolation the agent's launch runs under: a launch that starts Claude Code's process starts
+        // it inside the mechanism, or with none where this machine has none - said as it starts, under either mode, for
+        // its leg tools build, test and run nothing without one under required; one on an API client starts none, and
+        // nothing is probed.
+        var isolated = await _launch.IsolationAsync(common.Context.Config, ground, layout, SideTaskLayout.Of(layout, task).Directory, order, cancellationToken).ConfigureAwait(false);
 
         return (new SideTaskSetUp(resolution, order, program.Program, program.Version, ground, runsOn, isolated), null);
     }
 
     /// <summary>
     /// The name of the run whose owner is live over <paramref name="layout"/>'s main tree, or null where none is: what a
-    /// side-task's agent is held off the git state the run works over by (<see cref="AgentPolicy.LiveRunHeld"/>), asked
-    /// at each call that would write it. An owner on another machine stands until somebody takes it over, as every owner
-    /// does.
+    /// side-task's chat names where a file tool of its agent's wrote the configuration the run's steps read
+    /// (<see cref="Agents.Runtime.AfterWrites.ConfigurationNotice"/>), asked at each such write. An owner on another
+    /// machine stands until somebody takes it over, as every owner does.
     /// </summary>
     /// <param name="layout">The repository's layout.</param>
     private string? LiveRunOf(Repository.HarnessLayout layout)

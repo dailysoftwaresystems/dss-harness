@@ -287,6 +287,21 @@ internal sealed class WindowsHeld : IHeldNative
         return !wait && error == LockViolation ? false : throw Failed(error, path);
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The range <see cref="Lock"/> locks, unlocked through the handle: the system lets a closed handle's locks go only when it
+    /// gets to it, and asks a process to unlock what it locked.
+    /// </remarks>
+    public void Unlock(SafeFileHandle file, string path)
+    {
+        var at = new Overlapped { Internal = IntPtr.Zero, InternalHigh = IntPtr.Zero, Offset = 0, OffsetHigh = 0x100, Event = IntPtr.Zero };
+
+        if (!UnlockFileEx(file, 0, 1, 0, ref at))
+        {
+            throw Failed(Marshal.GetLastPInvokeError(), path);
+        }
+    }
+
     /// <summary>LOCKFILE_EXCLUSIVE_LOCK and LOCKFILE_FAIL_IMMEDIATELY.</summary>
     private const uint LockExclusiveFlag = 2;
     private const uint LockAtOnceFlag = 1;
@@ -312,6 +327,11 @@ internal sealed class WindowsHeld : IHeldNative
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool LockFileEx(SafeFileHandle file, uint flags, uint reserved, uint lengthLow, uint lengthHigh, ref Overlapped overlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnlockFileEx(SafeFileHandle file, uint reserved, uint lengthLow, uint lengthHigh, ref Overlapped overlapped);
 
     /// <inheritdoc/>
     public PathKind KindOf(SafeFileHandle parent, string name, string path)
@@ -657,6 +677,12 @@ internal sealed class WindowsHeld : IHeldNative
     /// made of git directories alone (<see cref="TreeMirror"/>).
     /// </remarks>
     public bool WaitsOnOpens => false;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Always: a link is made as a file's or a directory's, and a junction is a directory, by the attributes it keeps itself.
+    /// </remarks>
+    public bool LinksKeepAKind => true;
 
     /// <inheritdoc/>
     /// <remarks>

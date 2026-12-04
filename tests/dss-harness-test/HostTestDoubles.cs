@@ -732,8 +732,11 @@ internal static class HostDoubles
             fileSystem ?? new Core.FileSystem.PhysicalFileSystem(FilePermissionsFactory.Create()),
             () => Path.Combine(UserState.DirectoryOf(UnnamedState), MachineSettingsFile.FileNameFor("tests")));
 
-    /// <summary>A machine that runs <paramref name="current"/> on <paramref name="processor"/>.</summary>
-    public static IHostPlatform Platform(PlatformId current = PlatformId.Linux, string processor = "x86_64", string? home = null)
+    /// <summary>
+    /// A machine that runs <paramref name="current"/> on <paramref name="processor"/>, its home <paramref name="home"/> and
+    /// its account's as the system keeps it <paramref name="account"/>, the home where none is given.
+    /// </summary>
+    public static IHostPlatform Platform(PlatformId current = PlatformId.Linux, string processor = "x86_64", string? home = null, string? account = null)
     {
         var platform = Substitute.For<IHostPlatform>();
         platform.Current.Returns(current);
@@ -745,8 +748,9 @@ internal static class HostDoubles
             _ => throw new ArgumentOutOfRangeException(nameof(current), current, "Only Windows, Linux and macOS stand-ins are needed."),
         });
         platform.Processor.Returns(processor);
-        platform.PathComparison.Returns(current == PlatformId.Windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        platform.PathComparison.Returns(current == PlatformId.Linux ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
         platform.HomeDirectory.Returns(home ?? TestHost.TemporaryRoot);
+        platform.AccountHome.Returns(account ?? home ?? TestHost.AccountHome);
         return platform;
     }
 
@@ -862,7 +866,9 @@ internal sealed class RecordingLauncher : IDetachedProcessLauncher
 /// <summary>
 /// This machine as it is, but for whether this process runs elevated, which it answers as <paramref name="elevated"/>:
 /// whatever account runs the suite - an administrator's on a hosted Windows runner - a test of what an elevated tool
-/// refuses holds the answer it was given, and every other test runs its agents as a user's.
+/// refuses holds the answer it was given, and every other test runs its agents as a user's. Its account's home is the
+/// test process's own (<see cref="TestHost.AccountHome"/>), so no test keeps a place's lock or a launch's record in the
+/// machine user's.
 /// </summary>
 /// <param name="elevated">Whether this process is to be taken as running elevated.</param>
 internal sealed class Elevation(bool elevated) : IHostPlatform
@@ -879,6 +885,8 @@ internal sealed class Elevation(bool elevated) : IHostPlatform
     public string Processor => _machine.Processor;
 
     public string HomeDirectory => _machine.HomeDirectory;
+
+    public string? AccountHome => TestHost.AccountHome;
 
     public bool IsPrivilegedProcess => elevated;
 

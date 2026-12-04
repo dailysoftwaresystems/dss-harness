@@ -121,13 +121,13 @@ public sealed class HiddenPlacesTests
     }
 
     /// <summary>
-    /// A link whose target this process may not read leads where nothing can be told, though the system can still follow it:
-    /// what is through it is hidden, from the link on as it is spelt, and the link itself is there as itself. The system's
-    /// refusal is stood in for by the double, as no link on disk can be made that this process may not read where it may read
-    /// all beside it.
+    /// A link whose target this process may not read cannot be followed by the walk, though the system can still follow it:
+    /// what is through it raises as a link that leads to no place this walk can follow does, naming the link alone - never a
+    /// hidden place, which the system does not hide - and the link itself is there as itself. The system's refusal is stood
+    /// in for by the double, as no link on disk can be made that this process may not read where it may read all beside it.
     /// </summary>
     [Fact]
-    public void ALinkThatCannotBeRead_LeadsWhereNothingIsTold()
+    public void ALinkThatCannotBeRead_CannotBeFollowed_AndIsThereItself()
     {
         using var temp = new TempDirectory();
         var way = temp.Combine("way");
@@ -137,7 +137,9 @@ public sealed class HiddenPlacesTests
 
         var places = new HiddenPlaces(new Named(path => path, unreadable: way), [new IsolatedPath(temp.Combine("secrets"), Directory: true)]);
 
-        Assert.Equal((temp.Combine("way", "key.env"), true), Led(places, temp.Combine("way", "key.env")));
+        Assert.Equal(
+            $"The link at '{way}' leads to no place that can be followed.",
+            Assert.Throws<IOException>(() => Led(places, temp.Combine("way", "key.env"))).Message);
         Assert.Equal((way, false), Led(places, way, itself: true));
     }
 
@@ -429,11 +431,12 @@ public sealed class HiddenPlacesTests
     }
 
     /// <summary>
-    /// A link that says what no path does, as a stream of a file, leads to a place that cannot be told, so what it leads to
-    /// is hidden. The link itself is there.
+    /// A link that says what no path does, as a stream of a file, leads to no place the walk can follow: what is through it
+    /// raises, naming the link alone, as the walk by paths raises - never a hidden place, which the system, following it,
+    /// does not hide. The link itself is there.
     /// </summary>
     [Fact]
-    public void ALinkToNoPlace_IsHidden_AndIsThereItself()
+    public void ALinkToNoPlace_CannotBeFollowed_AndIsThereItself()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only a link on Windows leads to a stream.");
 
@@ -442,8 +445,10 @@ public sealed class HiddenPlacesTests
 
         TestLinks.OrSkip(() => File.CreateSymbolicLink(temp.Combine("odd"), "note.txt:stream"));
 
-        Assert.Equal((temp.Combine("odd"), true), Led(places, temp.Combine("odd")));
-        Assert.Equal((temp.Combine("odd", "x"), true), Led(places, temp.Combine("odd", "x")));
+        var nowhere = $"The link at '{temp.Combine("odd")}' leads to no place that can be followed.";
+
+        Assert.Equal(nowhere, Assert.Throws<IOException>(() => Led(places, temp.Combine("odd"))).Message);
+        Assert.Equal(nowhere, Assert.Throws<IOException>(() => Led(places, temp.Combine("odd", "x"))).Message);
         Assert.Equal((temp.Combine("odd"), false), Led(places, temp.Combine("odd"), itself: true));
     }
 
@@ -676,6 +681,37 @@ public sealed class HiddenPlacesTests
         }
     }
 
+    /// <summary>
+    /// Below a volume reached by its number - held by that number, and spelt by the name the system gives it - what a link
+    /// says from where it is is told from that name, from which the walk makes it whole, and not from the number, by which
+    /// Windows takes nothing off a name: so a link there that says a name with a dot at its end leads to no place that can
+    /// be followed, as anywhere else, and the walk never reads the entry that name without its dot is. The link is a
+    /// stand-in, which no test needs a privilege to make: an entry the system says is a symbolic link saying <c>a.</c>.
+    /// </summary>
+    [Fact]
+    public void BelowAVolumeByItsNumber_WhatALinkSays_IsToldFromTheNameTheWalkMakesItWholeFrom()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reaches a volume by its number.");
+
+        using var temp = new TempDirectory();
+        var places = new HiddenPlaces(new HeldThrough(new HarnessFactory().FileSystem, new Saying("link", "a.")), []);
+
+        temp.WriteFile(Path.Combine("volume", "a"), "a");
+        TestLinks.Junction(temp.Combine("way"), TestLinks.OnItsVolume(temp.Combine("volume")));
+
+        try
+        {
+            Assert.Equal(
+                $"The link at '{temp.Combine("volume", "link")}' leads to no place that can be followed.",
+                Assert.Throws<IOException>(() => places.Of(temp.Combine("way", "link"), itself: false)).Message);
+        }
+        finally
+        {
+            // As what a volume is mounted in, which nothing else removes.
+            Directory.Delete(temp.Combine("way"));
+        }
+    }
+
     /// <summary>Where <paramref name="path"/> leads, and whether that is hidden, as of now.</summary>
     private static (string Path, bool Hidden) Led(HiddenPlaces places, string path, bool itself = false)
         => places.Of(path, itself) is var place ? (place.Path, place.Hidden) : default;
@@ -758,6 +794,24 @@ public sealed class HiddenPlacesTests
         }
 
         public override string FinalPathOf(SafeFileHandle handle, string path) => name(path);
+    }
+
+    /// <summary>
+    /// This system's way of acting on held directories, but that the entry <paramref name="link"/>, in whichever directory it
+    /// is asked of, is a symbolic link that says <paramref name="says"/> from where it is, read by the one reader of what a
+    /// link on Windows keeps, from where the walk says the link is.
+    /// </summary>
+    /// <param name="link">The entry's name.</param>
+    /// <param name="says">What it says.</param>
+    private sealed class Saying(string link, string says) : PassThroughNative
+    {
+        public override HeldOpen OpenToPass(SafeFileHandle parent, string entry, string path)
+            => string.Equals(entry, link, StringComparison.Ordinal) ? HeldOpen.Not(PathKind.Link) : base.OpenToPass(parent, entry, path);
+
+        public override LinkTarget? LinkAt(SafeFileHandle parent, string entry, string path)
+            => string.Equals(entry, link, StringComparison.Ordinal)
+                ? WindowsLinks.Parse(WindowsLinksTests.Data(WindowsLinksTests.SymbolicLink, says, flags: 1), path)
+                : base.LinkAt(parent, entry, path);
     }
 
     /// <summary>A file system that holds no root - so that none of what a test names is ever reached - and says which it was asked to hold.</summary>

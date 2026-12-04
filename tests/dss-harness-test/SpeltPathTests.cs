@@ -1,3 +1,4 @@
+using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Execution;
 
 namespace DssHarness.Tests;
@@ -35,6 +36,134 @@ public sealed class SpeltPathTests
         using var temp = new TempDirectory();
 
         Assert.Null(SpeltPath.Whole(new string('a', short.MaxValue + 1), temp.Path));
+    }
+
+    /// <summary>
+    /// A name the system takes for another where the path is asked for is told: on Windows one that ends in a dot or a space
+    /// where it ends the path, and one that ends in a single dot before another name too, in a whole path, or in one from a
+    /// whole directory - from its root, or below it. Never a <c>.</c> or a <c>..</c>, which are steps of a path and no names
+    /// - a name before a <c>.</c> ends the path, and one before a <c>..</c> is not asked for - nor any on Linux and macOS,
+    /// where every name is as it is spelt.
+    /// </summary>
+    [Theory]
+    [InlineData("x.", true, true)]
+    [InlineData("x ", true, false)]
+    [InlineData("x..", true, false)]
+    [InlineData("x", false, false)]
+    [InlineData(".x", false, false)]
+    [InlineData(".", false, false)]
+    [InlineData("..", false, false)]
+    public void ANameTheSystemTakesForAnother_IsToldByTheSystemsOwnRule(string name, bool atTheEnd, bool beforeAnother)
+    {
+        using var temp = new TempDirectory();
+        var windows = OperatingSystem.IsWindows();
+
+        Assert.Equal(atTheEnd && windows, SpeltPath.TakesForAnother(Path.Combine(temp.Path, name)));
+        Assert.Equal(atTheEnd && windows, SpeltPath.TakesForAnother(temp.Path + "/sub/../" + name));
+        Assert.Equal(atTheEnd && windows, SpeltPath.TakesForAnother("/from-no-drive/" + name, temp.Path));
+        Assert.Equal(atTheEnd && windows, SpeltPath.TakesForAnother(Path.Combine("sub", name), temp.Path));
+        Assert.Equal(atTheEnd && windows, SpeltPath.TakesForAnother(Path.Combine(temp.Path, name, ".")));
+        Assert.Equal(beforeAnother && windows, SpeltPath.TakesForAnother(Path.Combine(temp.Path, name, "a")));
+        Assert.False(SpeltPath.TakesForAnother(Path.Combine(temp.Path, name, "..")));
+    }
+
+    /// <summary>
+    /// A name is told from a whole path, or from a whole directory, and never from where this process is: on Windows a
+    /// path that is not whole, or a directory that is not, is refused naming it. On Linux and macOS no name is taken for
+    /// another, and nothing is read.
+    /// </summary>
+    [Fact]
+    public void APathOrADirectoryThatIsNotWhole_IsRefused_AndNothingIsReadOfWhereThisProcessIs()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.False(SpeltPath.TakesForAnother("sub/x."));
+            Assert.False(SpeltPath.TakesForAnother("x.", "sub"));
+            return;
+        }
+
+        Assert.Equal(
+            @"'sub\x.' is no whole path, and a name is told from no directory this process is in. (Parameter 'path')",
+            Assert.Throws<ArgumentException>(() => SpeltPath.TakesForAnother(@"sub\x.")).Message);
+        Assert.Equal(
+            @"'\x.' is no whole path, and a name is told from no directory this process is in. (Parameter 'path')",
+            Assert.Throws<ArgumentException>(() => SpeltPath.TakesForAnother(@"\x.")).Message);
+        Assert.Equal(
+            @"'\from-no-drive' is no whole path, and a name is told from no directory this process is in. (Parameter 'directory')",
+            Assert.Throws<ArgumentException>(() => SpeltPath.TakesForAnother("x.", @"\from-no-drive")).Message);
+    }
+
+    /// <summary>
+    /// A device's name, with any extension, where it ends a path is taken for the device by the reading of a name Windows'
+    /// device test made before Windows 11 (<see cref="BeforeWindows11"/>), and so for another; before another name it is a
+    /// name, as that test reads the last name alone. Pins that reading on every system, as no runner of this suite has it:
+    /// the rule's one comparison is given it in place of this system's.
+    /// </summary>
+    [Theory]
+    [InlineData("aux.cy.js")]
+    [InlineData("con.txt")]
+    [InlineData("COM1.log")]
+    [InlineData("nul.")]
+    public void ADeviceName_WithAnyExtension_IsTakenForTheDevice_ByTheReadingBeforeWindows11(string name)
+    {
+        var directory = Path.GetTempPath();
+
+        Assert.True(SpeltPath.TakesForAnother(name, directory, BeforeWindows11));
+        Assert.False(SpeltPath.TakesForAnother(Path.Combine(name, "a"), directory, BeforeWindows11));
+    }
+
+    /// <summary>
+    /// A device's name is told as this system reads it: taken for another where it ends a path on a Windows that makes it
+    /// the device's, and one with a dot at its end on every Windows. Pins this system's own reading - on Windows 11, this
+    /// machine's and every runner's, one with an extension, or with none in a directory, is no device; the reading before
+    /// it is pinned by <see cref="ADeviceName_WithAnyExtension_IsTakenForTheDevice_ByTheReadingBeforeWindows11"/> alone.
+    /// </summary>
+    [Theory]
+    [InlineData("con", false)]
+    [InlineData("CONIN$", false)]
+    [InlineData("aux.cy.js", false)]
+    [InlineData("COM1.log", false)]
+    [InlineData("nul.", true)]
+    public void ADeviceName_IsToldAsThisSystemReadsIt(string name, bool everyWindows)
+    {
+        using var temp = new TempDirectory();
+        var path = Path.Combine(Path.GetFullPath(temp.Path), name);
+        var windows = OperatingSystem.IsWindows();
+
+        Assert.Equal(windows && (everyWindows || !string.Equals(Path.GetFullPath(path), path, StringComparison.Ordinal)), SpeltPath.TakesForAnother(path));
+        Assert.Equal(windows && everyWindows, SpeltPath.TakesForAnother(Path.Combine(path, "a")));
+    }
+
+    /// <summary>
+    /// A path Windows is given as it is, by <c>\\?\</c>, takes no name for another, and one on a share does as one on a
+    /// drive. Pins this system's own reading; on Linux and macOS each is a name.
+    /// </summary>
+    [Fact]
+    public void APathGivenAsItIs_TakesNoNameForAnother_AndOneOnAShareDoesAsOnADrive()
+    {
+        using var temp = new TempDirectory();
+        var whole = Path.GetFullPath(temp.Path);
+
+        Assert.False(SpeltPath.TakesForAnother(@"\\?\" + Path.Combine(whole, "x.")));
+        Assert.Equal(OperatingSystem.IsWindows(), SpeltPath.TakesForAnother($@"\\localhost\{whole[0]}${whole[2..]}\x."));
+    }
+
+    /// <summary>
+    /// <paramref name="path"/> from <paramref name="directory"/>, read as Windows' device test read a path before Windows
+    /// 11: where its last name alone, up to its first dot and with the spaces at that end off, is a device's, whatever
+    /// extension it has, the path is that device's; otherwise it is as it is spelt. Windows' "Naming Files, Paths, and
+    /// Namespaces" says <c>NUL.txt</c> and <c>NUL.tar.gz</c> are <c>NUL</c>. .NET's "File path formats on Windows
+    /// systems" reads <c>COM1.TXT\file1.txt</c> as <c>\\.\COM1</c> too, a device's name before another; the device test
+    /// reads the last name alone, and so does this reading. The device names are this project's list
+    /// (<see cref="ConfinedPaths.DeviceNames"/>).
+    /// </summary>
+    private static string BeforeWindows11(string path, string directory)
+    {
+        var spelt = Path.Join(directory, path);
+        var name = Path.GetFileName(spelt);
+        var device = name[..(name.IndexOf('.', StringComparison.Ordinal) is var dot and >= 0 ? dot : name.Length)].TrimEnd(' ');
+
+        return ConfinedPaths.DeviceNames.Contains(device, StringComparer.OrdinalIgnoreCase) ? @"\\.\" + device : spelt;
     }
 
     /// <summary>

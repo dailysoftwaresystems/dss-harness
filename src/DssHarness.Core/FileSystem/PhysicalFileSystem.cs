@@ -31,6 +31,8 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
 
     public string ResolveLinks(string path) => LinkPaths.Resolve(path);
 
+    public string ResolveLinks(string path, Action<string, string> followed) => LinkPaths.Resolve(path, followed);
+
     public void CreateDirectory(string path) => Directory.CreateDirectory(path);
 
     public void DeleteFile(string path)
@@ -53,7 +55,14 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         }
     }
 
-    public PathKind KindOf(string path)
+    public PathKind KindOf(string path) => KindOf(path, linkKind: false);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// One look at the attributes of what is there itself, which on Windows are a link's own, never what it leads to: a
+    /// link's kind of its own is read from them where links keep one (<see cref="IHeldNative.LinksKeepAKind"/>).
+    /// </remarks>
+    public PathKind KindOf(string path, bool linkKind)
     {
         FileAttributes attributes;
 
@@ -67,7 +76,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         }
 
         // A reparse point that is no link - a file a cloud or deduplication service keeps - is what it looks like.
-        return (attributes & FileAttributes.ReparsePoint) != 0 && IsLink(path) ? PathKind.Link
+        return (attributes & FileAttributes.ReparsePoint) != 0 && !(linkKind && HeldDirectory.SystemNative.LinksKeepAKind) && IsLink(path) ? PathKind.Link
             : (attributes & FileAttributes.Directory) != 0 ? PathKind.Directory
             : PathKind.File;
     }
@@ -250,7 +259,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     /// through every link along it, then the nearest directory there that exists.
     /// </summary>
     /// <remarks>
-    /// Followed through <see cref="LinkPaths.Resolve"/>, the one walk of links, before any directory along it is asked
+    /// Followed through <see cref="LinkPaths.Resolve(string)"/>, the one walk of links, before any directory along it is asked
     /// whether it exists, so a chain of links however long is followed by that walk and never by the system's, whose bound
     /// on a chain would leave the path as written. A build directory linked onto another disk is on that disk, and
     /// measured through the path as written it was the room of the disk the link sits on. A directory not made yet will be
@@ -310,6 +319,15 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
 
     public IEnumerable<string> EnumerateFiles(string path, bool recursive)
         => Walk(path, recursive, (ref FileSystemEntry entry) => !entry.IsDirectory, (ref FileSystemEntry entry) => entry.ToSpecifiedFullPath());
+
+    /// <inheritdoc/>
+    /// <remarks>Nothing is hidden here, so none is told.</remarks>
+    public IEnumerable<string> EnumerateFiles(string path, bool recursive, Action<string> hidden)
+    {
+        ArgumentNullException.ThrowIfNull(hidden);
+
+        return EnumerateFiles(path, recursive);
+    }
 
     public IEnumerable<string> EnumerateReachableFiles(string path, Action<string, Exception> unread)
     {

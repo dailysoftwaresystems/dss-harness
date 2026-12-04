@@ -6,8 +6,8 @@ namespace DssHarness.Core.Agents.Isolation;
 
 /// <summary>
 /// The places a user keeps credentials in outside this tool's slots, declared here alone and said in help: each hidden from
-/// every isolated child - an agent's commands and the tool's executions of the agents' work alike - as the slots are, and
-/// named by no command of an agent's, beside the places <c>agentPolicy.hiddenPlaces</c> adds. A build that reads one fails
+/// every isolated child - the tool's executions of the agents' work and a Claude Code launch's own process alike - as the
+/// slots are, and named by no call of an agent's, beside the places <c>agentPolicy.hiddenPlaces</c> adds. A build that reads one fails
 /// inside, so each place is one a build has no need of, or one whose secret a build can be handed as a value instead:
 /// the runner's environment carries it, read by the tool, never as a file the child reads.
 /// </summary>
@@ -142,7 +142,9 @@ public static class UserCredentials
     /// <summary>
     /// Why <paramref name="policy"/>'s <c>hiddenPlaces</c> does not read, each by its entry: the list given empty - leaving
     /// it out adds none - or an entry that names no one place from the root, a drive or the home, climbs with <c>..</c>,
-    /// holds a pattern, or names a root or the home itself, which hold the trees an agent works in.
+    /// holds a pattern, or names a root or the home itself, which hold the trees an agent works in - on Windows a root in any
+    /// spelling it reads as whole, a share's or by a device's prefix too, and a place from a root its text cannot place,
+    /// which may be one (<see cref="PlatformPaths.MayNameAWindowsRoot"/>).
     /// </summary>
     /// <param name="policy">The configuration's <c>agentPolicy</c>; null where it has none.</param>
     public static IReadOnlyList<string> Problems(AgentPolicyConfig? policy)
@@ -176,9 +178,11 @@ public static class UserCredentials
             {
                 problems.Add($"{named} holds a pattern, which names no one place: name each place whole");
             }
-            else if ((home ? place[2..] : place).TrimEnd('/', '\\') is var rest && (rest.Length == 0 || (!home && PlatformPaths.NamesADrive(rest) && rest.Length == 2)))
+            else if ((home ? place[2..] : place).TrimEnd('/', '\\').Length == 0 || (!home && PlatformPaths.MayNameAWindowsRoot(place)))
             {
-                problems.Add($"{named} is {(home ? "the home" : "a root")} itself, which holds the trees an agent works in: name the places inside it that hold credentials");
+                problems.Add(!home && PlatformPaths.WindowsRoot(place) is null
+                    ? $"{named} starts from a root its text cannot place, no drive's, share's or volume's: name the place from a drive, a share or the root"
+                    : $"{named} is {(home ? "the home" : "a root")} itself, which holds the trees an agent works in: name the places inside it that hold credentials");
             }
         }
 
@@ -237,7 +241,7 @@ public sealed record UserCredential(string Spelled, string Holds, bool Directory
 public sealed record LeftOutPlace(string Spelled, string Why);
 
 /// <summary>
-/// A place hidden from every isolated child and named by no command of an agent's - one a user keeps credentials in -
+/// A place hidden from every isolated child and refused to every file tool of an agent's - one a user keeps credentials in -
 /// whole on this machine, with the files inside it that stay read.
 /// </summary>
 /// <param name="Path">The place, whole.</param>

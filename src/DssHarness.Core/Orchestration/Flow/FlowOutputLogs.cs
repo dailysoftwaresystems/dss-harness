@@ -88,6 +88,10 @@ public sealed record OutputLogsEnd(
 /// <param name="reached">The run the command reached, and the masks its sessions kept their records through.</param>
 /// <param name="capture">The command's lines, kept; null where nothing keeps them.</param>
 /// <param name="clock">When the zip is written.</param>
+/// <param name="pins">
+/// What every live launch's work writes (<see cref="GitDirectoryPins.WorkWrites"/>), by which a tree's <c>.git</c> that is a
+/// link is refused or followed when its mark is read (<see cref="AgentRepositoryMark.Read"/>); none known where null.
+/// </param>
 public sealed class FlowOutputLogs(
     IFileSystem fileSystem,
     IRepositoryLocator repositories,
@@ -98,7 +102,8 @@ public sealed class FlowOutputLogs(
     IToolIdentityProvider tool,
     FlowRunReached reached,
     OutputCapture? capture = null,
-    TimeProvider? clock = null) : IDocumentFacts, IEndWrites
+    TimeProvider? clock = null,
+    GitDirectoryPins? pins = null) : IDocumentFacts, IEndWrites
 {
     /// <summary>The option that asks for the zip.</summary>
     public const string Option = "--output-logs";
@@ -274,7 +279,7 @@ public sealed class FlowOutputLogs(
 
         var repository = directory is null ? null : await LocateAsync(directory, cancellationToken).ConfigureAwait(false);
 
-        if (repository is not null && PathContainment.IsInsideOrSame(Resolved(repository.OrchestratorsDirectory), Resolved(target), platform.PathComparison))
+        if (repository is not null && PathContainment.IsInsideOrSame(Resolved(repository.OrchestratorsDirectory), Resolved(target), PathCase.Compared))
         {
             return $"{Option} names '{target}', inside '{repository.OrchestratorsDirectory}', where every run keeps its own records; "
                 + "name a file outside it. Nothing was started.";
@@ -453,7 +458,7 @@ public sealed class FlowOutputLogs(
     /// Whether the work tree at <paramref name="tree"/> is one a run of <paramref name="repository"/> hands its agents or
     /// folds from: its main checkout, or a worktree git keeps of it, which share that checkout's git common directory
     /// (<see cref="AgentRepositoryMark.CommonDirectoryAsync"/>); or an agent's repository, a repository of its own whose
-    /// mark names that checkout (<see cref="AgentRepositoryMark.ReadAsync"/>), lent its objects or not. Asked of git and of
+    /// mark names that checkout (<see cref="AgentRepositoryMark.Read"/>), lent its objects or not. Asked of git and of
     /// the tree's own configuration directly, never of the locator of a tree's repository, which refuses a tree it runs
     /// nothing from - a worktree of a bare repository, another project's - where the question is only whose tree it is.
     /// </summary>
@@ -463,14 +468,14 @@ public sealed class FlowOutputLogs(
         var common = await AgentRepositoryMark.CommonDirectoryAsync(git, tree, "keeps its git directory", cancellationToken).ConfigureAwait(false);
         var runs = await AgentRepositoryMark.CommonDirectoryAsync(git, repository.MainCheckoutRoot, "keeps its git directory", cancellationToken).ConfigureAwait(false);
 
-        if (PathContainment.AreSame(Resolved(common), Resolved(runs), platform.PathComparison))
+        if (PathContainment.AreSame(Resolved(common), Resolved(runs), PathCase.Compared))
         {
             return true;
         }
 
-        return await AgentRepositoryMark.ReadAsync(git, fileSystem, tree, cancellationToken).ConfigureAwait(false) is { } mark
+        return AgentRepositoryMark.Read(fileSystem, tree, place => GitDirectoryPins.WorkWritesOf(pins, place)) is { } mark
             && Path.IsPathFullyQualified(mark.MainCheckout)
-            && PathContainment.AreSame(Resolved(mark.MainCheckout), Resolved(repository.MainCheckoutRoot), platform.PathComparison);
+            && PathContainment.AreSame(Resolved(mark.MainCheckout), Resolved(repository.MainCheckoutRoot), PathCase.Compared);
     }
 
     /// <summary>The repository <paramref name="directory"/> is in; null where it is in none, or git could not say.</summary>

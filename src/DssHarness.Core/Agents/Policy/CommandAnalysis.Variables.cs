@@ -1,657 +1,366 @@
-using DssHarness.Core.Text;
-
 namespace DssHarness.Core.Agents.Policy;
-
-/// <summary>How a command's words touch an environment variable (<see cref="CommandAnalysis.VariableTouched"/>).</summary>
-public enum VariableTouch
-{
-    /// <summary>A word names the variable in a form that sets it or takes it away.</summary>
-    Named,
-
-    /// <summary>A word in such a form names a variable by what the shell expands, which may be this one.</summary>
-    MayBe,
-
-    /// <summary>The command starts what it runs with no environment at all, the variable gone with the rest.</summary>
-    Cleared,
-}
 
 public static partial class CommandAnalysis
 {
-    /// <summary>The commands that take shell variables away by the names they are given: the shells' <c>unset</c>, csh's <c>unsetenv</c>.</summary>
-    private static readonly string[] Unsetters = ["unset", "unsetenv"];
-
-    /// <summary>The commands that declare a variable, its export taken away among what they may do (<c>export -n</c>, <c>declare +x</c>, <c>local</c>).</summary>
-    private static readonly string[] Declarers = ["export", "declare", "typeset", "local", "readonly"];
-
-    /// <summary>The commands that set a variable by a name and its value: cmd's and fish's <c>set</c>, csh's <c>setenv</c>, <c>setx</c>.</summary>
-    private static readonly string[] Setters = ["set", "setenv", "setx"];
-
     /// <summary>
-    /// PowerShell's cmdlets that set or take away an item of the <c>env:</c> drive they are given, each by its own name or
-    /// an alias no shell shares; and the aliases the shells' own programs share with them, read so only where PowerShell
-    /// reads the command (<see cref="SharedEnvironmentWriters"/>).
+    /// The variables that choose what runs, beyond the shell's own (<see cref="ShellVariableChooses"/>): each name with what
+    /// it chooses, cited from the manual of the program that reads it - where a program finds a program or a library, the
+    /// code an interpreter loads, the options it starts with, the place a package manager takes what it installs from, the
+    /// compiler and the flags a build runs - and the names of those programs' own that choose nothing that runs, each a
+    /// value, its row's chooses null. One table, each name read in any case, as Windows reads a variable's name
+    /// (<see cref="VariablesHanded"/>).
     /// </summary>
-    private static readonly string[] EnvironmentWriters =
-        ["Remove-Item", "ri", "Clear-Item", "cli", "Set-Item", "si", "Rename-Item", "rni", "Move-Item", "mi", "Set-Content", "sc", "Clear-Content", "clc", "New-Item", "ni", "Copy-Item", "cpi"];
-
-    /// <summary>The aliases of PowerShell's item cmdlets that the shells' own programs share: read as PowerShell's where PowerShell reads the command.</summary>
-    private static readonly string[] SharedEnvironmentWriters = ["rm", "del", "erase", "rd", "rmdir", "ren", "move", "mv", "copy", "cp"];
-
-    /// <summary>
-    /// How <paramref name="words"/> touch the environment variable <paramref name="name"/>, with the word that does it -
-    /// in the forms that set it or take it away, and only those: an assignment of it before a program, or env's, cross-env's
-    /// or cmake <c>-E env</c>'s, wherever a program runs (<see cref="EnvironmentGiven"/>); an <c>unset</c>'s
-    /// or <c>unsetenv</c>'s word; env's <c>-u</c> and <c>--unset</c> in every spelling, and cmake <c>-E env</c>'s
-    /// <c>--unset=</c>; a declaration of it
-    /// (<c>export -n</c>, <c>declare +x</c>, <c>local</c>, <c>readonly</c>), or a name reference to it (<c>declare -n</c>);
-    /// <c>set</c>'s, <c>setenv</c>'s and <c>setx</c>'s name; the name read, mapfile, printf <c>-v</c>, getopts, wait
-    /// <c>-p</c>, vared, a for or a select set (<see cref="NamesSet"/>), and one an arithmetic assigns
-    /// (<see cref="ArithmeticAssigned"/>); a PowerShell item cmdlet's <c>env:</c> item of it. Each of those places given
-    /// what the shell expands - a variable, a substitution, an unset's pattern (zsh's <c>unset -m</c>) - may be it; so
-    /// may a PowerShell item cmdlet's path that begins with an expansion, an <c>env:</c> item named by a wildcard that may
-    /// match it - a relative path's wildcard where <paramref name="environmentDrive"/> says the string names the
-    /// <c>env:</c> drive, which a move may have made its place - and one given no path at all (its items piped to it)
-    /// there. A
-    /// start with no environment (<c>env -i</c>, <c>env -</c>, <c>exec -c</c>) takes it with the rest. A word that only
-    /// mentions the name - a search's, a message's, its value read - touches nothing. Null where the words do none of these.
-    /// </summary>
-    /// <param name="words">One command's words, its environment first, or a wrapper's words as they stood.</param>
-    /// <param name="quoted">How each word's characters stand to the shell, or null where their spelling was not kept.</param>
-    /// <param name="name">The variable.</param>
-    /// <param name="powerShell">Whether PowerShell reads the command, whose <c>rm</c>, <c>mv</c> and their kind are its item cmdlets.</param>
-    /// <param name="environmentDrive">Whether a word of the string names PowerShell's <c>env:</c> drive (<see cref="NamesEnvironmentDrive"/>).</param>
-    public static (string Word, VariableTouch Touch)? VariableTouched(IReadOnlyList<string> words, IReadOnlyList<string>? quoted, string name, bool powerShell, bool environmentDrive)
-    {
-        ArgumentNullException.ThrowIfNull(words);
-        ArgumentNullException.ThrowIfNull(name);
-
-        quoted ??= [];
-
-        bool Names(string word) => word.Equals(name, StringComparison.OrdinalIgnoreCase);
-        bool Expands(int at, string word) => Expansion(word, At(quoted, at)) is "a variable" or "a substitution";
-
-        var environment = EnvironmentOf(words);
-
-        if (words.Take(environment).FirstOrDefault(word => Names(AssignedName(word))) is { } assignment)
-        {
-            return (assignment, VariableTouch.Named);
-        }
-
-        if (environment == words.Count)
-        {
-            return null;
-        }
-
-        var program = Name(words[environment]);
-
-        // env, cross-env and exec, wherever a program runs: their pairs, env's -u names, and a start with no environment.
-        for (var at = environment; at < words.Count; at++)
-        {
-            if (!RunsAt(words, at) && at != environment)
-            {
-                break;
-            }
-
-            IReadOnlyList<string> rest = CommandWords.From(words, at);
-
-            if (Is(Name(words[at]), "env", "cmake", "cross-env", "cross-env-shell"))
-            {
-                // Its pairs are assignments of the command's environment, read as one before it is.
-                if (EnvironmentGiven(rest).FirstOrDefault(each => Names(AssignedName(each))) is { } pair)
-                {
-                    return (pair, VariableTouch.Named);
-                }
-
-                var (unsets, cleared) = EnvironmentTakenAway(rest);
-
-                if (unsets.FirstOrDefault(unset => Names(unset.Name)) is { Name: not null } unset)
-                {
-                    return (rest[unset.Word], VariableTouch.Named);
-                }
-
-                if (unsets.FirstOrDefault(each => Expands(at + each.Word, each.Name)) is { Name: not null } expanded)
-                {
-                    return (rest[expanded.Word], VariableTouch.MayBe);
-                }
-
-                if (cleared)
-                {
-                    return (words[at], VariableTouch.Cleared);
-                }
-            }
-
-            if (Is(Name(words[at]), "exec") && ExecTouch(rest) is { } touch)
-            {
-                return (words[at], touch);
-            }
-        }
-
-        var operands = words.Select((word, at) => (Word: word, At: at)).Skip(environment + 1).ToList();
-
-        if (Is(program, Unsetters))
-        {
-            foreach (var (word, at) in operands.Where(operand => !operand.Word.StartsWith('-')))
-            {
-                if (Names(word))
-                {
-                    return (word, VariableTouch.Named);
-                }
-
-                // zsh's unset -m reads its words as patterns, quoted or not.
-                if (Expands(at, word) || word.IndexOfAny(['*', '?', '[']) >= 0)
-                {
-                    return (word, VariableTouch.MayBe);
-                }
-            }
-        }
-
-        if (Is(program, Declarers))
-        {
-            var reference = operands.Any(operand => operand.Word.StartsWith('-') && operand.Word.Contains('n', StringComparison.Ordinal) && program is not "export");
-
-            foreach (var (word, at) in operands.Where(operand => !operand.Word.StartsWith('-') && !operand.Word.StartsWith('+')))
-            {
-                if (Names(DeclaredName(word) ?? string.Empty))
-                {
-                    return (word, VariableTouch.Named);
-                }
-
-                // A name reference stands for the variable its value names: unset through it takes that one away.
-                if (reference && word.Contains('=', StringComparison.Ordinal) && word.Split('=', 2)[1] is var target)
-                {
-                    if (Names(target))
-                    {
-                        return (word, VariableTouch.Named);
-                    }
-
-                    if (Expands(at, word))
-                    {
-                        return (word, VariableTouch.MayBe);
-                    }
-                }
-            }
-        }
-
-        if (Is(program, Setters)
-            && operands.TakeWhile(operand => operand.Word != "--").FirstOrDefault(operand => !operand.Word.StartsWith('-') && !operand.Word.StartsWith('/')) is { Word: not null } set
-            && Names(AssignedName(set.Word)))
-        {
-            return (set.Word, VariableTouch.Named);
-        }
-
-        // The shells' other forms that set a variable by its name: read's names and its array (-a, zsh's -A), mapfile's and
-        // readarray's array, printf -v's, getopts' name, wait -p's, zsh's vared and set -A, let's arithmetic, and a for's or
-        // a select's name - each given what the shell expands may be it.
-        foreach (var (word, at) in NamesSet(program, operands, words, environment))
-        {
-            if (Names(word) || Names(AssignedName(word)))
-            {
-                return (word, VariableTouch.Named);
-            }
-
-            if (Expands(at, word))
-            {
-                return (word, VariableTouch.MayBe);
-            }
-        }
-
-        // let's arithmetic, a ((...)) among it (read as let's): each name an expression assigns, one the shell expands
-        // there maybe this one.
-        if (Is(program, "let"))
-        {
-            foreach (var (word, _) in operands)
-            {
-                foreach (var assigned in ArithmeticAssigned(word))
-                {
-                    if (Names(assigned))
-                    {
-                        return (word, VariableTouch.Named);
-                    }
-
-                    if (assigned.StartsWith('$'))
-                    {
-                        return (word, VariableTouch.MayBe);
-                    }
-                }
-            }
-        }
-
-        if (Is(program, EnvironmentWriters) || (powerShell && Is(program, SharedEnvironmentWriters)))
-        {
-            if (operands.FirstOrDefault(operand => EnvironmentReference.Match(operand.Word) is { Success: true } item && Names(item.Groups["name"].Value.TrimStart('\\', '/'))) is { Word: not null } item)
-            {
-                return (item.Word, VariableTouch.Named);
-            }
-
-            var paths = ItemPaths(program, operands);
-
-            // An env: item named by a wildcard that may match it, and - after a move into the env: drive - any path named so.
-            foreach (var (word, _) in paths)
-            {
-                var entry = EnvironmentReference.Match(word) is { Success: true } reference ? reference.Groups["name"].Value.TrimStart('\\', '/')
-                    : environmentDrive && !word.Contains(':', StringComparison.Ordinal) ? word.TrimStart('\\', '/')
-                    : null;
-
-                if (entry is not null && entry.IndexOfAny(['*', '?', '[']) >= 0 && WildcardMayMatch(entry, name))
-                {
-                    return (word, VariableTouch.MayBe);
-                }
-            }
-
-            // A path PowerShell computes may name an env: item, and one given no path takes the items piped to it.
-            if (paths.FirstOrDefault(operand => operand.Word.StartsWith('$') && Expands(operand.At, operand.Word)) is { Word: not null } computed)
-            {
-                return (computed.Word, VariableTouch.MayBe);
-            }
-
-            if (paths.Count == 0 && environmentDrive)
-            {
-                return (words[environment], VariableTouch.MayBe);
-            }
-        }
-
-        return null;
-    }
-
-    /// <summary>
-    /// The words of the shells' forms that set a variable by the name they are given, other than an assignment, an unset,
-    /// a declaration or an arithmetic (<see cref="ArithmeticAssigned"/>): read's names and the array its <c>-a</c> (zsh's
-    /// <c>-A</c>) names, mapfile's and readarray's array, printf's <c>-v</c>, getopts' name, wait's <c>-p</c>, zsh's
-    /// <c>vared</c> and <c>set -A</c>, and the name a <c>for</c> or a <c>select</c> goes over its words by.
-    /// </summary>
-    private static IEnumerable<(string Word, int At)> NamesSet(string program, IReadOnlyList<(string Word, int At)> operands, IReadOnlyList<string> words, int environment)
-    {
-        // A short option's value: the rest of its word, or the next word.
-        IEnumerable<(string Word, int At)> Valued(char letter)
-        {
-            for (var index = 0; index < operands.Count; index++)
-            {
-                var (word, at) = operands[index];
-
-                if (word.Length > 1 && word[0] == '-' && word[1] != '-' && word.IndexOf(letter, 1) is var found and > 0)
-                {
-                    if (found + 1 < word.Length)
-                    {
-                        yield return (word[(found + 1)..], at);
-                    }
-                    else if (index + 1 < operands.Count)
-                    {
-                        yield return operands[index + 1];
-                    }
-                }
-            }
-        }
-
-        IEnumerable<(string Word, int At)> Plain() => operands.Where(operand => !operand.Word.StartsWith('-'));
-
-        return program switch
-        {
-            "read" => [.. Valued('a'), .. Valued('A'), .. Plain().Where(operand => !Valued('d').Concat(Valued('p')).Concat(Valued('t')).Concat(Valued('u')).Concat(Valued('i')).Concat(Valued('n')).Concat(Valued('N')).Contains(operand))],
-            "mapfile" or "readarray" => [.. Plain().Where(operand => !Valued('d').Concat(Valued('n')).Concat(Valued('O')).Concat(Valued('s')).Concat(Valued('u')).Concat(Valued('C')).Concat(Valued('c')).Contains(operand)).TakeLast(1)],
-            "printf" => Valued('v'),
-            "getopts" => Plain().Skip(1).Take(1),
-            "wait" => Valued('p'),
-            "vared" => Plain(),
-            "set" when operands.Any(operand => operand.Word == "-A") => Valued('A'),
-            "for" or "select" when environment + 1 < words.Count => [(words[environment + 1], environment + 1)],
-            _ => [],
-        };
-    }
-
-    /// <summary>
-    /// The names an arithmetic expression - let's, a <c>((...))</c>'s - assigns: each before an assignment's operator
-    /// (<c>=</c>, <c>+=</c>, <c>&lt;&lt;=</c> and their kind, an element's subscript between), and each a <c>++</c> or a
-    /// <c>--</c> stands against; a name the shell expands there (<c>$v</c>, <c>${v}</c>, <c>$(...)</c>) as it is spelled.
-    /// A name only read for its value (<c>i &lt; $n</c>, <c>a == b</c>) is none.
-    /// </summary>
-    /// <param name="expression">The expression.</param>
-    internal static IEnumerable<string> ArithmeticAssigned(string expression)
-    {
-        var at = 0;
-
-        while (LinearRegex.MatchFrom(ArithmeticAssignment, expression, at) is { Success: true } assignment)
-        {
-            yield return assignment.Groups["name"].Value;
-
-            // An assignment's match takes the character after its operator, which it reads to know the '=' is no '==': the
-            // next is sought from the operator's end, so that character is read again.
-            at = assignment.Groups["operator"] is { Success: true } assigned
-                ? assigned.Index + assigned.Length
-                : assignment.Index + assignment.Length;
-        }
-    }
-
-    /// <summary>
-    /// A name an arithmetic expression assigns (<see cref="ArithmeticAssigned"/>), sought from where the last one's
-    /// operator ended (<see cref="LinearRegex.MatchFrom"/>): either a name and then its assignment's operator, in the group
-    /// <c>operator</c>, or a <c>++</c> or a <c>--</c> and then the name.
-    /// The first stands where no letter, digit, <c>_</c> or <c>$</c> is right before the name: that character is
-    /// matched, or the name begins what is read - the last match ended on an operator, a brace or a parenthesis, or on a
-    /// run of a name's characters it took whole, so none stands against it. Its <c>=</c> is one no second <c>=</c>
-    /// follows: the character after it is matched too, or the expression's end. After the second's unbraced name, the
-    /// rest of a run of a name's characters is matched too, since no name begins inside it.
-    /// </summary>
-    private static readonly System.Text.RegularExpressions.Regex ArithmeticAssignment = LinearRegex.Compile(
-        @"(?:\A|[^A-Za-z0-9_$])(?<name>" + ArithmeticName + @")\s*(?:\[[^\]]*\]\s*)?(?:(?<operator>(?:[-+*/%&|^]|<<|>>)?=)(?:[^=]|\z)|(?<operator>\+\+|--))"
-        + @"|(?:\+\+|--)\s*(?:(?<name>\$\{[^}]*\}|\$\([^)]*\))|(?<name>\$[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*)[A-Za-z0-9_$]*)");
-
-    /// <summary>A name as arithmetic spells one: <c>${...}</c>, <c>$(...)</c>, <c>$name</c> or a bare name.</summary>
-    private const string ArithmeticName = @"\$\{[^}]*\}|\$\([^)]*\)|\$[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*";
-
-    /// <summary>
-    /// Whether PowerShell's wildcard <paramref name="pattern"/> - a star, a question mark, a bracket - may match
-    /// <paramref name="name"/>, in any case. A wildcard is a regular pattern, matched by the linear matcher
-    /// (<see cref="LinearRegex"/>) in time linear in the name however its stars are written, with no match cut short.
-    /// </summary>
-    internal static bool WildcardMayMatch(string pattern, string name)
-    {
-        if (pattern.Contains('[', StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        var expression = "^" + System.Text.RegularExpressions.Regex.Escape(pattern).Replace(@"\*", ".*", StringComparison.Ordinal).Replace(@"\?", ".", StringComparison.Ordinal) + "$";
-
-        return LinearRegex.Compile(expression, System.Text.RegularExpressions.RegexOptions.IgnoreCase).IsMatch(name);
-    }
-
-    /// <summary>The parameters of PowerShell's item cmdlets that take a path, by any prefix of two letters or more.</summary>
-    private static readonly string[] ItemPathParameters = ["path", "literalpath", "pspath", "lp", "destination", "newname"];
-
-    /// <summary>The switches of PowerShell's item cmdlets, the common ones among them: each takes no value.</summary>
-    private static readonly string[] ItemSwitches = ["recurse", "force", "passthru", "nonewline", "asbytestream", "confirm", "whatif", "verbose", "debug", "container"];
-
-    /// <summary>
-    /// The words a PowerShell item cmdlet binds to a path, among <paramref name="operands"/>: each value of a parameter that
-    /// takes one (<see cref="ItemPathParameters"/>), and its first word by place - its second too where it moves, copies or
-    /// renames - every other parameter's value passed (<c>-Value</c>, <c>-Encoding</c>), its switches taking none.
-    /// </summary>
-    private static List<(string Word, int At)> ItemPaths(string program, IReadOnlyList<(string Word, int At)> operands)
-    {
-        var named = new List<(string Word, int At)>();
-        var positional = new List<(string Word, int At)>();
-
-        for (var index = 0; index < operands.Count; index++)
-        {
-            var (word, at) = operands[index];
-
-            if (word.Length < 2 || word[0] != '-')
-            {
-                positional.Add((word, at));
-                continue;
-            }
-
-            var spelled = word[1..].Split(':', 2);
-            var parameter = spelled[0].ToLowerInvariant();
-            var path = parameter.Length >= 2 && ItemPathParameters.Any(name => name.StartsWith(parameter, StringComparison.Ordinal));
-
-            if (spelled.Length == 2)
-            {
-                if (path)
-                {
-                    named.Add((spelled[1], at));
-                }
-
-                continue;
-            }
-
-            if (ItemSwitches.Any(name => name.StartsWith(parameter, StringComparison.Ordinal)) || index + 1 >= operands.Count)
-            {
-                continue;
-            }
-
-            index++;
-
-            if (path)
-            {
-                named.Add(operands[index]);
-            }
-        }
-
-        var places = Is(program, "Rename-Item", "rni", "ren", "Move-Item", "mi", "move", "mv", "Copy-Item", "cpi", "copy", "cp") ? 2 : 1;
-
-        return [.. named, .. positional.Take(places)];
-    }
-
-    /// <summary>Whether <paramref name="word"/> names PowerShell's <c>env:</c> drive, or an item of it - after a parameter's name glued before it too.</summary>
-    /// <param name="word">The word.</param>
-    public static bool NamesEnvironmentDrive(string word)
-    {
-        ArgumentNullException.ThrowIfNull(word);
-
-        var item = word.StartsWith('-') && word.IndexOf(':', StringComparison.Ordinal) is var colon and > 1 ? word[(colon + 1)..] : word;
-
-        return item.StartsWith("env:", StringComparison.OrdinalIgnoreCase)
-            || item.StartsWith("Environment::", StringComparison.OrdinalIgnoreCase)
-            || item.StartsWith(@"Microsoft.PowerShell.Core\Environment::", StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
-    /// The word among <paramref name="words"/> that names the variable <paramref name="name"/> where a command may set it
-    /// or take it away: any word that spells the name - in any case, wherever it stands in the word, an option's letters
-    /// glued before it - but where it is read for its value (<c>$NAME</c>, <c>${NAME}</c>), and but where it is only data:
-    /// every word of a program that runs none of its words (<see cref="RunsNoWords"/>, <c>printf</c> but with its
-    /// <c>-v</c>) or of a git command that reads only what git tracks (<see cref="ReadsTrackedOnly"/>), and a word that
-    /// holds a blank, which no name does. Null where none does.
-    /// </summary>
-    /// <param name="words">One command's words, its environment first, or a wrapper's words as they stood.</param>
-    /// <param name="name">The variable.</param>
-    public static string? NameSpelled(IReadOnlyList<string> words, string name)
-    {
-        ArgumentNullException.ThrowIfNull(words);
-        ArgumentNullException.ThrowIfNull(name);
-
-        var environment = EnvironmentOf(words);
-
-        if (environment < words.Count
-            && ((RunsNoWords(words[environment]) && !(Is(Name(words[environment]), "printf") && words.Skip(environment + 1).Any(word => word.StartsWith("-v", StringComparison.Ordinal))))
-                || ReadsTrackedOnly(words, environment)))
-        {
-            words = [.. words.Take(environment)];
-        }
-
-        return words.FirstOrDefault(word => !word.Any(char.IsWhiteSpace) && Spells(word));
-
-        bool Spells(string word)
-        {
-            for (var at = word.IndexOf(name, StringComparison.OrdinalIgnoreCase); at >= 0; at = word.IndexOf(name, at + 1, StringComparison.OrdinalIgnoreCase))
-            {
-                var end = at + name.Length;
-                // $NAME, ${NAME}, ${!NAME}, ${#NAME} and PowerShell's $env:NAME read its value.
-                var read = (at >= 1 && word[at - 1] == '$')
-                    || (at >= 2 && word[at - 1] is '{' or '!' or '#' && word.LastIndexOf("${", at, StringComparison.Ordinal) is var brace and >= 0 && brace >= at - 3)
-                    || (at >= 5 && word.AsSpan(at - 5, 5).Equals("$env:", StringComparison.OrdinalIgnoreCase));
-
-                if (!read && (end >= word.Length || !(char.IsAsciiLetterOrDigit(word[end]) || word[end] == '_')))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-    }
-
-    /// <summary>
-    /// Whether the shell expands a pattern in <paramref name="word"/>: a star or a question mark it reads in the open, or a
-    /// bracket it reads open to its close. A word whose spelling was not kept (<paramref name="quoted"/> empty, or short of
-    /// it) is read as open.
-    /// </summary>
-    /// <param name="word">The word.</param>
-    /// <param name="quoted">How each of its characters stands to the shell (<see cref="WordQuoting"/>).</param>
-    public static bool HasOpenPattern(string word, string? quoted)
-    {
-        ArgumentNullException.ThrowIfNull(word);
-
-        var classes = ClassesOf(word, string.IsNullOrEmpty(quoted) ? null : quoted);
-
-        for (var at = 0; at < word.Length; at++)
-        {
-            if (word[at] is '*' or '?' && classes[at] == WordQuoting.Open)
-            {
-                return true;
-            }
-
-            if (word[at] == '[' && classes[at] == WordQuoting.Open
-                && word.IndexOf(']', Math.Min(at + 2, word.Length)) is var close && close > at + 1 && classes[close] == WordQuoting.Open)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// The programs that name, test or list the paths they are given, and read nothing a file holds: a directory one of
-    /// them is handed is no read of what it holds. <c>find</c> is one where it runs no command and deletes and writes
-    /// nothing (<see cref="NamesOnly"/>).
-    /// </summary>
-    public static IReadOnlyList<string> NamingPrograms { get; } =
+    private static readonly ChoosingVariable[] ChoosingVariables =
     [
-        "echo", "printf", "test", "[", "[[", "dirname", "basename", "realpath", "readlink", "df", "stat", "mkdir", "which", "whereis",
-        "type", "pwd", "ls", "dir", "du", "tree", "find", "md", "Test-Path", "Resolve-Path", "Split-Path", "Join-Path", "Get-ChildItem",
-        "gci", "Get-Item", "gi", "Write-Output", "Write-Host",
+        .. Rows("where every program the command starts loads its libraries from", "ld.so(8), glibc 2.41; dyld(1), macOS 15", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH", "DYLD_FALLBACK_FRAMEWORK_PATH"),
+        .. Rows("the options bash starts with", "bash 5.3's manual, Bash Variables", "BASHOPTS"),
+        .. Rows("where bash's enable loads a builtin from", "bash 5.3's manual, Bash Variables", "BASH_LOADABLES_PATH"),
+        .. Rows("the directories cd finds a name in", "POSIX.1-2024, cd", "CDPATH"),
+        .. Rows("where a program is found by its name", "POSIX.1-2024, Environment Variables; cmd's help, PATHEXT", "PATH", "PATHEXT"),
+        .. Rows("the shell a program starts", "POSIX.1-2024, Environment Variables; cmd's help, COMSPEC", "SHELL", "COMSPEC"),
+        .. Rows(
+            "where a program finds its settings and what it runs as it starts",
+            "POSIX.1-2024, Environment Variables; XDG Base Directory Specification 0.8; Windows' Known Folders",
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "XDG_CONFIG_HOME",
+            "XDG_CONFIG_DIRS",
+            "XDG_DATA_HOME",
+            "XDG_DATA_DIRS",
+            "XDG_CACHE_HOME"),
+        .. Rows(
+            "what Python runs, or where it takes it from",
+            "Python 3.14, Command line and environment",
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "PYTHONSTARTUP",
+            "PYTHONWARNINGS",
+            "PYTHONSAFEPATH",
+            "PYTHONUSERBASE",
+            "PYTHONNOUSERSITE",
+            "PYTHONPLATLIBDIR",
+            "PYTHONPYCACHEPREFIX",
+            "PYTHONBREAKPOINT",
+            "PYTHONCASEOK",
+            "PYTHONEXECUTABLE",
+            "PYTHON_FROZEN_MODULES"),
+        .. Rows(
+            null,
+            "Python 3.14, Command line and environment",
+            "PYTHONUNBUFFERED",
+            "PYTHONDONTWRITEBYTECODE",
+            "PYTHONIOENCODING",
+            "PYTHONHASHSEED",
+            "PYTHONUTF8",
+            "PYTHONDEVMODE",
+            "PYTHONFAULTHANDLER",
+            "PYTHONOPTIMIZE",
+            "PYTHONWARNDEFAULTENCODING",
+            "PYTHON_COLORS"),
+        .. Rows(
+            "what Node runs, or where it takes it from",
+            "Node 24, Command-line API, Environment variables",
+            "NODE_OPTIONS",
+            "NODE_PATH",
+            "NODE_EXTRA_CA_CERTS",
+            "NODE_REPL_EXTERNAL_MODULE",
+            "NODE_TLS_REJECT_UNAUTHORIZED",
+            "NODE_COMPILE_CACHE",
+            "NODE_PRESERVE_SYMLINKS"),
+        .. Rows(null, "Node 24, Command-line API, Environment variables", "NODE_ENV", "NODE_NO_WARNINGS", "NODE_DEBUG", "NODE_PENDING_DEPRECATION", "NODE_DISABLE_COLORS"),
+        .. Rows("what Perl runs, or where it takes it from", "perlrun(1), Perl 5.40, ENVIRONMENT", "PERL5LIB", "PERLLIB", "PERL5OPT", "PERL5DB", "PERL5SHELL", "PERLIO"),
+        .. Rows(null, "perlrun(1), Perl 5.40, ENVIRONMENT", "PERL_UNICODE", "PERL_HASH_SEED"),
+        .. Rows("what Ruby runs, or where it takes it from", "ruby(1), Ruby 3.4, ENVIRONMENT", "RUBYOPT", "RUBYLIB", "RUBYPATH", "RUBYSHELL"),
+        .. Rows(null, "ruby(1), Ruby 3.4, ENVIRONMENT", "RUBY_YJIT_ENABLE"),
+        .. Rows(
+            "where RubyGems and Bundler take the gems they run from",
+            "RubyGems 3.6, gem help environment; Bundler 2.6, bundle config",
+            "GEM_HOME",
+            "GEM_PATH",
+            "GEMRC",
+            "BUNDLE_GEMFILE",
+            "BUNDLE_PATH"),
+        .. Rows("what Java runs, or where it takes it from", "java(1), JDK 21, Using the JDK_JAVA_OPTIONS Launcher Environment Variable", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "JAVA_HOME", "CLASSPATH"),
+        .. Rows(
+            "what .NET runs, or where it takes it from",
+            ".NET 10, .NET environment variables",
+            "DOTNET_STARTUP_HOOKS",
+            "DOTNET_ADDITIONAL_DEPS",
+            "DOTNET_SHARED_STORE",
+            "DOTNET_ROOT",
+            "DOTNET_CLI_HOME",
+            "DOTNET_ROLL_FORWARD",
+            "DOTNET_MULTILEVEL_LOOKUP",
+            "DOTNET_HOST_PATH",
+            "DOTNET_NUGET_SIGNATURE_VERIFICATION"),
+        .. Rows(
+            "the profiler .NET loads into what it runs",
+            ".NET 10, Profiling: CORECLR_PROFILER; .NET Framework 4.8, COR_PROFILER",
+            "CORECLR_PROFILER",
+            "CORECLR_PROFILER_PATH",
+            "CORECLR_PROFILER_PATH_32",
+            "CORECLR_PROFILER_PATH_64",
+            "CORECLR_ENABLE_PROFILING",
+            "COR_PROFILER",
+            "COR_PROFILER_PATH",
+            "COR_ENABLE_PROFILING"),
+        .. Rows(
+            null,
+            ".NET 10, .NET environment variables",
+            "DOTNET_CLI_TELEMETRY_OPTOUT",
+            "DOTNET_NOLOGO",
+            "DOTNET_SKIP_FIRST_TIME_EXPERIENCE",
+            "DOTNET_CLI_UI_LANGUAGE",
+            "DOTNET_ENVIRONMENT",
+            "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT",
+            "DOTNET_gcServer",
+            "DOTNET_EnableDiagnostics"),
+        .. Rows("where NuGet takes the packages it installs from", "NuGet 7, Environment variables", "NUGET_PACKAGES", "NUGET_FALLBACK_PACKAGES", "NUGET_HTTP_CACHE_PATH", "NUGET_PLUGIN_PATHS"),
+        .. Rows(
+            "what MSBuild imports, or where its restore takes packages from",
+            "MSBuild 18, Microsoft.Common.props and Microsoft.Common.targets; NuGet 7, restore properties",
+            "CustomBeforeMicrosoftCommonTargets",
+            "CustomAfterMicrosoftCommonTargets",
+            "CustomBeforeMicrosoftCommonProps",
+            "CustomAfterMicrosoftCommonProps",
+            "DirectoryBuildPropsPath",
+            "DirectoryBuildTargetsPath",
+            "ImportDirectoryBuildProps",
+            "ImportDirectoryBuildTargets",
+            "BaseIntermediateOutputPath",
+            "NuGetPackageRoot",
+            "RestoreSources",
+            "RestoreConfigFile",
+            "RestorePackagesPath",
+            "RestoreAdditionalProjectSources",
+            "RestoreFallbackFolders"),
+        .. Rows(null, "MSBuild 18, MSBuild environment variables", "MSBUILDDISABLENODEREUSE"),
+        .. Rows(
+            "what Go builds and runs, or where it takes it from",
+            "Go 1.25, go help environment",
+            "GOFLAGS",
+            "GOTOOLCHAIN",
+            "GOROOT",
+            "GOPATH",
+            "GOBIN",
+            "GOPROXY",
+            "GOSUMDB",
+            "GONOSUMDB",
+            "GONOSUMCHECK",
+            "GONOPROXY",
+            "GOPRIVATE",
+            "GOINSECURE",
+            "GOVCS",
+            "GOWORK",
+            "GOENV",
+            "GOEXPERIMENT",
+            "GOCACHE",
+            "GOMODCACHE",
+            "GOOS",
+            "GOARCH",
+            "GOAUTH",
+            "CGO_ENABLED",
+            "CGO_CFLAGS",
+            "CGO_CPPFLAGS",
+            "CGO_CXXFLAGS",
+            "CGO_FFLAGS",
+            "CGO_LDFLAGS"),
+        .. Rows(
+            "the compiler a build runs, its flags, or the libraries it takes",
+            "GNU Make 4.4, Implicit Variables; Autoconf 2.72, Preset Output Variables; pkg-config(1)",
+            "CC",
+            "CXX",
+            "CPP",
+            "LD",
+            "AR",
+            "FC",
+            "PKG_CONFIG",
+            "CFLAGS",
+            "CXXFLAGS",
+            "CPPFLAGS",
+            "LDFLAGS",
+            "PKG_CONFIG_PATH"),
+        .. Rows(
+            "what Cargo and rustc run, or where they take it from",
+            "Cargo 1.91, Environment variables; rustup 1.28, Environment variables",
+            "CARGO_HOME",
+            "CARGO_TARGET_DIR",
+            "RUSTC",
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "RUSTDOC",
+            "RUSTFLAGS",
+            "RUSTDOCFLAGS",
+            "RUSTUP_TOOLCHAIN",
+            "RUSTUP_HOME",
+            "RUSTUP_DIST_SERVER"),
+        .. Rows(
+            null,
+            "Cargo 1.91, Environment variables; rustc 1.91, RUST_BACKTRACE",
+            "CARGO_TERM_COLOR",
+            "CARGO_TERM_VERBOSE",
+            "CARGO_INCREMENTAL",
+            "CARGO_NET_RETRY",
+            "RUST_BACKTRACE",
+            "RUST_LOG"),
+        .. Rows("where a package manager puts what it installs, or takes what it runs from", "pnpm 10, pnpm setup; Python 3.14, venv", "PNPM_HOME", "VIRTUAL_ENV"),
+        .. Rows(
+            null,
+            "pip 25, Configuration; Deno 2.5, Environment variables; uv 0.9, Environment variables",
+            "PIP_DISABLE_PIP_VERSION_CHECK",
+            "PIP_NO_INPUT",
+            "PIP_ROOT_USER_ACTION",
+            "PIP_PROGRESS_BAR",
+            "DENO_NO_UPDATE_CHECK",
+            "DENO_NO_PROMPT",
+            "UV_THREADPOOL_SIZE",
+            "UV_NO_PROGRESS"),
+        .. Rows("the settings PHP runs by", "PHP 8.4, The configuration file", "PHPRC", "PHP_INI_SCAN_DIR"),
+        .. Rows(
+            "what R loads as it starts, or where it takes packages from",
+            "R 4.5, ?Startup and ?.libPaths",
+            "R_LIBS",
+            "R_LIBS_USER",
+            "R_LIBS_SITE",
+            "R_PROFILE",
+            "R_PROFILE_USER",
+            "R_ENVIRON",
+            "R_ENVIRON_USER",
+            "R_HOME"),
+        .. Rows(
+            "what git runs, or where it takes its settings and hooks from",
+            "git(1) 2.51, ENVIRONMENT VARIABLES",
+            "GIT_EXEC_PATH",
+            "GIT_TEMPLATE_DIR",
+            "GIT_CONFIG",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
+            "GIT_CONFIG_NOSYSTEM",
+            "GIT_DIR",
+            "GIT_COMMON_DIR",
+            "GIT_WORK_TREE"),
+        .. Rows("the command less runs on each file it opens", "less(1) 679, INPUT PREPROCESSOR", "LESSOPEN", "LESSCLOSE"),
+        .. Rows("where PowerShell loads modules from", "PowerShell 7.5, about_PSModulePath", "PSModulePath"),
+        .. Rows("the Python the py launcher runs", "Python 3.14, Using Python on Windows, the launcher", "PY_PYTHON", "PY_PYTHON3", "PY_PYTHON2"),
+        .. Rows(
+            "the certificates a program trusts what it downloads to run by",
+            "OpenSSL 3.5, openssl-env(7); Requests 2.32, CA Certificates; curl 8, SSL CA Certificates",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "REQUESTS_CA_BUNDLE",
+            "CURL_CA_BUNDLE"),
+        .. Rows("what OpenSSL loads", "OpenSSL 3.5, openssl-env(7)", "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES"),
+        .. Rows("where glibc loads its character conversions from", "glibc 2.41, iconv_open(3)", "GCONV_PATH"),
     ];
 
-    /// <summary>find's actions that run a command, delete or write a file: a find with one reads or writes past the names it lists.</summary>
-    private static readonly string[] FindActions = ["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"];
+    /// <summary>
+    /// The families of names a program of the table reads as its own (<see cref="InterpreterReadings"/>): each prefix, the
+    /// program, and where its manual says it reads them. A name of a family the table does not name
+    /// (<see cref="ChoosingVariables"/>) is one whose meaning to that program is not told, so a value in it may be anything to
+    /// it: refused as what this does not read (<see cref="HandedRun.Unread"/>).
+    /// </summary>
+    private static readonly (string Prefix, string Program, string Cited)[] VariableFamilies =
+    [
+        ("LD_", "the dynamic loader", "ld.so(8), glibc 2.41"),
+        ("DYLD_", "macOS' dynamic loader", "dyld(1), macOS 15"),
+        ("PYTHON", "Python", "Python 3.14, Command line and environment"),
+        ("NODE_", "Node", "Node 24, Command-line API, Environment variables"),
+        ("PERL", "Perl", "perlrun(1), Perl 5.40, ENVIRONMENT"),
+        ("RUBY", "Ruby", "ruby(1), Ruby 3.4, ENVIRONMENT"),
+        ("JAVA", "Java", "java(1), JDK 21"),
+        ("JDK_", "Java", "java(1), JDK 21"),
+        ("DOTNET_", ".NET", ".NET 10, .NET environment variables"),
+        ("CORECLR_", ".NET", ".NET 10, runtime configuration settings"),
+        ("COR_", ".NET Framework", ".NET Framework 4.8, Profiling"),
+        ("NUGET_", "NuGet", "NuGet 7, Environment variables"),
+        ("MSBUILD", "MSBuild", "MSBuild 18, MSBuild environment variables"),
+        ("NPM_CONFIG_", "npm", "npm 11, npm config: Environment Variables"),
+        ("YARN_", "Yarn", "Yarn 4, Configuration: Environment variables"),
+        ("PNPM_", "pnpm", "pnpm 10, Settings"),
+        ("BUN_", "Bun", "Bun 1.3, Environment variables"),
+        ("DENO_", "Deno", "Deno 2.5, Environment variables"),
+        ("UV_", "uv", "uv 0.9, Environment variables"),
+        ("PIP_", "pip", "pip 25, Configuration: Environment Variables"),
+        ("PIPX_", "pipx", "pipx 1.7, Environment variables"),
+        ("GEM_", "RubyGems", "RubyGems 3.6, gem help environment"),
+        ("CARGO_", "Cargo", "Cargo 1.91, Environment variables"),
+        ("RUST", "rustc and rustup", "rustc 1.91; rustup 1.28, Environment variables"),
+        ("CGO_", "Go's cgo", "Go 1.25, cgo"),
+        ("PHP", "PHP", "PHP 8.4, The configuration file"),
+        ("R_", "R", "R 4.5, ?Startup"),
+    ];
+
+    /// <summary>Each row of the table of the variables that choose what runs, by its name in any case (<see cref="ChoosingVariables"/>).</summary>
+    private static readonly Dictionary<string, ChoosingVariable> ChoosingVariablesByName = ChoosingVariables.ToDictionary(
+        variable => variable.Name,
+        StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Whether the program of <paramref name="command"/>, at <paramref name="start"/>, names, tests or lists the paths it is
-    /// given and reads nothing a file holds (<see cref="NamingPrograms"/>): a <c>find</c> with none of its actions that run,
-    /// delete or write (<see cref="FindActions"/>).
+    /// The variables that choose what runs and the families of names a program reads as its own, as help lists them: each
+    /// name of the table that chooses what runs, the shell's own first (<see cref="ShellVariablesSaid"/>), then each family's
+    /// prefix.
     /// </summary>
-    /// <param name="command">A command's words, its environment first.</param>
-    /// <param name="start">Where its program stands.</param>
-    public static bool NamesOnly(IReadOnlyList<string> command, int start)
-    {
-        ArgumentNullException.ThrowIfNull(command);
-
-        return start < command.Count
-            && Is(Name(command[start]), [.. NamingPrograms])
-            && !(Is(Name(command[start]), "find") && command.Skip(start + 1).Any(word => FindActions.Contains(word, StringComparer.Ordinal)));
-    }
+    internal static string VariablesSaid
+        => $"{ShellVariablesSaid}, {string.Join(", ", ChoosingVariables.Where(variable => variable.Chooses is not null).Select(variable => variable.Name))}, "
+            + $"and any other name of {string.Join(", ", VariableFamilies.Select(family => family.Prefix + "*"))}";
 
     /// <summary>
-    /// <paramref name="word"/> as the pattern of its spellings (<see cref="WordPattern"/>), each variable the shell
-    /// expands in it that <paramref name="values"/> knows - <c>$NAME</c> and <c>${NAME}</c> where its dollar is not quoted
-    /// away, a leading <c>~</c> the shell expands as <c>HOME</c>'s and a leading <c>~+</c> as <c>PWD</c>'s - standing for
-    /// the pattern of every value it may hold, each one kept, however many: one choice wherever the variable stands, every
-    /// character it spells standing to the shell as its dollar did. Every other expansion stays as it is spelled. The word
-    /// alone, its one spelling, where it names none of them.
+    /// What each assignment among <paramref name="assignments"/> - a command's own, a wrapper's pair (<c>env FOO=1</c>), a
+    /// declaration (<c>export FOO=1</c>) - hands on, where a value would be read as what runs: the variable's name, which
+    /// chooses which variable is set; and its value where the name chooses what runs - by the shell's own tables
+    /// (<see cref="ShellVariableChooses"/>), or the table of the variables that choose what runs
+    /// (<see cref="ChoosingVariables"/>) - or is one of a family a program reads as its own that the table does not name,
+    /// whose meaning is not told (<see cref="VariableFamilies"/>, <see cref="HandedRun.Unread"/>). Every other value is data.
+    /// Names are read in any case, as Windows reads them.
     /// </summary>
-    /// <param name="word">The word.</param>
-    /// <param name="quoted">How each of its characters stands to the shell, or null where its spelling was not kept.</param>
-    /// <param name="values">The pattern of the values a name may hold, or null where none is known.</param>
-    public static WordPattern Patterned(string word, string? quoted, Func<string, WordPattern?> values)
+    /// <param name="assignments">Each assignment, <c>name=value</c> or <c>name+=value</c>.</param>
+    private static IEnumerable<HandedRun> VariablesHanded(IEnumerable<string> assignments)
     {
-        ArgumentNullException.ThrowIfNull(word);
-        ArgumentNullException.ThrowIfNull(values);
-
-        var classes = ClassesOf(word, string.IsNullOrEmpty(quoted) ? null : quoted);
-        var parts = new List<WordPart>();
-        var start = 0;
-
-        // A leading tilde the shell expands is HOME's value, and a leading ~+ PWD's: each pattern known for it, as $HOME
-        // and $PWD are.
-        foreach (var (tilde, name) in new[] { ("~+", "PWD"), ("~", "HOME") })
+        foreach (var assignment in assignments)
         {
-            if (word.StartsWith(tilde, StringComparison.Ordinal)
-                && classes[..tilde.Length].All(character => character == WordQuoting.Open)
-                && (word.Length == tilde.Length || word[tilde.Length] is '/' or '\\')
-                && values(name) is { } known)
-            {
-                parts.Add(new WordPart.Choice(new WordChoice([known]), WordQuoting.Open));
-                start = tilde.Length;
-                break;
-            }
-        }
+            var equals = assignment.IndexOf('=', StringComparison.Ordinal);
 
-        var text = start;
-
-        for (var at = start; at < word.Length; at++)
-        {
-            if (word[at] != '$' || classes[at] == WordQuoting.Literal || at + 1 >= word.Length)
+            if (equals <= 0)
             {
                 continue;
             }
 
-            var braced = word[at + 1] == '{';
-            var begin = at + (braced ? 2 : 1);
-            var end = begin;
+            var name = AssignedName(assignment);
+            var value = assignment[(equals + 1)..];
 
-            while (end < word.Length && (char.IsAsciiLetterOrDigit(word[end]) || word[end] == '_') && !(end == begin && char.IsAsciiDigit(word[end])))
+            yield return new HandedRun(name, Names: "which variable is set");
+
+            if (ShellVariableChooses(name) is { } shell)
             {
-                end++;
+                yield return new HandedRun(value, Names: $"{shell} by the variable '{name}'");
             }
-
-            if (end == begin || (braced && (end >= word.Length || word[end] != '}')) || values(word[begin..end]) is not { } given)
+            else if (ChoosingVariablesByName.TryGetValue(name, out var row))
             {
-                continue;
-            }
-
-            if (at > text)
-            {
-                parts.Add(new WordPart.Text(word[text..at], classes[text..at]));
-            }
-
-            parts.Add(new WordPart.Choice(new WordChoice([given]), classes[at]));
-            text = braced ? end + 1 : end;
-            at = text - 1;
-        }
-
-        if (text < word.Length)
-        {
-            parts.Add(new WordPart.Text(word[text..], classes[text..]));
-        }
-
-        return parts.Count == 0 ? WordPattern.Of(word, classes) : new WordPattern(parts);
-    }
-
-    /// <summary>
-    /// Whether a spelling of <paramref name="pattern"/> may hold what the shell expands: a dollar, a cmd percent or a
-    /// backtick anywhere it is not quoted away - in its own text, or in what a choice of it spells - for text the choices
-    /// join may make one the parts alone do not (<c>${D}(id)</c> where <c>D</c> holds a dollar). Read of the pattern's text
-    /// once, whatever its spellings.
-    /// </summary>
-    /// <param name="pattern">The pattern.</param>
-    internal static bool MayExpand(WordPattern pattern)
-    {
-        ArgumentNullException.ThrowIfNull(pattern);
-
-        var waiting = new Stack<(WordPattern Pattern, char? Class)>([(pattern, null)]);
-        var seen = new HashSet<WordChoice>(ReferenceEqualityComparer.Instance);
-
-        while (waiting.TryPop(out var each))
-        {
-            foreach (var part in each.Pattern.Parts)
-            {
-                switch (part)
+                // A name of the table: its value chooses what runs, or is a value.
+                if (row.Chooses is { } chooses)
                 {
-                    case WordPart.Text text:
-                        for (var at = 0; at < text.Spelled.Length; at++)
-                        {
-                            var stands = each.Class ?? (at < text.Quoted.Length ? text.Quoted[at] : WordQuoting.Open);
-
-                            if (text.Spelled[at] is '$' or '%' or '`' && stands != WordQuoting.Literal)
-                            {
-                                return true;
-                            }
-                        }
-
-                        break;
-                    case WordPart.Choice choice when seen.Add(choice.Of):
-                        foreach (var alternative in choice.Of.Alternatives)
-                        {
-                            waiting.Push((alternative, choice.Class ?? each.Class));
-                        }
-
-                        break;
+                    yield return new HandedRun(value, Names: $"{chooses} by the variable '{name}'");
                 }
             }
+            else if (VariableFamilies.FirstOrDefault(family => name.StartsWith(family.Prefix, StringComparison.OrdinalIgnoreCase)) is { Prefix: not null } family)
+            {
+                yield return new HandedRun(value, Names: $"what the variable '{name}' says to {family.Program}")
+                {
+                    Unread = $"'{name}' is one of the names {family.Program} reads as its own ({family.Prefix}*, {family.Cited}), which the table of the variables that choose what runs does not name",
+                };
+            }
         }
-
-        return false;
     }
+
+    /// <summary>The rows of the table of the variables that choose what runs that <paramref name="names"/> are, each choosing <paramref name="chooses"/> - none where null - as <paramref name="cited"/> says.</summary>
+    private static IEnumerable<ChoosingVariable> Rows(string? chooses, string cited, params string[] names)
+        => names.Select(name => new ChoosingVariable(name, chooses, cited));
+
+    /// <summary>A row of the table of the variables that choose what runs (<see cref="ChoosingVariables"/>).</summary>
+    /// <param name="Name">The variable's name.</param>
+    /// <param name="Chooses">What it chooses of what runs, as a refusal says it; null where it is a value, which chooses nothing that runs.</param>
+    /// <param name="Cited">Where the manual of the program that reads it says so.</param>
+    private sealed record ChoosingVariable(string Name, string? Chooses, string Cited);
 }

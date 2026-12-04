@@ -388,7 +388,7 @@ public sealed class WorktreeService(
         }
         finally
         {
-            SessionTrees.Forget(path, _platform.PathComparison);
+            SessionTrees.Forget(path);
         }
     }
 
@@ -496,7 +496,7 @@ public sealed class WorktreeService(
             // An orchestrator's agent's worktree is a repository of its own (AgentRepositories), never one of git's linked
             // worktrees, which share the main checkout's refs and objects with whatever runs in them. Its making keeps the
             // commit it is made at alive first, and takes back whatever it made where it fails.
-            var made = await new AgentRepositories(_gitClient, _fileSystem, _platform)
+            var made = await new AgentRepositories(_gitClient, _fileSystem)
                 .MakeAsync(layout.MainCheckoutRoot, address, path, cancellationToken, head)
                 .ConfigureAwait(false);
 
@@ -701,7 +701,7 @@ public sealed class WorktreeService(
         if (!_fileSystem.DirectoryExists(path))
         {
             // Gone already - deleted by hand, or by a deletion before - and so no tree the session knows.
-            SessionTrees.Forget(path, _platform.PathComparison);
+            SessionTrees.Forget(path);
 
             var cleared = await ClearRecordAsync(layout, worktreeName, path, force, inspector, cancellationToken)
                 .ConfigureAwait(false);
@@ -1140,7 +1140,7 @@ public sealed class WorktreeService(
 
         var names = new List<(string Name, string Path, string Kind)>();
         var inspector = new WorktreeInspector(_gitClient, _fileSystem, _platform, _output);
-        var repositories = new AgentRepositories(_gitClient, _fileSystem, _platform);
+        var repositories = new AgentRepositories(_gitClient, _fileSystem);
 
         foreach (var directory in Directories(worktreesDirectory, "the worktrees root"))
         {

@@ -240,6 +240,34 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>The kit's slot, as the runner reads it.</summary>
+    /// <summary>
+    /// The kit's configuration on the client that starts a program of its own (<c>claude-code</c>), the program its slot
+    /// names one found on this machine that answers a version - dotnet: the update service a step makes it ready by, and
+    /// the program.
+    /// </summary>
+    /// <param name="kit">The kit.</param>
+    private static async Task<(ClaudeCodeUpdateService Updates, string Program)> ClaudeCodeReadyAsync(OrchestrationKit kit)
+    {
+        var where = kit.Harness.Platform.Current == DssHarness.Core.Platform.PlatformId.Windows ? "where.exe" : "which";
+        var found = await kit.Harness.ProcessRunner.RunAsync(new DssHarness.Core.Processes.ProcessRequest { FileName = where, Arguments = ["dotnet"] }, Token);
+        var named = found.StandardOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)[0].Trim();
+
+        File.WriteAllText(
+            Path.Combine(kit.Main, ".harness-config", "config.json"),
+            File.ReadAllText(Path.Combine(kit.Main, ".harness-config", "config.json")).Replace("\"client\": \"claude-api\"", "\"client\": \"claude-code\""));
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", ".env", "a.env"), $"ANTHROPIC_KEY=sk-test-one\nCLAUDE_EXECUTABLE={named}\n");
+        kit.Harness.FilePermissions.ProtectSecret(Path.Combine(kit.Main, ".harness-config", "workflows", ".env", "a.env"));
+
+        return (new ClaudeCodeUpdateService(
+            kit.Harness.ProcessTable,
+            kit.Harness.ProcessRunner,
+            kit.Harness.FileSystem,
+            kit.Harness.FilePermissions,
+            kit.Harness.Platform,
+            kit.Harness.Identity,
+            Keys(kit)), named);
+    }
+
     private static AgentKeyStore Keys(OrchestrationKit kit)
         => new(kit.Harness.FileSystem, kit.Harness.FilePermissions, kit.Harness.Platform);
 
@@ -493,37 +521,63 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>
-    /// Where agentPolicy.isolation is required and the machine has no isolation of an agent's commands, the step does not
-    /// start: it ends failed with the code for what could not be started, saying why and what would give it one, and no
-    /// agent is asked. The isolation is asked of the step's own ground and its own directory. Where it is preferred, the
-    /// step starts, its request carrying why it runs on the words policy alone.
+    /// A launch starts a process of the agent's where an entry its order may serve from is on the client that starts one -
+    /// claude-code - never where that client's entries are all passed over, nor on API clients alone.
     /// </summary>
     [Fact]
-    public async Task AStepWithNoIsolationWhereItIsRequired_DoesNotStart_AndWherePreferredCarriesWhy()
+    public void ALaunchStartsAProcessOfTheAgents_WhereAnEntryItMayServeFromIsOnClaudeCode()
+    {
+        var api = new AgentRunEntry("claude-opus-5-5", "anthropic", "claude-api", "ANTHROPIC_KEY", null, Usable: true);
+        var code = new AgentRunEntry("claude-opus-5-5", "anthropic", ClaudeCodeClient.ClientName, null, null, Usable: true);
+        var passedOver = code with { Usable = false, WhyNot = "claude is not here" };
+
+        Assert.Equal(
+            (true, true, false, false, false),
+            (ReasonLaunch.StartsAProcess([code]), ReasonLaunch.StartsAProcess([api, code]), ReasonLaunch.StartsAProcess([passedOver, api]), ReasonLaunch.StartsAProcess([api]), ReasonLaunch.StartsAProcess([])));
+    }
+
+    /// <summary>
+    /// A step whose order starts no process of the agent's - an API client's - is never asked of the isolation: it starts
+    /// on any machine, its record saying it needs none. One whose order starts Claude Code's process asks it of the step's
+    /// own ground and its own directory, and where the machine has none starts under either mode all the same, its request
+    /// carrying why it runs with no isolation of the operating system's - under required, that nothing it writes is built,
+    /// tested or run here.
+    /// </summary>
+    [Fact]
+    public async Task AStepWithNoIsolation_StartsUnderEitherMode_SayingWhy_AndOneOnAnApiClientAsksNone()
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
         var isolation = TestIsolation.Unavailable("bubblewrap is not here", "install it");
 
-        var refused = await Runner(kit, agents, isolation: isolation).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")) with { WorksIn = "a9" }, Token);
+        var api = await Runner(kit, agents, isolation: isolation).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")) with { WorksIn = "a9" }, Token);
 
+        Assert.True(api.Passed, api.Error);
+        Assert.Empty(isolation.Asked);
         Assert.Equal(
-            (false, HarnessExit.ToolMissing, "'think' is refused: agentPolicy.isolation is \"required\" and bubblewrap is not here, so no agent that may run a command starts here; install it"),
-            (refused.Passed, refused.Exit, refused.Error));
-        Assert.Empty(agents.Asked);
+            (DssHarness.Core.Agents.Isolation.LaunchIsolation.StartsNoProcess, (string?)null),
+            (agents.Asked.Single().Isolation!.Record.None, agents.Asked.Single().Isolation!.Notice));
+
+        var (updates, _) = await ClaudeCodeReadyAsync(kit);
+        var required =await Runner(kit, agents, updates, isolation).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5"), attempt: 2) with { WorksIn = "a9" }, Token);
+
+        Assert.True(required.Passed, required.Error);
+        Assert.Equal(
+            "agentPolicy.isolation is \"required\" and bubblewrap is not here, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; install it",
+            agents.Asked[1].Isolation!.Notice);
 
         var (ground, launchDirectory) = Assert.Single(isolation.Asked);
 
         Assert.Equal([kit.Worktree("a9"), kit.Layout.WorkDirectory("a9")], ground.WritableRoots);
         Assert.Equal(kit.Layout.InstanceDirectory("think", "a9"), launchDirectory);
 
-        var preferred = new TestIsolation((_, _) => new DssHarness.Core.Agents.Isolation.LaunchIsolation("preferred", null, null, "bubblewrap is not here", "install it"));
-        var ran = await Runner(kit, agents, isolation: preferred).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")) with { WorksIn = "a9" }, Token);
+        var preferred = new TestIsolation((_, _) => new DssHarness.Core.Agents.Isolation.LaunchIsolation("preferred", null, "bubblewrap is not here", "install it"));
+        var ran = await Runner(kit, agents, updates, preferred).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5"), attempt: 3) with { WorksIn = "a9" }, Token);
 
         Assert.True(ran.Passed, ran.Error);
         Assert.Equal(
-            "agentPolicy.isolation is \"preferred\" and bubblewrap is not here, so the agent's commands run on the words policy alone, with no isolation of the operating system's; install it",
-            agents.Asked.Single().Isolation!.Notice);
+            "agentPolicy.isolation is \"preferred\" and bubblewrap is not here, so the agent runs with no isolation of the operating system's; install it",
+            agents.Asked[2].Isolation!.Notice);
     }
 
     /// <summary>
@@ -1329,25 +1383,7 @@ public sealed class ReasonStepRunnerTests
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
-
-        var where = kit.Harness.Platform.Current == DssHarness.Core.Platform.PlatformId.Windows ? "where.exe" : "which";
-        var found = await kit.Harness.ProcessRunner.RunAsync(new DssHarness.Core.Processes.ProcessRequest { FileName = where, Arguments = ["dotnet"] }, Token);
-        var named = found.StandardOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)[0].Trim();
-
-        File.WriteAllText(
-            Path.Combine(kit.Main, ".harness-config", "config.json"),
-            File.ReadAllText(Path.Combine(kit.Main, ".harness-config", "config.json")).Replace("\"client\": \"claude-api\"", "\"client\": \"claude-code\""));
-        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", ".env", "a.env"), $"ANTHROPIC_KEY=sk-test-one\nCLAUDE_EXECUTABLE={named}\n");
-        kit.Harness.FilePermissions.ProtectSecret(Path.Combine(kit.Main, ".harness-config", "workflows", ".env", "a.env"));
-
-        var updates = new ClaudeCodeUpdateService(
-            kit.Harness.ProcessTable,
-            kit.Harness.ProcessRunner,
-            kit.Harness.FileSystem,
-            kit.Harness.FilePermissions,
-            kit.Harness.Platform,
-            kit.Harness.Identity,
-            Keys(kit));
+        var (updates, named) = await ClaudeCodeReadyAsync(kit);
 
         var result = await Runner(kit, agents, updates).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")), Token);
 
@@ -2934,7 +2970,7 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>
-    /// A step whose agent may run no command - a read-only reviewer's definition says <c>capabilities: [read, web]</c> -
+    /// A step whose agent is not given run - a read-only reviewer's definition says <c>capabilities: [read, web]</c> -
     /// is given no measure tool where the repository declares legs, by the one rule every client serves it by: a
     /// measurement builds and runs what it measures. Its launch is then asked to take no tool its server does not list.
     /// </summary>

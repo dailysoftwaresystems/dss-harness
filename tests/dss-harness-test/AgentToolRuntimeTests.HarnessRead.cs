@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Agents.SideTasks;
+using DssHarness.Core.Git;
 
 namespace DssHarness.Tests;
 
@@ -99,6 +100,34 @@ public sealed partial class AgentToolRuntimeTests
 
         var unknown = await Call(runtime, AgentTools.HarnessRead, ("verb", "frobnicate"));
         Assert.StartsWith("harness_read's input does not hold: ", unknown.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A commit's name a verb hands git as a revision is held to the one check of every name a tool hands git: one that
+    /// asks more of git's revision grammar than a ref's name or a hash with steps to an ancestor - a search of the
+    /// commits' messages, which git matches by an expression in time no bound holds, a reflog's entry, a range - is
+    /// refused before anything starts, naming what names a commit.
+    /// </summary>
+    [Fact]
+    public async Task HarnessRead_ABaseThatAsksMoreOfGitsRevisionGrammar_IsRefusedBeforeAnythingStarts()
+    {
+        var started = 0;
+        var runtime = Open(self: () =>
+        {
+            started++;
+            throw new InvalidOperationException("a refused call started a verb");
+        });
+
+        foreach (var named in new[] { ":/^(a|aa)*$", "HEAD^{/(x+x+)+y}", "main@{1}", "main..HEAD", "HEAD:README.md" })
+        {
+            var (ok, text) = Said(await Call(runtime, AgentTools.HarnessRead, ("verb", "check-anchor-balance"), ("base", named)));
+
+            Assert.False(ok);
+            Assert.StartsWith($"check-anchor-balance's base '{named}' is no commit's name: ", text, StringComparison.Ordinal);
+            Assert.EndsWith($"; name {GitRefName.CommitNamed}", text, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(0, started);
     }
 
     /// <summary>

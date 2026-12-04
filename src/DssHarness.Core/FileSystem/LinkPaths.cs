@@ -17,7 +17,7 @@ public static class LinkPaths
     /// <summary>
     /// <paramref name="path"/> as an absolute path with every symbolic link and junction along it followed as the system
     /// follows each, the form git reports paths in: the one resolution (<see cref="LinkWalk"/>), which
-    /// <see cref="IFileSystem.ResolveLinks"/> and every static caller share. The part of the path that does not exist is
+    /// <see cref="IFileSystem.ResolveLinks(string)"/> and every static caller share. The part of the path that does not exist is
     /// kept as spelled.
     /// </summary>
     /// <remarks>
@@ -28,7 +28,26 @@ public static class LinkPaths
     /// <param name="path">The path.</param>
     /// <exception cref="IOException">A link could not be read, or leads to no place that can be followed.</exception>
     /// <exception cref="LinkCycleException">The links along the path lead back to one of themselves.</exception>
-    public static string Resolve(string path) => new LinkWalk(new Dictionary<string, LinkWalk.Place>(StringComparer.Ordinal)).To(path).Path;
+    public static string Resolve(string path) => Walked(path, followed: null);
+
+    /// <summary>
+    /// As <see cref="Resolve(string)"/>, the same one walk, telling <paramref name="followed"/> each link it follows, as it
+    /// ends following it, by where it is and where it leads (<see cref="IFileSystem.ResolveLinks(string, Action{string, string})"/>).
+    /// </summary>
+    /// <param name="path">The path.</param>
+    /// <param name="followed">Told each link followed, and where it leads.</param>
+    /// <exception cref="IOException">A link could not be read, or leads to no place that can be followed.</exception>
+    /// <exception cref="LinkCycleException">The links along the path lead back to one of themselves.</exception>
+    public static string Resolve(string path, Action<string, string> followed)
+    {
+        ArgumentNullException.ThrowIfNull(followed);
+
+        return Walked(path, followed);
+    }
+
+    /// <summary>The one walk of <see cref="Resolve(string)"/>, telling <paramref name="followed"/> where something asks.</summary>
+    private static string Walked(string path, Action<string, string>? followed)
+        => new LinkWalk(new Dictionary<string, LinkWalk.Place>(StringComparer.Ordinal), followed).To(path).Path;
 
     /// <summary>What the link at <paramref name="path"/> says it leads to: the one reader of it. Null where no link is there.</summary>
     /// <remarks>
@@ -37,12 +56,13 @@ public static class LinkPaths
     /// reads them, each such byte as U+FFFD, they spell a name the system does not follow, and nothing there would be told
     /// of what it does follow.
     /// </remarks>
-    /// <param name="path">A whole path, with no link on the way to what is at it.</param>
+    /// <param name="path">A whole path; a link on the way to what is at it is followed as the system follows it.</param>
     /// <exception cref="PathTooLongException">
-    /// It is longer than the system looks up at once, though what is there can still be reached by a shorter path, through
-    /// a link.
+    /// The system would not look it up at once - it, a name in it, or what a link on its way says with the rest of it is
+    /// longer than the system takes - though what is there can still be reached by a shorter path, through a link. The
+    /// system's own word tells it, never the path's length alone (<see cref="UnixFiles.LinkBytesOf"/>).
     /// </exception>
-    /// <exception cref="IOException">The link could not be read.</exception>
+    /// <exception cref="IOException">It could not be looked up, or the link could not be read.</exception>
     /// <exception cref="UnauthorizedAccessException">
     /// This process may not look there, though the system may still follow a link that is, as Windows does.
     /// </exception>
@@ -53,15 +73,8 @@ public static class LinkPaths
             return WindowsLinks.TargetOf(path);
         }
 
-        // None is said where the system would not look it up, too.
-        if (UnixFiles.LinkBytesOf(path) is not { } said)
-        {
-            return UnixFiles.IsTooLong(path)
-                ? throw new PathTooLongException($"'{path}' is longer than the system looks up at once, so whether a link is there cannot be told.")
-                : null;
-        }
-
-        return TargetFrom(said);
+        // None is said only where the system says none is there: what it would not look up is raised, never taken for none.
+        return UnixFiles.LinkBytesOf(path) is { } said ? TargetFrom(said) : null;
     }
 
     /// <summary>
@@ -86,7 +99,10 @@ public static class LinkPaths
     /// (<see cref="LinkTarget.Junction"/>), which no commit holds.
     /// </summary>
     /// <param name="path">The path to look at, made whole by what it says alone (<see cref="SpeltPath.ByName"/>).</param>
-    /// <exception cref="PathTooLongException">It is longer than the system looks up at once, so whether a link is there cannot be told.</exception>
+    /// <exception cref="PathTooLongException">
+    /// The system would not look it up at once - it, a name in it, or what a link on its way says with the rest of it is
+    /// longer than the system takes - so whether a link is there cannot be told.
+    /// </exception>
     /// <exception cref="IOException">The link could not be read.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not look there.</exception>
     internal static string? StoredTargetOf(string path)
@@ -132,7 +148,7 @@ public static class LinkPaths
     /// </summary>
     /// <param name="fileSystem">Resolves the path.</param>
     /// <param name="root">The tree's root, as spelt.</param>
-    /// <param name="reachedRoot">Where the root reaches, as <see cref="IFileSystem.ResolveLinks"/> gives it.</param>
+    /// <param name="reachedRoot">Where the root reaches, as <see cref="IFileSystem.ResolveLinks(string)"/> gives it.</param>
     /// <param name="relative">The path below the root.</param>
     /// <param name="comparison">How this platform compares paths.</param>
     /// <exception cref="IOException">A link along it cannot be followed.</exception>

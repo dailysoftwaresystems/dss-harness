@@ -133,6 +133,35 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
+    /// A launch's settings leave a deny rule out for a root only as names compare beneath that root on its own volume,
+    /// whatever the machine's rule: a rule spelt in another case than the work directory it would cover is left out for
+    /// the root above it where that root's volume finds a name in any case, and written where it tells cases apart, for
+    /// there it names another place.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALaunchsDenyRules_AreLeftOutAsEachRootsVolumeComparesNames(bool folds)
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject()]);
+        kit.FileSystem = new CaseOf(kit.Harness.FileSystem, kit.Temp.Path, folds);
+        var run = kit.Run(new AgentOutput("o", Schema)) with { Ground = kit.Ground() with { Restrictions = [new("Write(WORK)", AgentPolicySource.Config)] } };
+
+        var result = await kit.Client().RunAsync(run, new Sink(), Token);
+
+        Assert.Equal(AgentRunStatus.Completed, result.Status);
+        var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;
+        Assert.Equal(
+            new[] { kit.Worktree, kit.WorkDirectory }.Concat(folds ? [] : new[] { kit.Temp.Path }).Select(root => $"Edit({ClaudeForm(root)}/WORK)"),
+            settings["permissions"]!["deny"]!.AsArray().Select(rule => rule!.GetValue<string>()));
+    }
+
+    /// <summary>A directory as Claude Code spells it in a rule: a Windows drive a lowercase segment of its own, its colon gone.</summary>
+    private static string ClaudeForm(string directory)
+        => directory.Length > 1 && directory[1] == ':' ? $"//{char.ToLowerInvariant(directory[0])}{directory[2..].Replace('\\', '/')}" : "/" + directory;
+
+    /// <summary>
     /// How long a launch's requests are cached is its client's entry's <c>cacheTtl</c>, in the launch's settings' env and
     /// in its environment alike, and five minutes where the entry says none or the configuration declares no entry; a
     /// person's <c>ENABLE_PROMPT_CACHING_1H</c>, which the lifetimes outrank, changes nothing.
@@ -2915,23 +2944,21 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// A launch whose run was given an isolation that starts none inside a layer of its own - macOS's sandbox - starts Claude
-    /// Code's own process outside it, where it reads its login and key, and hands it no command: no shell of Claude Code's
-    /// own and no file tool is given (<c>--tools ""</c>), every command and file of the agent's the runtime's, served by the
-    /// engine's tool server and run under the isolation of the agent's commands. Nothing hands a command over - no shell
-    /// prefix, no isolation file, no receipts, no temporary directory of the launch's - nothing is said of a command run
-    /// outside, and Claude Code's own sandbox is left to the user's settings, for it has no shell to hold.
+    /// A launch whose run was given no isolation for Claude Code's own process - on a machine with none - starts that process
+    /// with none, where it reads its login and key: no shell of Claude Code's own and no file tool is given
+    /// (<c>--tools ""</c>), every file the agent reads or writes the runtime's, served by the engine's tool server, and no
+    /// agent runs a command. Nothing hands a command over - no shell prefix, no isolation file, no receipts, no temporary
+    /// directory of the launch's - the client says nothing, the launch's own notice said where it started, and Claude
+    /// Code's own sandbox is left to the user's settings, for it has no shell to hold.
     /// </summary>
     [Fact]
-    public async Task UnderAMechanismThatStartsNoneInside_ClaudeCodeRunsOutside_GivenNoShellOrFileOfItsOwn()
+    public async Task ALaunchGivenNoIsolation_StartsClaudeCodeWithNone_GivenNoShellOrFileOfItsOwn()
     {
         using var kit = new Kit();
         kit.Script([new JsonObject()]);
-        var mechanism = new PassThroughMechanism { Unnested = DssHarness.Core.Processes.SandboxExec.NoSandboxInside };
-        var commands = new DssHarness.Core.Processes.IsolationProfile([new DssHarness.Core.Processes.IsolatedPath("/home/me/.claude", Directory: true)], []) { Temp = "/home/me/.cache/dssharness-isolation/tmp/abc" };
         var sink = new Sink();
 
-        var result = await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, commands, null, null).Processes }, sink, Token);
+        var result = await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", null, "this machine has none", "install one").ForClaudeCode }, sink, Token);
 
         var request = Assert.Single(kit.Runner.Requests);
         var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;
@@ -2953,70 +2980,46 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(kit.StepDirectory, "claude-receipts")));
         Assert.False(Directory.Exists(Path.Combine(kit.StepDirectory, "claude-tmp")));
         Assert.Empty(sink.Of<Notice>());
-        Assert.False(File.Exists(Path.Combine(kit.ClaudeDirectory, ".claude.json")), "a launch outside makes nothing of Claude Code's own");
+        Assert.False(File.Exists(Path.Combine(kit.ClaudeDirectory, ".claude.json")), "a launch with no isolation makes nothing of Claude Code's own");
     }
 
     /// <summary>
-    /// Under a mechanism that holds a layer around a program of its own - bubblewrap - a launch runs Claude Code's own
-    /// process in its outer layer, its own sandbox off, saying nothing of running outside and handing it no command; where
-    /// Claude Code never ran, its own directory and the file it keeps its state in are made first - the file holding no
-    /// state, and its own temporary directory, which the profile names in the run's temp, with them - for inside the outer
-    /// layer it could make none of them.
+    /// Under every mechanism - bubblewrap's layer, macOS's sandbox, and MXC's container, which gives the child a temporary
+    /// directory of its own - a launch runs Claude Code's own process inside its one profile, its own sandbox off, saying
+    /// nothing and handing it no command: no prefix, no isolation file, the files the agent reads and writes the runtime's
+    /// as on every machine. Where Claude Code never ran, its own directory and the file it keeps its state in are made
+    /// first - the file holding no state - and its own temporary directory, which the profile names in the run's temp,
+    /// with them, for inside it could make none of them.
     /// </summary>
-    [Fact]
-    public async Task UnderAMechanismThatHoldsALayerOfItsOwn_ALaunchRunsClaudeCodeInItsOuterLayer_MakingWhatItCannotMakeInside()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnderEveryMechanism_ALaunchRunsClaudeCodeInsideItsProfile_MakingWhatItCannotMakeInside(bool ownTemp)
     {
         using var kit = new Kit();
         kit.Script([new JsonObject()]);
-        var mechanism = new PassThroughMechanism();
-        var commands = new DssHarness.Core.Processes.IsolationProfile([new DssHarness.Core.Processes.IsolatedPath(kit.ClaudeDirectory, Directory: true)], []);
+        var mechanism = new PassThroughMechanism { OwnTemp = ownTemp };
         var claudeTemp = Path.Combine(kit.Temp.Path, "the-run", DssHarness.Core.Repository.HarnessLayout.OrchestratorTempDirectoryName, "a1b2c3d4e5f6-" + DssHarness.Core.Agents.Isolation.AgentIsolation.ClaudeCodeTempDirectory);
-        var outer = new DssHarness.Core.Processes.IsolationProfile([], [new DssHarness.Core.Processes.IsolatedWrite(kit.ClaudeDirectory, Directory: true, Writable: true)]) { Outer = true, Temp = claudeTemp };
+        var profile = new DssHarness.Core.Processes.IsolationProfile([], [new DssHarness.Core.Processes.IsolatedWrite(kit.ClaudeDirectory, Directory: true, Writable: true)]) { Temp = claudeTemp };
         Directory.Delete(kit.ClaudeDirectory);
         var sink = new Sink();
 
-        var result = await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, commands, null, null) { ClaudeCode = outer }.Processes }, sink, Token);
+        var result = await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, null, null) { ClaudeCode = profile }.ForClaudeCode }, sink, Token);
 
         var request = Assert.Single(kit.Runner.Requests);
         var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;
 
         Assert.Equal(AgentRunStatus.Completed, result.Status);
-        Assert.Equal((mechanism, outer), (request.Isolation!.Mechanism, request.Isolation.Profile));
+        Assert.Equal((mechanism, profile), (request.Isolation!.Mechanism, request.Isolation.Profile));
         Assert.Equal("""{"enabled":false}""", settings["sandbox"]!.ToJsonString());
         Assert.Equal(string.Empty, Value(request.Arguments, "--tools"));
         Assert.False(request.Environment.ContainsKey("CLAUDE_CODE_SHELL_PREFIX"));
+        Assert.Null(settings["env"]!["CLAUDE_CODE_SHELL_PREFIX"]);
         Assert.False(File.Exists(Path.Combine(kit.StepDirectory, "claude-isolation.json")));
         Assert.Equal("{}\n", File.ReadAllText(Path.Combine(kit.ClaudeDirectory, ".claude.json")));
         Assert.True(Directory.Exists(claudeTemp), "Claude Code's own temporary directory is made where its profile names it, in the run's temp");
         Assert.False(Directory.Exists(Path.Combine(kit.StepDirectory, DssHarness.Core.Agents.Isolation.AgentIsolation.ClaudeCodeTempDirectory)), "nothing of a temporary directory is made in the launch's own records");
         Assert.Empty(sink.Of<Notice>());
-    }
-
-    /// <summary>
-    /// Under a mechanism that takes no command handed to it one by one - MXC's on Windows - a launch runs Claude Code's whole
-    /// process inside, with the profile that reads its directories, its own sandbox turned off, and no tool of its own: no
-    /// prefix, no isolation file, its commands and files the runtime's as on every machine.
-    /// </summary>
-    [Fact]
-    public async Task UnderAMechanismTakingNoHandedCommand_ALaunchRunsWholeInside_HandingNothingOver()
-    {
-        using var kit = new Kit();
-        kit.Script([new JsonObject()]);
-        var mechanism = new PassThroughMechanism { TakesHandedCommands = false, OwnTemp = true };
-        var commands = new DssHarness.Core.Processes.IsolationProfile([new DssHarness.Core.Processes.IsolatedPath("/home/me/.claude", Directory: true)], []);
-        var whole = new DssHarness.Core.Processes.IsolationProfile([], []);
-
-        await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, commands, null, null) { ClaudeCode = whole }.Processes }, new Sink(), Token);
-
-        var request = Assert.Single(kit.Runner.Requests);
-        var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;
-
-        Assert.Equal((mechanism, whole), (request.Isolation!.Mechanism, request.Isolation.Profile));
-        Assert.Equal("""{"enabled":false}""", settings["sandbox"]!.ToJsonString());
-        Assert.False(request.Environment.ContainsKey("CLAUDE_CODE_SHELL_PREFIX"));
-        Assert.Null(settings["env"]!["CLAUDE_CODE_SHELL_PREFIX"]);
-        Assert.False(File.Exists(Path.Combine(kit.StepDirectory, "claude-isolation.json")));
-        Assert.Equal(string.Empty, Value(request.Arguments, "--tools"));
     }
 
     /// <summary>

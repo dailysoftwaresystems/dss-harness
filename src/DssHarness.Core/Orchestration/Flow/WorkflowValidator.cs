@@ -166,6 +166,10 @@ public static class WorkflowValidator
     /// where the configuration cannot be given, and every such step is taken to write, so no definition is refused for a
     /// writer it may have.
     /// </param>
+    /// <param name="reading">
+    /// How the agent files of the workflow a file is read in are read (<see cref="DefinitionReading"/>), by that workflow -
+    /// the run's own where it is <see langword="null"/>; every file as a person edits it where none is given.
+    /// </param>
     public static IReadOnlyList<string> Validate(
         WorkflowDefinition definition,
         bool hasCommitTemplate,
@@ -174,11 +178,12 @@ public static class WorkflowValidator
         IReadOnlyList<string>? languages = null,
         Web.Search.WebSearchSources? search = null,
         AgentSkills? skills = null,
-        IFlowRunnerFacts? runners = null)
+        IFlowRunnerFacts? runners = null,
+        Func<string?, DefinitionReading>? reading = null)
     {
         ArgumentNullException.ThrowIfNull(definition);
 
-        var check = new Check(definition, hasCommitTemplate, files, providers, languages, search, skills, runners);
+        var check = new Check(definition, hasCommitTemplate, files, providers, languages, search, skills, runners, reading);
         return check.Problems;
     }
 
@@ -192,15 +197,20 @@ public static class WorkflowValidator
         /// <param name="definition">A workflow's parsed definition.</param>
         /// <param name="providers">The configuration's providers and tiers, resolved.</param>
         /// <param name="files">The named files of the workflow's directory, by the path a definition names them with; null where the caller reads none.</param>
+        /// <param name="reading">
+        /// How the agent files of the workflow a file is read in are read (<see cref="DefinitionReading"/>), by that workflow -
+        /// the run's own where it is <see langword="null"/>; every file as a person edits it where none is given.
+        /// </param>
         public static IReadOnlyList<string> ModelLevels(
             WorkflowDefinition definition,
             DssHarness.Core.Agents.AgentProviders providers,
-            Func<string, string?, string?>? files = null)
+            Func<string, string?, string?>? files = null,
+            Func<string?, DefinitionReading>? reading = null)
         {
             ArgumentNullException.ThrowIfNull(definition);
             ArgumentNullException.ThrowIfNull(providers);
 
-            return new Check(definition, hasCommitTemplate: false, files, providers).Levels();
+            return new Check(definition, hasCommitTemplate: false, files, providers, reading: reading).Levels();
         }
 
         /// <summary>
@@ -213,15 +223,20 @@ public static class WorkflowValidator
         /// <param name="definition">A workflow's parsed definition.</param>
         /// <param name="providers">The configuration's providers and tiers, resolved.</param>
         /// <param name="files">The named files of the workflow's directory, by the path a definition names them with; null where the caller reads none.</param>
+        /// <param name="reading">
+        /// How the agent files of the workflow a file is read in are read (<see cref="DefinitionReading"/>), by that workflow -
+        /// the run's own where it is <see langword="null"/>; every file as a person edits it where none is given.
+        /// </param>
         public static IReadOnlyList<(DssHarness.Core.Configuration.AgentProviderConfig Provider, DssHarness.Core.Configuration.AgentModelConfig Model)> ModelsRunOn(
             WorkflowDefinition definition,
             DssHarness.Core.Agents.AgentProviders providers,
-            Func<string, string?, string?>? files = null)
+            Func<string, string?, string?>? files = null,
+            Func<string?, DefinitionReading>? reading = null)
         {
             ArgumentNullException.ThrowIfNull(definition);
             ArgumentNullException.ThrowIfNull(providers);
 
-            return new Check(definition, hasCommitTemplate: false, files, providers).Models();
+            return new Check(definition, hasCommitTemplate: false, files, providers, reading: reading).Models();
         }
 
         /// <summary>The model each create-agent step makes its agent for, by its path: the first model of the first reason
@@ -234,15 +249,20 @@ public static class WorkflowValidator
         /// <param name="definition">A workflow's parsed definition.</param>
         /// <param name="providers">The configuration's providers and tiers, resolved.</param>
         /// <param name="files">The named files of the workflow's directory, by the path a definition names them with; null where the caller reads none.</param>
+        /// <param name="reading">
+        /// How the agent files of the workflow a file is read in are read (<see cref="DefinitionReading"/>), by that workflow -
+        /// the run's own where it is <see langword="null"/>; every file as a person edits it where none is given.
+        /// </param>
         public static IReadOnlyDictionary<string, string> AgentModels(
             WorkflowDefinition definition,
             DssHarness.Core.Agents.AgentProviders providers,
-            Func<string, string?, string?>? files = null)
+            Func<string, string?, string?>? files = null,
+            Func<string?, DefinitionReading>? reading = null)
         {
             ArgumentNullException.ThrowIfNull(definition);
             ArgumentNullException.ThrowIfNull(providers);
 
-            return new Check(definition, hasCommitTemplate: false, files, providers).AgentModels();
+            return new Check(definition, hasCommitTemplate: false, files, providers, reading: reading).AgentModels();
         }
 
     /// <summary>
@@ -319,12 +339,14 @@ public static class WorkflowValidator
             IReadOnlyList<string>? languages = null,
             Web.Search.WebSearchSources? search = null,
             AgentSkills? skills = null,
-            IFlowRunnerFacts? runners = null)
+            IFlowRunnerFacts? runners = null,
+            Func<string?, DefinitionReading>? reading = null)
         {
             _definition = definition;
             _hasCommitTemplate = hasCommitTemplate;
             _runners = runners ?? EveryRunnerWrites.Facts;
             _files = files;
+            _reading = reading ?? (_ => DefinitionReading.Edited);
             _providers = providers;
             _languages = languages;
             _search = search;
@@ -3596,7 +3618,9 @@ public static class WorkflowValidator
                 return _agents[key] = null;
             }
 
-            var (definition, problems) = AgentDefinitionParser.Parse(text, agent);
+            // A file an earlier release kept drops what this build retired, and the check says nothing of it: the session
+            // that goes on with the run says it (WorkflowCheck.Dropped).
+            var (definition, problems) = AgentDefinitionParser.Parse(text, agent, _reading(workflow));
 
             foreach (var problem in problems)
             {
@@ -4389,6 +4413,9 @@ public static class WorkflowValidator
 
         /// <summary>The text of a file the definition names, by the path it names it with; <see langword="null"/> where no files are given.</summary>
         private readonly Func<string, string?, string?>? _files;
+
+        /// <summary>How the agent files of a workflow are read, by the workflow: as a person edits them, or as an earlier release kept them.</summary>
+        private readonly Func<string?, DefinitionReading> _reading;
 
         /// <summary>
         /// What the configuration says of the runners the definition's <c>run</c> steps name, where the caller gave it; else

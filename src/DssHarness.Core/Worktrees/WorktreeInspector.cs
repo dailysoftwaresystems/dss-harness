@@ -159,7 +159,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
         CancellationToken cancellationToken)
     {
         var main = await MainGitDirectoryAsync(mainCheckoutRoot, cancellationToken).ConfigureAwait(false);
-        var here = await SessionTrees.LocationAsync(path, _platform.PathComparison, _fileSystem, () => _gitClient.GetLocationAsync(path, cancellationToken)).ConfigureAwait(false);
+        var here = await SessionTrees.LocationAsync(path, _fileSystem, () => _gitClient.GetLocationAsync(path, cancellationToken)).ConfigureAwait(false);
 
         // A directory that is not the root of a work tree, such as a worktree whose .git file is
         // gone, is answered for by whatever repository encloses it, and that answer says nothing
@@ -186,7 +186,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
 
         // A repository of its own is told apart before it is taken for another repository's: an agent's borrows the main
         // checkout's objects and carries its mark, and its git directory is the .git in it.
-        return await new AgentRepositories(_gitClient, _fileSystem, _platform).IsAtAsync(mainCheckoutRoot, address, path, cancellationToken).ConfigureAwait(false)
+        return await new AgentRepositories(_gitClient, _fileSystem).IsAtAsync(mainCheckoutRoot, address, path, cancellationToken).ConfigureAwait(false)
             ? new WorktreeIdentity(WorktreeMembership.AgentRepository, here.GitDirectory)
             : new WorktreeIdentity(WorktreeMembership.OfAnotherRepository, null);
     }
@@ -440,7 +440,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
 
         var unrecorded = new List<string>();
         var moved = new List<(string Path, string Recorded)>();
-        var repositories = new AgentRepositories(_gitClient, _fileSystem, _platform);
+        var repositories = new AgentRepositories(_gitClient, _fileSystem);
 
         foreach (var child in holdingGit.Where(child => RecordAt(listed, ResolveLinks(child)) is null))
         {
@@ -570,7 +570,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// <summary>The main checkout's git directory, as git names it: asked once in an engine's session, which keeps it (<see cref="SessionTrees.LocationAsync"/>).</summary>
     private async Task<string> MainGitDirectoryAsync(string mainCheckoutRoot, CancellationToken cancellationToken)
     {
-        var main = await SessionTrees.LocationAsync(mainCheckoutRoot, _platform.PathComparison, _fileSystem, () => _gitClient.GetLocationAsync(mainCheckoutRoot, cancellationToken)).ConfigureAwait(false);
+        var main = await SessionTrees.LocationAsync(mainCheckoutRoot, _fileSystem, () => _gitClient.GetLocationAsync(mainCheckoutRoot, cancellationToken)).ConfigureAwait(false);
 
         return main?.GitDirectory ?? throw new HarnessException(
             HarnessExit.CommandFailed,
@@ -663,10 +663,11 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
         var indexFile = await _gitClient.GetIndexFileAsync(root, cancellationToken).ConfigureAwait(false);
         string copy;
 
-        // Copied through its directory held, a pipe the work put there refused (GitDirectoryFiles), never waited on.
+        // Copied through its directory held, a pipe the work put there refused (GitDirectoryFiles), never waited on: a tree the
+        // tool keeps, which an agent's work may have written, so a .git that is a link is refused, never followed.
         try
         {
-            using var held = GitDirectoryFiles.Held(_fileSystem, root, indexFile);
+            using var held = GitDirectoryFiles.Held(_fileSystem, root, indexFile, workWrites: _ => true);
             using var read = held.OpenRead(Path.GetFileName(indexFile));
             copy = _fileSystem.CopyToTemporaryFile(read);
         }
@@ -1161,7 +1162,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// <summary>
     /// The text of one of git's records of a worktree in <paramref name="administrativeDirectory"/>, or null where none is
     /// there: read relative to that directory, held from git's directory of every worktree's records with no link on the
-    /// way (<see cref="UnfollowedFiles"/>) - a worktree's own records are a place its agent's commands write, and a link
+    /// way (<see cref="UnfollowedFiles"/>) - a worktree's own records are a place its agent's work writes, and a link
     /// put there would have this read, outside every isolation, print what a hidden place holds.
     /// </summary>
     private string? RecordText(string administrativeDirectory, string file)

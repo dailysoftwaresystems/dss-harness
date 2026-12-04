@@ -1075,41 +1075,117 @@ public sealed class SideTaskServiceTests
     }
 
     /// <summary>
-    /// Where agentPolicy.isolation is required and the machine has no isolation of an agent's commands, the side-task is
-    /// refused with the code for what could not be started, saying why and what would give it one, and nothing is started;
-    /// where its isolation was decided, each turn's record says what its commands ran under, and the client is handed it.
-    /// The isolation is asked of the side-task's own ground and its records' directory.
+    /// Where agentPolicy.isolation is required and the machine has no isolation of the operating system's, a side-task on
+    /// the client that starts Claude Code's process starts all the same, its turn's record saying why it ran under none;
+    /// one on an API client starts no process of the agent's and is never asked of the isolation, its record saying it
+    /// needs none. Where the isolation is decided, each turn's record says what it ran under, and the client is handed
+    /// what a Claude Code launch's whole process runs under - and a turn an API model served first, Claude Code its
+    /// fallback, says it needed none. The isolation is asked of the side-task's own ground and its records' directory.
     /// </summary>
     [Fact]
-    public async Task ASideTaskWithNoIsolationWhereItIsRequired_IsRefused_AndEachTurnRecordsItsIsolation()
+    public async Task ASideTaskWithNoIsolation_StartsUnderEitherMode_AndEachTurnRecordsItsIsolation()
     {
         var unavailable = TestIsolation.Unavailable("bubblewrap is not here", "install it");
-        var (refusedHarness, refusedTemp, refusedService, refusedStored, _) = await RepoAsync(isolation: unavailable);
-        using var refusedTree = refusedTemp;
+        var (unheldHarness, unheldTemp, unheldService, unheldStored, unheldRendered) = await RepoAsync(isolation: unavailable);
+        using var unheldTree = unheldTemp;
 
-        var refused = await refusedService.RunAsync(new SideTaskCall(refusedTemp.Path, Prompt: "add a search source", Model: "glm-5.4", Name: "one"), Token);
+        var started = await unheldService.RunAsync(new SideTaskCall(unheldTemp.Path, Prompt: "add a search source", Model: "claude-sonnet-5-5", Name: "one"), Token);
 
+        Assert.Equal(HarnessExit.Success, started.ExitCode);
+        Assert.Null(Assert.Single(unheldRendered.Runs).Isolation);
         Assert.Equal(
-            (HarnessExit.ToolMissing, "'run-side-task' is refused: agentPolicy.isolation is \"required\" and bubblewrap is not here, so no agent that may run a command starts here; install it. Nothing was started."),
-            (refused.ExitCode, refused.Message));
-        Assert.Empty(refusedStored.Runs);
+            new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { None = "bubblewrap is not here" },
+            Assert.Single(RecordOf(unheldHarness, unheldTemp, LayoutOf(unheldTemp, "one").Directory)!.Turns).Isolation);
 
         var (ground, launchDirectory) = Assert.Single(unavailable.Asked);
 
-        Assert.Equal((true, LayoutOf(refusedTemp, "one").Directory), (ground.SideTask, launchDirectory));
-        Assert.Contains(Path.Combine(refusedHarness.Platform.HomeDirectory, ".ssh"), ground.CredentialPlaces.Select(place => place.Path));
+        Assert.Equal((true, LayoutOf(unheldTemp, "one").Directory), (ground.SideTask, launchDirectory));
+        Assert.Contains(Path.Combine(unheldHarness.Platform.HomeDirectory, ".ssh"), ground.CredentialPlaces.Select(place => place.Path));
 
-        var under = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0"), DssHarness.Core.Processes.IsolationProfile.Nothing, null, null);
-        var (harness, temp, service, stored, _) = await RepoAsync(isolation: new TestIsolation((_, _) => under));
+        var api = await unheldService.RunAsync(new SideTaskCall(unheldTemp.Path, Prompt: "add a search source", Model: "glm-5.4", Name: "two"), Token);
+
+        Assert.Equal(HarnessExit.Success, api.ExitCode);
+        Assert.Single(unavailable.Asked);
+        Assert.Null(Assert.Single(unheldStored.Runs).Isolation);
+        Assert.Equal(
+            new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { None = DssHarness.Core.Agents.Isolation.LaunchIsolation.StartsNoProcess },
+            Assert.Single(RecordOf(unheldHarness, unheldTemp, LayoutOf(unheldTemp, "two").Directory)!.Turns).Isolation);
+
+        var under = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0"), null, null) { ClaudeCode = DssHarness.Core.Processes.IsolationProfile.Nothing };
+        var (harness, temp, service, stored, rendered) = await RepoAsync(isolation: new TestIsolation((_, _) => under));
         using var tree = temp;
 
-        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "add a search source", Model: "glm-5.4", Name: "one"), Token);
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "add a search source", Model: "claude-sonnet-5-5", Name: "one"), Token);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
-        Assert.Equal(under.Processes, Assert.Single(stored.Runs).Isolation);
+        Assert.Equal(under.ForClaudeCode, Assert.Single(rendered.Runs).Isolation);
         Assert.Equal(
             new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { Mechanism = "bubblewrap", Version = "0.9.0" },
             Assert.Single(RecordOf(harness, temp, LayoutOf(temp, "one").Directory)!.Turns).Isolation);
+
+        // On a tier whose first model an API client reaches, Claude Code its fallback, the isolation decided for Claude Code
+        // is never the turn's: the API model serves, no process of the agent's starts, none is handed one, and the turn's
+        // record says none was needed.
+        var servedByApi = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "add a search source", Tier: "api-first", Name: "api-first"), Token);
+
+        Assert.Equal(HarnessExit.Success, servedByApi.ExitCode);
+        Assert.Null(Assert.Single(stored.Runs).Isolation);
+        Assert.Equal(
+            new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { None = DssHarness.Core.Agents.Isolation.LaunchIsolation.StartsNoProcess },
+            Assert.Single(RecordOf(harness, temp, LayoutOf(temp, "api-first").Directory)!.Turns).Isolation);
+    }
+
+    /// <summary>
+    /// Each turn of a chat records the isolation of the attempt that served it: where the walk moved a launch held open
+    /// from Claude Code to a model an API client reaches, each turn that model served records that it needed none, though
+    /// the launch's Claude Code ran under the isolation decided for it.
+    /// </summary>
+    [Fact]
+    public async Task EachTurnOfAChat_RecordsTheIsolationOfTheAttemptThatServedIt()
+    {
+        var under = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0"), null, null) { ClaudeCode = IsolationProfile.Nothing };
+        var (harness, temp, service, _, rendered) = await RepoAsync(isolation: new TestIsolation((_, _) => under));
+        using var tree = temp;
+        rendered.FailsOnTurn = 1;
+        rendered.NotStartedOn = "claude-opus-5-5";
+        var lines = new Queue<string>(["first", "second"]);
+        var answered = 0;
+        var both = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var once = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var chat = new SideTaskChat(
+            async token =>
+            {
+                if (lines.TryDequeue(out var line))
+                {
+                    if (line == "second")
+                    {
+                        await once.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                    }
+
+                    return line;
+                }
+
+                await both.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                return null;
+            },
+            line =>
+            {
+                if (line == "the answer" && Interlocked.Increment(ref answered) is var count)
+                {
+                    (count == 1 ? once : both).TrySetResult();
+                }
+            });
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Tier: "trio", Name: "served", Chat: chat), Token);
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+
+        var ran = new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { Mechanism = "bubblewrap", Version = "0.9.0" };
+        var none = new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { None = DssHarness.Core.Agents.Isolation.LaunchIsolation.StartsNoProcess };
+
+        Assert.Equal(
+            [(RenderedClient.ClientName, "claude-sonnet-5-5", ran), (StoredClient.ClientName, "glm-5.4", none), (StoredClient.ClientName, "glm-5.4", none)],
+            RecordOf(harness, temp, LayoutOf(temp, "served").Directory)!.Turns.Select(turn => (turn.Client, turn.Model, turn.Isolation)));
     }
 
     /// <summary>The one shot's document: the exit code and its line first, the task, its records, how the turn stood, what it used and cost, its denials and its text.</summary>

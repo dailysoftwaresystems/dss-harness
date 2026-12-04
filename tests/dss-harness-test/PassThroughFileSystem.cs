@@ -18,7 +18,11 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 
     public virtual PathKind KindOf(string path) => inner.KindOf(path);
 
+    public virtual PathKind KindOf(string path, bool linkKind) => inner.KindOf(path, linkKind);
+
     public virtual string ResolveLinks(string path) => inner.ResolveLinks(path);
+
+    public virtual string ResolveLinks(string path, Action<string, string> followed) => inner.ResolveLinks(path, followed);
 
     public virtual void CreateDirectory(string path) => inner.CreateDirectory(path);
 
@@ -58,6 +62,8 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
     public virtual DiskSpace SpaceAt(string path) => inner.SpaceAt(path);
 
     public virtual IEnumerable<string> EnumerateFiles(string path, bool recursive) => inner.EnumerateFiles(path, recursive);
+
+    public virtual IEnumerable<string> EnumerateFiles(string path, bool recursive, Action<string> hidden) => inner.EnumerateFiles(path, recursive, hidden);
 
     public virtual IEnumerable<string> EnumerateReachableFiles(string path, Action<string, Exception> unread) => inner.EnumerateReachableFiles(path, unread);
 
@@ -166,13 +172,19 @@ internal sealed class LooksThrough(IFileSystem inner, string link) : PassThrough
 
     public override PathKind KindOf(string path) => base.KindOf(Seen(path));
 
+    public override PathKind KindOf(string path, bool linkKind) => base.KindOf(Seen(path), linkKind);
+
     public override string ResolveLinks(string path) => base.ResolveLinks(Seen(path));
+
+    public override string ResolveLinks(string path, Action<string, string> followed) => base.ResolveLinks(Seen(path), followed);
 
     public override bool IsLink(string path) => base.IsLink(Seen(path));
 
     public override string? SymbolicLinkTarget(string path) => base.SymbolicLinkTarget(Seen(path));
 
     public override IEnumerable<string> EnumerateFiles(string path, bool recursive) => base.EnumerateFiles(Seen(path), recursive);
+
+    public override IEnumerable<string> EnumerateFiles(string path, bool recursive, Action<string> hidden) => base.EnumerateFiles(Seen(path), recursive, hidden);
 
     public override IEnumerable<string> EnumerateDirectories(string path) => base.EnumerateDirectories(Seen(path));
 

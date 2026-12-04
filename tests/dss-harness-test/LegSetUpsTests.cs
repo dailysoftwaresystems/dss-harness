@@ -246,6 +246,28 @@ public sealed class LegSetUpsTests
     }
 
     /// <summary>
+    /// A line's program named by its Windows short name is read as its long name where the line runs, by the one owner of
+    /// that reading (<see cref="DssHarness.Core.Agents.Policy.ProgramFiles.LongName"/>), looked up on the PATH the leg's
+    /// environment gives it; one whose long name is not found could not be read whole. Red with no long name read, where
+    /// every such line was refused.
+    /// </summary>
+    [Fact]
+    public void ALinesProgramNamedByItsWindowsShortName_IsReadAsItsLongName()
+    {
+        using var home = new TempDirectory();
+        using var bin = new TempDirectory();
+        var (tree, outside, _) = Confined(home);
+        var files = new ShortNamedProgram(Path.Join(bin.Path, "DOCKER~1.exe"), Path.Join(bin.Path, "docker.exe"));
+        var confinement = new SetUpConfinement([tree], outside, files, HostDoubles.Platform(PlatformId.Windows, home: home.Path));
+        IReadOnlyDictionary<string, string> path = new Dictionary<string, string> { ["PATH"] = bin.Path };
+
+        Assert.Null(confinement.Refusal(new SetUpCommandLine("x", "DOCKER~1", ["compose", "up", "-d"]), path));
+        Assert.Equal(
+            "could not be read whole: 'NOSUCH~1' names the program it runs by a Windows short name, whose long name is not found where the command runs, which this does not read",
+            confinement.Refusal(new SetUpCommandLine("x", "NOSUCH~1", ["up"]), path));
+    }
+
+    /// <summary>
     /// A confinement over a tree under <paramref name="home"/>, its lines run from an empty directory under the isolation's
     /// own there, as the decision makes one.
     /// </summary>

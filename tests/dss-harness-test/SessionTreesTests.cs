@@ -37,7 +37,7 @@ public sealed class SessionTreesTests
     private static readonly string[] Located = ["git rev-parse", "git worktree", "git rev-parse"];
 
     /// <summary>What locating an agent's tree from its root asks of git, with its main checkout located and its objects known.</summary>
-    private static readonly string[] LocatedAgent = ["git rev-parse", "git worktree", "git rev-parse", "git config", "git count-objects"];
+    private static readonly string[] LocatedAgent = ["git rev-parse", "git worktree", "git rev-parse", "git count-objects"];
 
     /// <summary>
     /// What the making of an agent's tree asks of git: the main checkout's HEAD; the files of its commit - where
@@ -74,6 +74,31 @@ public sealed class SessionTreesTests
 
         // The session's end takes what it held with it.
         Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(kit.Main, Token)));
+    }
+
+    /// <summary>
+    /// Where the system takes one letter case for another, a tree's root spelt in another case is the root the session
+    /// located, by the one rule of whether two paths are one place (<see cref="Core.FileSystem.PathCase.Compared"/>):
+    /// a load of it is answered from the session, starting no git, and a forgetting of it forgets the tree.
+    /// </summary>
+    [Fact]
+    public async Task ATreesRootSpeltInAnotherCase_IsTheRootTheSessionLocated_WhereTheSystemTakesOneCaseForAnother()
+    {
+        Assert.SkipUnless(Core.FileSystem.PathCase.Compared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
+
+        using var temp = new TempDirectory();
+        var (kit, counted) = await PrepareAsync(temp);
+        var respelt = kit.Main.ToUpperInvariant();
+
+        using (EngineSession.Begin())
+        {
+            Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(kit.Main, Token)));
+            Assert.Empty(await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(respelt, Token)));
+
+            Core.Repository.SessionTrees.Forget(respelt);
+
+            Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(kit.Main, Token)));
+        }
     }
 
     /// <summary>
@@ -159,7 +184,7 @@ public sealed class SessionTreesTests
     {
         using var temp = new TempDirectory();
         var (kit, counted) = await PrepareAsync(temp);
-        var repositories = new AgentRepositories(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.Platform);
+        var repositories = new AgentRepositories(kit.Harness.GitClient, kit.Harness.FileSystem);
         var address = WorktreeAddress.Nested(OrchestrationKit.Orchestrator, "ag");
 
         using var session = EngineSession.Begin();
@@ -181,7 +206,7 @@ public sealed class SessionTreesTests
 
         Directory.Move(away, dotGit);
 
-        Assert.Equal(["git config", "git count-objects"], await GitsOfAsync(counted, async () => told = await repositories.IsAtAsync(main, address, tree, Token)));
+        Assert.Equal(["git count-objects"], await GitsOfAsync(counted, async () => told = await repositories.IsAtAsync(main, address, tree, Token)));
         Assert.True(told);
         Assert.Empty(await GitsOfAsync(counted, async () => told = await repositories.IsAtAsync(main, address, tree, Token)));
         Assert.True(told);
@@ -212,7 +237,7 @@ public sealed class SessionTreesTests
             // look again before its files go, and its keepalives.
             Assert.Equal(
                 [
-                    "git rev-parse", "git rev-parse", "git config", "git count-objects",
+                    "git rev-parse", "git rev-parse", "git count-objects",
                     "git status", "git ls-files", "git rev-parse", "git rev-list",
                     "git rev-parse", "git worktree", "git rev-parse",
                     "git status", "git rev-parse", "git rev-list",

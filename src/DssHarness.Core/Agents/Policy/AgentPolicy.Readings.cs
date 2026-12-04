@@ -54,7 +54,7 @@ public sealed partial class AgentPolicy
     private IReadOnlyList<(GlobPattern Pattern, string Root, StringComparison Comparison)>? _writeMatchers;
 
     /// <summary>
-    /// The patterns a read of a path (<see cref="Read"/>, <see cref="Search"/>) is decided by: each <c>Read</c> rule's path
+    /// The patterns a read of a path (<see cref="Read"/>) is decided by: each <c>Read</c> rule's path
     /// pattern beneath the roots its verb reads. The readings such a decision keeps one of each way of
     /// (<see cref="Lengthenings"/>) are keyed by where these stand and no other pattern, for no other pattern is asked of
     /// the readings a read decides - so the ways a write's patterns alone would tell apart, a read never spells apart.
@@ -75,7 +75,7 @@ public sealed partial class AgentPolicy
         .. _rules.Where(pair => pair.Rule.PathPattern is not null && pair.Rule.Verb is AgentRuleVerb.Write)
             .SelectMany(pair => _allRoots.Select(root => (pair.Rule.PathPattern!, root, Refusals))),
         .. _worktreePolicyWrites.Concat(_protectedPaths).SelectMany(pair => _allRoots.Select(root => (pair.Pattern, root, Refusals))),
-        .. _writes.SelectMany(pair => _allRoots.Append(_workingRoot).Select(root => (pair.Pattern, root, _platform.PathComparison))),
+        .. _writes.SelectMany(pair => _allRoots.Append(_workingRoot).Select(root => (pair.Pattern, root, Permits(root)))),
     ];
 
     /// <summary>
@@ -305,7 +305,7 @@ public sealed partial class AgentPolicy
         }
 
         // A name past the first pattern counts where it may match .git, and so does that pattern itself where the anchor
-        // holds one - MayMatchGitsOwn's two cases - each read once as the shell reads it.
+        // holds one - with a star that matches no dot-name and with one that does - each read once as the shell reads it.
         var depth = placed.Depth + 1;
         var first = placed.FirstPattern == 0 && HoldsPattern(name);
         var past = placed.FirstPattern > 0;
@@ -348,8 +348,9 @@ public sealed partial class AgentPolicy
     private static bool HoldsPattern(string name) => name.IndexOfAny(['*', '?', '[']) >= 0;
 
     /// <summary>
-    /// Whether <paramref name="name"/> may match <c>.git</c> as a segment of a pattern (<see cref="MayMatchGitsOwn"/>): a name
-    /// holding none matches it where it is it in any case, as the segment's expression reads it.
+    /// Whether <paramref name="name"/> may match <c>.git</c> as a segment of a pattern, a star matching a dot-name where
+    /// <paramref name="dotNames"/> says so: a name holding none matches it where it is it in any case, as the segment's
+    /// expression reads it.
     /// </summary>
     private bool MayMatchGit(string name, bool dotNames)
         => HoldsPattern(name) ? DotNamed(name, ".git", dotNames) && SegmentPattern(name).IsMatch(".git") : name.Equals(".git", StringComparison.OrdinalIgnoreCase);

@@ -270,7 +270,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     /// found each path; and only what the tree alone can tell (<see cref="FlowFoldEntry.WrittenUnrecorded"/>) - a fold cut
     /// off part way through its write, which recorded that it began and nothing after, or an intent an earlier release
     /// wrote, whose verb recorded nothing of its write and may have written all of it - is read from the main tree, under
-    /// the main tree's lock, so never a file a side-task's write or command is part way through, and marked so
+    /// the main tree's lock, so never a file a side-task's write or leg is part way through, and marked so
     /// (<see cref="FlowFoldEntry.ReadFromTree"/>): what a side-task wrote between the crash and the read cannot be told from
     /// the fold's. The lock is taken only for such a read; its callers hold none, and nothing it calls takes one.
     /// </summary>

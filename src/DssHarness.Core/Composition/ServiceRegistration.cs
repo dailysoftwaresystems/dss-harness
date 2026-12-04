@@ -153,11 +153,12 @@ public static class ServiceRegistration
 
         // The git directories of each tree an isolated agent works over, as git named them before its launch: every later
         // git of this tool's own in that tree is given them; and what every process's launches seal and let their work write,
-        // which says whether a pinned git directory is the work's.
+        // which says whether a pinned git directory is the work's - kept, with every place's lock, by the account's home as
+        // the system keeps it, so every process of the account meets the same records and locks whatever its environment.
         services.AddSingleton(provider => new GitDirectoryPins(new GitWorkRecords(
             provider.GetRequiredService<IFileSystem>(),
             provider.GetRequiredService<IProcessIdentity>(),
-            GitWorkRecords.FileIn(provider.GetRequiredService<IHostPlatform>(), Environment.GetEnvironmentVariable))));
+            GitWorkRecords.FileIn(provider.GetRequiredService<IHostPlatform>()))));
 
         // The mirrors of the pinned trees, one set for the process, whichever client asks over them.
         services.AddSingleton(provider => new GitMirrors(provider.GetRequiredService<IFileSystem>()));
@@ -223,7 +224,8 @@ public static class ServiceRegistration
             provider.GetRequiredService<IToolIdentityProvider>(),
             provider.GetRequiredService<FlowRunReached>(),
             provider.GetService<OutputCapture>(),
-            provider.GetRequiredService<TimeProvider>()));
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetRequiredService<GitDirectoryPins>()));
         services.AddSingleton<IEndWrites>(provider => provider.GetRequiredService<FlowOutputLogs>());
 
         if (options.OutputLogs is not null)
@@ -302,7 +304,7 @@ public static class ServiceRegistration
             provider.GetRequiredService<Agents.Http.ApiConnection>()));
         services.AddSingleton<IAgentRunner, AgentRunner>();
 
-        // The operating system's isolation of agents' commands: this machine's mechanism, proved once per process by its
+        // The operating system's isolation of the agents' work: this machine's mechanism, proved once per process by its
         // probe, and the owner that builds each launch's profiles from its ground and decides by agentPolicy.isolation.
         services.AddSingleton<IIsolationPlatform>(provider => new IsolationPlatform(
             provider.GetRequiredService<IHostPlatform>(),

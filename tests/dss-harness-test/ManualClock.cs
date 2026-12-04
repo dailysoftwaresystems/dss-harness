@@ -23,4 +23,14 @@ internal class ManualClock(DateTimeOffset start) : TimeProvider
     public override long GetTimestamp() => (_now - _start).Ticks;
 
     public virtual void Advance(TimeSpan by) => _now += by;
+
+    /// <summary>
+    /// Moves the clock as <see cref="Advance"/> does, completing once what the move set off has run: at once here, for a
+    /// move of this clock fires no timer of its own.
+    /// </summary>
+    public virtual Task AdvanceAsync(TimeSpan by)
+    {
+        Advance(by);
+        return Task.CompletedTask;
+    }
 }
