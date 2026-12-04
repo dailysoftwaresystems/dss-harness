@@ -183,10 +183,35 @@ public sealed class UserCredentialsTests
     }
 
     /// <summary>
+    /// On Windows a configured place by a device's prefix, by either separator, is handed on as the place on a drive or a
+    /// share it names, so the words policy, the isolation and Claude Code's own rules each read that one place.
+    /// </summary>
+    [Fact]
+    public void OnWindows_AConfiguredPlaceByADevicesPrefix_IsThePlaceOnTheDriveOrTheShareItNames()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reads a device prefix.");
+
+        using var home = new TempDirectory();
+        var config = new HarnessConfig
+        {
+            AgentPolicy = new AgentPolicyConfig { HiddenPlaces = [@"\\.\C:\secrets\token", "//./C:/secrets/", @"\\.\UNC\machine.invalid\share\token"] },
+        };
+
+        var places = UserCredentials.Of(config, home.Path, PlatformId.Windows, _ => null);
+        var declared = UserCredentials.Of(new HarnessConfig(), home.Path, PlatformId.Windows, _ => null);
+
+        Assert.Equal(
+            [(@"C:\secrets\token", false), (@"C:\secrets", true), (@"\\machine.invalid\share\token", false)],
+            places.Skip(declared.Count).Select(place => (place.Path, place.Directory)));
+    }
+
+    /// <summary>
     /// agentPolicy.hiddenPlaces is refused given empty - leaving it out adds none - and each entry that names no one place
-    /// from the root, a drive or the home, climbs with '..', holds a pattern, or is a root or the home itself - a Windows
-    /// root in every spelling it reads as whole, a share's and by a device's prefix too - or starts from a root its text
-    /// cannot place, by its whole sentence; each whole place, under ~/ or from a root, a drive or a volume, reads.
+    /// from the root, a drive or the home, climbs with '..', holds a pattern, names a device that is no drive and no share -
+    /// a volume by its number, a pipe, the object manager's own tree - whose place the words policy could not tell, or is a
+    /// root or the home itself, its '.' parts read as nothing - a Windows root in every spelling it reads as whole, a share's
+    /// and by a device's prefix too - by its whole sentence; each whole place, under ~/ or from a root or a drive, by a
+    /// device's prefix or not, reads.
     /// </summary>
     [Fact]
     public void TheKey_IsRefusedGivenEmpty_AndEachEntryThatNamesNoOnePlace()
@@ -195,7 +220,7 @@ public sealed class UserCredentialsTests
         Assert.Empty(UserCredentials.Problems(new AgentPolicyConfig()));
         Assert.Empty(UserCredentials.Problems(new AgentPolicyConfig
         {
-            HiddenPlaces = ["~/.vault-token", "/etc/secrets/", @"C:\secrets\token", @"\\.\C:\secrets\token", @"\\.\Volume{00000000-0000-0000-0000-000000000000}\secrets"],
+            HiddenPlaces = ["~/.vault-token", "~/./.netrc", "/etc/secrets/", @"C:\secrets\token", @"\\.\C:\secrets\token", @"\\.\UNC\machine.invalid\share\token"],
         }));
         Assert.Equal(
             ["agentPolicy.hiddenPlaces is given empty: leave the key out to hide no place but the declared ones"],
@@ -212,12 +237,24 @@ public sealed class UserCredentialsTests
                 @"agentPolicy.hiddenPlaces[7] 'C:\' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
                 @"agentPolicy.hiddenPlaces[8] '\\.\C:\' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
                 @"agentPolicy.hiddenPlaces[9] '\\machine.invalid\share' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
-                @"agentPolicy.hiddenPlaces[10] '\\.\pipe\secret' starts from a root its text cannot place, no drive's, share's or volume's: name the place from a drive, a share or the root",
-                @"agentPolicy.hiddenPlaces[11] '//./GLOBALROOT/Device/HarddiskVolume3/secret' starts from a root its text cannot place, no drive's, share's or volume's: name the place from a drive, a share or the root",
+                @"agentPolicy.hiddenPlaces[10] '\\.\pipe\secret' names a device that is no drive and no share, whose place its text cannot tell: name the place from a drive, a share or the root",
+                "agentPolicy.hiddenPlaces[11] '//./GLOBALROOT/Device/HarddiskVolume3/secret' names a device that is no drive and no share, whose place its text cannot tell: name the place from a drive, a share or the root",
+                @"agentPolicy.hiddenPlaces[12] '\\.\Volume{00000000-0000-0000-0000-000000000000}\secrets' names a device that is no drive and no share, whose place its text cannot tell: name the place from a drive, a share or the root",
+                "agentPolicy.hiddenPlaces[13] '~/.' is the home itself, which holds the trees an agent works in: name the places inside it that hold credentials",
+                "agentPolicy.hiddenPlaces[14] '~/./' is the home itself, which holds the trees an agent works in: name the places inside it that hold credentials",
+                "agentPolicy.hiddenPlaces[15] '/.' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
+                @"agentPolicy.hiddenPlaces[16] 'C:\.' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
+                @"agentPolicy.hiddenPlaces[17] '\\.\C:\.' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
+                @"agentPolicy.hiddenPlaces[18] '\\machine.invalid\share\.' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
             ],
             UserCredentials.Problems(new AgentPolicyConfig
             {
-                HiddenPlaces = ["secrets/token", string.Empty, "~vault", "~/../other/.netrc", "~/.config/*/token", "~/", "/", @"C:\", @"\\.\C:\", @"\\machine.invalid\share", @"\\.\pipe\secret", "//./GLOBALROOT/Device/HarddiskVolume3/secret"],
+                HiddenPlaces =
+                [
+                    "secrets/token", string.Empty, "~vault", "~/../other/.netrc", "~/.config/*/token", "~/", "/", @"C:\", @"\\.\C:\", @"\\machine.invalid\share",
+                    @"\\.\pipe\secret", "//./GLOBALROOT/Device/HarddiskVolume3/secret", @"\\.\Volume{00000000-0000-0000-0000-000000000000}\secrets",
+                    "~/.", "~/./", "/.", @"C:\.", @"\\.\C:\.", @"\\machine.invalid\share\.",
+                ],
             }));
     }
 

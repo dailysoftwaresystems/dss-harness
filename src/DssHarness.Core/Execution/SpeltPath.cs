@@ -1,4 +1,5 @@
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Core.Execution;
 
@@ -16,9 +17,6 @@ namespace DssHarness.Core.Execution;
 /// </remarks>
 internal static class SpeltPath
 {
-    /// <summary>What the path of a device starts with, as long in each way that Windows takes it.</summary>
-    private const string DevicePrefix = @"\\?\";
-
     /// <summary>What every short name that Windows makes has in it.</summary>
     private const char ShortNameMark = '~';
 
@@ -203,9 +201,6 @@ internal static class SpeltPath
     /// </summary>
     private static readonly string[] Disks = [@"\Device\HarddiskVolume", @"\Device\Harddisk", @"\Device\CdRom", @"\Device\Ramdisk", @"\Device\Floppy"];
 
-    /// <summary>What a letter stands for by <c>subst</c> is linked as: a path of a drive's, behind this.</summary>
-    private const string Substituted = @"\??\";
-
     /// <summary>
     /// Linux's kernel file systems, which say what this process and every other holds - its environment, its open files,
     /// its memory: a device's each, as far as this tool is concerned, and never a place of work's. <c>/dev</c> is not among
@@ -250,8 +245,11 @@ internal static class SpeltPath
             return new DriveTold(letter, device, Disk: true, Share: null);
         }
 
-        if (device.StartsWith(Substituted, StringComparison.OrdinalIgnoreCase)
-            && Path.GetPathRoot(device[Substituted.Length..]) is [>= 'A' and <= 'Z' or >= 'a' and <= 'z', ':', ..] other
+        // What a letter stands for by subst is linked as a path of a drive's behind the object manager's prefix, read as every
+        // device prefix is (PlatformPaths.WindowsUndeviced).
+        if (PlatformPaths.HasWindowsDevicePrefix(device)
+            && PlatformPaths.WindowsUndeviced(device) is { } substituted
+            && Path.GetPathRoot(substituted) is [>= 'A' and <= 'Z' or >= 'a' and <= 'z', ':', ..] other
             && asked.Add(letter))
         {
             var told = DriveOf(other[..2], dosDevice, asked);
@@ -325,7 +323,8 @@ internal static class SpeltPath
             return Kernel.First(place => path == place || path.StartsWith(place + "/", StringComparison.Ordinal));
         }
 
-        var root = Path.GetPathRoot(path.Replace('/', '\\'));
+        var spelt = path.Replace('/', '\\');
+        var root = Path.GetPathRoot(spelt);
 
         if (root is null)
         {
@@ -334,11 +333,13 @@ internal static class SpeltPath
 
         if (root.Length > 2 && root[0] == '\\')
         {
-            // A share is spelled as the runtime spells the root of a path below it, with no separator at its end; a device keeps its own.
-            return root.IndexOf(@"\UNC\", StringComparison.Ordinal) == DevicePrefix.Length - 1 ? @"\\" + root[(DevicePrefix.Length + @"UNC\".Length)..]
-                : root.StartsWith(DevicePrefix, StringComparison.Ordinal) || root.StartsWith(@"\\.\", StringComparison.Ordinal) || root.StartsWith(@"\??\", StringComparison.Ordinal)
-                    ? root
-                    : Path.TrimEndingDirectorySeparator(root);
+            // A share is spelled as the runtime spells the root of a path below it, with no separator at its end, whichever way
+            // it is named - by its own two separators, or by a device's prefix and UNC in any case, as the one reader of a
+            // device's prefix reads it (PlatformPaths.WindowsUndeviced); any other device keeps its own.
+            return !PlatformPaths.HasWindowsDevicePrefix(spelt) ? Path.TrimEndingDirectorySeparator(root)
+                : PlatformPaths.WindowsUndeviced(spelt) is { } undeviced && PlatformPaths.NamesAShare(undeviced)
+                    ? Path.TrimEndingDirectorySeparator(Path.GetPathRoot(undeviced)!)
+                    : root;
         }
 
         if (root is [>= 'A' and <= 'Z' or >= 'a' and <= 'z', ':', ..])

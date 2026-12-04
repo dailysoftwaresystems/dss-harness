@@ -927,10 +927,16 @@ public sealed class HostInspectorTests
         Assert.Equal(4096, Assert.Single(report.Builds).RecordedBytes);
     }
 
-    /// <summary>The directory WSL registers for a distribution's disk is read without the prefix it sometimes writes.</summary>
+    /// <summary>
+    /// The directory WSL registers for a distribution's disk is read without the prefix it sometimes writes, as every device
+    /// prefix is: a drive's or a share's path by either separator; one naming neither is kept as it was registered.
+    /// </summary>
     [Theory]
     [InlineData(@"\\?\C:\Users\me\AppData\Local\Docker\wsl\main", @"C:\Users\me\AppData\Local\Docker\wsl\main")]
     [InlineData(@"C:\Users\me\AppData\Local\Packages\Ubuntu\LocalState", @"C:\Users\me\AppData\Local\Packages\Ubuntu\LocalState")]
+    [InlineData(@"\\?\UNC\machine.invalid\share\wsl", @"\\machine.invalid\share\wsl")]
+    [InlineData("//./D:/wsl", "D:/wsl")]
+    [InlineData(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\wsl", @"\\?\Volume{00000000-0000-0000-0000-000000000000}\wsl")]
     public void TheDirectoryWslRegistersForADisk_IsReadWithoutItsPrefix(string registered, string plain)
         => Assert.Equal(plain, WslDiskImages.Plain(registered));
 

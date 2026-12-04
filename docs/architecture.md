@@ -3357,7 +3357,11 @@ takes a client. A path is decided as asked and as resolved, its home expanded - 
 device prefix (`\\?\`, `\\.\`, `\??\`, in either separator) dropped from the text and from what
 `Path.GetFullPath` makes of it, one naming no drive and no share undecided
 (`PlatformPaths.WindowsUndeviced`, the one reading of a path by a device's prefix, whose
-`PlatformPaths.WindowsRoot` reads a root by it), and a shell's spelling
+`PlatformPaths.WindowsRoot` reads a root by it, and by which `UserCredentials.Of` hands every
+reader a configured hidden place, `SpeltPath.Machine` tells a share, `OpenedFiles` reads a path
+Windows answers whole and `WslDiskImages.Plain` a disk's registered directory; a hidden place
+it cannot place is refused as the configuration loads, by `UserCredentials.Problems`, which
+`AgentPolicy.RuleProblems` asks), and a shell's spelling
 of a drive (`/c/x`, `/cygdrive/c/x`, `/mnt/c/x`) read both as the drive and as the directory it
 names on the current drive, each decided and the action allowed only where both are
 (`AgentPolicy.Spelled`, `AgentPolicy.Plain`) - and a refusal's places compare in any case on every

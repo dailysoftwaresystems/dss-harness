@@ -445,9 +445,9 @@ public sealed class PhysicalFileSystemTests
 
     /// <summary>
     /// A path is written as Windows reads it past 260 characters: a drive path and a UNC path each with the prefix it
-    /// takes, and a path that already names a device left as it is. The prefix turns off Windows' own tidying of a
-    /// path, so a '.' or '..' part is resolved, and a forward slash made a backslash, first - and a name ending in a dot,
-    /// which only the prefix reaches, is kept.
+    /// takes, and a path that already names a device, by either separator, left as it is. The prefix turns off Windows'
+    /// own tidying of a path, so a '.' or '..' part is resolved, and a forward slash made a backslash, first - and a name
+    /// ending in a dot, which only the prefix reaches, is kept.
     /// </summary>
     [Theory]
     [SupportedOSPlatform("windows")]
@@ -461,6 +461,7 @@ public sealed class PhysicalFileSystemTests
     [InlineData(@"\\.\C:\repo", @"\\.\C:\repo")]
     [InlineData(@"\??\C:\repo", @"\??\C:\repo")]
     [InlineData(@"\??\UNC\machine.invalid\share", @"\??\UNC\machine.invalid\share")]
+    [InlineData("//./C:/repo", "//./C:/repo")]
     public void Extended_WritesAPathAsWindowsReadsItPastTheShortLimit(string path, string expected)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reads a path this way.");

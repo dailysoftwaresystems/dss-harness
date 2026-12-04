@@ -150,7 +150,7 @@ public static class PlatformPaths
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        if (!HasDevicePrefix(path))
+        if (!HasWindowsDevicePrefix(path))
         {
             return NamesAShare(path) ? path[..ShareEnd(path, 2)]
                 : NamesADrive(path) ? path[..(path.Length > 2 && IsSeparator(path[2]) ? 3 : 2)]
@@ -183,7 +183,7 @@ public static class PlatformPaths
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        return !HasDevicePrefix(path) ? path
+        return !HasWindowsDevicePrefix(path) ? path
             : NamesAShareByItsPrefix(path) ? @"\\" + path[8..]
             : IsDriveName(DeviceName(path)) ? path[4..]
             : null;
@@ -191,31 +191,53 @@ public static class PlatformPaths
 
     /// <summary>
     /// Whether <paramref name="path"/> may name a root alone as Windows reads its text (<see cref="WindowsRoot"/>): its
-    /// root with nothing but separators after it - a drive's, a share's, or either of them, or a volume, by a device's or
-    /// the object manager's prefix, whichever spelling Windows reads as whole names it - or a root its text cannot place,
-    /// which may be one. The one test every check that refuses a root asks, erring to refusing what cannot be told.
+    /// root with nothing after it but what names that root itself (<see cref="StaysWhereItStarts"/>: separators, <c>.</c>
+    /// parts, <c>..</c> parts taking back what came before them) - a drive's, a share's, or either of them, or a volume, by
+    /// a device's or the object manager's prefix, whichever spelling Windows reads as whole names it, <c>C:\.</c> and
+    /// <c>\\machine\share\x\..</c> as much as <c>C:\</c> - or a root its text cannot place, which may be one. The one test
+    /// every check that refuses a root asks, erring to refusing what cannot be told.
     /// </summary>
     /// <param name="path">The path as it is spelt.</param>
     public static bool MayNameAWindowsRoot(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        return WindowsRoot(path) is not { } root || (root.Length > 0 && !path.AsSpan(root.Length).ContainsAnyExcept('\\', '/'));
+        return WindowsRoot(path) is not { } root || (root.Length > 0 && StaysWhereItStarts(path[root.Length..]));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="path"/>, read from where it starts, names that place itself: its parts, at either separator,
+    /// <c>.</c> dropped and each <c>..</c> taking the part before it away - none where there is none, as at a root - leave
+    /// none, as <c>.</c>, <c>x/..</c> and nothing at all do. The one reading of what a path's <c>.</c> and <c>..</c> parts
+    /// leave that every check of a root or a home asks, as <see cref="RelativeAsWritten"/> resolves them.
+    /// </summary>
+    /// <param name="path">The path, from where it starts, as it is spelt.</param>
+    public static bool StaysWhereItStarts(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        return Walked(path.Split('/', '\\'), kept: 0, relative: false) is [];
     }
 
     /// <summary>
     /// Whether <paramref name="path"/> begins with a device's or the object manager's prefix, either separator -
-    /// <c>\\?\</c>, <c>\\.\</c>, <c>\??\</c> - the name of what it names following it.
+    /// <c>\\?\</c>, <c>\\.\</c>, <c>\??\</c> - the name of what it names following it. The one test of a device's prefix:
+    /// what such a path names, on a drive or a share or nowhere it can tell, is <see cref="WindowsUndeviced"/>'s to read.
     /// </summary>
-    private static bool HasDevicePrefix(string path)
-        => path.Length >= 4 && IsSeparator(path[0]) && IsSeparator(path[3])
-            && ((IsSeparator(path[1]) && path[2] is '?' or '.') || (path[1] == '?' && path[2] == '?'));
+    /// <param name="path">The path as it is spelt.</param>
+    public static bool HasWindowsDevicePrefix(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
 
-    /// <summary>Whether the prefix <paramref name="path"/> begins with (<see cref="HasDevicePrefix"/>) names a share: <c>UNC</c>, in any case, and a separator.</summary>
+        return path.Length >= 4 && IsSeparator(path[0]) && IsSeparator(path[3])
+            && ((IsSeparator(path[1]) && path[2] is '?' or '.') || (path[1] == '?' && path[2] == '?'));
+    }
+
+    /// <summary>Whether the prefix <paramref name="path"/> begins with (<see cref="HasWindowsDevicePrefix"/>) names a share: <c>UNC</c>, in any case, and a separator.</summary>
     private static bool NamesAShareByItsPrefix(string path)
         => path.Length >= 8 && path.AsSpan(4, 3).Equals("UNC", StringComparison.OrdinalIgnoreCase) && IsSeparator(path[7]);
 
-    /// <summary>The name of what the prefix <paramref name="path"/> begins with (<see cref="HasDevicePrefix"/>) names: up to the next separator, or the end.</summary>
+    /// <summary>The name of what the prefix <paramref name="path"/> begins with (<see cref="HasWindowsDevicePrefix"/>) names: up to the next separator, or the end.</summary>
     private static ReadOnlySpan<char> DeviceName(string path)
     {
         var name = path.AsSpan(4);
@@ -448,17 +470,28 @@ public static class PlatformPaths
     /// <param name="relative">Whether it is relative to where it starts, which no <c>..</c> may climb out of.</param>
     private static List<string>? Resolved(string path, bool windows, bool relative)
     {
-        var parts = new List<string>();
-
         if ((!windows || relative ? string.Empty : WindowsRoot(path)) is not { } root)
         {
             return null;
         }
 
-        // The root's parts the loop below keeps: a device prefix's '.' is none of them.
+        // The root's parts the walk keeps: a device prefix's '.' is none of them.
         var kept = root.Split('/', '\\').Count(part => part is not ("" or "." or ".."));
 
-        foreach (var part in windows ? path.Split('/', '\\') : path.Split('/'))
+        return Walked(windows ? path.Split('/', '\\') : path.Split('/'), kept, relative);
+    }
+
+    /// <summary>
+    /// <paramref name="names"/>, a path's parts in order, <c>.</c> and empty ones dropped and each <c>..</c> taking the part
+    /// before it away, never one of the first <paramref name="kept"/> - its root's - or <see langword="null"/> where a
+    /// <c>..</c> finds nothing to take and the path is <paramref name="relative"/>, so climbs out of where it starts; one that
+    /// is not stays at its root. The one reading of a path's <c>.</c> and <c>..</c> parts.
+    /// </summary>
+    private static List<string>? Walked(string[] names, int kept, bool relative)
+    {
+        var parts = new List<string>();
+
+        foreach (var part in names)
         {
             if (part.Length == 0 || part == ".")
             {
