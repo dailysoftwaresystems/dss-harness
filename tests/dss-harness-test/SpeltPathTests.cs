@@ -358,7 +358,7 @@ public sealed class SpeltPathTests
 
     /// <summary>
     /// While isolated work is acted for, one on another machine, or a device, names nothing, unless it is said on that
-    /// machine: by how it is spelt, with either separator.
+    /// machine: by how it is spelt, with either separator, a share by a device's prefix and UNC in any case.
     /// </summary>
     [Theory]
     [InlineData(@"\\machine.invalid\share\a", @"C:\tree", true)]
@@ -374,7 +374,8 @@ public sealed class SpeltPathTests
     [InlineData("//MACHINE.invalid/share/a", @"\\machine.invalid\share\tree", false)]
     [InlineData(@"\\?\UNC\machine.invalid\SHARE\a", @"\\machine.invalid\share\tree", false)]
     [InlineData(@"\??\UNC\machine.invalid\share\a", @"\\?\UNC\machine.invalid\share\tree", false)]
-    [InlineData(@"\\?\unc\machine.invalid\share\a", @"\\machine.invalid\share\tree", true)]
+    [InlineData(@"\\?\unc\machine.invalid\share\a", @"\\machine.invalid\share\tree", false)]
+    [InlineData(@"\\.\uNc\machine.invalid\other\a", @"\\machine.invalid\share\tree", true)]
     [InlineData("a", @"\\machine.invalid\share\tree", false)]
     [InlineData(@"C:\a", @"\\machine.invalid\share\tree", false)]
     public void WhileIsolated_OneOnAnotherMachine_NamesNothing(string path, string directory, bool nothing)
