@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using DssHarness.Core.Execution;
 using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Core.FileSystem;
@@ -106,8 +107,10 @@ internal static class WindowsLinks
     /// <remarks>
     /// A drive, a share and a volume by its number are the whole paths this tool can follow. Anything else a whole one
     /// says - a device, whichever way it is spelt - is no place, and so is what reads as a path that Windows is not given:
-    /// a drive or a share in one from where the link is, a stream of a file, and a name that ends in a dot or a space,
-    /// which Windows takes off a name it is asked for and not off one that a link says.
+    /// a drive or a share in one from where the link is, a stream of a file, and a name the system takes for another where
+    /// a path is asked for (<see cref="SpeltPath.TakesForAnother(string)"/>, the one rule of such a name) - a dot or a space
+    /// at its end, a device's name where it does so - as the walks here ask for what a link says, and not where the system
+    /// follows the link, by what it says.
     /// </remarks>
     /// <param name="data">What is kept on the entry.</param>
     /// <param name="path">The entry, as a refusal says it.</param>
@@ -188,16 +191,20 @@ internal static class WindowsLinks
         var from = said.StartsWith(WholePrefix, StringComparison.Ordinal) ? said[WholePrefix.Length..] : string.Empty;
 
         return from.StartsWith(VolumePrefix, StringComparison.OrdinalIgnoreCase) ? new LinkTarget(said, LinkTargetKind.MountedVolume)
-            : from.Length > 2 && char.IsAsciiLetter(from[0]) && from[1..3] == @":\" && AreNames(from[3..]) ? new LinkTarget(from, LinkTargetKind.Whole)
+            : from.Length > 2 && char.IsAsciiLetter(from[0]) && from[1..3] == @":\" && AreNames(from[2..]) ? new LinkTarget(from, LinkTargetKind.Whole)
             : from.StartsWith(SharePrefix, StringComparison.OrdinalIgnoreCase) && IsShare(from[SharePrefix.Length..]) ? new LinkTarget(@"\\" + from[SharePrefix.Length..], LinkTargetKind.Whole)
             : new LinkTarget(said, LinkTargetKind.NoPlace);
     }
 
     /// <summary>Whether <paramref name="path"/> starts with a machine and a share of it: one called <c>?</c> or <c>.</c> would read as a device.</summary>
     private static bool IsShare(string path)
-        => path.Split('\\') is [{ Length: > 0 } machine, { Length: > 0 }, ..] && machine is not ("?" or ".") && AreNames(path);
+        => path.Split('\\') is [{ Length: > 0 } machine, { Length: > 0 }, ..] && machine is not ("?" or ".") && AreNames(@"\\" + path);
 
-    /// <summary>Whether Windows, asked for what <paramref name="path"/> says, is given each name in it as it is.</summary>
+    /// <summary>
+    /// Whether Windows, asked for what <paramref name="path"/> says, is given each name in it as it is: none is a stream of a
+    /// file, and the system takes none for another (<see cref="SpeltPath.TakesForAnother(string)"/>).
+    /// </summary>
+    /// <param name="path">What a link says, with no drive: from where it is, from a drive's root, or a share's whole path.</param>
     private static bool AreNames(string path)
-        => path.Split('\\', '/').All(name => name is "" or "." or ".." || (!name.Contains(':', StringComparison.Ordinal) && name[^1] is not ('.' or ' ')));
+        => !path.Contains(':', StringComparison.Ordinal) && !SpeltPath.TakesForAnother(path);
 }

@@ -201,7 +201,10 @@ Windows takes a `..` out before it follows anything. On Windows
 one reader says what a link says, of the link itself, and whether it is from where the link is
 (`WindowsLinks`), where .NET's own takes a junction's for a path whatever it is: a junction's never is,
 and one that says no drive, no share and no mounted volume, as another device, leads to no place, so
-it cannot be followed. Where the system itself follows a
+it cannot be followed. So does one that says a stream of a file, or a name the system takes for
+another where a path is asked for (`SpeltPath.TakesForAnother`, the one rule of such a name): the
+system follows a link by what it says, and the walks ask for that by a path made whole by Windows'
+rule. Where the system itself follows a
 path, its own bound on a chain of links is its fact, met there. On Linux and macOS what a link
 says is read by one reader (`UnixFiles.LinkBytesOf`), which takes the system's word on why it
 could not be read: none is there only where the system says so - nothing there, no link, or no
@@ -11252,11 +11255,13 @@ it. So:
     it for that one, and a place on macOS's data volume is below that volume's own name and what
     holds it, `/System/Volumes` and `/System`, as it is below its own name's parents. A name the
     system takes for another where it ends a path - Windows takes a space or every dot off the end of
-    one, and a device's name for that device where it does so, though it keeps a space and more than
-    one dot on a name before another, as a whole path has them - is hidden, and nothing is asked of
-    what is there: the step would be judged by one entry and asked of by another
-    (`SpeltPath.TakesForAnother`, the one rule of such a name: the path made whole by the system's
-    rule, and with each name kept as it is spelt, `.` and `..` steps in both). A link that says bytes that
+    one, and a device's name for that device where it does so, before Windows 11 with any extension,
+    though it keeps a space and more than one dot on a name before another, as a whole path has them -
+    is hidden, and nothing is asked of what is there: the step would be judged by one entry and asked
+    of by another (`SpeltPath.TakesForAnother`, the one rule of such a name: the path made whole by
+    the system's rule, and with each name kept as it is spelt by a character none has before and after
+    it - after, so no dot or space comes off, and before, so no name up to its first dot reads as a
+    device's - `.` and `..` steps in both). A link that says bytes that
     are no UTF-8, which Linux keeps, leads to no place: read as the runtime reads them, each such
     byte as U+FFFD, they spell a name the system does not follow.
     A link the walk cannot follow is no hidden place, as the system may still follow it: one that
@@ -13332,8 +13337,9 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   entry a directory read gives that the one ask of what is there finds nothing at - a name this machine cannot look at
   again, as one whose bytes are no UTF-8 is on Linux, or one gone since - or finds hidden, or whose name the system
   takes for another where it is asked for, asked of nothing - on Windows one that ends in a dot or a space, or a
-  device's name, which a look here takes for another entry and Node's, by the whole name, does not
-  (`SpeltPath.TakesForAnother`, the one rule of such a name, the held walk's too) - refused naming it, as fast-glob
+  device's name, before Windows 11 with any extension, which a look here takes for another entry and Node's, by
+  the whole name, does not (`SpeltPath.TakesForAnother`, the one rule of such a name, the held walk's and the
+  link reader's too) - refused naming it, as fast-glob
   lists a file by what the read said of it, but one among the files the walk would not list, asked about only as it
   would walk into it, that has nothing at its own name passed over: fast-glob stats no plain file it does not list, and
   the stat it takes of a link, listed or not, to know whether to walk into it fails there with `ENOENT`, which it lets

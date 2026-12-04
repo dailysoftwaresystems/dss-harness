@@ -72,33 +72,39 @@ internal static class SpeltPath
     /// <summary>
     /// Whether the system takes a name of <paramref name="path"/> for another where the path is asked for: as Windows takes
     /// a dot off the end of a name, and where it ends the path a space or every dot too, and a device's name for that device
-    /// where it does so. What is there is then asked of by another name than its own - another entry, which can be a link
-    /// that leads anywhere, or a device - and nothing asked so tells what is at that name. Told by making the path whole by
-    /// the system's own rule, as it is asked for, and again with each name kept as it is spelt, as what asks by exact names
-    /// does (Node): a <c>.</c> or a <c>..</c> is no name but a step, which both take as it says. On Linux and macOS no name
-    /// is taken for another.
+    /// where it does so - before Windows 11 with any extension too. What is there is then asked of by another name than its
+    /// own - another entry, which can be a link that leads anywhere, or a device - and nothing asked so tells what is at
+    /// that name. Told by making the path whole by the system's own rule, as it is asked for, and again with each name kept
+    /// as it is spelt, as what asks by exact names does (Node): a <c>.</c> or a <c>..</c> is no name but a step, which both
+    /// take as it says. On Linux and macOS no name is taken for another.
     /// </summary>
     /// <param name="path">
-    /// A path, as a directory read gives an entry's, or a path looked for is spelt; on Windows one from the root of no drive
-    /// is from the root of this process's.
+    /// A path, as a directory read gives an entry's, a path looked for is spelt or a link says one; on Windows one from the
+    /// root of no drive is from the root of this process's, and one from no root from where this process is.
     /// </param>
     /// <exception cref="ArgumentException">It can be no path.</exception>
     /// <exception cref="IOException">It is too long to be one.</exception>
-    public static bool TakesForAnother(string path)
+    public static bool TakesForAnother(string path) => OperatingSystem.IsWindows() && TakesForAnother(path, spelt => ByName(spelt));
+
+    /// <summary>
+    /// <see cref="TakesForAnother(string)"/> by <paramref name="whole"/>, which makes a path whole as the system does: the
+    /// one comparison, whatever reading of a name it is given.
+    /// </summary>
+    /// <param name="path">The path, as it is spelt.</param>
+    /// <param name="whole">What makes a path whole by the system's rule, from where this process is.</param>
+    /// <exception cref="ArgumentException">It can be no path.</exception>
+    /// <exception cref="IOException">It is too long to be one.</exception>
+    internal static bool TakesForAnother(string path, Func<string, string> whole)
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            return false;
-        }
+        var asked = whole(path);
 
-        var asked = ByName(path);
-
-        // Each name kept by a character after it that none of them has, which the system takes off no name and makes no
-        // device's; the root as the system takes it either way.
+        // Each name kept by a character that none of them has, before and after it: after it, so the system takes no dot
+        // or space off its end; before it, so it reads none as a device's, which it tells by the name up to its first dot,
+        // an extension and all. The root as the system takes it either way.
         var root = Path.GetPathRoot(path.AsSpan()).Length;
         var keep = StandIn(path + Environment.CurrentDirectory);
         var names = path[root..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
-        var spelt = ByName(path[..root] + string.Join(Path.DirectorySeparatorChar, names.Select(name => name is "" or "." or ".." ? name : name + keep)));
+        var spelt = whole(path[..root] + string.Join(Path.DirectorySeparatorChar, names.Select(name => name is "" or "." or ".." ? name : keep + name + keep)));
 
         return !string.Equals(asked, spelt.Replace(keep.ToString(), string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
     }

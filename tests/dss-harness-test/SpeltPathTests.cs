@@ -1,3 +1,4 @@
+using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Execution;
 
 namespace DssHarness.Tests;
@@ -64,6 +65,73 @@ public sealed class SpeltPathTests
         Assert.Equal(atTheEnd && windows, SpeltPath.TakesForAnother(Path.Combine(temp.Path, name, ".")));
         Assert.Equal(beforeAnother && windows, SpeltPath.TakesForAnother(Path.Combine(temp.Path, name, "a")));
         Assert.False(SpeltPath.TakesForAnother(Path.Combine(temp.Path, name, "..")));
+    }
+
+    /// <summary>
+    /// A device's name, with any extension, where it ends a path is taken for the device by the reading Windows had before
+    /// Windows 11 (<see cref="BeforeWindows11"/>), and so for another; before another name it is a name. Pins that reading
+    /// on every system, as no runner of this suite has it: the rule's one comparison is given it in place of this system's.
+    /// </summary>
+    [Theory]
+    [InlineData("aux.cy.js")]
+    [InlineData("con.txt")]
+    [InlineData("COM1.log")]
+    [InlineData("nul.")]
+    [InlineData("CONIN$")]
+    public void ADeviceName_WithAnyExtension_IsTakenForTheDevice_ByTheReadingBeforeWindows11(string name)
+    {
+        Assert.True(SpeltPath.TakesForAnother(Path.Combine("from", name), BeforeWindows11));
+        Assert.False(SpeltPath.TakesForAnother(Path.Combine("from", name, "a"), BeforeWindows11));
+    }
+
+    /// <summary>
+    /// A device's name is told as this system reads it: taken for another where it ends a path on a Windows that makes it
+    /// the device's, and one with a dot at its end on every Windows. Pins this system's own reading - on Windows 11, this
+    /// machine's and every runner's, one with an extension, or with none in a directory, is no device; the reading before
+    /// it is pinned by <see cref="ADeviceName_WithAnyExtension_IsTakenForTheDevice_ByTheReadingBeforeWindows11"/> alone.
+    /// </summary>
+    [Theory]
+    [InlineData("con", false)]
+    [InlineData("CONIN$", false)]
+    [InlineData("aux.cy.js", false)]
+    [InlineData("COM1.log", false)]
+    [InlineData("nul.", true)]
+    public void ADeviceName_IsToldAsThisSystemReadsIt(string name, bool everyWindows)
+    {
+        using var temp = new TempDirectory();
+        var path = Path.Combine(Path.GetFullPath(temp.Path), name);
+        var windows = OperatingSystem.IsWindows();
+
+        Assert.Equal(windows && (everyWindows || !string.Equals(Path.GetFullPath(path), path, StringComparison.Ordinal)), SpeltPath.TakesForAnother(path));
+        Assert.Equal(windows && everyWindows, SpeltPath.TakesForAnother(Path.Combine(path, "a")));
+    }
+
+    /// <summary>
+    /// A path Windows is given as it is, by <c>\\?\</c>, takes no name for another, and one on a share does as one on a
+    /// drive. Pins this system's own reading; on Linux and macOS each is a name.
+    /// </summary>
+    [Fact]
+    public void APathGivenAsItIs_TakesNoNameForAnother_AndOneOnAShareDoesAsOnADrive()
+    {
+        using var temp = new TempDirectory();
+        var whole = Path.GetFullPath(temp.Path);
+
+        Assert.False(SpeltPath.TakesForAnother(@"\\?\" + Path.Combine(whole, "x.")));
+        Assert.Equal(OperatingSystem.IsWindows(), SpeltPath.TakesForAnother($@"\\localhost\{whole[0]}${whole[2..]}\x."));
+    }
+
+    /// <summary>
+    /// <paramref name="path"/> made whole as Windows before Windows 11 makes one, as .NET's "File path formats on Windows
+    /// systems" and Windows' "Naming Files, Paths, and Namespaces" say it: where its last name, up to its first dot and with
+    /// the spaces at that end off, is a device's (<see cref="ConfinedPaths.DeviceNames"/>), whatever extension it has, the
+    /// path is that device's; otherwise it is as it is spelt.
+    /// </summary>
+    private static string BeforeWindows11(string path)
+    {
+        var name = Path.GetFileName(path);
+        var device = name[..(name.IndexOf('.', StringComparison.Ordinal) is var dot and >= 0 ? dot : name.Length)].TrimEnd(' ');
+
+        return ConfinedPaths.DeviceNames.Contains(device, StringComparer.OrdinalIgnoreCase) ? @"\\.\" + device : path;
     }
 
     /// <summary>

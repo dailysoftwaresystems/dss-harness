@@ -146,11 +146,12 @@ public sealed class HiddenPlaces(IFileSystem fileSystem, IReadOnlyList<IsolatedP
 
         /// <remarks>
         /// So is one whose name the system takes for another where it is the last of a path it is asked for, as Windows takes a
-        /// space or every dot off the end of one, and a device's name for that device where it does so, though it keeps a space
-        /// and more than one dot on a name before another, as a whole path has them: the step would be judged by one entry and
-        /// asked of by another, which can be a link that nothing judged - to another machine, or a device. Told by the one rule
-        /// of such a name (<see cref="SpeltPath.TakesForAnother"/>), which makes it whole and keeps each name as it is spelt. And
-        /// so is a step on another machine or a device by its own whole path (<see cref="IsElsewhere"/>): on Linux a link that
+        /// space or every dot off the end of one, and a device's name for that device where it does so, before Windows 11 with
+        /// any extension, though it keeps a space and more than one dot on a name before another, as a whole path has them:
+        /// the step would be judged by one entry and asked of by another, which can be a link that nothing judged - to another
+        /// machine, or a device. Told by the one rule of such a name (<see cref="SpeltPath.TakesForAnother(string)"/>), which
+        /// makes it whole and keeps each name as it is spelt. And so is a step on another machine or a device by its own whole
+        /// path (<see cref="IsElsewhere"/>): on Linux a link that
         /// leads by <c>..</c> or by a whole path into <c>/proc</c> - another process's environment, this tool's own - is
         /// followed nowhere, step by step.
         /// </remarks>
