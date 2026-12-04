@@ -2099,10 +2099,16 @@ repository at a path a git's command line names - a tag's message, the packs a `
 writes - is met in the mirror's tree, synced first and carried back, and one that leads out of the
 tree from where it is asked, or names whole a place the work writes, is refused. Which words name a
 repository is git's own grammar: a refspec, a pattern, a `remote` subcommand's word and the remote's
-name `get-url` or `set-url` reads name none, and a remote's name names the addresses the
-repository's configuration gives it - the path it spells only where it gives none - so a
-`fetch origin`, a `remote get-url origin` or an `ls-remote origin` meets the git directories alone,
-however often it is asked. Each tree's
+name `get-url` or `set-url` reads name none. Which repositories a command reaches is git's own
+answer, asked of git where the command runs: its configuration listed whole - every level, each
+include it follows, the command line's own settings - and its remotes, each address as git reaches
+it, its `insteadOf` and `pushInsteadOf` rewrites made. A word reaches the addresses of the remote or
+the group git has by it - any configured name, `team/up` too, or a legacy file's - and the path it
+spells only where git has none; no word, the remote git defaults to; `--all`, every remote its skip
+settings leave - three questions of git at most, however many remotes. One it reaches in a place the
+work writes is refused, said, as is a command whose repositories git cannot say - an include it
+cannot read - so a `fetch origin`, a `remote get-url origin` or an `ls-remote origin` meets the git
+directories alone where origin's address is not the tree's, however often it is asked. Each tree's
 mirror is held by one lock, within a process as across processes, the same whatever pin leads there -
 a repository of its own met below a launch's tree held under that tree's place's lock and its own
 beside it: alone by a command that writes it, from its sync to its sync back, and by a git that reads

@@ -397,8 +397,9 @@ public sealed partial class AgentPolicy
     /// <summary>
     /// What the command line of each verb that opens no name of the work tree of its own (<see cref="GitTreelessReaders"/>,
     /// <see cref="GitTreelessVerbs"/>) names for it to open - a file it reads or writes, a repository it reaches at a path on
-    /// this machine, where git's own grammar reads a word as one (<see cref="GitRepositoryWords"/>): a configured remote's
-    /// name its addresses, a refspec or a subcommand's word nothing - by its forms (<see cref="GitNamedForm"/>); every other
+    /// this machine, where git's own grammar reads a word as one (<see cref="GitRepositoryWords"/>): a remote's or a group's
+    /// name the addresses git gives it, a refspec or a subcommand's word nothing, and where no word names one the remotes git
+    /// reaches by default - by its forms (<see cref="GitNamedForm"/>); every other
     /// such verb names nothing it opens. A form that
     /// names nothing opens no name of the work tree, and meets the mirror of the git directories alone; one that names
     /// anything meets the sync its names need (<see cref="Git.GitMirrors"/>) - a name of the work tree met over the mirror's
@@ -409,21 +410,25 @@ public sealed partial class AgentPolicy
     public static IReadOnlyDictionary<string, GitNamedForm> GitNamingForms { get; } = new Dictionary<string, GitNamedForm>(StringComparer.Ordinal)
     {
         ["rev-parse"] = new(["--resolve-git-dir"]), // a directory it reads as a git directory
-        ["ls-remote"] = new([], Repository: new(["--upload-pack", "--exec", "--sort", "-o", "--server-option"])), // the repository, then patterns
+        ["ls-remote"] = new([], Repository: new(["--upload-pack", "--exec", "--sort", "-o", "--server-option"], Unnamed: Git.GitRemoteDefault.Fetch)), // the repository, then patterns; none, the branch's remote
         ["config"] = new(["--file", "-f"]), // the file it reads or writes
         ["index-pack"] = new(["-o"], Operands: true), // the pack it is handed, the index it writes
         ["pack-objects"] = new([], Operands: true), // the base of the names of the packs it writes
         ["remote"] = new([], Repository: new([], Subcommands: new Dictionary<string, GitRepositoryWords>(StringComparer.Ordinal)
         {
-            ["add"] = new(["-t", "--track", "-m", "--master"], At: 1, Remote: false), // a name, then the address it adds, which -f fetches
+            ["add"] = new(["-t", "--track", "-m", "--master"], At: 1, Lookup: Git.GitWordLookup.Address), // a name, then the address it adds, which -f fetches
             ["show"] = new([], Every: true), // the remotes it asks
             ["prune"] = new([], Every: true), // the remotes it asks
             ["set-head"] = new([]), // the remote it asks, with -a
+            ["update"] = new([], Every: true, Lookup: Git.GitWordLookup.Configured, Unnamed: Git.GitRemoteDefault.Update), // the remotes and groups it fetches; none, the group default, else every remote
         })), // a subcommand, then by its own grammar
         ["fetch"] = new([], Repository: new(
             ["--upload-pack", "-j", "--jobs", "--depth", "--shallow-since", "--shallow-exclude", "--deepen", "--submodule-prefix", "--recurse-submodules-default", "--refmap", "-o", "--server-option", "--negotiation-tip", "--filter"],
-            None: ["--all", "--multiple", "-m"])), // the repository, then refspecs; with --all or --multiple, configured remotes and groups alone
-        ["push"] = new(["--repo"], Repository: new(["--receive-pack", "--exec", "-o", "--push-option", "--recurse-submodules"])), // the repository, then refspecs
+            Lookup: Git.GitWordLookup.RemoteOrGroup,
+            All: ["--all"],
+            Configured: ["--multiple", "-m"],
+            Unnamed: Git.GitRemoteDefault.Fetch)), // the repository or group, then refspecs; with --multiple, configured remotes and groups alone; --all, every remote; none, the branch's remote
+        ["push"] = new(["--repo"], Repository: new(["--receive-pack", "--exec", "-o", "--push-option", "--recurse-submodules"], Lookup: Git.GitWordLookup.RemoteOrGroup, Unnamed: Git.GitRemoteDefault.Push, Push: true)), // the repository or group, then refspecs; none, the branch's push remote
         ["init"] = new([], Always: true), // the repository it makes, where it is asked
         ["worktree"] = new([], Always: true), // a tree its command line names
         ["merge-file"] = new([], Operands: true), // the three files it merges, the first written

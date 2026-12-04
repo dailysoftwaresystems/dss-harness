@@ -115,15 +115,15 @@ public sealed record GitNamedForm(IReadOnlyList<string> Options, bool Operands =
 
 /// <summary>
 /// Which words of a verb that reaches repositories name one it reaches, by git's own grammar
-/// (<see cref="GitNamedForm.Repository"/>), besides the options of its form (<see cref="GitNamedForm.Options"/>): the operand
-/// at <paramref name="At"/>, or every one from it on, counted past its options and the values they take - and none where an
-/// option of <paramref name="None"/> is given, with which git takes its operands for configured remotes and groups alone and
-/// refuses any other. Where it has subcommands, its first operand names one, whose own grammar reads the words after it, and
-/// a subcommand not listed reaches none by what it names. Every other operand - a refspec, a pattern, a subcommand's word, a
-/// remote's name a subcommand reads its configuration by, an address it only writes there - names no repository. A word git
-/// looks up first as a remote's name (<paramref name="Remote"/>, <see cref="Git.GitRemotes.MayNameRemote"/>) names the
-/// addresses the repository's configuration gives that remote (<see cref="Git.GitRemotes.Addresses"/>), and the path it spells
-/// only where it gives none.
+/// (<see cref="GitNamedForm.Repository"/>), besides the options of its form (<see cref="GitNamedForm.Options"/>), and what
+/// it reaches where they name none: the operand at <paramref name="At"/>, or every one from it on, counted past its options
+/// and the values they take, each looked up as <paramref name="Lookup"/> says - as a configured remote or group alone where
+/// an option of <paramref name="Configured"/> is given; every configured remote its skip settings leave where an option of
+/// <paramref name="All"/> is; and where no word names one, what git reaches then (<paramref name="Unnamed"/>). Where it has
+/// subcommands, its first operand names one, whose own grammar reads the words after it, and a subcommand not listed
+/// reaches none. Every other operand - a refspec, a pattern, a subcommand's word, a remote's name a subcommand reads or
+/// writes its configuration by - names no repository. Which addresses each word and default reaches is git's own answer,
+/// asked of git (<see cref="Git.GitRemotes.Chosen"/>).
 /// </summary>
 /// <param name="Valued">
 /// The options that take a value, as the next word where it is neither glued nor after a <c>=</c>, which names nothing it
@@ -131,10 +131,22 @@ public sealed record GitNamedForm(IReadOnlyList<string> Options, bool Operands =
 /// </param>
 /// <param name="At">The operand that names the repository, counted from zero.</param>
 /// <param name="Every">Whether every operand from <paramref name="At"/> on names one.</param>
-/// <param name="Remote">Whether git looks each such word up first as a configured remote's name.</param>
-/// <param name="None">The options with which no operand names a repository: each as <paramref name="Valued"/> spells one; none where null.</param>
+/// <param name="Lookup">How git looks each such word up: a remote's name first, a group's too, a configured remote or group alone, or an address alone.</param>
+/// <param name="All">The options with which git reaches every configured remote its skip settings leave: each as <paramref name="Valued"/> spells one; none where null.</param>
+/// <param name="Configured">The options with which git takes each operand for a configured remote or group alone, and refuses any other: each as <paramref name="Valued"/> spells one; none where null.</param>
+/// <param name="Unnamed">What git reaches where no word names a repository.</param>
+/// <param name="Push">Whether it reaches the addresses a remote pushes to, weighed beside the one it fetches from.</param>
 /// <param name="Subcommands">The subcommands its first operand names that reach a repository by what they name, each with its grammar; none where null.</param>
-public sealed record GitRepositoryWords(IReadOnlyList<string> Valued, int At = 0, bool Every = false, bool Remote = true, IReadOnlyList<string>? None = null, IReadOnlyDictionary<string, GitRepositoryWords>? Subcommands = null);
+public sealed record GitRepositoryWords(
+    IReadOnlyList<string> Valued,
+    int At = 0,
+    bool Every = false,
+    Git.GitWordLookup Lookup = Git.GitWordLookup.Remote,
+    IReadOnlyList<string>? All = null,
+    IReadOnlyList<string>? Configured = null,
+    Git.GitRemoteDefault Unnamed = Git.GitRemoteDefault.None,
+    bool Push = false,
+    IReadOnlyDictionary<string, GitRepositoryWords>? Subcommands = null);
 
 /// <summary>One restriction, as the policy holds it: the rule's whole string, and where it comes from.</summary>
 /// <param name="Text">The rule, one string: <c>Run(git push *)</c>, <c>Write(.github/**)</c>, <c>Read(secrets/**)</c>.</param>

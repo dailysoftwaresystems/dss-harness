@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Text;
@@ -373,6 +374,11 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// gave their bytes, one character a byte - as one git leaves unexamined, and unmarks those of the set given, the ones
     /// this tool marked, that are at none of them; answers the set it marked, each as given.
     /// </param>
+    /// <param name="reach">
+    /// Asks git what the command line's remotes reach (<see cref="RemotesAsked"/>, <see cref="GitRemotes"/>), in the directory
+    /// git is asked in, with the remote git's legacy files keep by a name; asked only where the command line asks any, over a
+    /// pinned tree.
+    /// </param>
     /// <param name="say">Says what a sync back a crash left part way, or one after a writer, did not carry to the tree.</param>
     /// <returns>Where git runs over the mirror, or why it is refused; neither where it meets the tree as it always did.</returns>
     /// <exception cref="IOException">The mirror could not be made or synced, or the tree's index not read.</exception>
@@ -388,9 +394,10 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         CancellationToken cancellationToken,
         Func<GitOver, Task> refresh,
         Func<GitOver, IReadOnlyList<string>, IReadOnlySet<string>, Task<IReadOnlySet<string>>> mark,
+        Func<GitRemoteAsk, Func<string, GitLegacyRemote?>, Task<GitRemoteReach>> reach,
         Action<string> say)
     {
-        var met = await MeetingAsync(pins, directory, arguments, nested, index, objects, cancellationToken, refresh, mark, say).ConfigureAwait(false);
+        var met = await MeetingAsync(pins, directory, arguments, nested, index, objects, cancellationToken, refresh, mark, reach, say).ConfigureAwait(false);
         var given = met.Arguments ?? arguments;
 
         // What writes nothing - weighed as the meeting weighed it - is asked over a mirror with --no-optional-locks, so git
@@ -411,12 +418,14 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         CancellationToken cancellationToken,
         Func<GitOver, Task> refresh,
         Func<GitOver, IReadOnlyList<string>, IReadOnlySet<string>, Task<IReadOnlySet<string>>> mark,
+        Func<GitRemoteAsk, Func<string, GitLegacyRemote?>, Task<GitRemoteReach>> reach,
         Action<string> say)
     {
         ArgumentNullException.ThrowIfNull(directory);
         ArgumentNullException.ThrowIfNull(arguments);
         ArgumentNullException.ThrowIfNull(refresh);
         ArgumentNullException.ThrowIfNull(mark);
+        ArgumentNullException.ThrowIfNull(reach);
         ArgumentNullException.ThrowIfNull(say);
 
         if (pins is null)
@@ -490,9 +499,14 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         // repository at a path (AgentPolicy.GitNamingForms) - meets the sync its names need: a name of the tree over the
         // mirror's work tree, synced and listed as a writer's; one that leads out of the tree from where it is asked, which git
         // over the mirror would find elsewhere, or one named whole in a place the work writes, which git would open as it
-        // stands, refused. A git apart names what it opens where it runs, in a repository of its own. A remote's name names
-        // the addresses its repository's configuration gives it, read only where a word is weighed as one (RemotesOf).
-        var naming = apart || pinned.Pin is not { } namedIn ? default : Naming(arguments, directory, namedIn.Tree, pins.WorkWrites, RemotesOf(namedIn));
+        // stands, refused. A git apart names what it opens where it runs, in a repository of its own. The repositories it
+        // reaches by its remotes are git's own answer (RemotesAsked, GitRemotes), asked of git here, as this git would be
+        // met, only where its command line asks any and the tree is not refused: so a fetch of origin meets the git
+        // directories alone where origin's address is not the tree's.
+        var reached = apart || pinned is not { Refused: null, Pin: { } reachedIn } || RemotesAsked(arguments) is not { } asked
+            ? null
+            : await reach(asked, LegacyOf(reachedIn)).ConfigureAwait(false);
+        var naming = apart || pinned.Pin is not { } namedIn ? default : Naming(arguments, directory, namedIn.Tree, pins.WorkWrites, reached);
 
         // A verb that opens no name of the work tree - a treeless one whose command line names nothing of the tree, and a hash
         // of files of the caller's own outside the tree, read unfiltered - meets the mirror of the git directories alone: the
@@ -517,6 +531,13 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
         if (!waits && !makes && !borrows && !overWritten && !ReadsTheWorks(pinned))
         {
+            // As it stands, a repository git reaches in a place the work writes is opened under that repository's
+            // configuration and, for a push, its hooks: refused, as over a mirror, on every system.
+            if (naming.Standing is { } standing)
+            {
+                return new GitMet(null, $"'git {string.Join(' ', arguments)}' is refused in '{directory}', a tree an isolated agent works over: {standing}");
+            }
+
             return pinned.Pin is { } sealedPin && pins.Of(directory) is null ? new GitMet(Sealed(sealedPin, directory, nested), null) : default;
         }
 
@@ -1066,144 +1087,213 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     }
 
     /// <summary>
-    /// The addresses the configuration of <paramref name="pin"/>'s repository gives each remote, by its name
-    /// (<see cref="GitRemotes.Addresses"/>): its common directory's file, held by its handle as every file of a git directory
-    /// the tool reads is (<see cref="GitDirectoryFiles"/>), read once, at the first name asked - so a git
-    /// whose command line names no remote reads none; none for any name where it is not there or cannot be read, each name
-    /// then weighed as the path it spells. Git over a mirror the work's configuration was made into reaches no path on this
-    /// machine at all (<see cref="GitOver.Made"/>), and an address the made configuration leaves out is weighed here all the
-    /// same, as more than git reads.
+    /// The remote git's legacy files keep by a name in <paramref name="pin"/>'s repository (<see cref="GitRemotes.Legacy"/>):
+    /// its common directory's <c>remotes/&lt;name&gt;</c> and <c>branches/&lt;name&gt;</c>, each held by its handle as every
+    /// file of a git directory the tool reads is (<see cref="GitDirectoryFiles"/>), read where a name is asked; none by a name
+    /// the system names no file by, as git opens none; null where one is there and could not be read, which leaves what the
+    /// name reaches unknown.
     /// </summary>
-    private Func<string, IReadOnlyList<string>?> RemotesOf(GitDirectoryPin pin)
-    {
-        var configuration = new Lazy<byte[]?>(() =>
+    private Func<string, GitLegacyRemote?> LegacyOf(GitDirectoryPin pin)
+        => name =>
         {
+            if (name.AsSpan().ContainsAny(NoFileName))
+            {
+                return new GitLegacyRemote(false, []);
+            }
+
             try
             {
-                return GitDirectoryFiles.Read(() => fileSystem.Hold(pin.CommonDirectory, pin.CommonDirectory, make: false), "config", out _);
+                return GitRemotes.Legacy(directory => GitDirectoryFiles.Read(() => fileSystem.Hold(pin.CommonDirectory, Path.Join(pin.CommonDirectory, directory), make: false), name, out _));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 return null;
             }
-        });
+        };
 
-        return name => configuration.Value is { } bytes ? GitRemotes.Addresses(bytes, name) : null;
+    /// <summary>
+    /// What the command line <paramref name="arguments"/> asks of git's remotes, by its verb's grammar
+    /// (<see cref="GitRepositoryWords"/>, <see cref="NamesOf"/>): git's own options before the verb; each word that names a
+    /// repository, with how git looks it up - a configured remote or group alone where an option says so; the option given
+    /// that reaches every remote; and where no word names one - or, for a <c>remote update</c>, whatever its words - what
+    /// git reaches then. Null where it reaches none by them: a verb that reaches no repository, a subcommand not listed, or
+    /// one that names none and reaches none by default.
+    /// </summary>
+    /// <param name="arguments">The command's arguments, as git takes them.</param>
+    internal static GitRemoteAsk? RemotesAsked(IReadOnlyList<string> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        var at = GitHooks.SubcommandAt(arguments);
+
+        if (at < 0 || at >= arguments.Count || !AgentPolicy.GitNamingForms.TryGetValue(arguments[at], out var form) || form.Repository is null)
+        {
+            return null;
+        }
+
+        var named = NamesOf(arguments, at, form);
+        GitRemoteWord[] words = [.. named.Names.Where(one => one.Lookup is not null && one.Name.Length > 0).Select(one => new GitRemoteWord(one.Option, one.Name, one.Lookup!.Value))];
+        var unnamed = named.Grammar?.Unnamed is GitRemoteDefault.Update || (words.Length == 0 && named.All is null)
+            ? named.Grammar?.Unnamed ?? GitRemoteDefault.None
+            : GitRemoteDefault.None;
+
+        return words.Length == 0 && named.All is null && unnamed is GitRemoteDefault.None
+            ? null
+            : new GitRemoteAsk([.. arguments.Take(at)], words, unnamed, named.All, ByDefault: named.Grammar?.All is { Count: > 0 }, Push: named.Grammar?.Push is true);
     }
 
     /// <summary>
     /// What the names the command line <paramref name="arguments"/> gives a verb that opens no name of the work tree of its
-    /// own to open (<see cref="AgentPolicy.GitNamingForms"/>) need of a git of the tool's asked in <paramref name="directory"/>,
-    /// over the mirror of the tree <paramref name="tree"/>: whether one is a name of the tree - git, run over the mirror, then
-    /// opens the mirror's, synced first and carried back - or the verb opens one whatever it names; and why one cannot be met,
-    /// null where each can: a name that leads out of the tree from where it is asked, which git over the mirror would find
-    /// elsewhere; one named whole in a place the work writes (<paramref name="workWrites"/>), which git would open as it
-    /// stands; and a form that lets its input name what it opens. A name given whole of a place no work writes is git's to
-    /// open as it stands. The input (<c>-</c>), an address git reaches by another transport than a path on this machine
-    /// (<see cref="GitTransport.Of"/>), and a word git's grammar reads as no repository - a refspec, a pattern, a
-    /// subcommand's word (<see cref="GitRepositoryWords"/>) - name nothing; a word git looks up first as a remote's name names
-    /// the addresses <paramref name="remotes"/> gives that remote, each weighed as one given, and the path it spells only where
-    /// it gives none.
+    /// own to open (<see cref="AgentPolicy.GitNamingForms"/>) need of a git of the tool's asked in <paramref name="directory"/>
+    /// in the tree <paramref name="tree"/>: whether one is a name of the tree - git, run over the tree's mirror, then opens
+    /// the mirror's, synced first and carried back - or the verb opens one whatever it names; why one cannot be met over the
+    /// mirror, null where each can: a name that leads out of the tree from where it is asked, which git over the mirror would
+    /// find elsewhere; a file named whole in a place the work writes (<paramref name="workWrites"/>), which git would open as
+    /// it stands; a repository it reaches given whole in such a place, which git opens as it stands under that repository's
+    /// configuration and, for a push, its hooks; a form that lets its input name what it opens; and repositories it reaches
+    /// that are not known; and why one cannot be met as it stands, where git meets the tree so: a repository it reaches in a
+    /// place the work writes, from where it is asked or whole - the tree among them - said as over a mirror, or repositories
+    /// it reaches that are not known. A name given whole of a place no work writes is git's to open as it stands. The input
+    /// (<c>-</c>) and a word git's grammar reads as no repository - a refspec, a pattern, a subcommand's word
+    /// (<see cref="GitRepositoryWords"/>) - name nothing; the repositories it reaches are the addresses git itself gives its
+    /// remotes (<paramref name="reached"/>, <see cref="GitRemotes"/>), one git reaches by another transport than a path on
+    /// this machine (<see cref="GitTransport.Of"/>) naming none.
     /// </summary>
     /// <param name="arguments">The command's arguments, as git takes them.</param>
     /// <param name="directory">The directory git is asked in, in the tree.</param>
     /// <param name="tree">The pinned tree's root.</param>
     /// <param name="workWrites">Whether any live launch's work writes a place, whole (<see cref="GitDirectoryPins.WorkWrites"/>).</param>
-    /// <param name="remotes">
-    /// The addresses the repository's configuration gives a remote, by its name, where git surely reads the name as that
-    /// remote (<see cref="GitRemotes.Addresses"/>); null where it may read it otherwise.
+    /// <param name="reached">
+    /// What git reaches by the command line's remotes (<see cref="RemotesAsked"/>, <see cref="GitRemotes.Reached"/>); null
+    /// where git was not asked, which leaves them unknown where the command line asks any.
     /// </param>
-    internal static (bool Tree, string? Refused) Naming(IReadOnlyList<string> arguments, string directory, string tree, Func<string, bool> workWrites, Func<string, IReadOnlyList<string>?> remotes)
+    internal static (bool Tree, string? Refused, string? Standing) Naming(IReadOnlyList<string> arguments, string directory, string tree, Func<string, bool> workWrites, GitRemoteReach? reached)
     {
         ArgumentNullException.ThrowIfNull(arguments);
         ArgumentNullException.ThrowIfNull(workWrites);
-        ArgumentNullException.ThrowIfNull(remotes);
 
         var at = GitHooks.SubcommandAt(arguments);
 
         if (at < 0 || at >= arguments.Count || !AgentPolicy.GitNamingForms.TryGetValue(arguments[at], out var form))
         {
-            return (false, null);
+            return (false, null, null);
         }
 
         if (form.Always)
         {
-            return (true, null);
+            return (true, null, null);
         }
 
         var inTree = false;
 
-        var repositories = form.Repository is not null;
-
-        foreach (var (option, given, remote) in NamesOf(arguments, at, form))
+        foreach (var (option, given, lookup) in NamesOf(arguments, at, form).Names)
         {
             if (option is not null && form.Unweighed?.Contains(option, StringComparer.Ordinal) is true)
             {
-                return (inTree, $"its option '{option}' lets its input name the files it opens, which the tool cannot weigh");
+                return (inTree, $"its option '{option}' lets its input name the files it opens, which the tool cannot weigh", null);
             }
 
-            var said = option is null ? $"it names '{given}'" : $"its option '{option}' names '{given}'";
-
-            // A remote's name, as git reads one where its configuration gives it addresses: each of them, and never the path
-            // the word spells.
-            IEnumerable<(string Address, string Named)> weighed = remote && GitRemotes.MayNameRemote(given) && remotes(given) is { } addresses
-                ? addresses.Select(address => (Address: address, Named: $"{said}, a remote whose address is '{address}'"))
-                : [(Address: given, Named: said)];
-
-            foreach (var (address, named) in weighed)
+            // A repository's word names the addresses git gives it, weighed below.
+            if (lookup is null && Weighed(given, option is null ? $"it names '{given}'" : $"its option '{option}' names '{given}'") is { } refused)
             {
-                var name = repositories && address.StartsWith(FileScheme, StringComparison.Ordinal) ? address[FileScheme.Length..] : address;
-
-                if (name.Length == 0 || name == "-" || (repositories && GitTransport.Of(address) != "file"))
-                {
-                    continue;
-                }
-
-                var whole = Path.GetFullPath(name, directory);
-
-                if (!Path.IsPathFullyQualified(name))
-                {
-                    if (!PathContainment.IsInsideOrSame(Path.TrimEndingDirectorySeparator(tree), whole, HeldDirectory.NamesCompared))
-                    {
-                        return (inTree, $"{named}, which leads to '{whole}', out of the tree from where it is asked, and git runs over the tree's "
-                            + "mirror, where that name leads elsewhere - a name out of the tree is given whole");
-                    }
-
-                    inTree = true;
-                }
-                else if (workWrites(whole))
-                {
-                    return (inTree, $"{named}, a place an isolated agent's work writes, which git would open as it stands - a file of the tree is "
-                        + "named from where git is asked, so git opens it over the tree's mirror");
-                }
+                return (inTree, refused, null);
             }
         }
 
-        return (inTree, null);
+        if (RemotesAsked(arguments) is null)
+        {
+            return (inTree, null, null);
+        }
+
+        if (reached is not { Unknown: null })
+        {
+            var unknown = $"which repositories it reaches is not known: {reached?.Unknown ?? "git was not asked"}";
+
+            return (inTree, unknown, unknown);
+        }
+
+        string? mirrored = null;
+        string? standing = null;
+
+        foreach (var (address, said) in reached.Addresses)
+        {
+            var name = address.StartsWith(FileScheme, StringComparison.Ordinal) ? address[FileScheme.Length..] : address;
+
+            if (name.Length == 0 || name == "-" || GitTransport.Of(address) != "file")
+            {
+                continue;
+            }
+
+            var opened = workWrites(Path.GetFullPath(name, directory))
+                ? $"{said}, a place an isolated agent's work writes, which git would open as it stands, under that repository's configuration and, for a push, its hooks"
+                : null;
+            standing ??= opened;
+
+            // Given whole, git opens it where it stands over a mirror too; from where it is asked, the mirror's name of it.
+            var weighed = Path.IsPathFullyQualified(name) ? opened : Weighed(name, said);
+            mirrored ??= weighed;
+        }
+
+        return (inTree, mirrored, standing);
+
+        // A name the tree's mirror meets, from where git is asked, or a place git opens as it stands, given whole.
+        string? Weighed(string name, string named)
+        {
+            if (name.Length == 0 || name == "-")
+            {
+                return null;
+            }
+
+            var whole = Path.GetFullPath(name, directory);
+
+            if (!Path.IsPathFullyQualified(name))
+            {
+                if (!PathContainment.IsInsideOrSame(Path.TrimEndingDirectorySeparator(tree), whole, HeldDirectory.NamesCompared))
+                {
+                    return $"{named}, which leads to '{whole}', out of the tree from where it is asked, and git runs over the tree's "
+                        + "mirror, where that name leads elsewhere - a name out of the tree is given whole";
+                }
+
+                inTree = true;
+            }
+            else if (workWrites(whole))
+            {
+                return $"{named}, a place an isolated agent's work writes, which git would open as it stands - a file of the tree is "
+                    + "named from where git is asked, so git opens it over the tree's mirror";
+            }
+
+            return null;
+        }
     }
 
     /// <summary>The start of an address of a repository at a path on this machine, which git reads as the path after it.</summary>
     private const string FileScheme = "file://";
 
+    /// <summary>The characters the system names no file by (<see cref="LegacyOf"/>).</summary>
+    private static readonly SearchValues<char> NoFileName = SearchValues.Create(Path.GetInvalidFileNameChars());
+
     /// <summary>
     /// The names <paramref name="arguments"/> give past their verb at <paramref name="at"/> as <paramref name="form"/> reads
-    /// them (<see cref="GitNamedForm"/>), each with the option that names it - null for an operand - and whether git looks it
-    /// up first as a remote's name; and each option that lets the input name what the verb opens
-    /// (<see cref="GitNamedForm.Unweighed"/>), with an empty name. A form of repositories names, besides its options', the
-    /// operands its grammar reads as one (<see cref="GitRepositoryWords"/>) - counted past the values its options take, its
-    /// subcommand read first where it has them - after every option, as git reads its options wherever they stand: none where
-    /// one of them says none is. Where a word starts the name of an option that takes a value without being it, which git
-    /// takes for that option only where no other option it knows starts so, the operands' count from there is not known,
+    /// them (<see cref="GitNamedForm"/>), each with the option that names it - null for an operand - and how git looks it up
+    /// where it names a repository, null where it names a file; and each option that lets the input name what the verb
+    /// opens (<see cref="GitNamedForm.Unweighed"/>), with an empty name. A form of repositories names, besides its options',
+    /// the operands its grammar reads as one (<see cref="GitRepositoryWords"/>) - counted past the values its options take,
+    /// its subcommand read first where it has them - after every option, as git reads its options wherever they stand, each
+    /// a configured remote or group alone where one of them says so; with the grammar its words were read by and the option
+    /// given that reaches every remote. Where a word starts the name of an option that takes a value without being it, which
+    /// git takes for that option only where no other option it knows starts so, the operands' count from there is not known,
     /// and every operand from there on is weighed as one, whatever its options say. Linear in the words.
     /// </summary>
-    private static IEnumerable<(string? Option, string Name, bool Remote)> NamesOf(IReadOnlyList<string> arguments, int at, GitNamedForm form)
+    private static GitNames NamesOf(IReadOnlyList<string> arguments, int at, GitNamedForm form)
     {
         var operands = false;
         var grammar = form.Repository;
         var counted = 0;
-        var none = false;
+        string? all = null;
+        var configured = false;
         var unsure = false;
-        var repositories = new List<(string Name, bool Remote)>();
+        var names = new List<GitNamed>();
+        var repositories = new List<GitNamed>();
 
         for (var i = at + 1; i < arguments.Count; i++)
         {
@@ -1213,7 +1303,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             {
                 if (form.Operands)
                 {
-                    yield return (null, word, false);
+                    names.Add(new GitNamed(null, word, null));
                 }
 
                 // A subcommand's word names nothing: it chooses the grammar of the words after it, a subcommand not listed none.
@@ -1226,7 +1316,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 {
                     if (unsure || counted == grammar.At || (grammar.Every && counted > grammar.At))
                     {
-                        repositories.Add((word, grammar.Remote));
+                        repositories.Add(new GitNamed(null, word, grammar.Lookup));
                     }
 
                     counted++;
@@ -1248,22 +1338,26 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
                 if (form.Unweighed?.FirstOrDefault(option => option.StartsWith(name, StringComparison.Ordinal)) is { } unweighed)
                 {
-                    yield return (unweighed, string.Empty, false);
+                    names.Add(new GitNamed(unweighed, string.Empty, null));
                 }
                 else if (form.Options.FirstOrDefault(option => option.Length > 2 && option.StartsWith(name, StringComparison.Ordinal)) is { } option)
                 {
                     if (word.Length > name.Length)
                     {
-                        yield return (option, word[(name.Length + 1)..], grammar?.Remote ?? false);
+                        names.Add(new GitNamed(option, word[(name.Length + 1)..], grammar?.Lookup));
                     }
                     else if (i + 1 < arguments.Count)
                     {
-                        yield return (option, arguments[++i], grammar?.Remote ?? false);
+                        names.Add(new GitNamed(option, arguments[++i], grammar?.Lookup));
                     }
                 }
-                else if (grammar?.None?.Any(one => one.Length > 2 && one.StartsWith(name, StringComparison.Ordinal)) is true)
+                else if (grammar?.All?.FirstOrDefault(one => one.Length > 2 && one.StartsWith(name, StringComparison.Ordinal)) is { } every)
                 {
-                    none = true;
+                    all ??= every;
+                }
+                else if (grammar?.Configured?.Any(one => one.Length > 2 && one.StartsWith(name, StringComparison.Ordinal)) is true)
+                {
+                    configured = true;
                 }
                 else if (word.Length == name.Length && grammar?.Valued.Contains(name, StringComparer.Ordinal) is true)
                 {
@@ -1286,17 +1380,18 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                     {
                         if (letter + 1 < word.Length)
                         {
-                            yield return (option, word[(letter + 1)..], grammar?.Remote ?? false);
+                            names.Add(new GitNamed(option, word[(letter + 1)..], grammar?.Lookup));
                         }
                         else if (i + 1 < arguments.Count)
                         {
-                            yield return (option, arguments[++i], grammar?.Remote ?? false);
+                            names.Add(new GitNamed(option, arguments[++i], grammar?.Lookup));
                         }
 
                         break;
                     }
 
-                    none |= grammar?.None?.Any(one => one.Length == 2 && one[1] == word[letter]) is true;
+                    all ??= grammar?.All?.FirstOrDefault(one => one.Length == 2 && one[1] == word[letter]);
+                    configured |= grammar?.Configured?.Any(one => one.Length == 2 && one[1] == word[letter]) is true;
 
                     if (grammar?.Valued.Any(one => one.Length == 2 && one[1] == word[letter]) is true)
                     {
@@ -1311,16 +1406,23 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             }
         }
 
-        if (none && !unsure)
-        {
-            yield break;
-        }
+        names.AddRange(configured ? repositories.Select(one => one with { Lookup = GitWordLookup.Configured }) : repositories);
 
-        foreach (var (name, remote) in repositories)
-        {
-            yield return (null, name, remote);
-        }
+        return new GitNames(names, grammar, all, configured);
     }
+
+    /// <summary>What a command line names past its verb (<see cref="NamesOf"/>).</summary>
+    /// <param name="Names">Each name, in order: the options' and the files', then the repositories'.</param>
+    /// <param name="Grammar">The grammar its repositories' words were read by - a subcommand's where it has them; null where none.</param>
+    /// <param name="All">The option given with which git reaches every remote; null where none is.</param>
+    /// <param name="Configured">Whether an option given makes git take each operand for a configured remote or group alone.</param>
+    private sealed record GitNames(IReadOnlyList<GitNamed> Names, GitRepositoryWords? Grammar, string? All, bool Configured);
+
+    /// <summary>One name a command line gives (<see cref="NamesOf"/>).</summary>
+    /// <param name="Option">The option that names it; null for an operand.</param>
+    /// <param name="Name">The name; empty for an option that lets the input name what the verb opens.</param>
+    /// <param name="Lookup">How git looks it up where it names a repository; null where it names a file.</param>
+    private readonly record struct GitNamed(string? Option, string Name, GitWordLookup? Lookup);
 
     /// <summary>Whether the command <paramref name="arguments"/> ask for is git's <c>init</c>, which makes a repository where it is asked.</summary>
     private static bool Makes(IReadOnlyList<string> arguments)

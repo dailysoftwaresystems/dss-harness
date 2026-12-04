@@ -4976,21 +4976,43 @@ table (`AgentPolicy.GitNamingForms`, each verb's `GitNamedForm`): the options wh
 `notes`'s `-F`/`--file`, `config`'s `--file`, `fast-import`'s marks, `index-pack`'s `-o`, `push`'s `--repo`,
 `rev-parse`'s `--resolve-git-dir`, `maintenance`'s `--config-file`), whether its operands are names (`index-pack`,
 `pack-objects`, `merge-file`), which of its words are repositories by git's own grammar (`fetch`, `push`, `ls-remote`,
-`remote`: `GitRepositoryWords`, an address git reaches by another transport than a path on this machine naming none,
-`GitTransport.Of`), and the verbs whose every form opens the tree (`init`, `worktree`, `unpack-file`). The repository
-is the first operand of a `fetch`, a `push` and an `ls-remote`, counted past the values their options take as the next
-word; what follows it - a refspec, a pattern - names none, nor does any operand of a `fetch --all` or `--multiple`, which
-git takes for configured remotes and groups alone. A `remote`'s first operand is its subcommand, which names none: `add`
-names the address it adds, `show`, `prune` and `set-head` the remotes they ask, and every other subcommand - `get-url`,
-`set-url`, `rename`, `remove`, `set-branches`, `update` - reads or writes the configuration by a remote's name and
-reaches no repository by what it names. Git looks a word up first as a remote's name where it is one
-(`GitRemotes.MayNameRemote`: not `.` or `..`, no directory separator), and reads the path it spells only where no remote
-of that name is configured: such a word names the addresses the repository's own configuration gives that remote,
-each weighed as one given (`GitRemotes.Addresses`, the file of its common directory read by its handle once for a git,
-at the first such word - `GitMirrors.RemotesOf`), and the path it spells only where that file surely gives none - none set,
-one set empty, or a file it includes or a worktree's own configuration that may clear them. So a `fetch origin`, a
-`remote get-url origin` and an `ls-remote origin` meet the git directories alone, however many times the tool asks
-them. Where a word only starts the name of an option that takes a value, which git takes for that option only where no
+`remote`: `GitRepositoryWords`), and the verbs whose every form opens the tree (`init`, `worktree`, `unpack-file`). The
+repository is the first operand of a `fetch`, a `push` and an `ls-remote`, counted past the values their options take as
+the next word; what follows it - a refspec, a pattern - names none. Every operand of a `fetch --multiple` and of a `remote
+update` is a configured remote or group alone, any other word refused by git and so reaching none, and a `fetch --all`
+reaches every remote. A `remote`'s first operand is its subcommand, which names none: `add` names the address it adds,
+`show`, `prune` and `set-head` the remotes they ask, `update` the remotes and groups it fetches, and every other
+subcommand - `get-url`, `set-url`, `rename`, `remove`, `set-branches` - reads or writes the configuration by a remote's
+name and reaches no repository by what it names. Which addresses such a command reaches has one owner, `GitRemotes`
+(`GitMirrors.RemotesAsked` reads what the command line asks, `GitRemotes.Chosen` and `GitRemotes.Reached` resolve it,
+`GitClient.ReachAsync` asks git), and the answer is git's own. Git lists its configuration whole, once
+(`GitRemotes.ConfigurationAsked`: every level it reads, each include it follows, the settings the command line's own `-c`
+gives - each question asked with the command's options before its verb), and it is read as git's `remote.c` and fetch
+read it (`GitRemoteSettings`): a word is a remote's name where any configuration gives a remote of it a setting - any name
+that does not start with `/`, `team/up` among them - or where a legacy file of the common directory keeps it
+(`remotes/<name>`, `branches/<name>`, each read by its handle where git reads one, `GitRemotes.Legacy`, for a name git
+reads them by, `GitRemotes.IsNick`); a group's remotes (`remotes.<group>`) where a fetch, a push, a `--multiple` or a
+`remote update` names a group, every group once; and the address it spells where git has no remote by it. No word reaches
+the remote git defaults to: a fetch's and an `ls-remote`'s the branch's remote, else `origin`, and a fetch every remote
+where `fetch.all` is set; a push's the branch's push remote, else `remote.pushDefault`, else the branch's remote, else
+`origin`, a group's remotes where it names one; a `remote update`'s - and a last word `default` where no group is
+named so - the group `default`, else every remote; the branch HEAD names asked of git only where a branch's remote is
+set (`GitRemotes.BranchAsked`). An `--all` reaches every remote its `skipFetchAll` and `skipDefaultUpdate` leave. The
+addresses chosen are given git as remotes of the tool's own (`dssharness-reach-<n>`, by settings on the environment,
+`GitRemoteChoice.Settings`), and git's own list of its remotes (`GitRemotes.AddressesAsked`) says each as git reaches
+it, its `insteadOf` and `pushInsteadOf` rewrites made - three questions of git at most, however many words, remotes and
+groups, each asked where and as the command runs, so over a mirror of the configuration git there reads, and none where
+the tree is refused. Where git's versions part - an empty address that clears those before it, `skipFetchAll`,
+`fetch.all`, a push to a group - what any of them reaches is weighed. Where git cannot answer - an include it cannot
+read, a legacy file that could not be read - which repositories the command reaches is not known: it is refused, said in
+git's words, and runs nowhere, never taken for one that reaches none. Each address reached by a path on this machine is
+weighed as a name, an address by another transport naming none (`GitTransport.Of`); one in a place the work writes is
+refused as git would open it as it stands, under that repository's configuration and, for a push, its hooks - over the
+mirror where it is given whole, and where git meets the tree as it stands however it is given. So a `fetch origin`, a
+`remote get-url origin` and an `ls-remote origin` meet the git directories alone where origin's address is not the
+tree's, however many times the tool asks them, a fetch and a listing each asking git twice first and a reading of an
+address not at all; and an agent's repository, whose configuration opens with an include of the main checkout's, reaches
+the main checkout's origin as git reads it through that include. Where a word only starts the name of an option that takes a value, which git takes for that option only where no
 other option it knows starts so, the count of the operands from there is not known, and each one from there is weighed.
 `GitMirrors.Naming` weighs each name against the tree, the input (`-`) none:
 one that leads into the tree from where git is asked meets the mirror's work tree, synced first and listed as a
