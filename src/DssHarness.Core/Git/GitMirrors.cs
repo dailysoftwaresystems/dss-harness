@@ -471,8 +471,11 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         // and an init, which makes a repository in the tree. Each is met as on every system. Below a pinned root git is
         // never left to find its repository itself, which a .git the work made there since the judgement would be: it is
         // given the git directories the judgement found, the sealed ones as they stand (Sealed); at the root they are given
-        // as the pins give them (GitOwnSettings.Apply).
-        if (!waits && !makes && !ReadsTheWorks(pinned))
+        // as the pins give them (GitOwnSettings.Apply). A sealed tree whose alternates name objects a live launch's work may
+        // write is met over its mirror too, whose alternates name the mirror's own of them (GitDirectoryPins.BorrowsWritten).
+        var borrows = !waits && !makes && pinned is { Refused: null, Pin: { GitMirrored: false } lending } && pins.BorrowsWritten(lending, fileSystem);
+
+        if (!waits && !makes && !borrows && !ReadsTheWorks(pinned))
         {
             return pinned.Pin is { } sealedPin && pins.Of(directory) is null ? new GitMet(Sealed(sealedPin, directory, nested), null) : default;
         }
@@ -494,7 +497,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             return new GitMet(null, refused);
         }
 
-        if (pinned.Pin is not { } pin || (!waits && !makes && !pin.GitMirrored))
+        if (pinned.Pin is not { } pin || (!waits && !makes && !borrows && !pin.GitMirrored))
         {
             return default;
         }
@@ -728,6 +731,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 new(mirror.GitPath, pin.CommonDirectory), new(common.FinalPath(), pin.CommonDirectory),
                 new(mirror.GitDirectoryPath, pin.GitDirectory), new(own.FinalPath(), pin.GitDirectory),
                 .. mirror.Included,
+                .. mirror.Borrowed,
             ]);
 
             // Where git works over the mirror: the git directories' mirrors, the index of the one of the tree's own git directory;
@@ -754,7 +758,9 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                     return new GitMet(null, unstaged);
                 }
 
-                var baseline = mirror.Listed(cancellationToken, tree: !opensNoTree);
+                // The mirror's work tree is weighed only where git works over it: never for a verb that opens no name of it,
+                // nor where git is given the tree itself.
+                var baseline = mirror.Listed(cancellationToken, tree: !opensNoTree && (mirrorsTree || makes));
 
                 return new GitMet(over, null)
                 {
@@ -1158,7 +1164,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// the git directory.
     /// </summary>
     private Held HeldFor(GitDirectoryPin pin, string place, string locked, GitDirectoryPins pins)
-        => _mirrors.GetOrAdd(place, _ => new Held(pin.Tree, locked, () => TreeMirror.Hold(Native, new HiddenPlaces(fileSystem, pin.Hidden, []), pin.Tree, pin.GitDirectory, place, pin.GitMirrored, () => pins.ObjectDirectories, pin.CommonDirectory, pin.WorkWrites, (pin.From ?? pin).Tree, () => pins.SealedConfigurations)));
+        => _mirrors.GetOrAdd(place, _ => new Held(pin.Tree, locked, () => TreeMirror.Hold(Native, new HiddenPlaces(fileSystem, pin.Hidden, []), pin.Tree, pin.GitDirectory, place, pin.GitMirrored, () => pins.ObjectStores, pin.CommonDirectory, pins.WorkWrites, (pin.From ?? pin).Tree, () => pins.SealedConfigurations)));
 
     /// <summary>
     /// The one place an answer over a mirror is made to say nothing of what the mirror leaves out, never that it is gone:

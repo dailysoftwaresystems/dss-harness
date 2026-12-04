@@ -2298,23 +2298,127 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
-    /// What a pin says the work may write (<see cref="GitDirectoryPin.WorkWrites"/>): every directory where nothing is known
-    /// of it; else a directory each place written holds - itself, or one below it, by whole names alone.
+    /// Whether the work writes a place has one answer (<see cref="GitDirectoryPins.WorkWrites"/>, <see cref="GitDirectoryPins.WrittenHolding"/>),
+    /// every live launch's of every process's: this process's pin of a tree, another process's pin of the same tree - whose
+    /// places written are kept though this process's pin is the one met - and another's record alike; a place each holds,
+    /// itself or below it, by whole names; every place where a launch names none of what its work writes. A process that
+    /// has ended adds nothing. A place reached through a link is the place it leads to, as each launch names the places its
+    /// work writes, and a pinned repository's objects such a place holds are said written (<see cref="GitDirectoryPins.ObjectStores"/>).
     /// </summary>
     [Fact]
-    public void APin_SaysTheWorkWritesWhatAWrittenPlaceHolds_AndAllWhereNoneIsKnown()
+    public void WhetherTheWorkWritesAPlace_IsOneAnswer_EveryLiveLaunchsOfEveryProcesss()
     {
-        var unknown = new GitDirectoryPin("/r/wt/a", "/r/.git/worktrees/a", "/r/.git");
-        var known = unknown with { Written = ["/r/wt/a", "/tmp/w/"] };
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
 
-        Assert.True(unknown.WorkWrites("/elsewhere"));
-        Assert.True(known.WorkWrites("/r/wt/a"));
-        Assert.True(known.WorkWrites("/r/wt/a/objects"));
-        Assert.True(known.WorkWrites("/tmp/w"));
-        Assert.True(known.WorkWrites("/tmp/w/x/"));
-        Assert.False(known.WorkWrites("/r/wt/ab"));
-        Assert.False(known.WorkWrites("/r/.git/objects"));
-        Assert.False(known.WorkWrites("/r/wt"));
+        // Each place as a launch names it: whole, every link on the way followed.
+        string Real(string directory) => Path.TrimEndingDirectorySeparator(harness.FileSystem.ResolveLinks(Directory.CreateDirectory(directory).FullName));
+
+        var tree = Directory.CreateDirectory(temp.Combine("tree")).FullName;
+        var git = Path.Combine(tree, ".git");
+        var sealedGit = Real(git);
+        var mine = Real(temp.Combine("mine"));
+        var theirs = Real(temp.Combine("theirs"));
+        var recorded = Real(temp.Combine("recorded"));
+        var file = temp.Combine("isolation", GitWorkRecords.FileName);
+        var running = new HashSet<int> { 101, 202 };
+        var other = new GitWorkRecords(harness.FileSystem, new Launching(101, running), file);
+        var own = new GitWorkRecords(harness.FileSystem, new Launching(202, running), file);
+        var pins = new GitDirectoryPins(own);
+        own.Record([sealedGit], [mine]);
+        pins.Pin(tree, git, git, written: [mine]);
+        other.Record([], [recorded], [new GitWorkPin(tree, git, git, WritesGit: false, [], [theirs])]);
+
+        Assert.Equal([mine], pins.Of(tree)!.Written!.ToArray());
+        Assert.Equal(
+            (true, true, true, true, false, false),
+            (pins.WorkWrites(mine), pins.WorkWrites(Path.Combine(theirs, "x")), pins.WorkWrites(Path.Combine(recorded, "x", "y")), pins.WorkWrites(theirs + Path.DirectorySeparatorChar), pins.WorkWrites(temp.Combine("sealed")), pins.WorkWrites(temp.Combine("theirsx"))));
+        Assert.Equal(theirs, pins.WrittenHolding(Path.Combine(theirs, "repo")));
+        Assert.Equal(recorded, pins.WrittenHolding(recorded));
+        Assert.Null(pins.WrittenHolding(temp.Combine("sealed")));
+
+        // A place reached through a link is the place it leads to.
+        var linked = temp.Combine("linked");
+        TestLinks.DirectoryLink(linked, recorded);
+
+        Assert.True(pins.WorkWrites(Path.Combine(linked, "x")));
+        Assert.Equal(recorded, pins.WrittenHolding(Path.Combine(linked, "x")));
+
+        // A pinned repository's objects a written place holds are said written.
+        other.Record([], [recorded, Real(tree)], [new GitWorkPin(tree, git, git, WritesGit: false, [], [theirs])]);
+
+        Assert.Equal([new GitObjectStore(Path.Combine(git, "objects"), tree, Written: true)], pins.ObjectStores);
+
+        // That process has ended: what its launches wrote is written no more.
+        running.Remove(101);
+
+        Assert.Equal((true, false, false), (pins.WorkWrites(mine), pins.WorkWrites(theirs), pins.WorkWrites(recorded)));
+        Assert.Equal([new GitObjectStore(Path.Combine(git, "objects"), tree, Written: false)], pins.ObjectStores);
+
+        // A launch that names none of what its work writes writes every place, as one without the isolation does - and its
+        // places add none a git is refused in by name.
+        running.Add(101);
+        other.Record([], writes: null);
+
+        Assert.True(pins.WorkWrites(temp.Combine("sealed")));
+        Assert.Null(pins.WrittenHolding(temp.Combine("sealed")));
+    }
+
+    /// <summary>
+    /// A repository the isolation seals that borrows its objects from a pinned one a live launch's work writes - an agent's
+    /// repository lending from the main checkout a side-task's work writes - reads those objects over the mirror of them its
+    /// own mirror keeps, on every system - where no open waits too, which meets such a tree over its mirror for that alone:
+    /// its alternates there name that mirror, never the lender's object directory, and an object of the lender's is read
+    /// through it. Once no live launch's work writes the lender, its alternates name the lender's objects as they stand.
+    /// </summary>
+    [Fact]
+    public async Task ARepositoryBorrowingObjectsTheWorkMayWrite_ReadsThemOverTheMirrorOfThem_OnEverySystem()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+
+        string Real(string directory) => Path.TrimEndingDirectorySeparator(harness.FileSystem.ResolveLinks(Directory.CreateDirectory(directory).FullName));
+
+        var main = Directory.CreateDirectory(temp.Combine("main")).FullName;
+        await harness.InitializeGitRepositoryAsync(main, token);
+        File.WriteAllText(Path.Combine(main, "a.txt"), "lent");
+        await harness.RunGitAsync(main, ["add", "-A"], token);
+        await harness.RunGitAsync(main, ["commit", "-q", "-m", "a"], token);
+        var blob = (await harness.RunGitAsync(main, ["rev-parse", "HEAD:a.txt"], token)).StandardOutput.Trim();
+        var agent = Directory.CreateDirectory(temp.Combine("agent")).FullName;
+        await harness.InitializeGitRepositoryAsync(agent, token);
+        var mainGit = Path.Combine(main, ".git");
+        var agentGit = Path.Combine(agent, ".git");
+        var objects = Path.Combine(mainGit, "objects");
+        File.WriteAllText(Path.Combine(agentGit, "objects", "info", "alternates"), objects + "\n");
+
+        var file = temp.Combine("isolation", GitWorkRecords.FileName);
+        var running = new HashSet<int> { 101, 202 };
+        var side = new GitWorkRecords(harness.FileSystem, new Launching(101, running), file);
+        var own = new GitWorkRecords(harness.FileSystem, new Launching(202, running), file);
+        var pins = new GitDirectoryPins(own);
+        var work = Real(temp.Combine("work"));
+        own.Record([Real(agentGit), Real(mainGit)], [work]);
+        pins.Pin(agent, agentGit, agentGit, written: [work]);
+        pins.Pin(main, mainGit, mainGit, written: [work]);
+        side.Record([], [Real(main)]);
+
+        var client = new GitClient(harness.ProcessRunner, Substitute.For<IHarnessOutput>(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
+        var answered = await client.RunAsync(agent, ["cat-file", "-p", blob], cancellationToken: token);
+        var made = Path.Combine(agentGit, GitMirrors.PlaceName, "git", "objects", "info", "alternates");
+        var borrowed = Path.Combine(agentGit, GitMirrors.PlaceName, "borrowed", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(objects))));
+
+        Assert.Equal((0, "lent"), (answered.ExitCode, answered.StandardOutput));
+        Assert.Equal(borrowed + "\n", File.ReadAllText(made));
+        Assert.True(Directory.Exists(borrowed));
+
+        // The side-task has ended: the lender's objects are named as they stand.
+        running.Remove(101);
+        answered = await client.RunAsync(agent, ["cat-file", "-p", blob], cancellationToken: token);
+
+        Assert.Equal((0, "lent"), (answered.ExitCode, answered.StandardOutput));
+        Assert.Equal(OperatingSystem.IsWindows() ? borrowed + "\n" : objects + "\n", File.ReadAllText(made));
     }
 
     /// <summary>

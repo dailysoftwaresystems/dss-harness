@@ -183,7 +183,7 @@ public sealed class TreeMirrorTests
         }
 
         // Alternates that name a pinned repository's objects alone: a copy the tool made, each named whole.
-        using (var pinned = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, Path.Combine(tree, ".git"), place, objects: () => [elsewhere]))
+        using (var pinned = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, Path.Combine(tree, ".git"), place, objects: () => [new GitObjectStore(elsewhere, temp.Combine("elsewhere"), Written: false)]))
         {
             pinned.Sync(Token);
 
@@ -726,6 +726,78 @@ public sealed class TreeMirrorTests
                 [(".git/objects/info/alternates", $"a git directory's alternates the tool keeps no copy of: it names '{written}', no pinned repository's object directory, and one the work may write")],
                 Sorted(refused.LeftOut));
         }
+    }
+
+    /// <summary>
+    /// An alternate naming a pinned repository's objects that a live launch's work may write - a main checkout a side-task's
+    /// work writes, which an agent's repository borrows its objects from - names the mirror of those objects the mirror keeps
+    /// in its own place, never the real directory: every regular file there the very inode, linked by its handle, and a pipe
+    /// the work put there left out and said, never opened - witnessed, so an open is counted and let through, never waited
+    /// on; a line naming the tree's own objects names the mirror's own, and a comment is passed. Where no live launch's work
+    /// writes it, the line names the directory itself, as before; and once no alternates name it, its mirror is removed.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void AnAlternateNamingObjectsTheWorkMayWrite_NamesTheMirrorsOwnOfThem_APipeThereNeverOpened()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var main = temp.Combine("main");
+        var objects = Path.Combine(main, ".git", "objects");
+        Directory.CreateDirectory(Path.Combine(objects, "pack"));
+        Directory.CreateDirectory(Path.Combine(objects, "ab"));
+        File.WriteAllText(Path.Combine(objects, "ab", "cdef"), "object");
+
+        // Its own alternates name itself: the work's to write, made by the same rule, the chain followed once.
+        Directory.CreateDirectory(Path.Combine(objects, "info"));
+        File.WriteAllText(Path.Combine(objects, "info", "alternates"), objects + "\n");
+        var ownObjects = Path.Combine(tree, ".git", "objects");
+        Write(temp, ".git/objects/info/alternates", $"{objects}\n# a comment\n{ownObjects}\n");
+        var written = true;
+
+        using var mirror = TreeMirror.Hold(
+            HeldDirectory.SystemNative,
+            new HiddenPlaces(new HarnessFactory().FileSystem, []),
+            tree,
+            Path.Combine(tree, ".git"),
+            place,
+            objects: () => [new GitObjectStore(objects, main, written)],
+            workWrites: _ => false);
+
+        var witness = TestLinks.Witnessed(Path.Combine(objects, "pack", "pack-x.idx"));
+        int opened;
+        string named;
+
+        try
+        {
+            mirror.SyncGit(Token);
+            named = File.ReadAllText(Path.Combine(place, "git", "objects", "info", "alternates"));
+        }
+        finally
+        {
+            opened = witness.Release();
+        }
+
+        var borrowed = Path.Combine(place, "borrowed", Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(objects))));
+        Assert.Equal(0, opened);
+        Assert.Equal($"{borrowed}\n{Path.Combine(place, "git", "objects")}\n", named);
+        Assert.Equal(["ab/cdef", "info/alternates"], Files(borrowed));
+        Assert.Equal(borrowed + "\n", File.ReadAllText(Path.Combine(borrowed, "info", "alternates")));
+        Assert.Equal(Identity(Path.Combine(objects, "ab"), "cdef"), Identity(Path.Combine(borrowed, "ab"), "cdef"));
+        Assert.Equal([(Path.Combine(objects, "pack", "pack-x.idx"), NotRegular)], Sorted(mirror.LeftOut));
+        Assert.Contains(new KeyValuePair<string, string>(borrowed, objects), mirror.Borrowed);
+
+        // No live launch's work writes it now: the line names the directory itself, and its mirror is gone.
+        written = false;
+        File.Delete(Path.Combine(objects, "pack", "pack-x.idx"));
+        mirror.SyncGit(Token);
+
+        Assert.Equal($"{objects}\n{Path.Combine(place, "git", "objects")}\n", File.ReadAllText(Path.Combine(place, "git", "objects", "info", "alternates")));
+        Assert.False(Directory.Exists(borrowed));
+        Assert.Empty(mirror.Borrowed);
+        Assert.Empty(mirror.LeftOut);
     }
 
     /// <summary>

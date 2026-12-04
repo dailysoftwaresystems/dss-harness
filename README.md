@@ -1974,7 +1974,11 @@ configuration the tool made refusing it, as git counts the depth where it stands
 place the work writes left out and said, as it is the work's; a `~` in a condition the home's real
 path, as git weighs it, nothing weighed and said where the tool cannot tell that - and its alternates
 kept
-where what they name is a pinned repository's objects or a place the work cannot write. In a
+where what they name is a pinned repository's objects or a place the work cannot write, a pinned
+repository's objects a running launch's work may write named through a mirror of them the tool keeps
+beside the tree's, each file linked by its handle and a pipe left out and said, never the real
+directory - on every system. Whether the work writes a place is one answer, every running launch's
+of every process's, a place reached through a link weighed as where it leads. In a
 repository whose git directory the work writes - an orchestrator's agent's, a main checkout a
 side-task works over, one the work made below the tree - the mirror's git directory holds a
 configuration made by the tool of the keys that run nothing and name no place and of its remotes

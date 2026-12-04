@@ -167,6 +167,24 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
             .SelectMany(record => record.Pins!)];
     }
 
+    /// <summary>
+    /// What the work of each live launch of every process's writes - this process's own record among them - as each record
+    /// names it (<see cref="GitWorkRecord.Writes"/>): a list of whole places, or null where a launch's work writes every
+    /// place, as one without the isolation does. Read as the records stand now, once for each change of them; none where no
+    /// file is, or it cannot be read. What <see cref="GitDirectoryPins.WorkWrites"/> answers from, with every pin.
+    /// </summary>
+    public IReadOnlyList<IReadOnlyList<string>?> Writes()
+    {
+        if (file is not { } path || Current(path) is not { } read)
+        {
+            return [];
+        }
+
+        return [.. read.Records
+            .Where(record => identity.Stands(record.Machine, record.ProcessId, record.ProcessStamp))
+            .Select(record => record.Writes)];
+    }
+
     /// <summary>Whether <paramref name="record"/> is this process's own.</summary>
     private bool Mine(GitWorkRecord record)
         => record.ProcessId == identity.CurrentId && identity.IsHere(record.Machine) && string.Equals(record.ProcessStamp, identity.Current, StringComparison.Ordinal);
@@ -266,8 +284,12 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
     private static bool Within(string root, string directory)
         => PathContainment.IsInsideOrSame(Path.TrimEndingDirectorySeparator(root), directory, HeldDirectory.NamesCompared);
 
-    /// <summary><paramref name="directory"/> whole, as the system names it; as given where a link on the way cannot be read.</summary>
-    private string Whole(string directory)
+    /// <summary>
+    /// <paramref name="directory"/> whole, as the system names it - every link on the way followed, as each launch names the
+    /// places its work writes and the git directories it seals; as given where a link on the way cannot be read: the one
+    /// resolution a place is compared to those by (<see cref="GitDirectoryPins.WorkWrites"/>).
+    /// </summary>
+    internal string Whole(string directory)
     {
         try
         {
