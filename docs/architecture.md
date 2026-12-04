@@ -13319,10 +13319,13 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   entry a directory read gives that the one ask of what is there finds nothing at - a name this machine cannot look at
   again, as one whose bytes are no UTF-8 is on Linux, or one gone since - refused naming it, as fast-glob lists a file
   by what the read said of it, but one among the files the walk would not list, asked about only as it would walk into
-  it, passed over, as fast-glob looks at no file it does not list (`CypressShards.Glob.Met`), `dot` false - no `*`, `?` or `**` is the first `.` of a name
-  the pattern does not write - `**` with anything else in its part one `*`, an excluding pattern matched as though `dot`
-  were true and, where it ends with `/**` or its last part names one name, leaving out each directory it matches below
-  where a walk starts, asked of the directory's own path once, as fast-glob's deep filter asks it, in work linear in the
+  it, passed over, as fast-glob looks at no file it does not list - and a link among them whose name is no UTF-8 is
+  followed by Cypress's own search no more than here: Node's directory read gives such a name with each such byte as
+  U+FFFD, and its stat of that name fails with `ENOENT`, which fast-glob lets pass (`CypressShards.Glob.Met`), `dot`
+  false - no `*`, `?` or `**` is the first `.` of a name the pattern does not write - `**` with anything else in its
+  part one `*`, an excluding pattern matched as though `dot` were true and, where it ends with `/**` or its last part
+  names one name, leaving out each directory it matches below where a walk starts, asked of the directory's own path
+  once, as fast-glob's deep filter asks it, in work linear in the
   directories walked (`CypressShards.Glob.Skipped`); `**/node_modules/**` left out unless the start or a pattern holds
   `node_modules`, and `*.hot-update.js` where the block writes no `excludeSpecPattern`. What that search reads in a way
   not read here is refused naming why: `[ ] ( ) ! | "` and `\` (but in a Windows leg's pattern), braces that are not

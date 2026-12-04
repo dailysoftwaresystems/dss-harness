@@ -1528,7 +1528,9 @@ public sealed class CypressShards : ITestShardStrategy
         /// file by what the read said of it, stating no file, and walks into a directory by it, and the leg's system may hold
         /// one there. But for one among the files the walk would not list, asked about only as it would walk into it, if it
         /// were a link that leads to a directory (<paramref name="passable"/>): that is taken for nothing, as fast-glob looks
-        /// at no file it does not list, and a link this machine can look at as itself is there.
+        /// at no file it does not list, and a link this machine can look at as itself is there. Nor does Cypress's own search
+        /// follow such a link whose name is no UTF-8: Node's directory read gives that name with each such byte as U+FFFD,
+        /// and its stat of the name fails with <c>ENOENT</c>, which fast-glob lets pass.
         /// </summary>
         /// <param name="tests">The leg's tests.</param>
         /// <param name="path">Its path from where the tests start.</param>
