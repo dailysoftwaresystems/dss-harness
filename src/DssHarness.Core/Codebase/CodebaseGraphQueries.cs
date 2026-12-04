@@ -48,6 +48,9 @@ public sealed class CodebaseGraphQueries
     /// <summary>Each set of files something reads or takes in, by the id of its node: gone through by a walk, and no node an answer names by itself.</summary>
     private readonly IReadOnlyDictionary<string, CodeGraphSymbolEntry> _sets;
 
+    /// <summary>Each set of candidates the view holds (<see cref="CodeNodeKinds.Candidates"/>), by id.</summary>
+    private readonly IReadOnlyDictionary<string, CodeGraphSymbolEntry> _candidates;
+
     /// <summary>Which of those sets hold a file, by its names: made once, where a walk first asks.</summary>
     private readonly Lazy<CodeFileSets> _holding;
 
@@ -145,11 +148,12 @@ public sealed class CodebaseGraphQueries
         var kept = new List<CodeGraphSymbolEntry>();
 
         _sets = symbols.Nodes.Where(symbol => symbol.Set is not null).ToDictionary(symbol => symbol.Id, StringComparer.Ordinal);
+        _candidates = symbols.Nodes.Where(symbol => symbol.Kind == CodeNodeKinds.Candidates).ToDictionary(symbol => symbol.Id, StringComparer.Ordinal);
         _holding = new(() => new CodeFileSets(_sets.Values.Select(symbol => symbol.Set!)));
         _seen = new(() => new CodeFilesSeen(_read.Files.Keys.Where(path => Holds(CodeGraphIds.FileId(path))).Select(path => (path, NamesOf(path)))));
         _affecting = new(() => new CodebaseAffectedIndex(this));
 
-        foreach (var symbol in symbols.Nodes.Where(node => node.Set is null))
+        foreach (var symbol in symbols.Nodes.Where(node => node.Set is null && node.Kind != CodeNodeKinds.Candidates))
         {
             List<NodeAt> at = [.. symbol.Paths.SelectMany(path => declared[path][symbol.Id].Select(node => new NodeAt(path, Linked(node))))];
 
@@ -815,9 +819,11 @@ public sealed class CodebaseGraphQueries
 
         foreach (var name in names.Distinct(StringComparer.Ordinal))
         {
-            // Where a reference of the name bound: each edge into a node of that name, by the node it leaves and its line.
-            var bound = _bySimple[name].SelectMany(OneDeclaration).Distinct(StringComparer.Ordinal)
-                .SelectMany(id => _in[id])
+            // Where a reference of the name bound: each edge into a node of that name, and into each set of candidates one
+            // is in - each set once - by the node it leaves and its line.
+            var into = _bySimple[name].SelectMany(OneDeclaration).Distinct(StringComparer.Ordinal).SelectMany(id => _in[id]).ToList();
+            var bound = into.Where(edge => !_candidates.ContainsKey(edge.From))
+                .Concat(into.Select(edge => edge.From).Where(_candidates.ContainsKey).Distinct(StringComparer.Ordinal).SelectMany(set => _in[set]))
                 .Select(edge => (edge.From, edge.Line))
                 .ToHashSet();
 
@@ -900,7 +906,7 @@ public sealed class CodebaseGraphQueries
 
     /// <summary>The kind of the node <paramref name="id"/> names (<see cref="CodeNodeKinds"/>), a set of files among them; null where the view holds none.</summary>
     /// <param name="id">A node's id.</param>
-    internal string? KindOfNode(string id) => (_symbols.GetValueOrDefault(id) ?? _sets.GetValueOrDefault(id))?.Kind;
+    internal string? KindOfNode(string id) => (_symbols.GetValueOrDefault(id) ?? _sets.GetValueOrDefault(id) ?? _candidates.GetValueOrDefault(id))?.Kind;
 
     /// <summary>The nodes the file at <paramref name="path"/> declares a part of, by id, its own among them; none where the view holds no such file.</summary>
     /// <param name="path">A file's path, relative to the tree with forward separators.</param>
@@ -960,11 +966,20 @@ public sealed class CodebaseGraphQueries
     public bool Holds(string id) => _symbols.ContainsKey(id);
 
     /// <summary>
-    /// Whether <paramref name="id"/> names a set of files (<see cref="CodeNodeKinds.Files"/>): what a walk of its own goes
-    /// through between a file and what reads it (<see cref="StepsBySet"/>), never a node an answer lists.
+    /// Whether <paramref name="id"/> names a set of files (<see cref="CodeNodeKinds.Files"/>) - what a walk of its own goes
+    /// through between a file and what reads it (<see cref="StepsBySet"/>) - or a set of candidates
+    /// (<see cref="IsCandidates"/>): never a node an answer lists.
     /// </summary>
     /// <param name="id">A node's id, the view's.</param>
-    public bool IsSet(string id) => _sets.ContainsKey(id);
+    public bool IsSet(string id) => _sets.ContainsKey(id) || _candidates.ContainsKey(id);
+
+    /// <summary>
+    /// Whether <paramref name="id"/> names a set of candidates (<see cref="CodeNodeKinds.Candidates"/>): the declarations a
+    /// reference may be, which a walk goes through once between what names them and each of them (<see cref="StepsWalked"/>),
+    /// and every other answer goes through as though each were named alone.
+    /// </summary>
+    /// <param name="id">A node's id, the view's.</param>
+    public bool IsCandidates(string id) => _candidates.ContainsKey(id);
 
     /// <summary>
     /// The id of each set of files that holds the file at <paramref name="path"/>, by its path or another name a project
@@ -1046,6 +1061,13 @@ public sealed class CodebaseGraphQueries
         if (_sets.TryGetValue(id, out var set))
         {
             return new GraphCard(id, set.Handle, set.Kind, null, string.Empty, set.Set!.Said, set.Set.Said, set.Set.Said, 1, 1, null, null, null, false, false, 0, 0);
+        }
+
+        // A set of candidates is named by its members' names, each once - most often the one name they share - and is in no file.
+        if (_candidates.TryGetValue(id, out var candidates))
+        {
+            var named = string.Join(" | ", _out[id].Select(edge => edge.To).Where(_representatives.ContainsKey).Select(member => _representatives[member].Node.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
+            return new GraphCard(id, candidates.Handle, candidates.Kind, null, string.Empty, named, named, string.Empty, 1, 1, null, null, null, false, false, 0, 0);
         }
 
         Interlocked.Increment(ref _cardsMade);
@@ -1160,8 +1182,8 @@ public sealed class CodebaseGraphQueries
     /// <paramref name="relation"/> to <paramref name="depth"/>, by distance, each edge into the kind of node the relation
     /// enters alone (<see cref="GraphRelations.Into"/>). Every node reached is gone through, whatever edges it has: the walk
     /// knows each node it reached and never reaches it again, so it is linear in the edges it follows, its cycles among
-    /// them, and ends where a hop reaches nothing new, however deep it was asked to go. A set of files is no hop of its own,
-    /// and is gone through once, by the first node that comes to it.
+    /// them, and ends where a hop reaches nothing new, however deep it was asked to go. A set of files, and a set of
+    /// candidates, is no hop of its own, and is gone through once, by the first node that comes to it.
     /// </summary>
     /// <param name="id">A node's id, the view's.</param>
     /// <param name="relation">What to follow: one of <see cref="GraphRelations.All"/>.</param>
@@ -1187,7 +1209,7 @@ public sealed class CodebaseGraphQueries
             {
                 Work.Step();
 
-                foreach (var steps in Followed(from, edges, into, bySet: true).SelectMany(Through).GroupBy(step => step.To, StringComparer.Ordinal).OrderBy(alike => alike.Key, StringComparer.Ordinal))
+                foreach (var steps in Followed(from, edges, into, bySet: true, byCandidates: true).SelectMany(Through).GroupBy(step => step.To, StringComparer.Ordinal).OrderBy(alike => alike.Key, StringComparer.Ordinal))
                 {
                     Work.Step();
                     var to = steps.Key;
@@ -1213,10 +1235,13 @@ public sealed class CodebaseGraphQueries
 
         return reached;
 
-        // To the files in a set, from what reads it; and, from a file in it, to what does.
+        // To the files in a set, from what reads it; and, from a file in it, to what does. To the members of a set of
+        // candidates from what names it, and from a member to what does - on the way it came, as sure as the less sure
+        // of its two edges.
         IEnumerable<GraphStep> Through(GraphStep step)
             => !IsSet(step.To) ? [step]
                 : !sets.Add(step.To) ? []
+                : IsCandidates(step.To) ? Followed(step.To, [(step.Side, step.Kind)], into, bySet: true, byCandidates: true).Select(onward => onward with { Confidence = CodeConfidences.Weaker(step.Confidence, onward.Confidence) })
                 : step.Side == GraphSide.Out ? FilesOf(step.To).Select(path => step with { To = CodeGraphIds.FileId(path) })
                 : StepsBySet(step.To, edges);
     }
@@ -1226,7 +1251,7 @@ public sealed class CodebaseGraphQueries
     /// kind and side it is reached by, with the surest confidence of the edges that reach it so - by id, then by the order
     /// <paramref name="edges"/> names them; where <paramref name="into"/> is given, only by an edge whose target is of that
     /// kind within a kind. A set of files is gone through: what reads a set a file is in reads the file, and what reads a
-    /// set reads each file in it.
+    /// set reads each file in it; and so is a set of candidates: what names it names each member, as sure as its edge.
     /// </summary>
     /// <param name="id">A node's id, the view's - or, for what reads or takes in its sets, the id of a file it holds no more.</param>
     /// <param name="edges">The kinds to follow, each with the side it is followed from.</param>
@@ -1237,28 +1262,59 @@ public sealed class CodebaseGraphQueries
     /// <summary>
     /// <see cref="Steps"/> for a walk that goes through many nodes: a set of files is a node of its own
     /// (<see cref="IsSet"/>), reached from each file in it - as what contains the file - and gone through once, so the walk
-    /// follows an edge for each file and one for each reader, never one for each reader of each file.
+    /// follows an edge for each file and one for each reader, never one for each reader of each file. A set of candidates
+    /// is gone through as <see cref="Steps"/> goes through it.
     /// </summary>
     /// <param name="id">A node's id, the view's, a set's among them - or the id of a file it holds no more.</param>
     /// <param name="edges">The kinds to follow, each with the side it is followed from.</param>
     internal IReadOnlyList<GraphStep> StepsBySet(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges) => Followed(id, edges, into: null, bySet: true);
 
-    /// <summary>What <see cref="Steps"/> and <see cref="StepsBySet"/> give: each edge of the node looked at, and each one through its sets, a counted step (<see cref="Work.Each{T}"/>).</summary>
-    private IReadOnlyList<GraphStep> Followed(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges, string? into, bool bySet)
+    /// <summary>
+    /// <see cref="StepsBySet"/> for a walk that goes through many nodes and keeps a set of candidates a node of its own too
+    /// (<see cref="IsCandidates"/>): reached from what names it and from each member, and gone through once - so the walk
+    /// follows an edge for each reference and one for each member, never one for each reference of each member.
+    /// </summary>
+    /// <param name="id">A node's id, the view's, a set's among them - or the id of a file it holds no more.</param>
+    /// <param name="edges">The kinds to follow, each with the side it is followed from.</param>
+    internal IReadOnlyList<GraphStep> StepsWalked(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges) => Followed(id, edges, into: null, bySet: true, byCandidates: true);
+
+    /// <summary>
+    /// What <see cref="Steps"/>, <see cref="StepsBySet"/> and <see cref="StepsWalked"/> give: each edge of the node looked
+    /// at, and each one through its sets, a counted step (<see cref="Work.Each{T}"/>) - a set of candidates a node of its own
+    /// where <paramref name="byCandidates"/>, else gone through on the way it was come to.
+    /// </summary>
+    private IReadOnlyList<GraphStep> Followed(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges, string? into, bool bySet, bool byCandidates = false)
     {
         ArgumentNullException.ThrowIfNull(edges);
 
         return [.. edges
             .SelectMany((edge, order) => Work.Each(edge.Side == GraphSide.Out ? _out[id] : _in[id])
                 .Where(found => string.Equals(found.Kind, edge.Kind, StringComparison.Ordinal))
-                .Where(found => into is null || string.Equals(SubKindOf(found.To), into, StringComparison.Ordinal))
+                .SelectMany(found => Through(found, edge.Side))
+                .Where(found => into is null || _candidates.ContainsKey(found.To) || string.Equals(SubKindOf(found.To), into, StringComparison.Ordinal))
                 .SelectMany(found => Ends(edge.Side == GraphSide.Out ? found.To : found.From, bySet).Select(to => (To: to, edge.Side, edge.Kind, found.Confidence, Order: order)))
                 .Concat(Work.Each(OfSets(id, edge, bySet)).Select(found => (found.To, edge.Side, found.Kind, found.Confidence, Order: order))))
-            .Where(step => _symbols.ContainsKey(step.To) || (bySet && _sets.ContainsKey(step.To)))
+            .Where(step => _symbols.ContainsKey(step.To) || (bySet && _sets.ContainsKey(step.To)) || (byCandidates && _candidates.ContainsKey(step.To)))
             .GroupBy(step => (step.To, step.Side, step.Kind, step.Order))
             .Select(group => new GraphStep(group.Key.To, group.Key.Side, group.Key.Kind, group.Select(step => step.Confidence).Aggregate(CodeConfidences.Surer)) { Order = group.Key.Order })
             .OrderBy(step => step.To, StringComparer.Ordinal)
             .ThenBy(step => step.Order)];
+
+        // An edge to or from a set of candidates, where it is no node here, as each edge it stands for: what names the set
+        // names each member, as sure as its edge to the set, for the set's own edges are exact.
+        IEnumerable<(string From, string To, string Confidence)> Through(CodeEdge found, GraphSide side)
+        {
+            var end = side == GraphSide.Out ? found.To : found.From;
+
+            if (byCandidates || !_candidates.ContainsKey(end))
+            {
+                return [(found.From, found.To, found.Confidence)];
+            }
+
+            return side == GraphSide.Out
+                ? Work.Each(_out[end]).Where(member => string.Equals(member.Kind, found.Kind, StringComparison.Ordinal)).Select(member => (found.From, member.To, found.Confidence))
+                : Work.Each(_in[end]).Where(named => string.Equals(named.Kind, found.Kind, StringComparison.Ordinal)).Select(named => (named.From, found.To, named.Confidence));
+        }
     }
 
     /// <summary>What an edge that ends at <paramref name="id"/> reaches: it, or - where it is a set of files and <paramref name="bySet"/> does not take one as a node - each file in it.</summary>
@@ -1758,11 +1814,13 @@ public sealed class CodebaseGraphQueries
                     continue;
                 }
 
-                edges++;
+                // An edge to a set of candidates weighs as many as the set holds, as an edge to each of them would.
+                var weight = _candidates.ContainsKey(edge.To) ? _out[edge.To].Count() : 1;
+                edges += weight;
 
                 if (string.Equals(edge.Confidence, CodeConfidences.Candidates, StringComparison.Ordinal))
                 {
-                    unsure++;
+                    unsure += weight;
                 }
             }
         }

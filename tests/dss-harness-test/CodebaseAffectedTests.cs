@@ -889,6 +889,95 @@ public sealed class CodebaseAffectedTests
     }
 
     /// <summary>
+    /// A call that may be any of several methods reaches each through one node standing for them (<see cref="CodeCandidateSet"/>):
+    /// a change of either is followed to the test that makes the call; and where a change takes one of them away, the steps
+    /// the view before it said through the set it left are kept, so the test is still reached though no view after it holds
+    /// the set or the method.
+    /// </summary>
+    [Fact]
+    public void ACallOfCandidates_IsFollowedThroughTheirSet_AndASetAChangeTakesAwayKeepsItsSteps()
+    {
+        const string A = "shop/a.py";
+        const string B = "shop/b.py";
+        string[] test = ["python:tests.test_save.test_saves"];
+
+        var before = AffectedTree.Of(
+            (A, """
+                class A:
+                    def save(self):
+                        return 1
+                """),
+            (B, """
+                class B:
+                    def save(self):
+                        return 2
+                """),
+            ("tests/test_save.py", """
+                def test_saves(thing):
+                    assert thing.save()
+                """));
+        var after = before.With((B, """
+            class B:
+                def keep(self):
+                    return 2
+            """));
+
+        Assert.True(before.Queries.IsCandidates(CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["python:shop.a.A.save", "python:shop.b.B.save"])));
+        Assert.Equal(test, AffectedTree.Named(before.Affected(A, "python:shop.a.A.save").Tests));
+        Assert.Equal(test, AffectedTree.Named(before.Affected(B, "python:shop.b.B.save").Tests));
+        Assert.Equal(test, AffectedTree.Named(before.AffectedWithout(after, B, "python:shop.b.B.save").Tests));
+    }
+
+    /// <summary>
+    /// A reference bound to a set of candidates is bound to each of them: what the sites of a datum search by text for
+    /// a reference of its name the graph bound to nothing (<see cref="CodebaseGraphQueries.UnboundNaming"/>) holds no file
+    /// whose references of the name are bound through a set, and still the file whose reference is bound to nothing.
+    /// </summary>
+    [Fact]
+    public void AReferenceBoundThroughASetOfCandidates_IsBound_AndOneBoundToNothingIsNot()
+    {
+        var tree = AffectedTree.Of(
+            ("shop/a.py", "class A:\n    def save(self):\n        return 1\n"),
+            ("shop/b.py", "class B:\n    def save(self):\n        return 2\n"),
+            ("shop/use.py", "def go(thing):\n    return thing.save()\n\n\ndef keep(thing):\n    return thing.save()\n"),
+            ("shop/other.py", "def other():\n    return save()\n"));
+
+        Assert.True(tree.Queries.IsCandidates(CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["python:shop.a.A.save", "python:shop.b.B.save"])));
+        Assert.Equal(["shop/other.py"], tree.Queries.UnboundNaming(["save"]));
+    }
+
+    /// <summary>
+    /// The walk of what changes affect goes through a set of candidates once, a place of its own: from each of the m
+    /// methods a call may be to the n functions that make such a call is one step each and one set between - work linear
+    /// in the methods and the calls together (each step counted, by <see cref="LinearWork.Holds"/>), never the two
+    /// multiplied, as an edge from each function to each method would make it.
+    /// </summary>
+    [Fact]
+    public void TheAffectedWalk_GoesThroughASetOfCandidatesOnce_NeverFromEachMemberToEachCaller()
+    {
+        static (AffectedTree Tree, IReadOnlyList<IReadOnlyList<GraphStep>> Sources) Made(int many)
+            => (AffectedTree.Of(
+                    ("shop/calls.py", string.Concat(Enumerable.Range(0, many).Select(at => $"class C{at}:\n    def save(self):\n        return {at}\n\n\n"))),
+                    ("shop/use.py", string.Concat(Enumerable.Range(0, many).Select(at => $"def go{at}(thing):\n    return thing.save()\n\n\n")))),
+                [.. Enumerable.Range(0, many).Select(at => (IReadOnlyList<GraphStep>)[new GraphStep(CodebaseAffectedPlaces.Key(CodebaseAffectedPlaces.Declaration, $"python:shop.calls.C{at}.save"), GraphSide.In, CodeEdgeKinds.Contains, CodeConfidences.Exact)])]);
+
+        static CodebaseAffectedWalk Walked((AffectedTree Tree, IReadOnlyList<IReadOnlyList<GraphStep>> Sources) made) => new(new CodebaseAffectedPlaces(made.Tree.Queries, []), made.Sources);
+
+        const int Many = 20;
+        var walk = Walked(Made(Many));
+
+        Assert.Equal((1, Many), (walk.Reached.Count(CodebaseAffectedPlaces.IsThrough), walk.Reached.Count(place => CodebaseAffectedPlaces.Parsed(place).Of.StartsWith("python:shop.use.go", StringComparison.Ordinal))));
+        LinearWork.Holds(
+            many =>
+            {
+                var made = Made(many);
+                return () => Walked(made);
+            },
+            Many,
+            "as many methods of one name as calls of it");
+    }
+
+    /// <summary>
     /// A view of <paramref name="files"/> as a sync of this run leaves it: linked - a generated file listed and its
     /// declarations left out, its extract kept - with the link's join where <paramref name="kept"/>, as a view read back
     /// from the store has none; its entries count each time they are gone through.
@@ -1932,6 +2021,50 @@ public sealed class CodebaseAffectedTests
         Assert.Equal([.. Enumerable.Range(0, Many).Select(at => $"test/g{at}.test.js").Order(StringComparer.Ordinal)], affected.Tests[0].Files);
         Assert.All(affected.Tests, test => Assert.Same(affected.Tests[0].Files, test.Files));
         Assert.Empty(affected.Doubts);
+    }
+
+    /// <summary>
+    /// What a set of candidates makes to run where it is called is told once a set, however many tests call it: with a
+    /// function that makes a test where it is called somewhere in the tree, as many tests as a name has declarations, each
+    /// calling it - a change of one declaration reaches every test - take work linear in the tests and the declarations
+    /// together (each step counted, by <see cref="LinearWork.Holds"/>), never each test asking each declaration.
+    /// </summary>
+    [Fact]
+    public void WhatASetOfCandidatesMakes_IsToldOnce_HoweverManyTestsCallIt()
+    {
+        static AffectedTree Made(int many)
+        {
+            var models = new StringBuilder();
+            var tests = new StringBuilder("import { make } from './shared.js';\ndescribe('G', () => {\n  make();\n");
+
+            for (var at = 0; at < many; at++)
+            {
+                models.Append(CultureInfo.InvariantCulture, $"export class C{at} {{\n  save() {{\n    return {at};\n  }}\n}}\n");
+                tests.Append(CultureInfo.InvariantCulture, $"  it('t{at}', () => {{\n    thing.save();\n  }});\n");
+            }
+
+            tests.Append("});\n");
+
+            return AffectedTree.Of(
+                ("package.json", "{ \"name\": \"shop\" }\n"),
+                ("src/models.js", models.ToString()),
+                ("test/shared.js", "export function make() {\n  it('made', () => {});\n}\n"),
+                ("test/g.test.js", tests.ToString()));
+        }
+
+        const int Many = 20;
+        var tree = Made(Many);
+        Assert.True(tree.Queries.IsCandidates(CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, [.. Enumerable.Range(0, Many).Select(at => $"javascript:src/models.js.C{at}.save").Order(StringComparer.Ordinal)])));
+        Assert.Equal(Many, tree.Affected("src/models.js", "javascript:src/models.js.C0.save").Tests.Count);
+
+        LinearWork.Holds(
+            many =>
+            {
+                var made = Made(many);
+                return () => Assert.Equal(many, made.Affected("src/models.js", "javascript:src/models.js.C0.save").Tests.Count);
+            },
+            Many,
+            "tests that each call a set of as many candidates");
     }
 
     /// <summary>

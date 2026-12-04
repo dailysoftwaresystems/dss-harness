@@ -7216,7 +7216,8 @@ the path the writer writes (`CodeKeyPaths.Canonical`), never the loose form of a
 are, which code splits as .NET's configuration does; and each field or property whose name is the segment as a naming policy the repository declares
 (`codebaseGraph.keyNaming`: `camelCase`, `snake_case`, `kebab-case` or `exact`, `camelCase` and `exact` the default)
 writes it - each a `uses` edge of `candidates`, for nothing says the code reads that key; every key a literal or a name
-names is joined, however many keys share it, and a key its file keeps to itself - an MSBuild project's own property -
+names is joined, however many keys share it - by one edge to the set of them where it names several, as a reference's
+candidates are - and a key its file keeps to itself - an MSBuild project's own property -
 is joined to none, while one its assembly carries as metadata, which the assembly's code reads, is joined as any other. The join is derived whole at every link, so a changed policy links again and reads no file again. A `.xaml` root's `x:Class` and a C# `partial` type say they
 are parts of one declaration (`ExtractNode.Part`), and the linker derives `partOf` between the parts of one qualified
 name - ids stay per language - which every walk that reads members - the `node` operation, a `related` walk, a type's
@@ -7264,7 +7265,8 @@ implementation that breaks it) hold it to fixtures for each claim, determinism w
 from many threads, a sound model, tolerance of any cut of a fixture, pure content tests that never both say yes with
 another's, the same answer read over a file in blocks of three characters as from its string, each test that holds no other to
 saying what a runner lists it by, the extracts stored with the tests for its version (`fixtures/codebase-graph/<language>/v<version>/`,
-written where missing with `DSSHARNESS_STORE_EXTRACTS=1`), and the edges its fixtures name through the linker. A test
+written where missing with `DSSHARNESS_STORE_EXTRACTS=1`), and the edges its fixtures name through the linker, read
+as an answer of one hop reads them (an edge to a set of candidates as one to each member). A test
 over the registry (`CodebaseAffectedFixtureTests`) holds every implementation to a fixture of its own
 (`AffectedFixture`) as well: a file of its kind that a test reads by its path, through a helper, by its folder and by a
 glob, and what its own language or format says that leads from a file to a test - the same four in code, a file
@@ -7843,10 +7845,29 @@ relative one names the same file from every file of its language. An interface's
 itself or through a base, the interface itself or one extending it - to the member with a body that answers it: the type's
 own, else its nearest base's it inherits or mixes in, never an interface's own, which has none. A dispatch is as sure as
 the least sure edge on its way up, each of several bases that answer alike is one of the candidates, however many, and
-an edge found more than one way is listed once, as sure as its surest finding. Every declaration a reference may be is
-an edge of its own - two or more of `candidates`, none picked and none dropped, however many - through the name index,
-so no reference is counted as naming too many, and a link result counts only what references named outside the
-repository - never a probe that found nothing, since nothing it depends on is missing.
+an edge found more than one way is listed once, as sure as its surest finding - the first kept and put aside only for a
+surer one, never made again. Every declaration a reference may be is one of its targets - two or more of `candidates`,
+none picked and none dropped, however many - through the name index, so no reference is counted as naming too many: the
+reference is one edge of `candidates` to a node standing for the set of them (`CodeNodeKinds.Candidates`,
+`CodeCandidateSet`), one for each kind it makes - a call of a type instantiates - and the set one `exact` edge of that
+kind to each member, at line 0, for it is in no file. A set is named by its kind and the SHA-256 of its members' ids in
+ordinal order (`candidates:<kind>:<digest>`), so the same declarations are one node however many references name them,
+in every view, and a set a declaration joins or leaves is another node; it is made once a link from the ranks of its
+members' ids and its edges to them made once, so the edges grow with the references and the sets' members and never with
+the two multiplied - `Name` read by six thousand references and declared by three hundred is some six thousand three
+hundred edges, not two million. The keys' join makes its sets alike, and a test's call of a set is one `tests` edge to
+the set of `tests` of the same members. Every answer of one hop, a card's counts and a `related` walk read a set as an
+edge to each member, as sure as the edge into it, and a set is no hop of its own; a best-first walk - a context pack's,
+a change's impact, what a change affects - goes through it as a node, once on each side it is come to by and on by that
+side alone: from a member to what names the set, from what names it to each member, so one member reaches another
+through what names them both - the step out carrying the score on whole, as sure as the less sure of its two edges, and
+the node it reaches reached from the one before the set. Of what a change affects, a set is a place of its own
+(`through`, by the way it was come to), what its members make to run where they are called is told once a set, and what
+a change took from one view is kept by the view before it as it keeps a set of files'. Every node's id is one string in
+a link, made once and named by every edge from or to the node and by the link made from it, which keeps what this one
+found. The graph's records hold each set as a node with no file whose edges name its members; one whose id is not its
+kind's and members' is refused. A link result counts only what references named outside the repository - never a probe
+that found nothing, since nothing it depends on is missing.
 A linker that answers otherwise raises `CodeGraphLinker.Revision`,
 which every link result names: a graph linked by another revision is linked again, though no file changed and none is
 read again.

@@ -258,10 +258,10 @@ public sealed record CodeGraphSymbolsFile(
 
         foreach (var node in Nodes)
         {
-            // A set of files names none of them: each is asked of it.
-            if (node is null || string.IsNullOrWhiteSpace(node.Id) || string.IsNullOrWhiteSpace(node.Handle) || node.Paths is null || (node.Paths.Count == 0) != (node.Kind == CodeNodeKinds.Files))
+            // A set of files names none of them: each is asked of it; and a set of candidates is in no file.
+            if (node is null || string.IsNullOrWhiteSpace(node.Id) || string.IsNullOrWhiteSpace(node.Handle) || node.Paths is null || (node.Paths.Count == 0) != (node.Kind is CodeNodeKinds.Files or CodeNodeKinds.Candidates))
             {
-                return "it holds a node with no id, handle or file, or a set of files that names one";
+                return "it holds a node with no id, handle or file, or a set of files or of candidates that names one";
             }
 
             if ((node.Set is null) == (node.Kind == CodeNodeKinds.Files) || (node.Names is not null && node.Kind != CodeNodeKinds.File))
@@ -289,7 +289,7 @@ public sealed record CodeGraphSymbolsFile(
                 return $"its node '{node.Id}' has the handle '{node.Handle}', which another node has: a handle names one node of its view";
             }
 
-            if (node.Kind is not (CodeNodeKinds.File or CodeNodeKinds.Files) && !CodeNodeKinds.Extracted.Contains(node.Kind, StringComparer.Ordinal))
+            if (node.Kind is not (CodeNodeKinds.File or CodeNodeKinds.Files or CodeNodeKinds.Candidates) && !CodeNodeKinds.Extracted.Contains(node.Kind, StringComparer.Ordinal))
             {
                 return $"its node '{node.Id}' is of the kind '{node.Kind}', which no node of a graph is";
             }
@@ -299,6 +299,21 @@ public sealed record CodeGraphSymbolsFile(
                 || !CodeEdgeKinds.All.Contains(edge.Kind, StringComparer.Ordinal) || !CodeConfidences.All.Contains(edge.Confidence, StringComparer.Ordinal)) is { } wrong)
         {
             return $"its edge '{wrong?.From}' -> '{wrong?.To}' ({wrong?.Kind}, {wrong?.Confidence}) is not one between its nodes of a kind and a confidence an edge has";
+        }
+
+        // A set of candidates is named by its kind and its members, two or more, each its edge of that kind (CodeCandidateSet).
+        var sets = Nodes.Where(node => node.Kind == CodeNodeKinds.Candidates).Select(node => node.Id).ToHashSet(StringComparer.Ordinal);
+        var members = Edges.Where(edge => sets.Contains(edge.From)).GroupBy(edge => edge.From, StringComparer.Ordinal).ToDictionary(set => set.Key, set => set.ToList(), StringComparer.Ordinal);
+
+        foreach (var set in sets)
+        {
+            var named = members.GetValueOrDefault(set) ?? [];
+            List<string> held = [.. named.Select(edge => edge.To).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+
+            if (held.Count < 2 || held.Count != named.Count || named.Any(edge => edge.Kind != named[0].Kind) || CodeCandidateSet.IdOf(named[0].Kind, held) != set)
+            {
+                return $"its node '{set}' is a set of candidates its edges do not name: a set's node is named by its kind and its members, two or more, each one edge of that kind";
+            }
         }
 
         if (External.FirstOrDefault(count => !ids.Contains(count.Key) || count.Value < 0) is { Key: not null } bad)
