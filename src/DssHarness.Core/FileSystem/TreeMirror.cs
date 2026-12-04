@@ -1859,7 +1859,8 @@ internal sealed partial class TreeMirror : IDisposable
 
         /// <summary>
         /// The mirror of <paramref name="store"/>, a pinned repository's object directory a live launch's work may write, kept
-        /// in the mirror's own place (<see cref="BorrowedRoot"/>) and synced now as the git directories are: held from its tree
+        /// in the mirror's own place (<see cref="BorrowedRoot"/>) under a name made of it (<see cref="HeldDirectory.KeyOf"/>),
+        /// one for every spelling of it, and synced now as the git directories are: held from its tree
         /// by handles, never through a link, each regular file linked by its handle and kept only once told regular - a pipe,
         /// a socket or a device left out and said - each directory stood since the last sync opened and not listed, and its
         /// own alternates made by the same rule (<see cref="MadeAlternates"/>), the work's to write. Synced once a sync, however
@@ -1875,7 +1876,9 @@ internal sealed partial class TreeMirror : IDisposable
                 return kept;
             }
 
-            var at = System.IO.Path.Join(owner._place, BorrowedRoot, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(whole))));
+            // Named by the one rule of a name made of a place: every spelling of the store one mirror where the system takes one
+            // letter case for another.
+            var at = System.IO.Path.Join(owner._place, BorrowedRoot, HeldDirectory.KeyOf(whole));
             _borrowed[whole] = at;
 
             using var place = HeldDirectory.Hold(owner._native, owner._place, owner._place, make: false);

@@ -1,5 +1,4 @@
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 using System.Text;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Execution;
@@ -2762,7 +2761,7 @@ public sealed class GitMirrorTests
         var client = new GitClient(harness.ProcessRunner, Substitute.For<IHarnessOutput>(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
         var answered = await client.RunAsync(agent, ["cat-file", "-p", blob], cancellationToken: token);
         var made = Path.Combine(agentGit, GitMirrors.PlaceName, "git", "objects", "info", "alternates");
-        var borrowed = Path.Combine(agentGit, GitMirrors.PlaceName, "borrowed", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(objects))));
+        var borrowed = Path.Combine(agentGit, GitMirrors.PlaceName, "borrowed", HeldDirectory.KeyOf(objects));
 
         Assert.Equal((0, "lent"), (answered.ExitCode, answered.StandardOutput));
         Assert.Equal(borrowed + "\n", File.ReadAllText(made));

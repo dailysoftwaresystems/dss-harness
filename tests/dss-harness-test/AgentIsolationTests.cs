@@ -1190,6 +1190,30 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
+    /// A tree spelt in another letter case than git names its top is that top where the system takes one case for another,
+    /// by the one rule of whether two paths are one place (<see cref="HeldDirectory.NamesCompared"/>) - the pins' and the
+    /// mirrors' - so its git directories are its own, as a launch whose ground names it so writes them.
+    /// </summary>
+    [Fact]
+    public async Task ATreeSpeltInAnotherCase_IsItsRepositorysTop_WhereTheSystemTakesOneCaseForAnother()
+    {
+        Assert.SkipUnless(HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
+
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var harness = new HarnessFactory();
+        var main = Directory.CreateDirectory(temp.Combine("main")).FullName;
+        await harness.InitializeGitRepositoryAsync(main, Token);
+        var respelt = temp.Combine("MAIN");
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), harness.GitClient, harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+
+        var places = await isolation.GitPlacesAsync([respelt], Token);
+
+        Assert.Null(places.Unread);
+        Assert.Equal([respelt], places.Directories.Select(directory => directory.Tree));
+    }
+
+    /// <summary>
     /// A tree that is a directory below its repository's top - a leg's copy inside an agent's repository - is answered by
     /// git from the top, where git moves before it reads: the repository's own configuration and what it includes
     /// relatively are named there, never below the directory asked about.

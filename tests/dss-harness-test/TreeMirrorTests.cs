@@ -842,7 +842,7 @@ public sealed class TreeMirrorTests
             opened = witness.Release();
         }
 
-        var borrowed = Path.Combine(place, "borrowed", Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(objects))));
+        var borrowed = Path.Combine(place, "borrowed", HeldDirectory.KeyOf(objects));
         Assert.Equal((0, 1), (opened, native.Opened));
         Assert.Equal($"{borrowed}\n{Path.Combine(place, "git", "objects")}\n", named);
         Assert.Equal(["ab/cdef", "info/alternates"], Files(borrowed));
@@ -860,6 +860,49 @@ public sealed class TreeMirrorTests
         Assert.False(Directory.Exists(borrowed));
         Assert.Empty(mirror.Borrowed);
         Assert.Empty(mirror.LeftOut);
+    }
+
+    /// <summary>
+    /// One store spelt in two letter cases - by two pins, or by one pin as it is spelt at each sync - is one place where the
+    /// system takes one case for another, so one mirror of it, named by the one rule of a name made of a place
+    /// (<see cref="HeldDirectory.KeyOf"/>): the alternates the mirror makes name the same mirror at each sync, and no other
+    /// is made beside it.
+    /// </summary>
+    [Fact]
+    public void AStoreSpeltInTwoCases_IsOneMirror_WhereTheSystemTakesOneCaseForAnother()
+    {
+        Assert.SkipUnless(HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, WhyCases);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var main = temp.Combine("main");
+        var objects = Path.Combine(main, ".git", "objects");
+        Directory.CreateDirectory(Path.Combine(objects, "ab"));
+        File.WriteAllText(Path.Combine(objects, "ab", "cdef"), "object");
+        Write(temp, ".git/objects/info/alternates", objects + "\n");
+        var spelt = objects;
+
+        using var mirror = TreeMirror.Hold(
+            HeldDirectory.SystemNative,
+            new HiddenPlaces(new HarnessFactory().FileSystem, []),
+            tree,
+            Path.Combine(tree, ".git"),
+            place,
+            objects: () => [new GitObjectStore(spelt, main, Written: true)],
+            workWrites: _ => false);
+
+        var borrowed = Path.Combine(place, "borrowed", HeldDirectory.KeyOf(objects));
+        var named = new List<string>();
+
+        foreach (var spelling in new[] { objects, Path.Combine(temp.Combine("MAIN"), ".git", "objects") })
+        {
+            spelt = spelling;
+            mirror.SyncGit(Token);
+            named.Add(File.ReadAllText(Path.Combine(place, "git", "objects", "info", "alternates")));
+        }
+
+        Assert.Equal([borrowed + "\n", borrowed + "\n"], named);
+        Assert.Equal([borrowed], Directory.GetDirectories(Path.Combine(place, "borrowed")));
     }
 
     /// <summary>
@@ -3070,6 +3113,8 @@ public sealed class TreeMirrorTests
     }
 
     private const string Why = "An open of a pipe waits for ever on Linux and macOS alone; on Windows see OnWindows_TheGitDirectoryAloneIsMirrored_*.";
+
+    private const string WhyCases = "Only a system that takes one letter case for another holds one place spelt in two cases.";
 
     private const string WhyLinux = "The one inotify instance is Linux's alone; InotifyHubTests run everywhere over calls a test answers.";
 

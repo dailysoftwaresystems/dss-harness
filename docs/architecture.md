@@ -1187,7 +1187,9 @@ the agent's own store. Its own objects go with it, and moving the main checkout 
 breaks a linked worktree. A repository whose making fails part way is taken back whole, its
 directory and its keepalive, and what could not be is said. Inside the main checkout the way to
 it is walked before anything is made by handles held from the main checkout's root, each entry
-asked of the directory held above it (`UnfollowedFiles.HeldLinkOnTheWay`): a link on it - one a
+asked of the directory held above it (`UnfollowedFiles.HeldLinkOnTheWay`) - inside by the one rule of
+whether two paths are one place (`HeldDirectory.NamesCompared`), so a worktrees root spelt in another
+letter case where the system takes one for another is inside all the same: a link on it - one a
 work over the main checkout made - refuses the making, naming it, since the directory and git's
 init would follow it wherever it leads, into the main checkout's git directory among it; and the
 directory is made and taken back by the same held handles (`UnfollowedFiles.CreateDirectory`,
@@ -5082,8 +5084,11 @@ configurations once for its whole reading, so the pins a sync answers cost a loo
 include. Each tree has
 one lock (`MirrorLock`: a file named by the place a pin of the tree of its own keeps its mirror in - its git directory
 whole as the system names it, every link on the way followed (`GitMirrors.LockOf`), letter case folded
-where the system folds it (`HeldDirectory.KeyOf`), the one rule the pins, the mirrors and their stamps are keyed by too
-(`HeldDirectory.NamesCompared`), so one place spelt in two cases is one pin, one mirror and one stamp,
+where the system folds it (`HeldDirectory.KeyOf`), the one rule the pins, the mirrors, their stamps and the mirrors of
+borrowed objects are keyed by too (`HeldDirectory.NamesCompared`; letter by letter on Linux alone, in any case on Windows,
+macOS and any system whose rule the tool does not know, where one place errs safe), so one place spelt in two cases is one
+pin, one mirror and one stamp, and the places a launch's isolation names and the agents' repositories inside the main
+checkout are told by the same rule (`AgentIsolation`, `AgentRepositories`), never the platform's comparison of paths beside it,
 `MirrorLock.PathOf` - in the directory of the mirrors' locks,
 `GitDirectoryPins.Locks`: the account's `mirror-locks`, which every launch hides - made by whichever take or launch comes
 first, with every directory on its way that is not there, a fresh account's cache among them, each below the deepest that
