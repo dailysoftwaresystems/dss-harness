@@ -72,6 +72,24 @@ internal static class SpeltPath
             : Path.GetFullPath(path.Replace(ShortNameMark, standIn), from.Replace(ShortNameMark, standIn)).Replace(standIn, ShortNameMark);
     }
 
+    /// <summary>
+    /// Whether the system takes the last name of <paramref name="path"/> for another where a path that ends at it is asked
+    /// for: as Windows takes a dot or a space off the end of a name, and a device's name for that device, though it keeps
+    /// them on a name before another. What is there is then asked of by another name than its own - another entry, which
+    /// can be a link that leads anywhere, or a device - and nothing asked so tells what is at that name. On Linux and macOS
+    /// every name is as it is spelt.
+    /// </summary>
+    /// <param name="path">A whole path, the name the system gave the last of it, as a directory read gives one.</param>
+    /// <exception cref="ArgumentException">It can be no path.</exception>
+    /// <exception cref="IOException">It is too long to be one.</exception>
+    public static bool TakesForAnother(string path)
+    {
+        var named = Path.TrimEndingDirectorySeparator(path);
+
+        return Path.GetDirectoryName(named) is { } directory
+            && !string.Equals(ByName(named, directory), Path.Join(ByName(directory, directory), Path.GetFileName(named)), StringComparison.Ordinal);
+    }
+
     /// <summary><see cref="Whole"/>, where one that names nothing leaves what is read unknown.</summary>
     /// <param name="path">The path, as it is spelt.</param>
     /// <param name="directory">The directory, whole.</param>

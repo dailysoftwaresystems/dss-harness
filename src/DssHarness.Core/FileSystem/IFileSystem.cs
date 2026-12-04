@@ -210,11 +210,13 @@ public interface IFileSystem
 
     /// <summary>
     /// The files under <paramref name="path"/>, as <see cref="EnumerateFiles(string, bool)"/> lists them, each entry this
-    /// file system leaves out of every list because it hides it - a hidden place, a link that leads into one, and a link
-    /// its walk will not follow elsewhere: to another machine or a device, on Linux into <c>/proc</c> or <c>/sys</c>, by a
-    /// name Windows takes for another, by a stream of a file, or by a file's number on macOS - told to
-    /// <paramref name="hidden"/> by its path as <paramref name="path"/> spells it: never what it is, where it leads, or why
-    /// it is hidden. So a caller can tell what it may not see from what is not there. Where nothing is hidden, none is told.
+    /// file system leaves out of every list because it hides it told to <paramref name="hidden"/> by its path as
+    /// <paramref name="path"/> spells it: never what it is, where it leads, or why it is hidden. So a caller can tell what
+    /// it may not see from what is not there. Where nothing is hidden, none is told. On every system that is an entry in a
+    /// hidden place's own name; on Linux and macOS, where a list takes a link for what it leads to, also a link that leads
+    /// into one, and one its walk will not follow elsewhere - into <c>/proc</c> or <c>/sys</c> on Linux, to a file by its
+    /// number on macOS. On Windows, which keeps a link a file's or a directory's, a link is listed by that kind of its own
+    /// and never told: whether where it leads is hidden is <see cref="IsHidden"/>'s answer, asked of it.
     /// </summary>
     /// <param name="path">The directory to list.</param>
     /// <param name="recursive">Whether the directories below it are listed too.</param>

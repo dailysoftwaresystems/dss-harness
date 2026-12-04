@@ -148,13 +148,14 @@ public sealed class HiddenPlaces(IFileSystem fileSystem, IReadOnlyList<IsolatedP
         /// So is one whose name the system takes for another where it is the last of a path it is asked for, as Windows takes a
         /// dot or a space off the end of one, and a device's name for that device, though it keeps them on a name before
         /// another: the step would be judged by one entry and asked of by another, which can be a link that nothing judged -
-        /// to another machine, or a device. Told by making it whole, which says each name as the system takes it. And so is a
+        /// to another machine, or a device. Told by making it whole, which says each name as the system takes it
+        /// (<see cref="SpeltPath.TakesForAnother"/>, the one rule of such a name). And so is a
         /// step on another machine or a device by its own whole path (<see cref="IsElsewhere"/>): on Linux a link that leads by
         /// <c>..</c> or by a whole path into <c>/proc</c> - another process's environment, this tool's own - is followed
         /// nowhere, step by step.
         /// </remarks>
         protected override bool Hides(string step, string named)
-            => !string.Equals(Whole(step, Path.GetPathRoot(step)), step, StringComparison.Ordinal) || IsByNoPlace(step) || places.IsElsewhere(step) || places.Holding(named) is not null;
+            => SpeltPath.TakesForAnother(step) || IsByNoPlace(step) || places.IsElsewhere(step) || places.Holding(named) is not null;
 
         protected override bool Holds(string named) => places.Holding(named) is not null;
 

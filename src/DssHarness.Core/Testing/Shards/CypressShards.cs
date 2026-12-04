@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Lexing;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
@@ -1415,8 +1416,8 @@ public sealed class CypressShards : ITestShardStrategy
                     // An entry among the files may be a link this machine lists as a file and the leg's system follows into a
                     // directory - on a Windows leg a file's link to a directory, on any a link this machine cannot follow -
                     // which is asked about where the walk would walk into it as one. Asked about for that alone, one that has
-                    // nothing at it is passed over: fast-glob takes a file's kind from the directory read and looks at no file
-                    // it does not list, and a link looked at as itself is there.
+                    // nothing at its own name is passed over: fast-glob stats no plain file it does not list, and the stat it
+                    // takes of a link, listed or not, fails there with ENOENT, which it lets pass (Met).
                     if (!lists && !Enters(path))
                     {
                         continue;
@@ -1522,15 +1523,19 @@ public sealed class CypressShards : ITestShardStrategy
         /// past what may be looked at, as a look here fails. A link this machine's walk cannot follow - one whose bytes of
         /// where it leads are no UTF-8, which Linux follows as they are (<see cref="LinkPaths.Resolve(string)"/>) - is raised,
         /// never read as one whose stat fails: the leg's system may follow it where this cannot, and what it finds there
-        /// cannot be told (<see cref="Unseen"/>). So is an entry the directory read gave where the one ask of what is there
-        /// (<see cref="IFileSystem.KindOf(string)"/>) finds nothing - a name this machine cannot look at again as it was read, as
-        /// one whose bytes are no UTF-8 is on Linux, read with each such byte as U+FFFD, or one gone since: fast-glob lists a
-        /// file by what the read said of it, stating no file, and walks into a directory by it, and the leg's system may hold
-        /// one there. But for one among the files the walk would not list, asked about only as it would walk into it, if it
-        /// were a link that leads to a directory (<paramref name="passable"/>): that is taken for nothing, as fast-glob looks
-        /// at no file it does not list, and a link this machine can look at as itself is there. Nor does Cypress's own search
-        /// follow such a link whose name is no UTF-8: Node's directory read gives that name with each such byte as U+FFFD,
-        /// and its stat of the name fails with <c>ENOENT</c>, which fast-glob lets pass.
+        /// cannot be told (<see cref="Unseen"/>). So is an entry the directory read gave that cannot be looked at here by its
+        /// own name: one the system takes for another where it is asked for (<see cref="SpeltPath.TakesForAnother"/>) - on
+        /// Windows one that ends in a dot or a space, or a device's name, which a look here takes for another entry, and
+        /// Node's look, by the whole name, does not - asked of nothing; one this machine hides (<see cref="Unhidden"/>); and
+        /// one the one ask of what is there (<see cref="IFileSystem.KindOf(string)"/>) finds nothing at - a name this machine
+        /// cannot look at again as it was read, as one whose bytes are no UTF-8 is on Linux, read with each such byte as
+        /// U+FFFD, or one gone since: fast-glob lists a file by what the read said of it, stating no file, and walks into a
+        /// directory by it, and the leg's system may hold one there. But one among the files the walk would not list, asked
+        /// about only as it would walk into it were it a link that leads to a directory (<paramref name="passable"/>), that
+        /// has nothing at its own name is taken for nothing: fast-glob stats no plain file it does not list, and the stat it
+        /// takes of a link, listed or not, to know whether to walk into it, fails there with <c>ENOENT</c>, which it lets pass
+        /// - a link gone since, and one whose name is no UTF-8, as Node's directory read gives that name with each such byte
+        /// as U+FFFD, as this machine reads it, and its stat of the name fails.
         /// </summary>
         /// <param name="tests">The leg's tests.</param>
         /// <param name="path">Its path from where the tests start.</param>
@@ -1541,13 +1546,19 @@ public sealed class CypressShards : ITestShardStrategy
         /// link followed on the way to it is of another kind than what it leads to (<see cref="Crossed"/>).
         /// </returns>
         /// <exception cref="IOException">
-        /// Nothing is there to look at, but where <paramref name="passable"/>; what is there cannot be asked; or it is a link
-        /// that cannot be followed here, but for leading round to itself.
+        /// The system takes its name for another; it is hidden here; nothing is there to look at, but where
+        /// <paramref name="passable"/>; what is there cannot be asked; or it is a link that cannot be followed here, but for
+        /// leading round to itself.
         /// </exception>
         /// <exception cref="UnauthorizedAccessException">This process may not look at it.</exception>
         private static (PathKind Kind, string? Target, string? Crossed) Met(SplitTests tests, string path, string entry, bool passable)
         {
-            var kind = tests.Files.KindOf(entry);
+            if (SpeltPath.TakesForAnother(entry))
+            {
+                throw new IOException($"The system takes '{entry}', which the directory read gave, for another name where it is asked for: what is there cannot be looked at by its own here.");
+            }
+
+            var kind = Unhidden(tests, entry, tests.Files.KindOf(entry));
 
             if (kind == PathKind.None && !passable)
             {
@@ -1717,7 +1728,9 @@ public sealed class CypressShards : ITestShardStrategy
         /// fails there, to end a sentence: where a link leads round to itself - on Windows only at the end of the look, as
         /// Node's look through one on the way to a name finds nothing there (asked of the installed Node: ENOENT, and ELOOP
         /// where the look ends) - or, outside Windows, below a file; and why it is not read where what is there, or where a
-        /// link there leads, cannot be looked at or followed here (<see cref="Unseen"/>), or on a Windows leg a link there, or
+        /// link there leads, cannot be looked at or followed here (<see cref="Unseen"/>) - a name the system takes for another
+        /// where it is asked for among them (<see cref="SpeltPath.TakesForAnother"/>), which a look here takes for that other,
+        /// and Node's look, by the whole name, does not - or on a Windows leg a link there, or
         /// one it leads through, is of another kind than what it leads to (<see cref="Crossed"/>). Nothing is there only where
         /// the one ask of what is there (<see cref="IFileSystem.KindOf(string)"/>) says so: a path this process may not look at is no
         /// path not there, as fast-glob's error filter lets a path not there alone pass, and nor is one this machine hides, or
@@ -1733,6 +1746,13 @@ public sealed class CypressShards : ITestShardStrategy
             }
 
             var at = Path.Combine(tests.Start, path);
+
+            // A name the system takes for another is looked at here as that other, and by Node's look as itself: asked of nothing.
+            if (SpeltPath.TakesForAnother(at))
+            {
+                return (PathKind.None, Unseen(path));
+            }
+
             (PathKind Kind, string? Target) led;
             string? crossed;
 
