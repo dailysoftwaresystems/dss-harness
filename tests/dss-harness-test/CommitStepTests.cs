@@ -1272,10 +1272,10 @@ public sealed class CommitStepTests
         public Task<bool> PushAsync(string tree, string remote, string commit, string branch, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken)
             => throw new NotSupportedException("a commit pushes nothing");
 
-        public Task<GitPullRequest?> FindPullRequestAsync(string tree, GitPullRequestTarget target, TimeSpan? limit, CancellationToken cancellationToken)
+        public Task<GitPullRequest?> FindPullRequestAsync(string directory, GitPullRequestTarget target, TimeSpan? limit, CancellationToken cancellationToken)
             => throw new NotSupportedException("a commit opens nothing");
 
-        public Task<GitPullRequest> OpenPullRequestAsync(string tree, GitPullRequestTarget target, string title, string bodyFile, bool draft, TimeSpan? limit, CancellationToken cancellationToken)
+        public Task<GitPullRequest> OpenPullRequestAsync(string directory, GitPullRequestTarget target, string title, string bodyFile, bool draft, TimeSpan? limit, CancellationToken cancellationToken)
             => throw new NotSupportedException("a commit opens nothing");
     }
 

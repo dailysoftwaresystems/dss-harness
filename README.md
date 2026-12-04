@@ -3187,7 +3187,9 @@ checkout off the branch the run started on, a run that made no commit and starte
 refuses it, 13; no isolation here under `required` fails it, 14; the remote refusing fails it, 20; push steps that name
 two remotes are refused); and
 `pull-request`, which opens the run's branch's pull request against its base - the step's, else the remote's default -
-on the repository the remote's address names - a remote whose address names none refuses it, 13, nothing opened - its
+on the repository the remote's address names - a remote whose address names none refuses it, 13, nothing opened - `gh`
+given that repository by name and started in the step's own directory, never the main checkout, with git told to find
+no repository there, so no git of its reads one a work may have written - its
 body the workflow's file filled where the step starts, and answers an
 open one as it is (`created` false) so a step run again opens no second, and never one from a fork's branch of the same
 name; the run never merges it, and its end leaves each pull request, and each folded path git ignores, for a person. A check that finds red

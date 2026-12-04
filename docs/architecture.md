@@ -6056,8 +6056,11 @@ request is found - among those gh lists from the branch's name, never one from a
 or opened through `GhProcess` on the repository `GitRemotes.ForgeAddress` reads from the remote's
 address (`FlowCheckout.Forge`, read with the checkout; a remote whose address names none - a path on this machine, a
 `file://` address, a path on an ssh server - is refused, 13, by `FlowCheckout.NotOnForge`, and `orient.onForge` is the
-same fact, which the shipped flow's pull request and CI wait, and `orient.ciConfigured`, read) - its host as ssh's configuration names it where the address is over ssh (`SshHostNames`, `ssh -G`, asked through `Waits` with no limit of its own and told every five minutes while it lasts), and none,
-leaving gh to read the remotes itself, where it cannot be told - against `FlowCheckout.BaseBranch`, its body the workflow's file the coordinator read and filled where the step
+same fact, which the shipped flow's pull request and CI wait, and `orient.ciConfigured`, read) - its host as ssh's configuration names it where the address is over ssh (`SshHostNames`, `ssh -G`, asked through `Waits` with no limit of its own and told every five minutes while it lasts), and as the address names it
+where that cannot be told, as gh takes it then: gh is always given the repository by name (`--repo`) and started in the
+step's own directory - the tool's state, which no work writes - with `GIT_CEILING_DIRECTORIES` its parent
+(`GhProcess.RunApartAsync`), so each git it runs - its remotes, its branch, its count of uncommitted changes - finds no
+repository, never the main checkout's, whose git directory a side-task's work may write - against `FlowCheckout.BaseBranch`, its body the workflow's file the coordinator read and filled where the step
 started (`WorkflowNamedFiles.ReadText`, the one rule the definition's check holds a named file to) and the runner wrote
 to the step's directory; `FlowReports.LeftForAPerson` names each pull request the run opened or found, and each path
 its folds changed that git ignores, as its commits answered them. Every command a

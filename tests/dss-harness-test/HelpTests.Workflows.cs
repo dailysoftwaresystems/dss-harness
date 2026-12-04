@@ -344,6 +344,12 @@ public sealed partial class HelpTests
             workflows,
             StringComparison.Ordinal);
         Assert.Contains(
+            "one ssh cannot name as the address names it, as gh takes it then; gh is given that repository by name and started in "
+                + "the step's own directory, never the main checkout, with git told to find no repository there, so no git of its "
+                + "reads one a work may have written - against its base",
+            workflows,
+            StringComparison.Ordinal);
+        Assert.Contains(
             $"written to the step's directory ({OrchestratorLayout.StepPullRequestBodyFileName}) for gh to read. One already open from "
                 + "that branch to that base is answered as it is, created false, and never edited: a step run again opens no second. "
                 + "One open from a fork's branch of the same name is none of the run's, as gh says of each (isCrossRepository).",
@@ -351,7 +357,8 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             $"A title blank once filled fails it ({HarnessExit.ConfigInvalid}), as a body that cannot be read or reads nothing does; "
-                + "HEAD detached, the main checkout on another branch than the run started on, no remote, no base it can tell and a "
+                + "HEAD detached, the main checkout on another branch than the run started on, no remote, a remote whose address "
+                + "names no repository on a forge, no base it can tell and a "
                 + $"base that is its own branch each refuse it ({HarnessExit.Refused}), nothing opened; gh not there fails it "
                 + $"{HarnessExit.ToolMissing}, and gh saying no {HarnessExit.CommandFailed}.",
             workflows,

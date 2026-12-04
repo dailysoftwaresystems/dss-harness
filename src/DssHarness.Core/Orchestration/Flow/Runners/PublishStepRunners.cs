@@ -116,9 +116,11 @@ public sealed class PushStepRunner(
 /// its step names - filled from the run's inputs - else the branch the remote names its default
 /// (<see cref="FlowCheckout.BaseBranch"/>), on the repository the address of the remote the run's branch goes to names
 /// (<see cref="FlowCheckout.Forge"/>) - on the host ssh's configuration gives an address over ssh, an alias for one
-/// account among several (<see cref="SshHostNames"/>), and where ssh's configuration names none, the repository the
-/// forge's tool reads of the remotes itself - with its title filled and its body - the file it names, filled as the step
-/// started - written to its directory for the forge's tool to read. One already open from that branch to that base is
+/// account among several (<see cref="SshHostNames"/>), and where ssh's configuration names none, the host as the address
+/// names it, as the forge's tool takes it then - with its title filled and its body - the file it names, filled as the
+/// step started - written to its directory for the forge's tool to read. The forge's tool is always given the repository
+/// by name and started in the step's own directory, which no work writes, never the main checkout: no git it runs reads a
+/// repository, nor waits on what a work left in one (<see cref="Ci.GhProcess.RunApartAsync"/>). One already open from that branch to that base is
 /// answered as it is, <c>created</c> false, so a step run again opens no second; its title and body are a person's then.
 /// It answers the pull request's number and address - one open from a fork's branch of the same name is none of the run's
 /// (<see cref="IGitPublisher.FindPullRequestAsync"/>). A title blank once filled fails it 12; HEAD detached, the main
@@ -198,24 +200,29 @@ public sealed class PullRequestStepRunner(
 
         var address = forge;
 
-        if (address is { OverSsh: true })
+        // Over ssh, the host ssh's configuration dials; where it names none, the host as the address names it, as the forge's
+        // tool takes it then.
+        if (address is { OverSsh: true } && await sshHosts.HostNameAsync(address.Host, cancellationToken).ConfigureAwait(false) is { } dialed)
         {
-            address = await sshHosts.HostNameAsync(address.Host, cancellationToken).ConfigureAwait(false) is { } dialed ? address with { Host = dialed } : null;
+            address = address with { Host = dialed };
         }
 
-        var where = new GitPullRequestTarget(address?.Repository, target, head);
+        var where = new GitPullRequestTarget(address.Repository, target, head);
         var limit = WorkflowStepTypes.CommandLimitOf(run.Step);
 
-        if (await publisher.FindPullRequestAsync(tree, where, limit, cancellationToken).ConfigureAwait(false) is { } open)
+        // The forge's tool starts in the step's own directory, the tool's state, which no work writes: never the main checkout.
+        var file = layout.InstancePullRequestBodyFile(run.Instance);
+        var own = Path.GetDirectoryName(file)!;
+        fileSystem.CreateDirectory(own);
+
+        if (await publisher.FindPullRequestAsync(own, where, limit, cancellationToken).ConfigureAwait(false) is { } open)
         {
             return Answered(open, created: false);
         }
 
-        var file = layout.InstancePullRequestBodyFile(run.Instance);
-        fileSystem.CreateDirectory(Path.GetDirectoryName(file)!);
         fileSystem.WriteAllTextAtomic(file, body);
 
-        return Answered(await publisher.OpenPullRequestAsync(tree, where, title, file, run.Step.Draft == true, limit, cancellationToken).ConfigureAwait(false), created: true);
+        return Answered(await publisher.OpenPullRequestAsync(own, where, title, file, run.Step.Draft == true, limit, cancellationToken).ConfigureAwait(false), created: true);
     }
 
     private static FlowStepResult Refused(string why) => FlowStepResult.Ended(passed: false, HarnessExit.Refused, why);
