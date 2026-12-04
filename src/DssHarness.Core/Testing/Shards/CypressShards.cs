@@ -1,6 +1,5 @@
 using System.Text.RegularExpressions;
 using DssHarness.Core.Codebase;
-using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Codebase.Lexing;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
@@ -21,7 +20,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// Documented, not measured. <c>cypress run</c> runs the end-to-end testing type unless told <c>--component</c>, which is
 /// refused here, and takes <c>--spec</c> as a comma-separated list of spec files, each of which must also match the type's
 /// <c>specPattern</c> to run; the default is <c>cypress/e2e/**/*.cy.{js,jsx,ts,tsx}</c>, and a run reads its project from a
-/// configuration file (<see cref="NpmTools.CypressConfigurations"/>), without which it runs none, and with more than one of which it stops.
+/// configuration file (<see cref="Codebase.CodeTestFrameworks.CypressConfigurations"/>), without which it runs none, and with more than one of which it stops.
 /// Cypress has no way to list its specs without running them, so they are found here by name, as its own search finds them
 /// (<see cref="Glob"/>): from the <c>specPattern</c> and the
 /// <c>excludeSpecPattern</c> the configuration's <c>e2e</c> block writes as a literal - a string or an array of strings - and
@@ -246,12 +245,12 @@ public sealed class CypressShards : ITestShardStrategy
     /// <param name="tests">The leg's tests.</param>
     private static (Glob.Specs? Specs, string? Unread) PatternsOf(SplitTests tests)
     {
-        var found = NpmTools.CypressConfigurations.Where(name => tests.Files.FileExists(Path.Combine(tests.Start, name))).ToList();
+        var found = Codebase.CodeTestFrameworks.CypressConfigurations.Where(name => tests.Files.FileExists(Path.Combine(tests.Start, name))).ToList();
 
         if (found.Count != 1)
         {
             return (null, found.Count == 0
-                ? $"no configuration file of Cypress's ({string.Join(", ", NpmTools.CypressConfigurations)}) is where its tests start, and Cypress runs none without one"
+                ? $"no configuration file of Cypress's ({string.Join(", ", Codebase.CodeTestFrameworks.CypressConfigurations)}) is where its tests start, and Cypress runs none without one"
                 : $"more than one configuration file of Cypress's is where its tests start ({string.Join(", ", found)}), and Cypress stops a run that finds more than one: keep one");
         }
 
@@ -1324,12 +1323,11 @@ public sealed class CypressShards : ITestShardStrategy
                     {
                         var path = Below(at.Path, at.Directory, link);
 
-                        if (Skipped(path + "/", walk.Key.Length, notWalked) || !tests.Files.DirectoryExists(link) || !Reaches(deep, walk.Key, path))
+                        if (Skipped(path + "/", walk.Key.Length, notWalked) || !Reaches(deep, walk.Key, path) || Target(tests, link) is not { } target)
                         {
                             continue;
                         }
 
-                        var target = Resolved(tests, link);
                         List<string> above = [.. at.Above, Resolved(tests, Path.GetDirectoryName(link)!)];
 
                         if (above.Exists(directory => Holds(target, directory, windows)) && DeepPattern.Unbounded(deep, path))
@@ -1356,6 +1354,31 @@ public sealed class CypressShards : ITestShardStrategy
         /// <summary><paramref name="path"/> with every link along it followed, no separator at its end.</summary>
         private static string Resolved(SplitTests tests, string path)
             => Path.TrimEndingDirectorySeparator(tests.Files.ResolveLinks(path));
+
+        /// <summary>
+        /// The directory <paramref name="link"/> leads to, every link on the way followed; <see langword="null"/> where it
+        /// leads to none - nowhere, round to itself, or past what may be read - which fast-glob neither walks nor lists: with
+        /// <c>throwErrorOnBrokenSymbolicLink</c> false, its default, @nodelib/fs.scandir passes over a link it cannot stat
+        /// (<c>src/providers/async.ts</c>, read). A junction is a directory itself on Windows, so where it leads is asked.
+        /// </summary>
+        private static string? Target(SplitTests tests, string link)
+        {
+            if (!tests.Files.DirectoryExists(link))
+            {
+                return null;
+            }
+
+            try
+            {
+                var target = Resolved(tests, link);
+
+                return tests.Files.DirectoryExists(target) ? target : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
 
         /// <summary>Whether the directory <paramref name="directory"/> is <paramref name="holder"/> or below it, both resolved.</summary>
         private static bool Holds(string holder, string directory, bool windows)

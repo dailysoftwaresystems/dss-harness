@@ -12908,8 +12908,8 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   documentation and its source alone, as it says. Its spec files are found as Cypress 16.5.0's own search finds them
   (`CypressShards.Glob`), read from its source and its libraries' - globby 11.1.0, dir-glob 3.0.1, fast-glob 3.3.3,
   glob-parent 5.1.2, picomatch 2.3.1, globby's, fast-glob's and glob-parent's as its lock file holds them: the tests'
-  start taken off a pattern
-  that begins with it, a Windows leg's `\` read as `/`, a directory named read as every file below it, braces expanded,
+  start taken off a pattern that begins with it, a Windows leg's `\` read as `/`, a directory named read as every file
+  below it, braces expanded,
   slashes run together read as one, a leading `./` passed over, a pattern without `*` or `?` looked for as a file and
   any other walked from the directories before its first glob (all of a pattern's choices from the start where one is
   walked from there), a link to a directory followed, as fast-glob's `followSymbolicLinks` is by default, as far as its
@@ -12925,7 +12925,7 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   a file looked for below one, and a link back into a directory the walk is in where the deep filter takes every depth
   below it, which fast-glob follows round until the system stops it. Its configuration is the one of
   `cypress.config.ts`, `.mjs`, `.cjs`, `.js`, `.mts` and `.cts` there, looked for in that order
-  (`NpmTools.CypressConfigurations`, the one list of them, which the codebase graph looks for too); with more than one
+  (`CodeTestFrameworks.CypressConfigurations`, the one list of them, which the codebase graph looks for too); with more than one
   there Cypress stops its run (`CONFIG_FILES_LANGUAGE_CONFLICT`), and the leg is refused naming them. The block is read
   from the one object the configuration exports (`export default`, `module.exports =`), itself or given alone to
   `defineConfig`, written out whole; one that exports a name, a call, another file's `require` or nothing, or whose
