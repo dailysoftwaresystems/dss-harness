@@ -293,7 +293,8 @@ public sealed class RedProofTests
     /// <summary>
     /// At the gate, the units a work item's step kept under the key it filled - its name, the item kept on the entry - select
     /// a test as the item's choice does: an item with both entries is one selector, its choice read first and its own
-    /// result from whichever entry keeps one, and an item that kept units alone is a selector by them.
+    /// result from whichever entry keeps one, and an item that kept units alone is a selector by them, named by the key it
+    /// kept them under.
     /// </summary>
     [Fact]
     public async Task AGateRedTest_IsSelectedOnceByEachItem_ByItsChoiceOrTheUnitsItKeptUnderItsName()
@@ -314,7 +315,7 @@ public sealed class RedProofTests
             [(ItemSteps.Two, AffectedSources.Changes, (string?)AgainOutcomes.Passed), (Three, AffectedSources.Named, null)],
             test.Evidence.Select(reach => (reach.Item, reach.Source, reach.Came)));
         Assert.EndsWith(
-            $"selected by work item 'two' ({ItemSteps.Two}) (changes; passed in its own run), work item '{Three}' (named)",
+            $"selected by work item 'two' ({ItemSteps.Two}) (changes; passed in its own run), work item 'three' ({Three}) (named)",
             test.Said(proof.ItemSaid),
             StringComparison.Ordinal);
     }
