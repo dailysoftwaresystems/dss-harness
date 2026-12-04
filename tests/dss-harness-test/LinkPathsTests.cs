@@ -201,4 +201,44 @@ public sealed class LinkPathsTests
 
         Assert.Equal(Path.Combine(real, "held", "f.txt"), LinkPaths.Resolve(temp.Combine("links", "way", "f.txt")));
     }
+
+    /// <summary>
+    /// The one walk tells whoever asks each link it follows, as it ends following it, and where that leads: a link the
+    /// target of another leads through, and one on the way of what another says, before that other one - by paths, and by
+    /// handles where an isolation is held.
+    /// </summary>
+    [Fact]
+    public void EachLinkTheWalkFollows_IsTold_BeforeOneThatLeadsThroughIt()
+    {
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var files = new HarnessFactory().FileSystem;
+
+        Directory.CreateDirectory(At("target", "sub"));
+        TestLinks.DirectoryLink(At("mid"), At("target"));
+        TestLinks.DirectoryLink(At("outer"), At("mid"));
+        TestLinks.DirectoryLink(At("via"), At("mid", "sub"));
+
+        Walked();
+
+        using (TestIsolation.Hiding(At("secrets")))
+        {
+            Walked();
+        }
+
+        void Walked()
+        {
+            var told = new List<(string Link, string To)>();
+
+            Assert.Equal(At("target", "sub"), files.ResolveLinks(At("outer", "sub"), (link, to) => told.Add((link, to))));
+            Assert.Equal([(At("mid"), At("target")), (At("outer"), At("target"))], told);
+
+            told.Clear();
+
+            Assert.Equal(At("target", "sub"), files.ResolveLinks(At("via"), (link, to) => told.Add((link, to))));
+            Assert.Equal([(At("mid"), At("target")), (At("via"), At("target", "sub"))], told);
+        }
+
+        string At(params string[] names) => Path.Combine([real, .. names]);
+    }
 }

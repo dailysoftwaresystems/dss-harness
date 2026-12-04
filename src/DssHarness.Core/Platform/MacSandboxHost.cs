@@ -41,7 +41,7 @@ public sealed record MacSandboxHost(Func<string, bool> FileThere, Func<bool> Ins
     /// <summary>
     /// <paramref name="path"/>'s real spelling from the system's own <c>realpath</c>, which names each part as the file
     /// system holds it; where it cannot answer - a part not there, a path too long - every link followed as this tool
-    /// follows them (<see cref="LinkPaths.Resolve"/>).
+    /// follows them (<see cref="LinkPaths.Resolve(string)"/>).
     /// </summary>
     private static string Real(string path)
     {

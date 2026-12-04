@@ -95,8 +95,8 @@ public sealed partial class HelpTests
                 + "a shard form of its own (below). A leg is refused too where Cypress's own search fails: where it follows a link back into where "
                 + "it walks, at every depth, round until the system stops it, walks a file or reads a directory that cannot be read, looks at a "
                 + "link that leads round to itself (on a Windows leg, only where its look ends), or, but on a Windows leg, looks below a file, "
-                + "through a link or not; and where what it would look at cannot be looked at or followed here, or on a Windows leg is a file's "
-                + "link to a directory or a directory's link to a file.",
+                + "through a link or not; and where what it would look at cannot be looked at or followed here, or on a Windows leg is, or leads "
+                + "through, a file's link to a directory or a directory's link to a file.",
             "doctest's filter is a wildcard matched byte by byte, the case of ASCII letters aside,",
             "A name with a '*' or '?' that another name could match is given by its place among the tests listed, by --first and --last beside "
                 + "the command's own filters; every other by its name. On Windows, whose programs read their command line in the system's code "

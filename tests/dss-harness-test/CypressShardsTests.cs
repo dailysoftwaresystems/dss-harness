@@ -338,11 +338,12 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
 
     /// <summary>
     /// What fails Cypress's search is refused, naming why: a link back into its walk where it looks at every depth, which it
-    /// follows round until the system stops it, a walk from a file, and a file looked for below one.
+    /// follows round until the system stops it, and a pattern below a file, which dir-glob's look of the pattern as it
+    /// stands fails outside Windows before any walk from the file, as a file looked for below one fails.
     /// </summary>
     [Theory]
     [InlineData(null, "the link 'cypress/e2e/sub/loop' leads back into a directory its search walks through, below which it looks at every depth, and it follows the link round until the system stops it")]
-    [InlineData("'cypress/e2e.js/*.cy.js'", "its search walks the file 'cypress/e2e.js' as a directory, and fails there")]
+    [InlineData("'cypress/e2e.js/*.cy.js'", "its search looks for 'cypress/e2e.js/*.cy.js' below the file 'cypress/e2e.js', and fails there")]
     [InlineData("'cypress/e2e.js/a.cy.js'", "its search looks for 'cypress/e2e.js/a.cy.js' below the file 'cypress/e2e.js', and fails there")]
     public async Task What_fails_cypresss_search_is_refused(string? specPattern, string why)
     {
@@ -376,8 +377,9 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
 
     /// <summary>
     /// A link Cypress's search looks for or walks from that leads round to itself fails the search, and outside Windows one
-    /// that leads below a file, or round to itself on the way, does too, as a walk from a link to a file does and, outside
-    /// Windows, a look below one; each is refused naming why.
+    /// that leads below a file, or round to itself on the way, does too, as a walk from a link to a file does on Windows,
+    /// where dir-glob's look of the pattern below it finds nothing, and outside Windows that look, below the file; each is
+    /// refused naming why.
     /// </summary>
     [Theory]
     [InlineData("'cypress/e2e/round.cy.js'", false, "the link 'cypress/e2e/round.cy.js' leads round to itself, and its search fails there")]
@@ -385,9 +387,9 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     [InlineData("'cypress/e2e/round.cy.js/*.cy.js'", true, "the link 'cypress/e2e/round.cy.js' leads round to itself, and its search fails there")]
     [InlineData("'cypress/e2e/round.cy.js/a.cy.js'", false, "the link 'cypress/e2e/round.cy.js' leads round to itself, and its search fails there")]
     [InlineData("'cypress/e2e/below.cy.js'", false, "the link 'cypress/e2e/below.cy.js' leads below a file, and its search fails there")]
-    [InlineData("'cypress/e2e/b.cy.js/*.cy.js'", false, "its search walks the file 'cypress/e2e/b.cy.js' as a directory, and fails there")]
+    [InlineData("'cypress/e2e/b.cy.js/*.cy.js'", false, "its search looks for 'cypress/e2e/b.cy.js/*.cy.js' below the file 'cypress/e2e/b.cy.js', and fails there")]
     [InlineData("'cypress/e2e/b.cy.js/*.cy.js'", true, "its search walks the file 'cypress/e2e/b.cy.js' as a directory, and fails there")]
-    [InlineData("'cypress/e2e/b.cy.js/sub/*.cy.js'", false, "its search looks for 'cypress/e2e/b.cy.js/sub' below the file 'cypress/e2e/b.cy.js', and fails there")]
+    [InlineData("'cypress/e2e/b.cy.js/sub/*.cy.js'", false, "its search looks for 'cypress/e2e/b.cy.js/sub/*.cy.js' below the file 'cypress/e2e/b.cy.js', and fails there")]
     public async Task What_fails_cypresss_search_at_a_link_is_refused(string specPattern, bool windows, string why)
     {
         FileLinked(specPattern);
@@ -399,10 +401,11 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
 
     /// <summary>
     /// What Cypress's search would read that cannot be read here refuses the search naming it, on either leg: a directory it
-    /// walks into, whose reading fails fast-glob's search, a spec file it lists or a path it looks for that cannot be looked
-    /// at here, which is not there to the asks of whether a file or a directory is, as this machine answers for a path this
-    /// process may not look at, and a link it looks for, through - on its way too - or past that cannot be followed here,
-    /// where what the leg's system answers it cannot be told.
+    /// walks into, whose reading fails fast-glob's search, a spec file it lists, a path it looks for or the path of an
+    /// excluding pattern dir-glob looks at that cannot be looked at here, which is not there to the asks of whether a file
+    /// or a directory is, as this machine answers for a path this process may not look at, an entry its directory read gives
+    /// that is not there to look at again, and a link it looks for, through - on its way too - or past that cannot be
+    /// followed here, where what the leg's system answers it cannot be told.
     /// </summary>
     [Theory]
     [InlineData(false, "'cypress/e2e/*/*.cy.js'", "directory", "cypress/e2e/sub", false, "its search cannot read the directory 'cypress/e2e/sub', and fails there")]
@@ -415,7 +418,10 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     [InlineData(true, "'cypress/e2e/b.cy.js'", "link", "cypress/e2e/b.cy.js", false, "what is at 'cypress/e2e/b.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
     [InlineData(false, "'cypress/e2e/linked/c.cy.js'", "link", "cypress/e2e/linked", false, "what is at 'cypress/e2e/linked' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
     [InlineData(false, "'cypress/e2e/linked/c.cy.js'", "link", "cypress/e2e/linked", true, "what is at 'cypress/e2e/linked' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
-    public async Task What_cannot_be_read_here_is_refused_naming_it(bool files, string specPattern, string what, string place, bool windows, string why)
+    [InlineData(false, "'cypress/e2e/*.cy.js'", "gone", "cypress/e2e/a.cy.js", false, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
+    [InlineData(false, "'cypress/e2e/*.cy.js'", "gone", "cypress/e2e/a.cy.js", true, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
+    [InlineData(false, "'cypress/e2e/*.cy.js'", "name", "cypress/e2e/sub", false, "what is at 'cypress/e2e/sub' cannot be looked at or followed here, so what Cypress's own search does there cannot be told", "'cypress/e2e/sub'")]
+    public async Task What_cannot_be_read_here_is_refused_naming_it(bool files, string specPattern, string what, string place, bool windows, string why, string? excludeSpecPattern = null)
     {
         if (files)
         {
@@ -423,7 +429,7 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
         }
         else
         {
-            Linked(specPattern, null);
+            Linked(specPattern, excludeSpecPattern);
         }
 
         var tests = Tests("cypress|run") with { Files = new Unreadable(what, _temp.Combine(place)), Platform = windows ? PlatformNames.Windows : PlatformNames.Linux };
@@ -480,18 +486,53 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     }
 
     /// <summary>
+    /// A spec file Cypress's search lists whose name is no UTF-8, which Linux keeps and this machine reads with each such byte
+    /// as U+FFFD - a name it cannot look at again - is refused naming it as read: never passed over as nothing there, which
+    /// would leave out of every shard a spec file the whole run lists. Linux alone keeps such a name: macOS's file system
+    /// keeps none, where the test is skipped, and on Windows every name is text.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task A_spec_file_whose_name_this_machine_cannot_spell_is_refused_naming_it()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux keeps a name that is no UTF-8, as macOS's keeps none; on Windows every name is text.");
+
+        _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
+        _temp.WriteFile("cypress.config.ts", "module.exports = { e2e: { specPattern: 'cypress/e2e/**/*.cy.js' } };\n");
+
+        byte[] odd = [.. Encoding.UTF8.GetBytes(_temp.Combine("cypress/e2e")), (byte)'/', .. "m"u8.ToArray(), 0xE9, .. ".cy.js"u8.ToArray()];
+
+        Assert.SkipUnless(TestLinks.FileByBytes(odd), "This file system keeps no name that is no UTF-8.");
+
+        try
+        {
+            var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("cypress|run"), TestContext.Current.CancellationToken));
+
+            Assert.Equal("Cypress's spec files could not be found: what is at 'cypress/e2e/m\uFFFD.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told. No test was run.", listed.Message);
+        }
+        finally
+        {
+            // By its bytes: the runtime's own removal of the tree cannot name it.
+            TestLinks.RemoveByBytes(odd);
+        }
+    }
+
+    /// <summary>
     /// On a Windows leg, which keeps a link a file's or a directory's, a link of another kind than what it leads to - a file's
     /// link to a directory, a directory's link to a file - is refused naming it wherever Cypress's search would list it or
-    /// walk into it as either: met by a walk, looked for, or the root of a walk; what the stat its search takes of such a link
-    /// answers there was not read. One the search would neither list nor walk into refuses nothing. Symbolic links, which
-    /// Windows without developer mode does not let this user make, where the test is skipped; outside Windows a link is of no
-    /// kind of its own.
+    /// walk into it as either: met by a walk, looked for, or the root of a walk; and so is a link that leads through one, or
+    /// whose own target is on the way through one, naming the link it leads through: what the stat its search takes of such
+    /// a link, or through one, answers there was not read. One the search would neither list nor walk into refuses nothing.
+    /// Symbolic links, which Windows without developer mode does not let this user make, where the test is skipped; outside
+    /// Windows a link is of no kind of its own.
     /// </summary>
     [Theory]
     [InlineData("'cypress/e2e/**/*.cy.js'", "the link 'cypress/e2e/shared' is a file link that leads to a directory")]
     [InlineData("'cypress/e2e/*.cy.js'", "the link 'cypress/e2e/x.cy.js' is a directory link that leads to a file")]
     [InlineData("'cypress/e2e/x.cy.js'", "the link 'cypress/e2e/x.cy.js' is a directory link that leads to a file")]
     [InlineData("'cypress/e2e/shared/*.cy.js'", "the link 'cypress/e2e/shared' is a file link that leads to a directory")]
+    [InlineData("'cypress/e2e/chain/*.cy.js'", "the link 'cypress/e2e/chain' leads through the link 'mid', a file link that leads to a directory")]
+    [InlineData("'cypress/e2e/via/*.cy.js'", "the link 'cypress/e2e/via' leads through the link 'mid', a file link that leads to a directory")]
     [InlineData("'cypress/e2e/a*.cy.js'", null)]
     public async Task A_link_of_another_kind_than_what_it_leads_to_is_refused_on_a_windows_leg(string specPattern, string? why)
     {
@@ -499,10 +540,16 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
 
         _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
         _temp.WriteFile("shared/c.cy.js", string.Empty);
+        _temp.WriteFile("shared/sub/d.cy.js", string.Empty);
         TestLinks.OrSkip(() =>
         {
             File.CreateSymbolicLink(_temp.Combine("cypress/e2e/shared"), _temp.Combine("shared"));
             Directory.CreateSymbolicLink(_temp.Combine("cypress/e2e/x.cy.js"), _temp.Combine("shared/c.cy.js"));
+
+            // A directory's link to a file's link to a directory, and one whose target is on the way through that.
+            File.CreateSymbolicLink(_temp.Combine("mid"), _temp.Combine("shared"));
+            Directory.CreateSymbolicLink(_temp.Combine("cypress/e2e/chain"), _temp.Combine("mid"));
+            Directory.CreateSymbolicLink(_temp.Combine("cypress/e2e/via"), _temp.Combine("mid/sub"));
         });
         _temp.WriteFile("cypress.config.ts", $"module.exports = {{ e2e: {{ specPattern: {specPattern} }} }};\n");
 
@@ -522,15 +569,19 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     /// <summary>
     /// A path Cypress's search looks for, or walks from, that this user may not look at - below a directory it may not search -
     /// is refused naming it, never read as one that is not there, as fast-glob's error filter lets a path not there alone
-    /// pass; a link its walk meets that leads there is passed over, as fast-glob keeps a link whose stat fails as the link it
-    /// is. Linux and macOS, where a directory's mode keeps this user out; one who looks past it, as root does, skips the test.
+    /// pass; so is a pattern there, of either kind, that dir-glob looks at as it stands, though the walk would list and enter
+    /// nothing there; a link its walk meets that leads there is passed over, as fast-glob keeps a link whose stat fails as the
+    /// link it is. Linux and macOS, where a directory's mode keeps this user out; one who looks past it, as root does, skips
+    /// the test.
     /// </summary>
     [Theory]
-    [InlineData("['cypress/e2e/*.cy.js', 'cypress/e2e/kept/p.cy.js']", "cypress/e2e/kept/p.cy.js")]
-    [InlineData("'cypress/e2e/kept/deep/*.cy.js'", "cypress/e2e/kept/deep")]
-    [InlineData("'cypress/e2e/*.cy.js'", null)]
+    [InlineData("specPattern: ['cypress/e2e/*.cy.js', 'cypress/e2e/kept/p.cy.js']", "cypress/e2e/kept/p.cy.js")]
+    [InlineData("specPattern: 'cypress/e2e/kept/deep/*.cy.js'", "cypress/e2e/kept/deep")]
+    [InlineData("specPattern: 'cypress/e2e/kept/*.cy.ts'", "cypress/e2e/kept/*.cy.ts")]
+    [InlineData("specPattern: 'cypress/e2e/*.cy.js', excludeSpecPattern: 'cypress/e2e/kept/**'", "cypress/e2e/kept/**")]
+    [InlineData("specPattern: 'cypress/e2e/*.cy.js'", null)]
     [UnsupportedOSPlatform("windows")]
-    public async Task A_path_this_user_may_not_look_at_is_refused_naming_it_where_the_search_looks_for_it(string specPattern, string? place)
+    public async Task A_path_this_user_may_not_look_at_is_refused_naming_it_where_the_search_looks_for_it(string block, string? place)
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "A directory's mode keeps this user out on Linux and macOS alone.");
 
@@ -538,7 +589,7 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
         _temp.WriteFile("cypress/e2e/kept/p.cy.js", string.Empty);
         _temp.WriteFile("cypress/e2e/kept/deep/d.cy.js", string.Empty);
         File.CreateSymbolicLink(_temp.Combine("cypress/e2e/hidden.cy.js"), _temp.Combine("cypress/e2e/kept/p.cy.js"));
-        _temp.WriteFile("cypress.config.ts", $"module.exports = {{ e2e: {{ specPattern: {specPattern} }} }};\n");
+        _temp.WriteFile("cypress.config.ts", $"module.exports = {{ e2e: {{ {block} }} }};\n");
 
         var kept = _temp.Combine("cypress/e2e/kept");
 
@@ -993,7 +1044,8 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     /// <summary>
     /// This machine's file system, but for <paramref name="place"/>, which cannot be read here as <paramref name="what"/>
     /// says: a directory's entries, what a name is - no file and no directory to the asks of whether one is there, as this
-    /// machine answers them for a path this process may not look at - or where a link leads.
+    /// machine answers them for a path this process may not look at - where a link leads, or, as <c>gone</c>, what an entry
+    /// its directory read gives is, which the one ask finds nothing at, as at a name this machine cannot look at again.
     /// </summary>
     private sealed class Unreadable(string what, string place) : PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create()))
     {
@@ -1005,9 +1057,11 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
 
         public override IEnumerable<string> EnumerateDirectories(string path) => Is("directory", path) ? throw Denied(path) : base.EnumerateDirectories(path);
 
-        public override PathKind KindOf(string path) => Is("name", path) ? throw Denied(path) : base.KindOf(path);
+        public override PathKind KindOf(string path) => Is("name", path) ? throw Denied(path) : Is("gone", path) ? PathKind.None : base.KindOf(path);
 
         public override string ResolveLinks(string path) => Is("link", path) ? throw Denied(path) : base.ResolveLinks(path);
+
+        public override string ResolveLinks(string path, Action<string, string> followed) => Is("link", path) ? throw Denied(path) : base.ResolveLinks(path, followed);
 
         private bool Is(string kind, string path)
             => string.Equals(what, kind, StringComparison.Ordinal) && string.Equals(Path.GetFullPath(path), Path.GetFullPath(place), StringComparison.Ordinal);

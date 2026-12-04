@@ -63,13 +63,17 @@ internal abstract class HeldLinkWalk
     /// </summary>
     /// <param name="path">The path.</param>
     /// <param name="itself">Whether what is at it is asked about, a link as itself, and not what that leads to.</param>
+    /// <param name="telling">
+    /// Told each link the walk follows, as <see cref="LinkWalk"/> tells it: once, as it ends following it, by where the link
+    /// is and where it leads; none where nobody asks.
+    /// </param>
     /// <exception cref="IOException">A link on the way could not be read, or they lead round to each other.</exception>
-    public HeldReach To(string path, bool itself)
+    public HeldReach To(string path, bool itself, Action<string, string>? telling = null)
     {
         ArgumentNullException.ThrowIfNull(path);
 
         var rest = new Stack<(string Name, string? Followed)>();
-        var walk = new Walking(this, path, itself, rest, borrowed: null);
+        var walk = new Walking(this, path, itself, rest, borrowed: null, telling);
 
         return walk.Run(walk.Begin(IsElsewhere(path) ? path : Whole(path, null)));
     }
@@ -106,8 +110,11 @@ internal abstract class HeldLinkWalk
     /// <param name="Name">The entry's name there.</param>
     private sealed record Place(string Path, string Named, bool Hidden, PathKind Kind, HeldDirectory? Directory = null, HeldDirectory? Parent = null, string? Name = null);
 
-    /// <summary>One walk: what is still to be walked, the links being followed, and what each link followed led to, held.</summary>
-    private sealed class Walking(HeldLinkWalk walk, string path, bool itself, Stack<(string Name, string? Followed)> rest, HeldDirectory? borrowed)
+    /// <summary>
+    /// One walk: what is still to be walked, the links being followed, and what each link followed led to, held; each link
+    /// followed told to <paramref name="telling"/>, where something asks.
+    /// </summary>
+    private sealed class Walking(HeldLinkWalk walk, string path, bool itself, Stack<(string Name, string? Followed)> rest, HeldDirectory? borrowed, Action<string, string>? telling = null)
     {
         private readonly HashSet<string> _following = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Place> _known = new(StringComparer.Ordinal);
@@ -140,6 +147,7 @@ internal abstract class HeldLinkWalk
                     {
                         _following.Remove(followed);
                         _known[followed] = at;
+                        telling?.Invoke(followed, at.Path);
                         Keep(at.Directory);
                         Keep(at.Parent);
                         continue;

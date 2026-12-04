@@ -31,6 +31,8 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
 
     public string ResolveLinks(string path) => LinkPaths.Resolve(path);
 
+    public string ResolveLinks(string path, Action<string, string> followed) => LinkPaths.Resolve(path, followed);
+
     public void CreateDirectory(string path) => Directory.CreateDirectory(path);
 
     public void DeleteFile(string path)
@@ -250,7 +252,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     /// through every link along it, then the nearest directory there that exists.
     /// </summary>
     /// <remarks>
-    /// Followed through <see cref="LinkPaths.Resolve"/>, the one walk of links, before any directory along it is asked
+    /// Followed through <see cref="LinkPaths.Resolve(string)"/>, the one walk of links, before any directory along it is asked
     /// whether it exists, so a chain of links however long is followed by that walk and never by the system's, whose bound
     /// on a chain would leave the path as written. A build directory linked onto another disk is on that disk, and
     /// measured through the path as written it was the room of the disk the link sits on. A directory not made yet will be

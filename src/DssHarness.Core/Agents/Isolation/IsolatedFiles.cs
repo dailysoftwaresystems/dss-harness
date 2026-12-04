@@ -47,6 +47,11 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
     public string ResolveLinks(string path) => Asked(path, itself: false, whole.ResolveLinks, reach => reach.Path);
 
     /// <inheritdoc/>
+    /// <remarks>Where the walk led, as <see cref="ResolveLinks(string)"/>; a link whose following ends in a hidden place is not told.</remarks>
+    public string ResolveLinks(string path, Action<string, string> followed)
+        => Asked(path, itself: false, one => whole.ResolveLinks(one, followed), reach => reach.Path, followed);
+
+    /// <inheritdoc/>
     public void CreateDirectory(string path) => whole.CreateDirectory(path);
 
     /// <inheritdoc/>
@@ -387,15 +392,18 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
         return new HiddenPlaces(whole, profile.Hidden, [.. profile.Writes.Select(write => write.Path), .. profile.Reads], dosDevice);
     }
 
-    /// <summary>What <paramref name="answer"/> says of where <paramref name="path"/> leads, walked; what <paramref name="unheld"/> says where nothing is hidden.</summary>
-    private T Asked<T>(string path, bool itself, Func<string, T> unheld, Func<HeldReach, T> answer)
+    /// <summary>
+    /// What <paramref name="answer"/> says of where <paramref name="path"/> leads, walked, each link the walk follows told to
+    /// <paramref name="telling"/> where something asks; what <paramref name="unheld"/> says where nothing is hidden.
+    /// </summary>
+    private T Asked<T>(string path, bool itself, Func<string, T> unheld, Func<HeldReach, T> answer, Action<string, string>? telling = null)
     {
         if (Held(path) is not { } places)
         {
             return unheld(path);
         }
 
-        using var reach = places.Reach(path, itself);
+        using var reach = places.Reach(path, itself, telling);
 
         return answer(reach);
     }

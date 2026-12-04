@@ -1087,6 +1087,9 @@ public sealed class ImplementationFlowTests
         public string ResolveLinks(string path) => inner.ResolveLinks(path);
 
         /// <inheritdoc/>
+        public string ResolveLinks(string path, Action<string, string> followed) => inner.ResolveLinks(path, followed);
+
+        /// <inheritdoc/>
         public void CreateDirectory(string path) => inner.CreateDirectory(path);
 
         /// <inheritdoc/>

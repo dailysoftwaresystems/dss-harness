@@ -33,6 +33,18 @@ public interface IFileSystem
     /// <exception cref="LinkCycleException">The links form a cycle.</exception>
     string ResolveLinks(string path);
 
+    /// <summary>
+    /// As <see cref="ResolveLinks(string)"/>, by the same one walk, telling <paramref name="followed"/> each link it follows
+    /// on the way, once, as it ends following it: by where the link is, with no link on the way to it, and where it leads,
+    /// every link after it followed too - a link its target leads through, and one on the way of what it says, before it,
+    /// and the path's own link, where it ends at one, last. A link whose following ends in a hidden place is not told.
+    /// </summary>
+    /// <param name="path">The path.</param>
+    /// <param name="followed">Told each link followed, and where it leads.</param>
+    /// <exception cref="IOException">A link could not be read.</exception>
+    /// <exception cref="LinkCycleException">The links form a cycle.</exception>
+    string ResolveLinks(string path, Action<string, string> followed);
+
     /// <summary>Creates a directory and any missing parents. No-op when it exists.</summary>
     void CreateDirectory(string path);
 

@@ -3,7 +3,7 @@ namespace DssHarness.Core.FileSystem;
 /// <summary>
 /// The one walk of the links along a path, a name at a time: each link replaced by where it leads, worked out once and
 /// kept, so one met again, through another that leads through it, is never followed twice. A link met while where it leads
-/// is still being worked out leads back to itself: the cycle the walk ends at. <see cref="LinkPaths.Resolve"/> is the walk
+/// is still being worked out leads back to itself: the cycle the walk ends at. <see cref="LinkPaths.Resolve(string)"/> is the walk
 /// as it is, by paths; what hides places walks by handles (<see cref="HeldLinkWalk"/>), taking what a path and a link say
 /// the same way (<see cref="Put"/>, <see cref="Cycle"/>).
 /// </summary>
@@ -27,7 +27,12 @@ namespace DssHarness.Core.FileSystem;
 /// Where each link and each directory met leads, by its path, for one walk: so one met again on the way, through another link,
 /// is not asked about twice. With each one in it are the directories above where that leads.
 /// </param>
-internal class LinkWalk(IDictionary<string, LinkWalk.Place> known)
+/// <param name="telling">
+/// Told each link the walk follows, once, as it ends following it: by where the link is, with no link on the way to it, and
+/// where it leads, every link after it followed too - so a link that one leads through, or that is on the way of what one
+/// says, is told before it. None where nobody asks.
+/// </param>
+internal class LinkWalk(IDictionary<string, LinkWalk.Place> known, Action<string, string>? telling = null)
 {
     /// <summary>The name of the directory above.</summary>
     private const string Above = "..";
@@ -53,6 +58,7 @@ internal class LinkWalk(IDictionary<string, LinkWalk.Place> known)
             {
                 following.Remove(followed);
                 known[followed] = at;
+                telling?.Invoke(followed, at.Path);
                 continue;
             }
 

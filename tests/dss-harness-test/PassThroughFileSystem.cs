@@ -20,6 +20,8 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 
     public virtual string ResolveLinks(string path) => inner.ResolveLinks(path);
 
+    public virtual string ResolveLinks(string path, Action<string, string> followed) => inner.ResolveLinks(path, followed);
+
     public virtual void CreateDirectory(string path) => inner.CreateDirectory(path);
 
     public virtual void DeleteFile(string path) => inner.DeleteFile(path);
@@ -167,6 +169,8 @@ internal sealed class LooksThrough(IFileSystem inner, string link) : PassThrough
     public override PathKind KindOf(string path) => base.KindOf(Seen(path));
 
     public override string ResolveLinks(string path) => base.ResolveLinks(Seen(path));
+
+    public override string ResolveLinks(string path, Action<string, string> followed) => base.ResolveLinks(Seen(path), followed);
 
     public override bool IsLink(string path) => base.IsLink(Seen(path));
 
