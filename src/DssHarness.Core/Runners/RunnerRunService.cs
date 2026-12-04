@@ -46,6 +46,9 @@ public sealed record RunnerRunRequest
     /// </summary>
     public IReadOnlyDictionary<string, string> Inputs { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
 
+    /// <summary>Who gave <see cref="Inputs"/>: a person, or an agent's call, whose values are held to more (<see cref="ActionInputs"/>).</summary>
+    public InputsGivenBy InputsGivenBy { get; init; }
+
     /// <summary>
     /// Whether the command line named this runner, and so reaches it with <c>run --input</c>: false for
     /// a runner a run check starts, whose refusals then never offer a value that way.
@@ -555,6 +558,7 @@ public sealed class RunnerRunService(
     /// <param name="time">Whether <c>--time</c> was given.</param>
     /// <param name="inputs">What <c>--input</c> gave, each handed over as it was read.</param>
     /// <param name="manualSteps">What <c>--manual-step</c> named, each handed over by name.</param>
+    /// <param name="givenBy">Who gave <paramref name="inputs"/>: an agent's call's are handed over saying so (<see cref="CommandLineInputs.AgentOption"/>).</param>
     /// <remarks>
     /// <c>--legs</c> and <c>--json</c> are the dispatch's own; the lock and the staging are this
     /// machine's decisions about its own state. The inputs are not: a leg on another machine running
@@ -566,7 +570,8 @@ public sealed class RunnerRunService(
         string runnerName,
         bool time,
         IReadOnlyDictionary<string, string> inputs,
-        IReadOnlyList<string>? manualSteps)
+        IReadOnlyList<string>? manualSteps,
+        InputsGivenBy givenBy = InputsGivenBy.Person)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(runnerName);
 
@@ -575,6 +580,9 @@ public sealed class RunnerRunService(
             runnerName,
             .. time ? ["--time"] : Array.Empty<string>(),
             .. CommandLineInputs.Arguments(inputs),
+
+            // Who gave them goes with them: the machine the leg runs on holds an agent's values to more, by its own.
+            .. givenBy == InputsGivenBy.Agent ? [CommandLineInputs.AgentOption] : Array.Empty<string>(),
             .. (manualSteps ?? []).SelectMany(step => new[] { StepSelection.Option, step }),
         ];
     }
@@ -796,7 +804,7 @@ public sealed class RunnerRunService(
         // for a leg it runs, and again before the leg waits for its slot; for a leg a WSL distribution runs, by the
         // distribution's, asked of it before the leg waits; and on an ssh host by the host's, before the host admits it -
         // and refused here as well, as the last line of defence, by the values of the machine this leg runs on.
-        var resolved = ActionInputs.Resolve(file, request.Inputs, values.Supplied);
+        var resolved = ActionInputs.Resolve(file, request.Inputs, values.Supplied, request.InputsGivenBy, values.SecretNames);
 
         ActionInputs.Require(file.Path, request.Layout.RunnerEnvDirectory, resolved.Missing, resolved.Refused, values.Redact);
 

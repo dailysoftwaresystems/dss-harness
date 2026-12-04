@@ -1094,7 +1094,8 @@ public static class AgentMeasureSupport
         + "passed where the leg passed, failed where its build or its tests failed. Anything else is answered unmeasured, with the reason - "
         + "a leg that is not declared, a configuration the leg does not build, a leg refused, skipped or stopped, a filter that matched no test - "
         + "for nothing of the cell was measured. A failed leg's answer holds red: the phase that did not pass, the digest of what it printed with the "
-        + "lines it does not hold, and its log where you may read it. The answer names where the run's records are. The id of the call is what your record's measuredBy cites.";
+        + "lines it does not hold, and its log where you may read it; a leg that neither passed nor failed holds the same as unpassed. "
+        + "The answer names where the run's records are. The id of the call is what your record's measuredBy cites.";
 
     /// <summary>What the tool asks, as its input schema says it.</summary>
     public const string Asked =
@@ -1130,7 +1131,8 @@ public static class AgentMeasureSupport
     /// <summary>
     /// What <paramref name="call"/> answered, as the agent is given it and its records keep it: the call's leg, variant,
     /// filter and cell said back with its result (<see cref="AgentMeasureAnswer.Result"/>), the verdict, detail and reason
-    /// where there are any, a red leg's entry as a leg step hands it (<see cref="AgentMeasureAnswer.Red"/>), where the run's
+    /// where there are any, a red leg's entry as a leg step hands it (<see cref="AgentMeasureAnswer.Red"/>) or the same entry
+    /// of a leg that neither passed nor is red (<see cref="AgentMeasureAnswer.Unpassed"/>), where the run's
     /// records are where a run was made, and where the call's own are.
     /// </summary>
     /// <param name="call">The call, as the agent made it.</param>
@@ -1167,6 +1169,11 @@ public static class AgentMeasureSupport
         if (answer.Red is { } red)
         {
             said["red"] = red.DeepClone();
+        }
+
+        if (answer.Unpassed is { } unpassed)
+        {
+            said["unpassed"] = unpassed.DeepClone();
         }
 
         if (answer.RunDirectory is { Length: > 0 } run)
@@ -1227,6 +1234,13 @@ public sealed record AgentMeasureCall(string Id, string Leg, string Variant, str
 {
     /// <summary>Whether the agent may read a file, by its path: a red leg's log is named in the answer only where it may - none where no reader is given (<see cref="AgentLegCalls.ReadsNothing"/>).</summary>
     public Func<string, bool> Reads { get; init; } = AgentLegCalls.ReadsNothing;
+
+    /// <summary>
+    /// What the call's legs hold of the main tree once each that works in it is admitted, for its work - a side-task's
+    /// hold of the main tree's write lock, handed by its runtime (<see cref="Runs.LegRunRequest.TreeHold"/>) - or
+    /// <see langword="null"/> where they hold nothing of it: a step's agent's legs work in its own tree.
+    /// </summary>
+    public Func<CancellationToken, Task<IDisposable?>>? HoldTree { get; init; }
 }
 
 /// <summary>
@@ -1252,6 +1266,14 @@ public sealed record AgentMeasureAnswer(bool Measured, bool Passed, string Verdi
     /// the leg is not red.
     /// </summary>
     public System.Text.Json.Nodes.JsonObject? Red { get; init; }
+
+    /// <summary>
+    /// What the leg showed where it neither passed nor is red - it reached no verdict of its own, or it failed in a way that
+    /// is no finding about the code - by the owner of a red leg's entry (<see cref="Orchestration.Flow.LegRedEntry.Unpassed"/>):
+    /// the phase it ended in, the digest of what it printed with the lines it does not hold, and its log where the agent may
+    /// read it; null where the leg passed, is red, or no leg ran.
+    /// </summary>
+    public System.Text.Json.Nodes.JsonObject? Unpassed { get; init; }
 
     /// <summary>The call's result, as its answer and its record spell it: <c>unmeasured</c>, <c>passed</c> or <c>failed</c>.</summary>
     public string Result => !Measured ? Results[2] : Passed ? Results[0] : Results[1];

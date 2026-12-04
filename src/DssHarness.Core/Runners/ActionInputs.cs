@@ -29,10 +29,26 @@ public sealed record ResolvedInputs
     public IReadOnlyList<string> Refused { get; init; } = [];
 }
 
+/// <summary>Who gave the values a run's inputs were given (<see cref="ActionInputs"/>), which says what each value may be.</summary>
+public enum InputsGivenBy
+{
+    /// <summary>A person, with <c>run --input</c>: each value over what the runner's <c>.env</c> supplies and the input's default.</summary>
+    Person,
+
+    /// <summary>
+    /// An agent's <c>run_runner</c> call: never a value over one the runner's <c>.env</c> or secrets supply, and never one
+    /// that begins with <c>-</c>, which its program would read as an option, unless the input's own pattern takes it.
+    /// </summary>
+    Agent,
+}
+
 /// <summary>
 /// The one rule an action's inputs are given their values by - what <c>run --input</c> gave, else what the runner's
 /// <c>.env</c> directory supplies under that name, else the input's own default - and held to what each declares: a
-/// value when it is <c>required</c>, its <c>pattern</c>, and the items its <c>separator</c> parts.
+/// value when it is <c>required</c>, its <c>pattern</c>, and the items its <c>separator</c> parts. What an agent's call
+/// gives (<see cref="InputsGivenBy.Agent"/>) is held to more: it never overrides a value the runner's <c>.env</c> or
+/// secrets supply - the runner's own values, which may name where its work is sent - and never begins with <c>-</c>,
+/// which the program it reaches would read as an option, unless the input's own pattern takes it.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -66,17 +82,25 @@ public static class ActionInputs
     /// to its declaration - it is the value every machine uses - and an input given nothing is that machine's to resolve,
     /// a required one with none its to refuse.
     /// </param>
+    /// <param name="givenBy">Who gave <paramref name="given"/>: a person, or an agent's call, whose values are held to more.</param>
+    /// <param name="secretNames">
+    /// The names the runner's secrets hold on the machine the steps run on, where <paramref name="values"/> is that
+    /// machine's: an agent's call never gives an input so named. None where left out.
+    /// </param>
     public static ResolvedInputs Resolve(
         ActionFile file,
         IReadOnlyDictionary<string, string> given,
-        IReadOnlyDictionary<string, string>? values)
+        IReadOnlyDictionary<string, string>? values,
+        InputsGivenBy givenBy = InputsGivenBy.Person,
+        IReadOnlyCollection<string>? secretNames = null)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(given);
 
         var missing = new List<string>();
         var refused = new List<string>();
-        var action = Resolve(file.Inputs, given, values, missing, refused, step: null);
+        var giver = new Giver(givenBy, secretNames ?? []);
+        var action = Resolve(file.Inputs, given, values, giver, missing, refused, step: null);
 
         // Each step's own, by the same rule - only the steps this run runs are in the file by now, so a step left out
         // never refuses a run over an input nothing gave it.
@@ -84,7 +108,7 @@ public static class ActionInputs
             .Where(step => step.Inputs.Count > 0)
             .ToDictionary(
                 step => step.Name,
-                step => Resolve(step.Inputs, given, values, missing, refused, step.Name),
+                step => Resolve(step.Inputs, given, values, giver, missing, refused, step.Name),
                 StringComparer.Ordinal);
 
         return new ResolvedInputs { Action = action, Steps = steps, Missing = missing, Refused = refused };
@@ -303,13 +327,14 @@ public static class ActionInputs
 
     /// <summary>
     /// The value of every input in <paramref name="declared"/> that has one here, each value its declaration refuses added
-    /// to <paramref name="refused"/>, and each required one with none to <paramref name="missing"/> - named with its step,
-    /// where it is one of a step's.
+    /// to <paramref name="refused"/> - and each an agent's call gave that it may not give (<see cref="Giver.Refusal"/>) -
+    /// and each required one with none to <paramref name="missing"/> - named with its step, where it is one of a step's.
     /// </summary>
     private static IReadOnlyDictionary<string, string> Resolve(
         IEnumerable<ActionInput> declared,
         IReadOnlyDictionary<string, string> given,
         IReadOnlyDictionary<string, string>? values,
+        Giver giver,
         List<string> missing,
         List<string> refused,
         string? step)
@@ -318,7 +343,15 @@ public static class ActionInputs
 
         foreach (var input in declared)
         {
-            var (value, from) = given.TryGetValue(input.Name, out var typed) ? (typed, $"given with {CommandLineInputs.Option}")
+            var named = $"input '{input.Name}'{(step is null ? string.Empty : $" of step '{step}'")}";
+
+            if (given.TryGetValue(input.Name, out var asked) && giver.Refusal(input, asked, values) is { } kept)
+            {
+                refused.Add($"{named}, {giver.Said}, {kept}");
+                continue;
+            }
+
+            var (value, from) = given.TryGetValue(input.Name, out var typed) ? (typed, giver.Said)
                 : values is null ? (null, null)
                 : values.TryGetValue(input.Name, out var supplied) ? (supplied, "from the runner's .env")
                 : input.Default is { } fallback ? (fallback, "its default")
@@ -339,10 +372,49 @@ public static class ActionInputs
 
             if (input.Refusal(value) is { } refusal)
             {
-                refused.Add($"input '{input.Name}'{(step is null ? string.Empty : $" of step '{step}'")}, {from}, {refusal}");
+                refused.Add($"{named}, {from}, {refusal}");
             }
         }
 
         return resolved;
+    }
+
+    /// <summary>Who gave a run's values, and what the giver may not give: the one place an agent's values are held to more than a person's.</summary>
+    /// <param name="By">Who gave them.</param>
+    /// <param name="SecretNames">The names the runner's secrets hold on the machine the steps run on; none where its values are another machine's.</param>
+    private sealed record Giver(InputsGivenBy By, IReadOnlyCollection<string> SecretNames)
+    {
+        /// <summary>Where a given value came from, as a refusal says it.</summary>
+        public string Said => By == InputsGivenBy.Agent ? "given by an agent's call" : $"given with {CommandLineInputs.Option}";
+
+        /// <summary>
+        /// Why <paramref name="value"/>, given <paramref name="input"/>, is one this giver may not give, as what follows
+        /// where it came from; null where it may - every value a person gives, whatever its declaration says of it then.
+        /// An agent's call never overrides what the runner's <c>.env</c> supplies here - the match a value is supplied by,
+        /// exact - or names one of its secrets - matched as the environment a secret is handed in may match it, whatever
+        /// the case - and never gives a value that begins with <c>-</c>, which its program would read as an option, unless
+        /// the input's pattern takes it.
+        /// </summary>
+        public string? Refusal(ActionInput input, string value, IReadOnlyDictionary<string, string>? values)
+        {
+            if (By != InputsGivenBy.Agent)
+            {
+                return null;
+            }
+
+            if (values is not null && values.ContainsKey(input.Name))
+            {
+                return "is one the runner's .env supplies, which an agent's call never overrides: leave it out of the call";
+            }
+
+            if (SecretNames.Any(secret => string.Equals(secret, input.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                return "is named as one of the runner's secrets, which an agent's call never gives a value in place of: leave it out of the call";
+            }
+
+            return value.StartsWith('-') && (input.Pattern is null || input.Refusal(value) is not null)
+                ? $"is '{value}', which begins with '-', so its program would read it as an option: an agent's call gives none unless the input's pattern takes it"
+                : null;
+        }
     }
 }

@@ -9,6 +9,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Runners;
 using DssHarness.Core.Runs;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -43,7 +44,10 @@ public sealed record FlowLegToolsGround(HarnessContext Context, string Tree, boo
 /// its one owner (<see cref="LegRedEntry"/>), its log named only where the agent may read it. <c>measure</c> tests one
 /// cell through the test service; <c>build_leg</c> builds through the build service, as a <c>build</c> step does;
 /// <c>run_runner</c> runs a runner the configuration declares through the runner service, as a <c>run</c> step does - one
-/// that writes the tree in the agent's tree itself, and only where the agent writes the tree unnarrowed.
+/// that writes the tree in the agent's tree itself, and only where the agent writes the tree unnarrowed, as the runner
+/// service asks it by the declaration the legs run with. What a call's legs hold of the main tree is the call's to hand
+/// (<see cref="AgentBuildCall.HoldTree"/>) and the leg run's to take, in its order: once each leg that works in the tree
+/// is admitted, never while it waits for its slot.
 /// </summary>
 /// <param name="fileSystem">Keeps each call's ledger and red logs.</param>
 /// <param name="output">Says a write of a call's ledger the file system refused as its legs' run went.</param>
@@ -94,22 +98,27 @@ public sealed class FlowLegTools(IFileSystem fileSystem, IHarnessOutput output, 
     /// entry as a leg step hands it; a leg that passed is measured and passed; and every other verdict - a leg that reached
     /// none of its own (refused by a lock, skipped, not admitted, stopped, its inputs moved) or a failure that is no finding
     /// about the code (a filter that matched no test, a log another run's, no verdict reached) - measured nothing of the
-    /// cell, and is answered unmeasured with the leg's own words as why. A leg that is not declared, a configuration the leg
+    /// cell, and is answered unmeasured with the leg's own words as why and what it showed, by the owner of a red leg's
+    /// entry (<see cref="LegRedEntry.Unpassed"/>): its last lines and its log. A leg that is not declared, a configuration the leg
     /// does not build, a run its isolation or its use case refused, or one that ended before its leg said anything, is
-    /// answered unmeasured too, with the reason.
+    /// answered unmeasured too, with the reason. The leg is named, after the door, as the configuration declares it - the
+    /// one spelling the selection resolves a typed name to (<see cref="DeclaredName.In"/>) - so a leg asked in another case
+    /// is run, and its line found, by the name its ledger gives it.
     /// </summary>
     private async Task<AgentMeasureAnswer> MeasuredAsync(FlowLegToolsGround at, AgentMeasureCall call, CancellationToken cancellationToken)
     {
         var config = at.Context.Config;
 
-        if (!config.Legs.TryGetValue(call.Leg, out var leg))
+        if (DeclaredName.In(config.Legs.Keys, call.Leg) is not { } declared)
         {
             return Unmeasured($"no leg '{call.Leg}' is declared: the run's legs are {string.Join(", ", config.Legs.Keys.Order(StringComparer.Ordinal))}");
         }
 
+        var leg = config.Legs[declared];
+
         if (!string.Equals(call.Variant, leg.Config, StringComparison.Ordinal))
         {
-            return Unmeasured($"the leg '{call.Leg}' builds the configuration '{leg.Config}'");
+            return Unmeasured($"the leg '{declared}' builds the configuration '{leg.Config}'");
         }
 
         var request = RequestOf(at, call.Records, $"the {AgentMeasureSupport.ToolName} call '{call.Id}' of {at.Who}");
@@ -124,11 +133,12 @@ public sealed class FlowLegTools(IFileSystem fileSystem, IHarnessOutput output, 
                     new TestLegsRequest
                     {
                         Directory = at.Tree,
-                        LegNames = [call.Leg],
+                        LegNames = [declared],
                         Filters = call.Filter.Length > 0 ? [call.Filter] : [],
                         LocalCopy = at.LocalCopy,
                         Watch = kept,
                         Isolation = legIsolation,
+                        TreeHold = call.HoldTree,
                         Priority = at.Priority,
                     },
                     RunId.New(),
@@ -145,9 +155,9 @@ public sealed class FlowLegTools(IFileSystem fileSystem, IHarnessOutput output, 
             return Unmeasured(ran.Refusal!);
         }
 
-        var line = result.Report.Lines.FirstOrDefault(one => one.Leg == call.Leg);
+        var line = result.Report.Lines.FirstOrDefault(one => one.Leg == declared);
 
-        if (FlowStepLegs.EndedOutsideItsLegs(result, [call.Leg]) || line is null)
+        if (FlowStepLegs.EndedOutsideItsLegs(result, [declared]) || line is null)
         {
             return Unmeasured(result.Message) with { RunDirectory = result.RunDirectory };
         }
@@ -166,7 +176,10 @@ public sealed class FlowLegTools(IFileSystem fileSystem, IHarnessOutput output, 
                 Passed: false,
                 verdict,
                 line.Detail,
-                $"the leg '{call.Leg}' came to {verdict}, which measures nothing of the cell{(line.Detail is { Length: > 0 } said ? $": {said}" : string.Empty)}"),
+                $"the leg '{declared}' came to {verdict}, which measures nothing of the cell{(line.Detail is { Length: > 0 } said ? $": {said}" : string.Empty)}")
+            {
+                Unpassed = LegRedEntry.Unpassed(line, LogsFor(request, call.Reads)),
+            },
         }) with { RunDirectory = result.RunDirectory };
 
         static AgentMeasureAnswer Unmeasured(string why) => new(Measured: false, Passed: false, Verdict: string.Empty, Detail: null, Reason: why);
@@ -186,6 +199,7 @@ public sealed class FlowLegTools(IFileSystem fileSystem, IHarnessOutput output, 
                     LocalCopy = at.LocalCopy,
                     Watch = kept,
                     Isolation = legIsolation,
+                    TreeHold = call.HoldTree,
                     Priority = at.Priority,
                 },
                 RunId.New(),
@@ -194,33 +208,29 @@ public sealed class FlowLegTools(IFileSystem fileSystem, IHarnessOutput output, 
 
     /// <summary>
     /// One <c>run_runner</c> call answered: the runner it names - one the configuration declares - run through the runner
-    /// service on the legs it names, the runner's own where it names none, as a <c>run</c> step runs it. A runner that writes
-    /// the tree (<see cref="HarnessConfig.WritingRunners"/> names any) works in the agent's tree itself, as a run step's does
-    /// in its; it is refused - nothing run - where the agent writes no file, where its step narrows what it writes, for a
-    /// runner's writes cannot be held to the paths it names, and where the agent has no tree of its own.
+    /// service on the legs it names, the runner's own where it names none, as a <c>run</c> step runs it, its inputs held
+    /// to what an agent's call may give (<see cref="InputsGivenBy.Agent"/>). Whether it writes the tree is the runner
+    /// service's to decide, by the configuration the legs run with (<see cref="RunnerLegsRequest.WritesTheTree"/>), and the
+    /// agent's rule is what it asks: a runner that writes the tree - or a run check of it that does - works in the agent's
+    /// tree itself, as a run step's does in its, and is refused, nothing run, where the agent writes no file, where its step
+    /// narrows what it writes, for a runner's writes cannot be held to the paths it names, and where the agent has no tree
+    /// of its own.
     /// </summary>
     private async Task<AgentLegRun> RanAsync(FlowLegToolsGround at, AgentRunnerCall call, CancellationToken cancellationToken)
     {
-        var config = at.Context.Config;
         string runner;
 
         try
         {
-            runner = RunnerSelection.NameOf(config, call.Runner);
+            runner = RunnerSelection.NameOf(at.Context.Config, call.Runner);
         }
         catch (HarnessException refused)
         {
             return AgentLegRun.Refused(refused.Message);
         }
 
-        var writes = config.WritingRunners(runner).Count > 0;
-
-        if (writes && WhyItMayNotWrite(at, runner) is { } why)
-        {
-            return AgentLegRun.Refused(why);
-        }
-
-        var ran = await LegsAsync(
+        // A runner that writes the tree ran in it, however it ended: the run's graph follows it as every write.
+        return await LegsAsync(
             RequestOf(at, call.Records, $"the {AgentLegCalls.RunRunnerToolName} call '{call.Id}' of {at.Who}"),
             call.Reads,
             (legIsolation, kept) => runners.RunAsync(
@@ -230,27 +240,27 @@ public sealed class FlowLegTools(IFileSystem fileSystem, IHarnessOutput output, 
                     LegNames = call.Legs.Count == 0 ? null : call.Legs,
                     Runner = runner,
                     Inputs = call.Inputs,
-                    InPlace = writes,
-                    LocalCopy = !writes && at.LocalCopy,
+                    InputsGivenBy = InputsGivenBy.Agent,
+                    LocalCopy = at.LocalCopy,
+                    WritesTheTree = who => WhyItMayNotWrite(at, who),
                     Watch = kept,
                     Isolation = legIsolation,
+                    TreeHold = call.HoldTree,
                     Priority = at.Priority,
                 },
                 RunId.New(),
                 cancellationToken),
             cancellationToken).ConfigureAwait(false);
-
-        // A runner that writes the tree ran in it, however it ended: the run's graph follows it as every write.
-        return ran with { Wrote = writes && ran.Output is not null };
     }
 
     /// <summary>
-    /// Why the agent on <paramref name="at"/> may not run <paramref name="runner"/>, which writes the tree: it writes no
-    /// file, its step narrows what it writes, or it has no tree of its own; null where it may.
+    /// Why the agent on <paramref name="at"/> may not let <paramref name="who"/> - a runner, or a run check of it, as the
+    /// runner service names it - write the tree: it writes no file, its step narrows what it writes, or it has no tree of its
+    /// own; null where it may.
     /// </summary>
-    private static string? WhyItMayNotWrite(FlowLegToolsGround at, string runner)
+    private static string? WhyItMayNotWrite(FlowLegToolsGround at, string who)
     {
-        var writes = $"the runner '{runner}' writes the tree (writesTree)";
+        var writes = $"{who} writes the tree (writesTree)";
 
         return !at.Ground.Given.Contains(AgentCapability.Write) ? $"{writes}, and this agent writes no file. Nothing was run."
             : at.Ground.Writes is { } narrowed ? $"{writes}, and this step writes {string.Join(", ", narrowed)} alone, which a runner's writes cannot be held to. Nothing was run."
@@ -262,7 +272,8 @@ public sealed class FlowLegTools(IFileSystem fileSystem, IHarnessOutput output, 
     /// A <c>build_leg</c> or <c>run_runner</c> call's legs run by <paramref name="legs"/>, as every step of the engine runs
     /// them, and answered with what a leg step of the same work answers (<see cref="LegStepRunner.Output"/>) - each red
     /// leg's log named only where <paramref name="reads"/> says the agent may read it - with the isolation they were
-    /// decided under and the run's own summary; or why nothing ran: the isolation's refusal, or the use case's.
+    /// decided under, the run's own summary and whether it wrote the tree, as its use case says; or why nothing ran: the
+    /// isolation's refusal, or the use case's.
     /// </summary>
     private async Task<AgentLegRun> LegsAsync(FlowStepLegsRequest request, Func<string, bool> reads, Func<ILegIsolation, ILegRunWatch, Task<LegRunResult>> legs, CancellationToken cancellationToken)
     {
@@ -286,7 +297,7 @@ public sealed class FlowLegTools(IFileSystem fileSystem, IHarnessOutput output, 
         output["summary"] = result.Message;
         output["isolation"] = ran.Isolation;
 
-        return new AgentLegRun(output, Refusal: null);
+        return new AgentLegRun(output, Refusal: null) { Wrote = result.WritesTheTree };
     }
 
     /// <summary>What a call asks of the one way the engine runs legs: the agent's tree, the call's records, and how a refusal names it.</summary>

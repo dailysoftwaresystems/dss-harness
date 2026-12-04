@@ -170,9 +170,9 @@ public sealed class AdvisorRunner(
             launch.CredentialPlaces(context.Config),
             readsOnly: true);
 
-        // The advice's agent runs no command; one a repository's own definition gives run is given the leg tools, which
-        // build and test: where agentPolicy.isolation is required and this machine has no isolation of them, no advice is
-        // obtained, and why is said. The shipped advisor only reads, and needs none.
+        // An advisor that may run no command - one that only reads, the shipped one among them - needs no isolation and
+        // advises on any machine. One a repository's own definition gives run is given the leg tools, which build and test:
+        // where agentPolicy.isolation is required and this machine has no isolation, no advice is obtained, and why is said.
         using var isolated = await launch.IsolationAsync(context.Config, ground, context.Layout, directory, cancellationToken).ConfigureAwait(false);
 
         if (isolated.Refusal("the advisor") is { } unisolated)

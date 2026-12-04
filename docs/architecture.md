@@ -403,7 +403,13 @@ its record removed and the end said in the command's lines and in its document's
 answers with one, where anything was left in it - but only where the process carrying its id still
 has the recorded start, or no process carries the id at all: none is given an id a session or a
 group still carries, so what a leader killed with the engine's tree handed on is still found by
-it. An id given to a later process ends nothing, and that record simply goes. A session or group
+it. An id given to a later process ends nothing, and that record simply goes. A side-task's leg
+tool calls are recorded in its own `.side-tasks/<task>/children/` and swept by the same sweep
+(`ChildSessions.SweepAsync(SideTaskLayout, ...)`, the record's end naming the side-task in place of
+a step): by `run-side-task` of a side-task it names - opened again, or begun by `--name`; a derived
+name holds no records - before anything of it runs or it is claimed, refusing (13), nothing
+changed, where a record kept holds the command itself, and by `list-side-tasks` over every
+side-task it lists. A session or group
 that holds the command sweeping - it runs in it, or descends from its leader, read up the chain of
 parents the walk's own refusal reads (`Containment.TheCallersChain`) - is never ended from inside:
 nothing in it is signalled, the refusal is said, and its record kept for a command run from outside
@@ -1678,7 +1684,8 @@ the same document, empty (`OrchestrationReports.Stopped`): `applied` false, `req
 `needs`, no `refusals`, and `folded` and `planned` null, its `exitCode` and `summary` the code it exits with and the line it ends on.
 Each of these documents, and list-orchestrator's, also says `ended` where finding the orchestrator ended a session a
 killed process left running (see containment, above): one object per session or group, its `orchestrator`, `agent`
-(null for a step no agent owns), `step`, `session` (the leader's id), `group` (whether it was the process group of
+(null for a step no agent owns), `step` - or, for one a side-task's leg tools left, `sideTask` in place of those three, as
+`run-side-task` and `list-side-tasks` say it - `session` (the leader's id), `group` (whether it was the process group of
 its legs' work), `program`, `owner` (the process id that had gone) and `unreached` (null where everything in it was
 reached); with nothing ended there is no `ended`, and the document is what it always was. No
 command writes it: the operation keeps what its sweeps ended (`EndedChildSessions`, one per operation), and its session
@@ -2094,7 +2101,11 @@ tree, through the one loop every hand-over takes - deletions, then files, each a
 deletion's, a refresh's and a rebase's apply, a commit step - takes the main tree's lock (`MainTreeWriteLock`, a
 `MachineWideMutex` named for the tree's path) once, before the measure its write is held to, and keeps that one hold to
 its last write - a commit step from its first read of the main tree's git through its commit's own check - which a
-side-task's writes and commands take for their duration too, the graph tool's edit among them, never its reads: each
+side-task's writes and commands take for their duration too, the graph tool's edit among them, never its reads, and a
+side-task's leg tool call's legs in their run's order (`LegRunRequest.TreeHold`, handed by the runtime as
+`AgentBuildCall.HoldTree`, taken by `SharedTreeHold` once for the legs that hold it side by side): the reading its
+copies are made of, before any leg waits, and each leg that works in the main tree once it is admitted, for its work -
+never while a leg waits for its slot, so a least-priority wait in the queue never becomes the run's: each
 side waits the other out, for a long command holds the folds back for as long as it runs, so nothing the engine weighed
 is changed under it before it writes, and the step's output says how long it waited and for what
 (`MainTreeWriteLock.WaitedFor`). The command's or the step's own stop ends the engine's wait, nothing weighed or
@@ -2111,7 +2122,8 @@ told from the fold's. Every intent the ledger writes says that its verb records 
 an intent left unsettled that does not say so - an earlier release's, whose verb recorded nothing of its write and may
 have written all of it - is read from the tree in the same way, never settled as found.
 On Claude Code the lock is taken where it is on the API clients: by the tool runtime, as the
-engine's tool server runs the call (`AgentToolRuntime.ServeAsync`).
+engine's tool server runs the call (`AgentToolRuntime.ServeAsync`), and for a leg tool by the
+call's leg run, through the hold the runtime hands it (`AgentToolRuntime.LegTreeHold`).
 A lock that cannot be taken denies the call with its refusal on every
 client (`MainTreeWriteLock.Refusal`), recorded as every denial is, the run going on; the
 side-task's policy refuses, on every client, a command that leaves a process running
@@ -4137,11 +4149,17 @@ asking the machine's queue at the run's priority (`FlowLegToolsGround.Priority`;
 belongs to no run), in the agent's worktree where it has one - an agent that only reads measures its own tree, at the
 main checkout's HEAD or the commit its step names, which no fold moves and the start of its next step takes back - in a
 local copy of the main tree where it does not, and a side-task's in the main tree itself, as the person's own build
-there, each of its calls holding the main tree's lock. A `build_leg` call builds the legs
+there, its legs holding the main tree's lock once each that works in it is admitted, never while it waits for its
+slot (`LegRunRequest.TreeHold`). A `build_leg` call builds the legs
 it names, as a build step does; a `run_runner` call runs a runner the configuration declares, as a run step does, on
 its legs and with the values of its action's inputs - one that writes the tree (`HarnessConfig.WritingRunners`) in the
 agent's tree itself, refused where the agent writes no file, its step's `writes` narrow what it writes, or it has no
-tree of its own, and followed as every write is (`AfterWrites`); each answers a leg step's own output
+tree of its own - the agent's rule, asked by the one owner of whether a run writes the tree, `RunnerLegs`, by the
+configuration the legs run with (`RunnerLegsRequest.WritesTheTree`), never decided by the run's own reading - and
+followed as every write is (`AfterWrites`, by `LegRunResult.WritesTheTree`); its inputs are held to what an agent's
+call may give (`InputsGivenBy.Agent`, read by `ActionInputs` here and, by `--inputs-of-an-agent`, on the machine each
+leg runs on): never a value the runner's `.env` or secrets supply, never one beginning with `-` its input's pattern
+does not take; each answers a leg step's own output
 (`LegStepRunner.Output`) with the run's summary and its isolation, its records in `builds/<call id>/` or
 `runner-runs/<call id>/` of the step's directory (`AgentLegCalls.RecordsOf`, `call.json` holding the answer). A red
 leg's entry - in a leg step's output, a `measure` answer's `red` and the other leg tools' answers alike - is made by one
@@ -4150,7 +4168,8 @@ of a read) and its last lines beside its digest where it may not. A leg tool's c
 refused before anything runs. A `measure` call - a leg, its variant, a filter, the cell measured - runs through
 `ITestLegs`, read by
 `FlowLegVerdicts.ClassOf` - a red leg failed, a leg that passed passed, every other verdict unmeasured with the leg's
-words as why - and answered with the verdict as the ledger spells it, the run's directory and the call's own records,
+words as why and what it showed (`LegRedEntry.Unpassed`, the red entry's own builder, so its last lines and its log
+are handed as a red leg's are) - and answered with the verdict as the ledger spells it, the run's directory and the call's own records,
 `measures/<call id>/` of the step's directory (`AgentMeasureSupport.RecordsOf`: the ledger, a red leg's log in an
 agent's worktree, and what the call answered, `measure.json` at `AgentMeasureSupport.RecordFileOf` - the one owner of
 where it is, which the tool runtime writes it at and `AgentMeasureSupport.RecordOf` reads it back from, a record with
@@ -4437,8 +4456,8 @@ Before its agent is launched, a step, the advisor, the reporter and a side-task 
 isolation of the launch (`IAgentIsolation`, `AgentIsolation.ForLaunchAsync`, through `ReasonLaunch.IsolationAsync` for
 the three of a run). A launch and an execution of the tool's own reach one builder (`AgentIsolation`'s held decision,
 over an `IsolationGround` made of either's ground), which keeps no list of its own beside the ground's and the
-declared caches. An agent that may run no command - the reporter - needs none (`LaunchIsolation.Unneeded`), and
-nothing is probed. Otherwise the platform's mechanism, proved once per process (`IIsolationPlatform`), and a profile
+declared caches. An agent that may run no command - the reporter, an advisor that only reads, the shipped one among
+them - needs none (`LaunchIsolation.Unneeded`), and nothing is probed: it starts on any machine. Otherwise the platform's mechanism, proved once per process (`IIsolationPlatform`), and a profile
 of the ground, the machine read-only: written, the ground's writable roots, what git writes of each of its trees that
 is itself one of them and its repository's top level (`AgentIsolation.GitPlacesAsync`: `rev-parse
 --path-format=absolute --git-dir --git-common-dir --git-path hooks --git-path reftable --show-toplevel`, git 2.31 or
@@ -5912,8 +5931,10 @@ or, of `others`, the target whose turn it is (`FlowStepRun.Target`), and its key
 reader of which text each template key holds, the definition's check its other caller). The leg steps - `build`, `test`,
 `run`, `check-mutations` and `shard-form` (`WorkflowStepTypes.LegSteps`, every type that answers what its legs came to) -
 share `LegStepRunner`: the use case of each command (`IBuildLegs`, `ITestLegs`,
-`IRunnerLegs` - a run that writes the tree in place, by `HarnessConfig.WritingRunners`, the answer the step's claim of
-write reads through `ConfiguredRunnerFacts` - and `IMutationLegs`) run in the agent's worktree or the main checkout, its
+`IRunnerLegs` - a run that writes the tree in place where the step's claim of write on it was taken, the claim read
+through `ConfiguredRunnerFacts`; whether it writes is `RunnerLegs`'s to decide, by `HarnessConfig.WritingRunners` of the
+configuration the legs run with, which asks the step (`RunnerLegsRequest.WritesTheTree`) and refuses a writer the
+step's claim holds no write for - and `IMutationLegs`) run in the agent's worktree or the main checkout, its
 legs told to the engine as `LegRunService` says them through the request's `ILegRunWatch` (each leg placed, in a copy or
 the tree; each copy made, said where the leg takes its tree after the sync; each leg ended, said by `LegLedger` as its
 line is kept), each leg's verdict read on its own and `red` holding the red legs only, with the phase that did not pass
@@ -12429,7 +12450,13 @@ sibling directory whose name merely starts the same way is outside, not inside.
   a default its own input refuses. One rule gives every input its value and holds it to its input
   (`ActionInputs`), asked wherever the values are known and always before a leg is admitted: by
   `run` and a workflow's `run` step (`RunnerLegs`) before any leg is placed, synced, locked or
-  admitted, and by each leg's runner as it starts. A required input with no value and a value its
+  admitted, and by each leg's runner as it starts. It is told who gave the values
+  (`InputsGivenBy`): an agent's `run_runner` call's are held to more - never one the runner's
+  `.env` supplies or one its secrets name, never one beginning with `-` unless the input's own
+  pattern takes it - and a host running one of its legs is told so with the hidden
+  `--inputs-of-an-agent`, so it holds them by its own values; a person's `--input` is held to
+  neither. A runner that names its `legs` runs on them alone: `RunnerLegs` refuses any other
+  before a host is measured, from the command line and an agent's call alike. A required input with no value and a value its
   input refuses are refused at once, every such input named, as a usage error (10); then a step
   naming an input that is not required and has no value, as a configuration error (12), for it is
   the file that lets the input go without one. Before any leg is placed, a leg this machine runs is

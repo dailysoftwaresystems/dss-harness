@@ -2795,7 +2795,9 @@ public sealed class ReasonStepRunnerTests
     /// entry as a leg step hands it - the lines it printed among it; every
     /// other verdict that is no pass measured nothing of the cell - a leg another run's lock refused, one skipped as
     /// unavailable or for a missing tool, one not admitted, stopped, whose inputs moved, or one whose filter matched no test
-    /// - and is answered unmeasured, the leg's own words as why and the verdict spelt as the ledger spells it.
+    /// - and is answered unmeasured, the leg's own words as why and the verdict spelt as the ledger spells it, with what
+    /// it showed as unpassed: the same entry a red leg's is, by its one owner - the leg's last lines among it - kept in the
+    /// call's answer as the agent is given it.
     /// </summary>
     [Theory]
     [InlineData(DssHarness.Core.Execution.LegVerdict.Failed, "test failed: 2 of 9 failed", true)]
@@ -2820,8 +2822,15 @@ public sealed class ReasonStepRunnerTests
         var display = DssHarness.Core.Execution.Verdicts.Display(verdict);
 
         Assert.Equal((measured, false, display, detail), (answer.Measured, answer.Passed, answer.Verdict, answer.Detail));
-        Assert.Equal(measured ? ["last line of the run"] : null, answer.Red?["tail"]!.AsArray().Select(line => line!.GetValue<string>()).ToList());
-        Assert.Equal(measured ? detail : null, answer.Red?["detail"]!.GetValue<string>());
+        Assert.Equal((measured, !measured), (answer.Red is not null, answer.Unpassed is not null));
+
+        var entry = (answer.Red ?? answer.Unpassed)!;
+
+        Assert.Equal(["last line of the run"], entry["tail"]!.AsArray().Select(line => line!.GetValue<string>()));
+        Assert.Equal(("windows", display, detail), (entry["leg"]!.GetValue<string>(), entry["verdict"]!.GetValue<string>(), entry["detail"]!.GetValue<string>()));
+        Assert.Equal(
+            answer.Unpassed?.ToJsonString(),
+            AgentMeasureSupport.Said(new AgentMeasureCall("toolu_1", "windows", "debug", "Shape", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), answer)["unpassed"]?.ToJsonString());
         Assert.Equal(measured ? "failed" : "unmeasured", answer.Result);
         Assert.Equal(measured ? null : $"the leg 'windows' came to {display}, which measures nothing of the cell: {detail}", answer.Reason);
         Assert.StartsWith("/runs/", answer.RunDirectory, StringComparison.Ordinal);

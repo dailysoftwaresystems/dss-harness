@@ -4,6 +4,9 @@ using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
+using DssHarness.Core.Orchestration;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Agents.Runtime;
 
@@ -29,7 +32,7 @@ public sealed partial class AgentToolRuntime
         }
 
         var records = AgentLegCalls.RecordsOf(_run.StepDirectory, AgentLegCalls.BuildToolName, callId);
-        var call = new AgentBuildCall(callId, Texts(input, "legs"), Flag(input, "keep_going"), records) { Reads = Readable };
+        var call = new AgentBuildCall(callId, Texts(input, "legs"), Flag(input, "keep_going"), records) { Reads = Readable, HoldTree = LegTreeHold };
         var asked = new JsonObject { ["legs"] = new JsonArray([.. call.Legs.Select(leg => (JsonNode)leg)]), ["keepGoing"] = call.KeepGoing };
 
         return LegAnswer(AgentLegCalls.Said(asked, await _run.Legs!.Build!(call, cancellationToken).ConfigureAwait(false), records), records);
@@ -65,7 +68,7 @@ public sealed partial class AgentToolRuntime
         }
 
         var records = AgentLegCalls.RecordsOf(_run.StepDirectory, AgentLegCalls.RunRunnerToolName, callId);
-        var call = new AgentRunnerCall(callId, Text(input, "runner")!, Texts(input, "legs"), inputs, records) { Reads = Readable };
+        var call = new AgentRunnerCall(callId, Text(input, "runner")!, Texts(input, "legs"), inputs, records) { Reads = Readable, HoldTree = LegTreeHold };
         var asked = new JsonObject
         {
             ["runner"] = call.Runner,
@@ -81,6 +84,42 @@ public sealed partial class AgentToolRuntime
         }
 
         return LegAnswer(AgentLegCalls.Said(asked, ran, records), records);
+    }
+
+    /// <summary>
+    /// What a leg tool call's legs hold of the main tree: for a side-task, the main tree's write lock - taken by the one
+    /// owner of a leg run's order once a leg that works in the main checkout is admitted, never while it waits for its slot,
+    /// and held for its work (<see cref="Runs.LegRunRequest.TreeHold"/>) - its wait said in the chat as every take's is;
+    /// none for a step's agent, whose legs work in its own tree.
+    /// </summary>
+    private Func<CancellationToken, Task<IDisposable?>>? LegTreeHold => _run.Ground is { SideTask: true } ? TreeHeldAsync : null;
+
+    /// <summary>
+    /// Takes the main tree's write lock for a side-task's leg's work: its wait said in the chat where it waited, and a lock
+    /// that cannot be taken refused in the lock's own words (13), which ends the call's leg run as a refusal, nothing more
+    /// of it run.
+    /// </summary>
+    /// <param name="cancellationToken">Ends the wait.</param>
+    private async Task<IDisposable?> TreeHeldAsync(CancellationToken cancellationToken)
+    {
+        MachineWideHold tree;
+
+        try
+        {
+            tree = await _host.TreeLock(_run.Workspace.MainCheckout, cancellationToken).ConfigureAwait(false)
+                ?? throw new OperationCanceledException(cancellationToken);
+        }
+        catch (HarnessException ex)
+        {
+            throw new HarnessException(HarnessExit.Refused, MainTreeWriteLock.Refusal(ex).Reason, ex);
+        }
+
+        if (MainTreeWriteLock.WaitedNotice(tree.Waited) is { } waited)
+        {
+            await _events.EmitAsync(new Notice(waited)).ConfigureAwait(false);
+        }
+
+        return tree;
     }
 
     /// <summary>

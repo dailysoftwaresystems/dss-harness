@@ -126,9 +126,10 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.DoesNotContain(AgentMeasureSupport.ToolName, Open(capabilities: [AgentCapability.Read], legs: Measuring((_, _) => Task.FromResult(new AgentMeasureAnswer(true, true, "passed", null, null)))).Tools.Select(tool => tool.Name));
         Assert.DoesNotContain(AgentMeasureSupport.ToolName, Open(reporterRoot: _worktree, legs: Measuring((_, _) => Task.FromResult(new AgentMeasureAnswer(true, true, "passed", null, null)))).Tools.Select(tool => tool.Name));
 
-        // It stands alone: after every call before it and before every call after.
+        // It stands alone: after every call before it and before every call after - holding none of the main tree's lock
+        // as it is served, for its legs take it themselves once admitted.
         Assert.True(runtime.Alone(new AgentToolCallRequest("call_2", AgentMeasureSupport.ToolName, """{"leg":"windows","variant":"debug","filter":"","cell":"x"}""")));
-        Assert.True(runtime.Locks(new AgentToolCallRequest("call_3", AgentMeasureSupport.ToolName, """{"leg":"windows","variant":"debug","filter":"","cell":"x"}""")));
+        Assert.False(runtime.Locks(new AgentToolCallRequest("call_3", AgentMeasureSupport.ToolName, """{"leg":"windows","variant":"debug","filter":"","cell":"x"}""")));
 
         var passed = await Call(runtime, AgentMeasureSupport.ToolName, "toolu_01:A", ("leg", "windows"), ("variant", "debug"), ("filter", "Shape"), ("cell", "the good cell"));
         var records = Path.Combine(_step, AgentMeasureSupport.RecordsDirectoryName, AgentCallRecords.NameOf("toolu_01:A"));
@@ -2351,37 +2352,101 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     }
 
     /// <summary>
-    /// A side-task's leg tool holds the main tree's lock while it runs, as its write does, and lets it go at its end: the
-    /// runner it runs finds the lock held, and the tree's lock is free once the call has answered.
+    /// A side-task's leg tool holds none of the main tree's lock as the runtime serves it - a call waiting for its legs'
+    /// slots would hold the engine's folds back for as long as it waited - and hands each of its calls the hold its legs
+    /// take once each that works in the main tree is admitted: the main tree's lock, held while the hold is and free once it
+    /// is let go, a measure's, a build's and a runner's alike; one that cannot be taken refused in the lock's own words. A
+    /// step's agent's legs work in its own tree, and are handed none.
     /// </summary>
     [Fact]
-    public async Task ASideTasksLegTool_HoldsTheMainTreesLockWhileItRuns_AndLetsItGoAtItsEnd()
+    public async Task ASideTasksLegTool_HoldsNoneOfTheMainTreesLockAsItIsServed_AndHandsItsLegsTheHoldTheyTakeOnceAdmitted()
     {
         var name = DssHarness.Core.Orchestration.MainTreeWriteLock.NameFor(_worktree);
         var found = new List<string>();
-        var legs = new AgentLegs
+        var failing = false;
+
+        string Probe()
         {
-            RunRunner = (_, _) =>
+            using var taken = DssHarness.Core.Platform.MachineWideMutex.TryHold(name, "a test as the engine");
+            return taken is null ? "held" : "free";
+        }
+
+        async Task Hold(string tool, Func<CancellationToken, Task<IDisposable?>>? hold, CancellationToken token)
+        {
+            found.Add($"{tool} served: {Probe()}");
+
+            if (hold is null)
             {
-                using (var taken = DssHarness.Core.Platform.MachineWideMutex.TryHold(name, "a test's runner"))
+                found.Add($"{tool} handed no hold");
+                return;
+            }
+
+            try
+            {
+                using (await hold(token))
                 {
-                    found.Add(taken is null ? "held" : "free");
+                    found.Add($"{tool} holding: {Probe()}");
                 }
 
-                return Task.FromResult(new AgentLegRun(new JsonObject { ["passed"] = true }, Refusal: null));
+                found.Add($"{tool} let go: {Probe()}");
+            }
+            catch (DssHarness.Core.Results.HarnessException refused)
+            {
+                found.Add($"{tool} refused ({refused.ExitCode}): {refused.Message}");
+            }
+        }
+
+        var legs = new AgentLegs
+        {
+            Measure = async (call, token) =>
+            {
+                await Hold("measure", call.HoldTree, token);
+                return new AgentMeasureAnswer(Measured: true, Passed: true, "passed", Detail: null, Reason: null);
+            },
+            Build = async (call, token) =>
+            {
+                await Hold("build", call.HoldTree, token);
+                return new AgentLegRun(new JsonObject { ["passed"] = true }, Refusal: null);
+            },
+            RunRunner = async (call, token) =>
+            {
+                await Hold("runner", call.HoldTree, token);
+                return new AgentLegRun(new JsonObject { ["passed"] = true }, Refusal: null);
             },
             Runners = ["generate"],
         };
-        var runtime = Open(sideTask: true, legs: legs);
+        var runtime = Open(
+            sideTask: true,
+            legs: legs,
+            treeLock: (main, token) => failing
+                ? Task.FromException<DssHarness.Core.Platform.MachineWideHold?>(new DssHarness.Core.Results.HarnessException(DssHarness.Core.Results.HarnessExit.Refused, "The lock 'x' belongs to another user on this machine."))
+                : DssHarness.Core.Orchestration.MainTreeWriteLock.HoldAsync(main, token));
 
-        var ran = await Call(runtime, AgentLegCalls.RunRunnerToolName, ("runner", "generate"));
+        Assert.True((await Call(runtime, AgentMeasureSupport.ToolName, ("leg", "native"), ("variant", "debug"), ("filter", ""), ("cell", "the cell"))).Ok);
+        Assert.True((await Call(runtime, AgentLegCalls.BuildToolName, ("legs", new[] { "native" }))).Ok);
+        Assert.True((await Call(runtime, AgentLegCalls.RunRunnerToolName, ("runner", "generate"))).Ok);
 
-        Assert.True(ran.Ok, ran.Text);
-        Assert.Equal(["held"], found);
+        failing = true;
+        Assert.True((await Call(runtime, AgentLegCalls.RunRunnerToolName, ("runner", "generate"))).Ok);
 
-        using var free = DssHarness.Core.Platform.MachineWideMutex.TryHold(name, "a test as the engine");
+        found.Add($"after: {Probe()}");
 
-        Assert.NotNull(free);
+        var said = DssHarness.Core.Orchestration.MainTreeWriteLock.Refusal(new InvalidOperationException("The lock 'x' belongs to another user on this machine.")).Reason;
+
+        Assert.Equal(
+            [
+                "measure served: free", "measure holding: held", "measure let go: free",
+                "build served: free", "build holding: held", "build let go: free",
+                "runner served: free", "runner holding: held", "runner let go: free",
+                "runner served: free", $"runner refused ({DssHarness.Core.Results.HarnessExit.Refused}): {said}",
+                "after: free",
+            ],
+            found);
+
+        // A step's agent's legs work in its own tree: handed no hold of the main tree's.
+        found.Clear();
+        Assert.True((await Call(Open(legs: legs), AgentLegCalls.RunRunnerToolName, ("runner", "generate"))).Ok);
+        Assert.Equal(["runner served: free", "runner handed no hold"], found);
     }
 
     /// <summary>

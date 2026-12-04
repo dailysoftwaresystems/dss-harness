@@ -116,6 +116,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                 LocalTrees = LegTrees.Asked(request.LocalCopy, request.InPlace),
                 Watch = request.Watch,
                 Isolation = request.Isolation,
+                TreeHold = request.TreeHold,
                 Priority = request.Priority,
                 KeepGoing = request.KeepGoing,
             },

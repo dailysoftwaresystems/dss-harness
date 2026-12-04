@@ -6,8 +6,8 @@ The item: {input.item.title}
 
 It is what this run changed under these paths since commit `{input.orient.startCommit}`: {input.item.ownedPaths}
 
-Read it in the main tree: `git_history` shows it, its `diff` from `{input.orient.startCommit}` to `HEAD` with the paths
-above in `paths`.
+Read it as your tree holds it, the main tree's `HEAD` as your step started: `git_history` shows it, its `diff` from
+`{input.orient.startCommit}` to `HEAD` with the paths above in `paths`.
 
 Where the item names no test, the reason it gives, which the review of tests judges: {input.item.noTests}
 

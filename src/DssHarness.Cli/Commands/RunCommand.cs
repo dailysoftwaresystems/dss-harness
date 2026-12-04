@@ -58,6 +58,17 @@ internal static class RunCommand
         Hidden = true,
     };
 
+    /// <summary>
+    /// The hidden option that says the values --input gives are an agent's call's, held to more than a person's - never over
+    /// one this machine's .env or secrets supply, never one that begins with '-' unless the input's pattern takes it: given
+    /// by the machine that dispatched an agent's run to the machine one of its legs runs on; typed by nobody.
+    /// </summary>
+    private static readonly Option<bool> InputsOfAnAgentOption = new(CommandLineInputs.AgentOption)
+    {
+        Description = "Hold the values --input gives to what an agent's call may give.",
+        Hidden = true,
+    };
+
     private static readonly Option<bool> InPlaceOption = DispatchOptions.InPlace;
 
     internal static Command Create()
@@ -80,6 +91,7 @@ internal static class RunCommand
         command.Options.Add(DispatchOptions.Here);
         command.Options.Add(DispatchOptions.SetUp);
         command.Options.Add(CheckBeforeAdmissionOption);
+        command.Options.Add(InputsOfAnAgentOption);
         GlobalOptions.AddTo(command);
 
         CommandRunner.Wire(command, async (context, run, cancellationToken) =>
@@ -110,6 +122,7 @@ internal static class RunCommand
                 InPlace = arguments.GetValue(DispatchOptions.InPlace),
                 KeepGoing = arguments.GetValue(DispatchOptions.KeepGoing),
                 Inputs = inputs,
+                InputsGivenBy = arguments.GetValue(InputsOfAnAgentOption) ? InputsGivenBy.Agent : InputsGivenBy.Person,
                 ManualSteps = manualSteps,
             };
 

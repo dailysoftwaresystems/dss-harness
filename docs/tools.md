@@ -72,7 +72,8 @@ and every member of its input.
 - **Names:** `git_history`; Claude Code: `mcp__dssharness__git_history`. **Capability:** read; never offered to a step
   whose reads are held to one root - the run's reporter and its report analyst - for a commit's message is no path.
 - **For:** reading the history of the git repository the working directory is in, through the harness's own git: never
-  a shell, never an option the agent writes.
+  a shell, never an option the agent writes. A step that reads the main tree from a tree of its own reads its history as
+  that tree holds it: the main tree's `HEAD` as the step started, never a commit the main tree moved on to since.
 - **Input:** `op` (required), one of:
   - `log`: `from`, `to` (HEAD where it is left out), `paths`, `format` (`subject` or `full`);
   - `diff`: `from` (required), `to` (the tree's tracked files as they stand where it is left out), `paths`, `names_only`;
@@ -274,15 +275,19 @@ and every member of its input.
 - **Input:** `leg`, `variant` (the build configuration the leg declares), `filter` (the tests, as the leg's runner takes
   a filter; empty for all), `cell` (what is measured, as the agent's record names it). All required.
 - **Answers:** JSON: `leg`, `variant`, `filter`, `cell`, `result` (`passed`, `failed` or `unmeasured`), and where they
-  apply `verdict`, `detail`, `reason`, `red`, `runDirectory`, `records`. A failed leg's `red` is the entry a leg step
-  hands of it: the phase that did not pass, the digest of what it printed with the lines the digest does not hold, and
-  its log where the agent may read it. The call's id is what a closure record's `measuredBy` cites.
+  apply `verdict`, `detail`, `reason`, `red`, `unpassed`, `runDirectory`, `records`. A failed leg's `red` is the entry a
+  leg step hands of it: the phase that did not pass, the digest of what it printed with the lines the digest does not
+  hold, and its log where the agent may read it. A leg that neither passed nor failed - refused, skipped, stopped, a
+  filter that matched no test, no verdict reached - holds the same entry as `unpassed`. The call's id is what a closure
+  record's `measuredBy` cites.
 - **Touches:** the agent's tree, as a build and a test run do; its records in `measures/<call id>/` of the step's
   directory, `measure.json` holding the answer.
 - **How:** run as every leg step's legs are: admitted onto the machine's slots at the run's priority (a side-task's at
   the least, for it belongs to no run), under the isolation of the executions agents' work runs in, its ledger kept. An
   agent that only reads and has no tree of its own measures in a local copy of the main tree; a side-task's agent works
-  over the main tree itself, each of its calls holding the main tree's write lock.
+  over the main tree itself, and its call's legs hold the main tree's write lock in the leg run's order: each leg that
+  works in the main tree once it is admitted, for its work, and the reading a copy is made of before any leg waits -
+  never while a leg waits for its slot, so the run's folds are not held back by its wait.
 - **Answers unmeasured, with why:** a leg not declared; a variant the leg does not build; a leg refused, skipped or
   stopped; a filter that matched no test; a machine with no isolation where `agentPolicy.isolation` is `required`.
 - **Refuses:** a call holding a secret of the run.
@@ -307,21 +312,30 @@ and every member of its input.
 ### `run_runner`
 
 - **Names:** `run_runner`; Claude Code: `mcp__dssharness__run_runner`. **Capability:** run. **Alone in its turn.** The
-  run's: offered where the repository declares runners (`predefinedRunners`), each one named in its schema.
+  run's: offered where the repository declares runners (`predefinedRunners`) - every runner it declares, each one named
+  in its schema; no key narrows which, so a runner declared is one an agent may run, reaching what it reaches (below).
 - **For:** running a runner the configuration declares on its legs, through the same runner service the engine's own run
   steps use: the runner's own phases or action steps, never a command the agent writes.
-- **Input:** `runner` (required); `legs` (the runner's own where it is left out); `inputs` (a list of `name` and
-  `value`, one for each of the runner's action inputs given; the rest take their defaults).
+- **Input:** `runner` (required); `legs` (among the runner's own where its declaration names them; the runner's own
+  where it is left out); `inputs` (a list of `name` and `value`, one for each of the runner's action inputs given; the
+  rest take what the runner's `.env` supplies, else their defaults). An agent's value never stands in for one the
+  runner's `.env` or its secrets supply, and never begins with `-` - which the program it reaches would read as an
+  option - unless the input's declared `pattern` takes it; a person's own `run --input` is held to neither.
 - **Answers:** JSON: `runner`, `legs` and `inputs` said back, then what a run step answers, as `build_leg` gives it; or
   `passed` false and `refused` with why nothing ran.
-- **Touches:** the agent's tree, as a run does; a runner that writes the tree (`writesTree`) runs in the tree itself,
-  and the codebase graph is synced after it. Its records in `runner-runs/<call id>/` of the step's directory, `call.json`
-  holding the answer.
-- **How:** as `measure`. A side-task's call holds the main tree's write lock, as every leg tool's does.
-- **Refuses:** a runner not declared; a leg not declared, or one none of the runner's steps runs on; an input its action
-  does not declare, or one given twice; a runner that
-  writes the tree where the agent writes no file, where its step's `writes` narrow what it writes (a runner's writes
-  cannot be held to them), or where the agent has no tree of its own; a machine with no isolation where
+- **Reaches:** what a person's `run` of the runner reaches: the runner's own `.env` values and its secrets on the
+  machine each leg runs on - handed to its steps as their lines name them, never in the answer - and the network, as
+  the isolation leaves it: the isolation holds where the runner's work writes, not where it connects.
+- **Touches:** the agent's tree, as a run does; a runner that writes the tree (`writesTree`, its own or a run check's, as
+  the configuration the legs run with declares it - the one reading the runner service decides by) runs in the tree
+  itself, and the codebase graph is synced after it. Its records in `runner-runs/<call id>/` of the step's directory,
+  `call.json` holding the answer.
+- **How:** as `measure`, a side-task's call's legs holding the main tree's write lock as every leg tool's do.
+- **Refuses:** a runner not declared; a leg not declared, one outside the runner's own where its declaration names
+  them, or one none of the runner's steps runs on; an input its action does not declare, or one given twice; a value
+  for an input the runner's `.env` or secrets supply; a value beginning with `-` its input's pattern does not take; a
+  runner that writes the tree where the agent writes no file, where its step's `writes` narrow what it writes (a
+  runner's writes cannot be held to them), or where the agent has no tree of its own; a machine with no isolation where
   `agentPolicy.isolation` is `required`; a call holding a secret of the run.
 
 ## Claude Code's own tools

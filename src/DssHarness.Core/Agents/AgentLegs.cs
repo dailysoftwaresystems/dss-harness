@@ -36,6 +36,13 @@ public sealed record AgentBuildCall(string Id, IReadOnlyList<string> Legs, bool 
 {
     /// <summary>Whether the agent may read a file, by its path: a red leg's log is named in the answer only where it may.</summary>
     public Func<string, bool> Reads { get; init; } = AgentLegCalls.ReadsNothing;
+
+    /// <summary>
+    /// What the call's legs hold of the main tree once each that works in it is admitted, for its work - a side-task's
+    /// hold of the main tree's write lock, handed by its runtime (<see cref="Runs.LegRunRequest.TreeHold"/>) - or
+    /// <see langword="null"/> where they hold nothing of it: a step's agent's legs work in its own tree.
+    /// </summary>
+    public Func<CancellationToken, Task<IDisposable?>>? HoldTree { get; init; }
 }
 
 /// <summary>One call of <c>run_runner</c>: its id, the runner, its legs, the values of its action's inputs, and where the call keeps its records.</summary>
@@ -48,6 +55,13 @@ public sealed record AgentRunnerCall(string Id, string Runner, IReadOnlyList<str
 {
     /// <summary>Whether the agent may read a file, by its path: a red leg's log is named in the answer only where it may.</summary>
     public Func<string, bool> Reads { get; init; } = AgentLegCalls.ReadsNothing;
+
+    /// <summary>
+    /// What the call's legs hold of the main tree once each that works in it is admitted, for its work - a side-task's
+    /// hold of the main tree's write lock, handed by its runtime (<see cref="Runs.LegRunRequest.TreeHold"/>) - or
+    /// <see langword="null"/> where they hold nothing of it: a step's agent's legs work in its own tree.
+    /// </summary>
+    public Func<CancellationToken, Task<IDisposable?>>? HoldTree { get; init; }
 }
 
 /// <summary>
@@ -97,6 +111,10 @@ public static class AgentLegCalls
     /// <summary>What reads no file: the reader of a call no runtime made, whose answer names no log.</summary>
     public static Func<string, bool> ReadsNothing { get; } = _ => false;
 
+    /// <summary>Whether <paramref name="tool"/> is one of the leg tools (<see cref="Directories"/>, the one list of them).</summary>
+    /// <param name="tool">A tool's name, as an agent calls it.</param>
+    public static bool IsOne(string tool) => Directories.Any(each => each.Tool == tool);
+
     /// <summary>What <c>build_leg</c> is told it does.</summary>
     public const string BuildTold =
         "Builds legs this run's configuration declares, as a build step builds them, where this run works, and tests nothing: a proof that what is "
@@ -120,8 +138,10 @@ public static class AgentLegCalls
         + "runner's own phases or action steps alone, with the values you give the inputs its action declares - never a command of yours. Answers "
         + "whether every leg passed, each leg's verdict, and for each that did not, red: the phase that did not pass, the digest of what it printed "
         + "with the lines it does not hold, and its log where you may read it. A runner that writes the tree runs in your tree itself, and is refused "
-        + "where you write no file or your step narrows what you write, for its writes cannot be held to them. A leg that is not declared, or that "
-        + "none of the runner's steps runs on, an input its action does not declare and a secret given as a value are refused, and where this "
+        + "where you write no file or your step narrows what you write, for its writes cannot be held to them. A leg that is not declared, one "
+        + "outside the runner's own where it names them, or one none of the runner's steps runs on, an input its action does not declare, a value "
+        + "for an input the runner's .env or secrets supply, a value beginning with - that the input's pattern does not take, and a secret given "
+        + "as a value are refused, and where this "
         + "machine cannot hold an agent's work inside the isolation the configuration requires, nothing is run. The answer names where the run's "
         + "records are.";
 
@@ -155,7 +175,7 @@ public static class AgentLegCalls
                     ["type"] = "array",
                     ["items"] = new JsonObject { ["type"] = "string" },
                     ["minItems"] = 1,
-                    ["description"] = "The legs it runs on, each one this run's configuration declares; the runner's own where it is left out.",
+                    ["description"] = "The legs it runs on, each one this run's configuration declares - among the runner's own where it names them; the runner's own where it is left out.",
                 },
                 ["inputs"] = new JsonObject
                 {
@@ -169,7 +189,7 @@ public static class AgentLegCalls
                         ["properties"] = new JsonObject
                         {
                             ["name"] = new JsonObject { ["type"] = "string", ["description"] = "The input, as the action declares it." },
-                            ["value"] = new JsonObject { ["type"] = "string", ["description"] = "Its value; never a secret." },
+                            ["value"] = new JsonObject { ["type"] = "string", ["description"] = "Its value; never a secret, never one the runner's .env supplies, never beginning with - unless the input's pattern takes it." },
                         },
                     },
                 },

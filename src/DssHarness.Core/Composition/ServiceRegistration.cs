@@ -351,6 +351,7 @@ public static class ServiceRegistration
             provider.GetRequiredService<Agents.Isolation.IAgentIsolation>(),
             provider.GetRequiredService<Codebase.ICodebaseGraphService>(),
             provider.GetRequiredService<FlowLegTools>(),
+            provider.GetRequiredService<ChildSessions>(),
             provider.GetRequiredService<TimeProvider>()));
 
         // The harness's own tools, built for the API clients to give their agents and served to Claude Code's through the

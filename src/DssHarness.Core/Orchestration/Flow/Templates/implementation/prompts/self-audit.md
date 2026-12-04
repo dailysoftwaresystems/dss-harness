@@ -41,8 +41,8 @@ Where a line says that the item audit left no output, it was skipped in the firs
 own and were audited with the plan; or it failed, or a person had it passed over, and what it would have found is
 unknown - say so under unverified, never as a pass.
 
-The work is in the main tree, committed; `git_history` shows all of it, its `diff` from `{orient.startCommit}` to
-`HEAD`.
+The work is in the main tree, committed, as your tree holds it - the main tree's `HEAD` as your step started;
+`git_history` shows all of it, its `diff` from `{orient.startCommit}` to `HEAD`.
 
 ## What the engine recorded
 

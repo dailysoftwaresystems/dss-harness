@@ -16,6 +16,13 @@ public static class CommandLineInputs
     /// <summary>The option that gives one input its value.</summary>
     public const string Option = "--input";
 
+    /// <summary>
+    /// The hidden option that says the values <see cref="Option"/> gives are an agent's call's (<see cref="InputsGivenBy.Agent"/>):
+    /// given by the machine that dispatched an agent's run to the machine one of its legs runs on, so that machine holds
+    /// them to what an agent may give, by its own values; typed by nobody.
+    /// </summary>
+    public const string AgentOption = "--inputs-of-an-agent";
+
     /// <summary>Reads each <c>name=value</c> given, in the order given.</summary>
     /// <param name="pairs">What each <c>--input</c> was given.</param>
     /// <exception cref="HarnessException">

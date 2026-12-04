@@ -650,8 +650,8 @@ public sealed partial class HelpTests
                 + "the remedy (on Ubuntu, where "
                 + "/proc/sys/kernel/apparmor_restrict_unprivileged_userns is 1, the bwrap-userns-restrict AppArmor profile; on Windows "
                 + "the builds MXC needs, or WSL 2); preferred "
-                + "runs it on the words policy alone, said at every launch. An agent that may run no command - the reporter - needs "
-                + "none, and none is probed.",
+                + "runs it on the words policy alone, said at every launch. An agent that may run no command - the reporter, an "
+                + "advisor that only reads, the shipped one among them - needs none, and none is probed: it starts on any machine.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(

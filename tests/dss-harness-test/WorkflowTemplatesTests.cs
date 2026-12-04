@@ -1365,6 +1365,22 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
+    /// The code spans of <paramref name="text"/> that begin with a program the policy knows, each a command line its reader
+    /// would be asked to run: one the heavy-command recognitions tell (<see cref="HeavyCommands.Of"/>, the one owner of which
+    /// programs those are), and git, dotnet, npm and the shells, which they leave to the policy's own reading.
+    /// </summary>
+    /// <param name="text">A shipped text.</param>
+    /// <param name="place">Where a recognition reads what tells how a program starts: nowhere that tells it anything.</param>
+    private static IReadOnlyList<string> CommandLines(string text, CommandPlace place)
+        => [.. Regex.Matches(text, "`([^`\n]+)`")
+            .Select(span => span.Groups[1].Value)
+            .Where(span => span.Split(' ', StringSplitOptions.RemoveEmptyEntries) is [var program, ..] words
+                && (Programs.Contains(program) || HeavyCommands.Of(words, place) is not null))];
+
+    /// <summary>The programs beside the heavy ones no shipped text names at the start of a code span.</summary>
+    private static readonly HashSet<string> Programs = new(StringComparer.Ordinal) { "git", "dotnet", "npm", "bash", "sh", "pwsh" };
+
+    /// <summary>
     /// The tools of the registry <paramref name="text"/> names: each whose name stands in a code span by itself, or - as a
     /// schema's description says one - whose name holds an underscore and stands as a word.
     /// </summary>
@@ -1408,13 +1424,19 @@ public sealed class WorkflowTemplatesTests
     /// <summary>
     /// No shipped text asks its agent for a command line: a flow agent acts through this tool's own tools alone - the
     /// history read with <c>git_history</c>, the legs built, measured and run with <c>build_leg</c>, <c>measure</c> and
-    /// <c>run_runner</c> - so no file of either shipped workflow, none of the report analyst's own and not the side-task's
-    /// system prompt holds a git command line, or the words an agent was once asked to run a command in; the side-task's
-    /// says its agent runs none, and the files that read the history name its tool.
+    /// <c>run_runner</c> - so no file of either shipped workflow, none of the report analyst's own, no tool's description
+    /// and not the side-task's system prompt holds a code span that begins with a program the policy knows
+    /// (<see cref="CommandLines"/>), whatever the words around it - but the texts the reporter reads, written for the person
+    /// it answers, which name this tool's commands for them - nor the words an agent was once asked to run a command in;
+    /// the side-task's says its agent runs none, and the files that read the history name its tool.
     /// </summary>
     [Fact]
     public void NoShippedText_AsksItsAgentForACommandLine()
     {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var place = new CommandPlace(temp.Path, temp.Path, harness.Platform.PlatformKey, harness.FileSystem, _ => null);
+
         // The words each way an agent was asked to run a command was said in, before the tool's own took its place.
         string[] asks =
         [
@@ -1428,13 +1450,27 @@ public sealed class WorkflowTemplatesTests
             ("the side-task's system prompt", SideTaskService.AgentSystemPrompt),
         ];
 
+        // The texts the reporter reads are written for the person it answers, and name this tool's commands for them.
+        var forAPerson = WorkflowTemplates.ShippedWorkflows
+            .Select(workflow => (Workflow: workflow, Reporter: WorkflowTemplates.ShippedDefinition(workflow).Reporter!))
+            .SelectMany(each => new[] { each.Reporter.StatusPrompt, each.Reporter.AskPrompt, $"agents/{each.Reporter.Agent}.md" }.Select(file => $"{each.Workflow}: {file}"))
+            .ToHashSet(StringComparer.Ordinal);
+
         foreach (var (name, text) in texts)
         {
             var words = Prose.Words(text);
 
-            Assert.False(Regex.IsMatch(text, "`git [^`]*`"), $"{name} holds a git command line");
             Assert.Equal([], asks.Where(ask => words.Contains(ask, StringComparison.Ordinal)).Select(ask => $"{name}: {ask}"));
         }
+
+        foreach (var (name, text) in texts.Where(shipped => !forAPerson.Contains(shipped.Name)).Concat(AgentTools.Registry.Select(tool => ($"the description of {tool.Name}", tool.Description))))
+        {
+            Assert.Equal([], CommandLines(text, place).Select(span => $"{name}: `{span}`"));
+        }
+
+        // The rule holds of what it is for: a command line is caught whatever words lead to it, and a tool's own name is none.
+        Assert.Equal(["dotnet test", "git log -3", "ctest --test-dir build"], CommandLines("run `dotnet test`, then `git log -3` and `ctest --test-dir build`", place));
+        Assert.Empty(CommandLines("call `measure`, `git_history` with `log`, and `build_leg`", place));
 
         Assert.Contains("with the DssHarness tools you are given - never a shell or a program of your own.", SideTaskService.AgentSystemPrompt, StringComparison.Ordinal);
 

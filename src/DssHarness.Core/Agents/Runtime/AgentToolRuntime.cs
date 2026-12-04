@@ -353,10 +353,11 @@ public sealed partial class AgentToolRuntime : IDisposable
         Tally.Called();
         Answer answer;
 
-        // A side-task's write or run - a file tool that writes, a leg tool, the graph's edit - holds the main tree's
-        // lock for its duration: the engine's folds and commits wait it out, as it waits out theirs, and its chat says
-        // when it waited - the engine's step records say the same of theirs. A read, the graph's among them, takes none. A
-        // lock that cannot be taken refuses the call in its own words, recorded as every denial is, and the run goes on.
+        // A side-task's write or command - a file tool that writes, a command, the graph's edit - holds the main tree's
+        // lock for its duration (Locks): the engine's folds and commits wait it out, as it waits out theirs, and its chat
+        // says when it waited - the engine's step records say the same of theirs. A read, the graph's among them, takes
+        // none, and a leg tool's legs take it themselves. A lock that cannot be taken refuses the call in its own words,
+        // recorded as every denial is, and the run goes on.
         MachineWideHold? tree = null;
 
         if (_run.Ground is { SideTask: true } && Locks(call))
@@ -394,22 +395,25 @@ public sealed partial class AgentToolRuntime : IDisposable
 
     /// <summary>
     /// Whether <paramref name="call"/> stands alone in its turn - after every call before it and before every call after: a
-    /// call of a tool that writes or runs (<see cref="Locks"/>), and of the graph tool its <c>wholeFile</c> as well, which
-    /// changes what the narrowed reads beside it would be answered. A call of a tool not given, or whose input does not
-    /// read, runs nothing, and reads with the rest.
+    /// call of a tool that writes or runs, a leg tool among them, and of the graph tool its <c>edit</c>, the one operation
+    /// of it that writes, and its <c>wholeFile</c>, which changes what the narrowed reads beside it would be answered. A
+    /// call of a tool not given, or whose input does not read, runs nothing, and reads with the rest.
     /// </summary>
     /// <param name="call">The call.</param>
     internal bool Alone(AgentToolCallRequest call)
-        => Locks(call) || (call.Name == AgentGraphSupport.ToolName && _tools.ContainsKey(call.Name) && GraphOpOf(call.Input) == GraphOp.WholeFile);
+        => _tools.TryGetValue(call.Name, out var tool)
+            && (tool.Barrier || (tool.Name == AgentGraphSupport.ToolName && GraphOpOf(call.Input) is GraphOp.Edit or GraphOp.WholeFile));
 
     /// <summary>
-    /// Whether <paramref name="call"/>, for a side-task, holds the main tree's lock for its duration: a call of a tool that
-    /// writes or runs, and of the graph tool its <c>edit</c> alone, the one operation of it that writes.
+    /// Whether <paramref name="call"/>, for a side-task, holds the main tree's lock for its duration as it is served: a call
+    /// that stands alone (<see cref="Alone"/>) and writes - but a leg tool's, whose legs hold it themselves, each that works
+    /// in the main tree once its machine admits it (<see cref="LegTreeHold"/>): held here, a call waiting for its legs'
+    /// slots would hold the engine's folds back for as long as it waited.
     /// </summary>
     /// <param name="call">The call.</param>
     internal bool Locks(AgentToolCallRequest call)
         => _tools.TryGetValue(call.Name, out var tool)
-            && (tool.Barrier || (tool.Name == AgentGraphSupport.ToolName && GraphOpOf(call.Input) == GraphOp.Edit));
+            && ((tool.Barrier && !AgentLegCalls.IsOne(tool.Name)) || (tool.Name == AgentGraphSupport.ToolName && GraphOpOf(call.Input) == GraphOp.Edit));
 
     /// <summary>The operation a <c>graph</c> call's input asks; null for one that does not read, which runs no operation.</summary>
     /// <param name="input">The call's input, as JSON.</param>
@@ -625,7 +629,7 @@ public sealed partial class AgentToolRuntime : IDisposable
         }
 
         var records = AgentMeasureSupport.RecordsOf(_run.StepDirectory, callId);
-        var asked = new AgentMeasureCall(callId, Text(input["leg"]), Text(input["variant"]), Text(input["filter"]), Text(input["cell"]), records) { Reads = Readable };
+        var asked = new AgentMeasureCall(callId, Text(input["leg"]), Text(input["variant"]), Text(input["filter"]), Text(input["cell"]), records) { Reads = Readable, HoldTree = LegTreeHold };
         var answer = await _run.Legs!.Measure!(asked, cancellationToken).ConfigureAwait(false);
         var said = AgentMeasureSupport.Said(asked, answer).ToJsonString(AgentEnvelope.Written);
 

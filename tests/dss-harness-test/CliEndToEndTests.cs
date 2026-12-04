@@ -2372,6 +2372,37 @@ public sealed partial class CliEndToEndTests
     }
 
     /// <summary>
+    /// The hidden option a dispatching machine hands an agent's values over with holds them, on the machine that reads it,
+    /// to what an agent's call may give, by that machine's own values: one for an input its .env supplies is refused naming
+    /// the input and who gave it, nothing run. The same value with no such option is a person's, and wins over the .env's.
+    /// </summary>
+    [Fact]
+    public async Task InputsHandedOverAsAnAgents_AreHeldToWhatAnAgentsCallMayGive()
+    {
+        using var temp = new TempDirectory();
+        await PrepareRunnerAsync(temp);
+        var token = TestContext.Current.CancellationToken;
+
+        temp.WriteFile(
+            Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"),
+            "name: probe\ninputs:\n  program:\n    default: curl\nsteps:\n  - name: version\n    run: \"{program} --version\"\n");
+        temp.WriteFile(Path.Combine(".harness-config", "runner", ".env", "ci.env"), "program=curl\n");
+
+        var agents = await CliRunner.RunAsync(
+            ["run", "probe", "--legs", "native", "--input", "program=dotnet", CommandLineInputs.AgentOption, "-C", temp.Path],
+            token);
+        var persons = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "--input", "program=dotnet", "-C", temp.Path], token);
+
+        Assert.Equal(HarnessExit.UsageError, agents.ExitCode);
+        Assert.Contains(
+            "input 'program', given by an agent's call, is one the runner's .env supplies, which an agent's call never overrides: "
+                + "leave it out of the call. Nothing was run.",
+            agents.StandardError,
+            StringComparison.Ordinal);
+        Assert.Equal(HarnessExit.Success, persons.ExitCode);
+    }
+
+    /// <summary>
     /// A leg on whose operating system no step runs would pass having run nothing, so the run is
     /// refused before a host is measured or a run begins, naming the leg. Left to each leg, one
     /// that no host can take made the run merely incomplete, and one a host could take passed.

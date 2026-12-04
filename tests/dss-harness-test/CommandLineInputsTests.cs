@@ -161,6 +161,21 @@ public sealed class CommandLineInputsTests
     }
 
     /// <summary>
+    /// An agent's call's inputs are handed to a host saying whose they are, so the machine its leg runs on holds them to what
+    /// an agent may give, by its own .env and secrets; a person's are handed as given, saying nothing more.
+    /// </summary>
+    [Fact]
+    public void AnAgentsInputs_AreHandedToAHostSayingSo()
+    {
+        var given = CommandLineInputs.Parse(["size=5"]);
+
+        Assert.Equal(
+            ["probe", "--input", "size=5", "--inputs-of-an-agent"],
+            RunnerRunService.RemoteArguments("probe", time: false, given, manualSteps: null, InputsGivenBy.Agent));
+        Assert.Equal(["probe", "--input", "size=5"], RunnerRunService.RemoteArguments("probe", time: false, given, manualSteps: null));
+    }
+
+    /// <summary>
     /// A host running one of the run's legs is handed the manual steps too, one option each - which it
     /// reads back to the same steps. A leg there running the runner's own steps where the command line
     /// named others would report on work nobody asked it to do.

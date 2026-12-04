@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using DssHarness.Core.Agents.SideTasks;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
@@ -9,13 +10,14 @@ using DssHarness.Core.Processes;
 namespace DssHarness.Core.Orchestration;
 
 /// <summary>
-/// The record of what a child of an orchestrator's step leads while it runs, on Linux and macOS - a contained child's
-/// session, or the process group of what a machine step's legs start bound, apart from the terminal:
-/// <c>&lt;step&gt;/children/&lt;session&gt;.json</c> in the step's own directory, a step of the run's or of an agent's alike.
+/// The record of what a child of an orchestrator's step, or of a side-task's leg tools, leads while it runs, on Linux and
+/// macOS - a contained child's session, or the process group of what a machine step's legs start bound, apart from the
+/// terminal: <c>&lt;step&gt;/children/&lt;session&gt;.json</c> in the step's own directory, a step of the run's or of an
+/// agent's alike, or in the side-task's own (<c>.side-tasks/&lt;task&gt;/children/</c>).
 /// </summary>
 /// <remarks>
 /// Kept where the step's own records are, so a resume of the run reads what the step left running from the place it reads
-/// the step from. The child leads its session or its group under its own process id, which is the session's or the
+/// the step from, and the next command over a side-task from the side-task's own records. The child leads its session or its group under its own process id, which is the session's or the
 /// group's; the stamp beside it tells that process from a later one given the same id, and the owner is the process that
 /// started it, whose end - killed before it ended the child, or any end once a group still holds what the child left - is
 /// what makes what the record names one to end.
@@ -60,15 +62,16 @@ public sealed record ChildSessionRecord
 public sealed record ChildSessionOwner(string Machine, int ProcessId, string? Stamp = null);
 
 /// <summary>A session or a process group a sweep ended, as a command's document names it.</summary>
-/// <param name="Orchestrator">The orchestrator whose step left it.</param>
-/// <param name="Agent">The agent whose step left it; null for a step of the run that no agent owns.</param>
-/// <param name="Step">The step instance that left it.</param>
+/// <param name="Orchestrator">The orchestrator whose step left it; null for a side-task's.</param>
+/// <param name="Agent">The agent whose step left it; null for a step of the run that no agent owns, and for a side-task's.</param>
+/// <param name="Step">The step instance that left it; null for a side-task's.</param>
 /// <param name="Session">The id of the session or the group: its leader's process id.</param>
 /// <param name="Program">The program its leader ran.</param>
 /// <param name="Owner">The process id of the process that started it and had gone.</param>
 /// <param name="Unreached">What of it could not be reached, and why; null where everything in it was.</param>
 /// <param name="Group">Whether it was a process group - of what a machine step's legs start - rather than a contained child's session.</param>
-public sealed record EndedChildSession(string Orchestrator, string? Agent, string Step, int Session, string Program, int Owner, string? Unreached, bool Group = false);
+/// <param name="SideTask">The side-task whose leg tools' work left it; null for an orchestrator's step's.</param>
+public sealed record EndedChildSession(string? Orchestrator, string? Agent, string? Step, int Session, string Program, int Owner, string? Unreached, bool Group = false, string? SideTask = null);
 
 /// <summary>
 /// A session or a process group a sweep kept, with its record, because it holds the process sweeping - that process runs
@@ -123,8 +126,8 @@ public sealed record ChildSweep(IReadOnlyList<EndedChildSession> Ended, IReadOnl
 
 /// <summary>
 /// Keeps the records of the sessions contained children of an orchestrator's steps lead, and of the process groups of
-/// what its machine steps' legs start, and ends the ones the process that started them left once it has gone: the one
-/// writer and the one reader of <see cref="ChildSessionRecord"/>.
+/// what its machine steps' legs - and a side-task's leg tools - start, and ends the ones the process that started them
+/// left once it has gone: the one writer and the one reader of <see cref="ChildSessionRecord"/>, wherever it is kept.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -148,6 +151,12 @@ public sealed record ChildSweep(IReadOnlyList<EndedChildSession> Ended, IReadOnl
 /// changing nothing. An
 /// owner on another machine is never taken to have gone, since nothing here can ask that machine. Windows records
 /// nothing: a child there is held in a job that ends with the process holding it.
+/// </para>
+/// <para>
+/// A side-task's records are swept by the same sweep (<see cref="SweepAsync(SideTaskLayout, string)"/>), over its own
+/// directory: by <c>run-side-task</c> of a side-task it names, before anything of it runs or it is claimed - one that
+/// holds this very process refusing it, for its work would run inside what the next command from outside ends - and by
+/// <c>list-side-tasks</c> over every side-task it lists.
 /// </para>
 /// <para>
 /// Each session or group a sweep ends with anything still in it is said as it is ended, and kept in the operation's
@@ -211,10 +220,55 @@ public sealed class ChildSessions(IFileSystem fileSystem, IProcessIdentity ident
         ArgumentNullException.ThrowIfNull(orchestrator);
         ArgumentException.ThrowIfNullOrWhiteSpace(command);
 
+        List<Found> found =
+        [
+            .. RecordFiles(orchestrator).Select(one => new Found(
+                one.File,
+                (record, unreached) => new EndedChildSession(orchestrator.Name, one.Agent, one.Step, record.Session, record.Program, record.Owner.ProcessId, unreached, record.Group))),
+        ];
+
+        return await SweepAsync(found, $"'{orchestrator.Name}'", command).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Ends each session or group the leg tools of <paramref name="sideTask"/> started whose owner has gone - an earlier
+    /// process of the side-task, killed before it ended them - and removes its record, by the one sweep an orchestrator's
+    /// steps are swept by (<see cref="SweepAsync(OrchestratorLayout, string)"/>), over the side-task's own records: said,
+    /// kept for the documents and answered as that one's are, one that holds this very process said and left with its
+    /// record.
+    /// </summary>
+    /// <param name="sideTask">The side-task.</param>
+    /// <param name="command">The command sweeping, which its lines name.</param>
+    /// <returns>Each session or group ended with anything still in it, and each kept because it holds this very process.</returns>
+    public async Task<ChildSweep> SweepAsync(SideTaskLayout sideTask, string command)
+    {
+        ArgumentNullException.ThrowIfNull(sideTask);
+        ArgumentException.ThrowIfNullOrWhiteSpace(command);
+
+        List<Found> found =
+        [
+            .. Files(sideTask.Directory).Select(file => new Found(
+                file,
+                (record, unreached) => new EndedChildSession(null, null, null, record.Session, record.Program, record.Owner.ProcessId, unreached, record.Group, sideTask.Name))),
+        ];
+
+        return await SweepAsync(found, $"the side-task '{sideTask.Name}'", command).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The one sweep: each record of <paramref name="found"/> whose owner has gone ended as that owner would have ended
+    /// it, and removed - what it ended said and kept once in the operation - and one that holds this very process said
+    /// and left with its record.
+    /// </summary>
+    /// <param name="found">The records, in the order each is swept, each with the end it answers.</param>
+    /// <param name="over">What the records are kept over, as a record that could not be removed names the next command over it.</param>
+    /// <param name="command">The command sweeping, which its lines name.</param>
+    private async Task<ChildSweep> SweepAsync(List<Found> found, string over, string command)
+    {
         var ended = new List<EndedChildSession>();
         var heldHere = new List<HeldChildSession>();
 
-        foreach (var (file, agent, step) in RecordFiles(orchestrator))
+        foreach (var (file, end) in found)
         {
             if (Read(file, command) is not { } record)
             {
@@ -256,11 +310,11 @@ public sealed class ChildSessions(IFileSystem fileSystem, IProcessIdentity ident
 
             // Ended, or holding nothing any more - its id another process's, or nothing left in it - the record has nothing
             // left to name.
-            Remove(file, command, orchestrator.Name);
+            Remove(file, command, over);
 
             if (ending.Found)
             {
-                var session = new EndedChildSession(orchestrator.Name, agent, step, record.Session, record.Program, record.Owner.ProcessId, ending.Unreached, record.Group);
+                var session = end(record, ending.Unreached);
                 var line = Line(session);
 
                 // Said, and kept for the documents, once in the operation; each sweep answers what it ended itself.
@@ -338,13 +392,13 @@ public sealed class ChildSessions(IFileSystem fileSystem, IProcessIdentity ident
     {
         ArgumentNullException.ThrowIfNull(session);
 
-        var step = session.Agent is null
-            ? $"step '{session.Step}' of '{session.Orchestrator}'"
+        var whose = session.SideTask is { } task ? $"the side-task '{task}'"
+            : session.Agent is null ? $"step '{session.Step}' of '{session.Orchestrator}'"
             : $"step '{session.Step}' of agent '{session.Agent}' of '{session.Orchestrator}'";
 
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"{step} left {LeftSessions.Noun(session.Group)} {session.Session} ('{session.Program}') running, and the process that started it (pid {session.Owner}) has gone; it was ended{(session.Unreached is { } unreached ? $", and {unreached}" : string.Empty)}");
+            $"{whose} left {LeftSessions.Noun(session.Group)} {session.Session} ('{session.Program}') running, and the process that started it (pid {session.Owner}) has gone; it was ended{(session.Unreached is { } unreached ? $", and {unreached}" : string.Empty)}");
     }
 
     /// <summary>
@@ -460,8 +514,8 @@ public sealed class ChildSessions(IFileSystem fileSystem, IProcessIdentity ident
         return null;
     }
 
-    /// <summary>Removes a record; one that cannot be removed is said, and left for the next command's sweep.</summary>
-    private void Remove(string file, string command, string orchestrator)
+    /// <summary>Removes a record; one that cannot be removed is said, and left for the next command's sweep over <paramref name="over"/>.</summary>
+    private void Remove(string file, string command, string over)
     {
         try
         {
@@ -469,9 +523,14 @@ public sealed class ChildSessions(IFileSystem fileSystem, IProcessIdentity ident
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Warn(command, file, $"'{file}', {RecordKind}, could not be removed: {ex.Message.TrimEnd('.')}. The next command over '{orchestrator}' removes it.");
+            Warn(command, file, $"'{file}', {RecordKind}, could not be removed: {ex.Message.TrimEnd('.')}. The next command over {over} removes it.");
         }
     }
+
+    /// <summary>A record a sweep found, with the end it answers once what the record names is ended.</summary>
+    /// <param name="File">The record's path.</param>
+    /// <param name="Ended">What it answers ended, from the record and what of it could not be reached.</param>
+    private sealed record Found(string File, Func<ChildSessionRecord, string?, EndedChildSession> Ended);
 
     /// <summary>A directory's own name.</summary>
     private static string Name(string directory) => Path.GetFileName(Path.TrimEndingDirectorySeparator(directory));

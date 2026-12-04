@@ -55,13 +55,13 @@ public sealed class BuildLegsTests
     /// <summary>
     /// A build's request carries nothing its use case would let pass without a word: a build's work names no set-up to
     /// bring up, so its request has no member for one, and none can be given; the run's priority it carries is the one
-    /// its legs ask the dispatch queue at.
+    /// its legs ask the dispatch queue at, and what its caller holds of the tree is what its legs hold once admitted.
     /// </summary>
     [Fact]
     public void ABuildsRequest_CarriesNothingItsUseCaseWouldIgnore()
     {
         Assert.Equal(
-            ["Directory", "ForceLock", "Here", "InPlace", "Isolation", "Json", "KeepGoing", "LegNames", "LocalCopy", "Priority", "Time", "UseStaged", "Watch"],
+            ["Directory", "ForceLock", "Here", "InPlace", "Isolation", "Json", "KeepGoing", "LegNames", "LocalCopy", "Priority", "Time", "TreeHold", "UseStaged", "Watch"],
             typeof(BuildLegsRequest).GetProperties().Select(property => property.Name).Order(StringComparer.Ordinal));
     }
 }

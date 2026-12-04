@@ -40,7 +40,10 @@ public static partial class HelpTopics
         builder.AppendLine("A procedure specific to this repository - a corpus run, a benchmark, a round trip");
         builder.AppendLine($"- is declared under predefinedRunners and started with '{ToolPackage.Command} run <name>'.");
         builder.AppendLine("It runs across the legs it declares, with the same isolation, locking, stall");
-        builder.AppendLine("bounds, witnesses and reporting build and test get.");
+        builder.AppendLine("bounds, witnesses and reporting build and test get. A runner that names its");
+        builder.AppendLine("'legs' runs on them alone: --legs names among them, and a leg outside them is");
+        builder.AppendLine("refused before any host is measured, naming the runner's own - its expected");
+        builder.AppendLine("exceptions hold on those legs, and its steps were written for them.");
         builder.AppendLine();
         builder.AppendLine("A runner declares phases, or an action file, never both. Every key either takes");
         builder.AppendLine("is listed at the end.");
@@ -265,6 +268,17 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
+            "An agent's run_runner call gives an action's inputs as --input does, and is held to more, by the same "
+            + $"rule: a value for an input {HarnessLayout.RunnerEnvDirectoryName} supplies, or one named as one of the "
+            + "runner's secrets, is refused - an agent never stands in for the runner's own values, which may say where "
+            + "its work is sent - and so is a value that begins with -, which the program it reaches would read as an "
+            + "option, unless the input's own pattern takes it; each refused naming the input. A host running one of "
+            + "the call's legs is told the values are an agent's and holds them so by its own values. A person's own "
+            + $"{CommandLineInputs.Option} is held to neither. What a runner reaches is the same whoever starts it: its "
+            + $"{HarnessLayout.RunnerEnvDirectoryName} values, its secrets and the network, as the isolation leaves it.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
             "An input may declare what its value must be: 'pattern', a .NET regular expression the whole value must "
             + "match, case and all - [0-9]+ takes 12 and not 12a; and for a list, 'separator', the text between its "
             + "items, matched as written, with 'minItems', 'maxItems' or both, each at least 1. An item is the text "
@@ -439,7 +453,11 @@ public static partial class HelpTopics
         builder.AppendLine("again. A leg a host would run is refused before any host is measured, and so is");
         builder.AppendLine("--local-copy on the command. A run check's runner runs within the leg's own work,");
         builder.AppendLine("so it is held to the same: one that writes the tree is refused wherever the leg it");
-        builder.AppendLine("checks would work in a copy, --local-copy among them.");
+        builder.AppendLine("checks would work in a copy, --local-copy among them. Whether a run writes the");
+        builder.AppendLine("tree is read from the configuration its legs run with - the tree's own - and");
+        builder.AppendLine("nowhere else: a workflow's run step whose run read the runner as one that does");
+        builder.AppendLine("not, and so claimed no write on its tree, is refused, nothing run; an agent's");
+        builder.AppendLine("run_runner call is refused where the agent may not write its tree.");
         builder.AppendLine();
         builder.AppendLine("Every key");
         builder.AppendLine();

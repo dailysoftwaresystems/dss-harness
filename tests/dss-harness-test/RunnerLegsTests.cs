@@ -167,6 +167,115 @@ public sealed partial class RunnerLegsTests
     }
 
     /// <summary>
+    /// An agent's values are held to more before any leg is placed, by the same rule: a value for an input this machine's
+    /// .env supplies is refused naming the input, nothing placed; the same value a person gives stands over the .env's, as it
+    /// always did, and goes on to wait for its slot.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentsValueForAnInputTheEnvSupplies_IsRefusedBeforeAnyLegIsPlaced_APersonsGoesOn()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var (inspector, record) = await CompilingAsync(temp, harness);
+        temp.WriteFile(Path.Combine(".harness-config", "runner", ".env", "a.env"), "sources=a.c\n");
+
+        var refused = await RefusedAsync(harness, Sources(temp, 2) with { InputsGivenBy = InputsGivenBy.Agent }, inspector, record);
+
+        Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
+        Assert.Equal(
+            $"'{await ActionPathAsync(temp, harness)}' declares what its inputs take, and this run's are not that: input 'sources', "
+                + "given by an agent's call, is one the runner's .env supplies, which an agent's call never overrides: leave it out "
+                + "of the call. Nothing was run.",
+            refused.Message);
+        NeverPlaced(temp, harness, inspector, record);
+
+        await using var services = Services(harness, inspector, record);
+        var person = await services.GetRequiredService<IRunnerLegs>().RunAsync(Sources(temp, 2), RunId.New(), Token);
+
+        Assert.Equal(LegExit.NotAdmitted, person.ExitCode);
+    }
+
+    /// <summary>
+    /// A runner that names its legs runs on them alone: a leg named beside them - with --legs, and in an agent's call alike,
+    /// one request - is refused before any leg is placed, naming the runner's own and every leg outside them, nothing run.
+    /// </summary>
+    [Fact]
+    public async Task ALegOutsideTheLegsARunnerNames_IsRefusedBeforeAnyLegIsPlaced()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var (inspector, record) = await CompilingAsync(temp, harness);
+
+        var refused = await RefusedAsync(harness, Sources(temp, 2) with { LegNames = ["NATIVE", "there"] }, inspector, record);
+
+        Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
+        Assert.Equal(
+            "Runner 'compile' runs on its own legs alone (native), and 'there' is not among them. Nothing was run. Name legs "
+                + "among its own, or none to run them all.",
+            refused.Message);
+        NeverPlaced(temp, harness, inspector, record);
+    }
+
+    /// <summary>
+    /// Whether a run writes the tree is decided here alone, by the configuration its legs run with: a caller that says what
+    /// it lets a writer do is asked of each that writes - the runner itself, or a run check of it - before any leg is placed
+    /// and before the command's own refusals of where a writer would work, and what it refuses refuses the run, as a
+    /// refusal, nothing run.
+    /// </summary>
+    [Fact]
+    public async Task AWriterOfTheTree_IsAskedOfItsCaller_ByTheDeclarationTheLegsRunWith_AndItsRefusalRefusesTheRun()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeHarnessAsync(temp.Path, Token, Config(harness, checkedByFormat: true));
+        var asked = new List<string>();
+
+        string? Refuse(string who)
+        {
+            asked.Add(who);
+            return $"{who} may not write here. Nothing was run.";
+        }
+
+        var own = await RefusedAsync(harness, new RunnerLegsRequest { Directory = temp.Path, Runner = "format", LegNames = ["native"], LocalCopy = true, WritesTheTree = Refuse });
+        var check = await RefusedAsync(harness, new RunnerLegsRequest { Directory = temp.Path, Runner = "probe", LegNames = ["there"], WritesTheTree = Refuse });
+
+        Assert.Equal((HarnessExit.Refused, "the runner 'format' may not write here. Nothing was run."), (own.ExitCode, own.Message));
+        Assert.Equal((HarnessExit.Refused, "the run check 'format' of the runner 'probe' may not write here. Nothing was run."), (check.ExitCode, check.Message));
+        Assert.Equal(["the runner 'format'", "the run check 'format' of the runner 'probe'"], asked);
+        NothingWasRun(temp);
+    }
+
+    /// <summary>
+    /// A writer its caller lets works in the tree itself - the command's own refusal of a copy never made, for the caller
+    /// decided where it works - and its run says it writes the tree; a runner that writes nothing is never asked about, and
+    /// its run says it writes nothing.
+    /// </summary>
+    [Fact]
+    public async Task AWriterItsCallerLets_WorksInTheTree_AndItsRunSaysItWritesTheTree()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var (inspector, record) = await CompilingAsync(temp, harness);
+        var asked = new List<string>();
+
+        string? Let(string who)
+        {
+            asked.Add(who);
+            return null;
+        }
+
+        await using var services = Services(harness, inspector, record);
+        var legs = services.GetRequiredService<IRunnerLegs>();
+
+        var written = await legs.RunAsync(Sources(temp, 2) with { Runner = "compile-writing", InPlace = false, LocalCopy = true, WritesTheTree = Let }, RunId.New(), Token);
+        var plain = await legs.RunAsync(Sources(temp, 2) with { InPlace = false, WritesTheTree = Let }, RunId.New(), Token);
+
+        Assert.Equal((LegExit.NotAdmitted, true), (written.ExitCode, written.WritesTheTree));
+        Assert.Equal((LegExit.NotAdmitted, false), (plain.ExitCode, plain.WritesTheTree));
+        Assert.Equal(["the runner 'compile-writing'"], asked);
+    }
+
+    /// <summary>
     /// A required input with no value anywhere is refused before any leg is placed too, naming where a value could have
     /// come from - with this machine's .env, which the leg this machine runs reads - rather than once the leg had waited
     /// for its slot and its runner started.
@@ -438,7 +547,7 @@ public sealed partial class RunnerLegsTests
         NothingWasRun(temp);
 
         var undeclared = await Assert.ThrowsAsync<HarnessException>(() => legs.CheckBeforeAdmissionAsync(
-            request with { Runner = "compile-undeclared", Inputs = new Dictionary<string, string>() },
+            request with { Runner = "undeclared-anywhere", Inputs = new Dictionary<string, string>() },
             Token));
 
         Assert.Equal(HarnessExit.Refused, undeclared.ExitCode);
@@ -449,9 +558,9 @@ public sealed partial class RunnerLegsTests
 
     /// <summary>
     /// A repository whose runners run an action of a heavy step bounding its sources at 32 - one of them requiring a root
-    /// besides, another naming an input nothing need give a value - on a leg of this machine and one of an ssh host, this
-    /// machine declaring one heavy-leg slot, which another run holds; with the survey that measures this machine as it is,
-    /// and the slots' record the test's own.
+    /// besides, on this machine's leg and the ssh host's, another naming an input nothing need give a value, another
+    /// writing the tree - on a leg of this machine and one of an ssh host, this machine declaring one heavy-leg slot, which
+    /// another run holds; with the survey that measures this machine as it is, and the slots' record the test's own.
     /// </summary>
     private static async Task<(RecordingInspector Inspector, string Record)> CompilingAsync(TempDirectory temp, HarnessFactory harness)
     {
@@ -472,9 +581,11 @@ public sealed partial class RunnerLegsTests
             PredefinedRunners =
             {
                 ["compile"] = new RunnerConfig { Action = "compile/compile.yml", Legs = ["native"] },
-                ["compile-rooted"] = new RunnerConfig { Action = "rooted/rooted.yml", Legs = ["native"] },
+                ["compile-rooted"] = new RunnerConfig { Action = "rooted/rooted.yml", Legs = ["native", "there"] },
+                ["compile-writing"] = new RunnerConfig { Action = "compile/compile.yml", Legs = ["native"], WritesTree = true },
                 ["compile-labelled"] = new RunnerConfig { Action = "labelled/labelled.yml", Legs = ["native"] },
                 ["compile-undeclared"] = new RunnerConfig { Action = "undeclared/undeclared.yml", Legs = ["native"] },
+                ["undeclared-anywhere"] = new RunnerConfig { Action = "undeclared/undeclared.yml", Legs = ["native", "there"] },
                 ["compile-unfilled"] = new RunnerConfig { Action = "unfilled/unfilled.yml", Legs = ["native"] },
                 ["compile-leaking"] = new RunnerConfig { Action = "leaking/leaking.yml", Legs = ["native"] },
                 ["compile-checked"] = new RunnerConfig

@@ -7,6 +7,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Results;
+using DssHarness.Core.Runners;
 
 namespace DssHarness.Tests;
 
@@ -19,7 +20,9 @@ public sealed partial class LegStepRunnerTests
     /// build_leg call runs as a build step does - the agent's tree, the legs it names, keep_going, the run's priority, each
     /// leg's isolation, under the step's process scope - its ledger kept in the call's records, and is answered with the
     /// step's output: each red leg's entry by its one owner, its log named only where the agent may read it and its last
-    /// lines beside the digest where it may not, with the isolation it ran under and the run's own summary.
+    /// lines beside the digest where it may not, with the isolation it ran under and the run's own summary. What its legs
+    /// hold of the main tree is the call's own hold, handed on to their run as it is - none where the call gives none - and
+    /// so is a run_runner call's and a measure call's.
     /// </summary>
     [Fact]
     public async Task TheLegTools_AreGivenToAnAgentThatRuns_AndABuildRunsAsABuildStep_ItsLogNamedOnlyWhereTheAgentReadsIt()
@@ -69,6 +72,7 @@ public sealed partial class LegStepRunnerTests
         var asked = Assert.IsType<BuildLegsRequest>(Assert.Single(legs.Asked));
 
         Assert.Equal((repository.Path, "native", true, false, false, 7), (asked.Directory, Assert.Single(asked.LegNames!), asked.KeepGoing, asked.LocalCopy, asked.InPlace, asked.Priority));
+        Assert.Null(asked.TreeHold);
         Assert.NotNull(asked.Isolation);
         Assert.NotNull(legs.Scope);
         Assert.True(File.Exists(Path.Combine(records, OrchestratorLayout.StepLedgerFileName)));
@@ -81,18 +85,23 @@ public sealed partial class LegStepRunnerTests
         Assert.Equal(("native", "build", "the build failed", null), (red["leg"]!.GetValue<string>(), red["phase"]!.GetValue<string>(), red["detail"]!.GetValue<string>(), red["log"]?.GetValue<string>()));
         Assert.Contains("boom", red["tail"]!.AsArray().Select(line => line!.GetValue<string>()));
 
-        var read = await given.Build!(new AgentBuildCall("call-2", ["native"], KeepGoing: false, Path.Combine(step, "builds", "call-2")) { Reads = path => path == log }, Token);
+        // What the call's legs hold of the main tree is the call's to hand, and its legs' to take as their run orders it.
+        Func<CancellationToken, Task<IDisposable?>> hold = _ => Task.FromResult<IDisposable?>(null);
+        var read = await given.Build!(new AgentBuildCall("call-2", ["native"], KeepGoing: false, Path.Combine(step, "builds", "call-2")) { Reads = path => path == log, HoldTree = hold }, Token);
 
         Assert.Equal(log, read.Output!["red"]![0]!["log"]!.GetValue<string>());
         Assert.False(Assert.IsType<BuildLegsRequest>(legs.Asked[^1]).KeepGoing);
+        Assert.Same(hold, Assert.IsType<BuildLegsRequest>(legs.Asked[^1]).TreeHold);
     }
 
     /// <summary>
     /// A run_runner call runs a runner the configuration declares, by its name in any case, as a run step does: on the legs
-    /// it names - the runner's own where it names none - with the inputs it gives, in a local copy for an agent that only
-    /// reads; one that writes the tree in the agent's tree itself, and said to have written it. It is refused, nothing run,
-    /// where the runner is not declared, and - for one that writes the tree - where the agent writes no file, where its
-    /// step narrows what it writes, and where it has no tree of its own.
+    /// it names - the runner's own where it names none - with the inputs it gives, held to what an agent's call may give,
+    /// in a local copy for an agent that only reads. Whether it writes the tree is the runner service's to say, by the
+    /// declaration the legs run with: the call hands it the agent's rule - a writer let in the agent's tree itself where the
+    /// agent writes it unnarrowed, refused where it writes no file, where its step narrows what it writes and where it has no
+    /// tree of its own - and answers it written where the service says the run writes the tree, whatever the run's own
+    /// reading says. A runner not declared is refused at the door, nothing run.
     /// </summary>
     [Fact]
     public async Task ARunnerCall_RunsADeclaredRunnerAsARunStep_AndOneThatWritesTheTree_OnlyWhereTheAgentWritesItUnnarrowed()
@@ -110,37 +119,50 @@ public sealed partial class LegStepRunnerTests
         var asked = Assert.IsType<RunnerLegsRequest>(legs.Asked[^1]);
 
         Assert.Equal((true, false, null), (probe.Passed, probe.Wrote, probe.Refusal));
-        Assert.Equal(("probe", null, false, false, "3"), (asked.Runner, asked.LegNames, asked.InPlace, asked.LocalCopy, asked.Inputs["size"]));
+        Assert.Equal(("probe", null, false, false, "3", InputsGivenBy.Agent), (asked.Runner, asked.LegNames, asked.InPlace, asked.LocalCopy, asked.Inputs["size"], asked.InputsGivenBy));
         Assert.True(File.Exists(Path.Combine(Records("c1"), OrchestratorLayout.StepLedgerFileName)));
 
-        _ = await tools.Of(at with { LocalCopy = true })!.RunRunner!(new AgentRunnerCall("c2", "probe", ["native"], new Dictionary<string, string>(), Records("c2")), Token);
+        Func<CancellationToken, Task<IDisposable?>> hold = _ => Task.FromResult<IDisposable?>(null);
+
+        _ = await tools.Of(at with { LocalCopy = true })!.RunRunner!(new AgentRunnerCall("c2", "probe", ["native"], new Dictionary<string, string>(), Records("c2")) { HoldTree = hold }, Token);
 
         Assert.Equal((true, "native"), (Assert.IsType<RunnerLegsRequest>(legs.Asked[^1]).LocalCopy, Assert.Single(legs.Asked[^1].LegNames!)));
+        Assert.Null(asked.TreeHold);
+        Assert.Same(hold, Assert.IsType<RunnerLegsRequest>(legs.Asked[^1]).TreeHold);
 
-        var wrote = await given.RunRunner!(new AgentRunnerCall("c3", "WRITER", [], new Dictionary<string, string>(), Records("c3")), Token);
-        var writing = Assert.IsType<RunnerLegsRequest>(legs.Asked[^1]);
+        // The service says the run writes the tree: the call is answered written, the runner named as declared.
+        var writingLegs = new FakeLegs { Answer = Result([new LegEntry { Leg = "native", Verdict = LegVerdict.Passed }], HarnessExit.Success, "passed") with { WritesTheTree = true } };
+        var wrote = await Tools(harness, writingLegs, new TestIsolation()).Of(at)!.RunRunner!(new AgentRunnerCall("c3", "WRITER", [], new Dictionary<string, string>(), Records("c3")), Token);
+        var writing = Assert.IsType<RunnerLegsRequest>(Assert.Single(writingLegs.Asked));
 
         Assert.Equal((true, true), (wrote.Passed, wrote.Wrote));
-        Assert.Equal(("writer", true, false), (writing.Runner, writing.InPlace, writing.LocalCopy));
+        Assert.Equal(("writer", false, false, (string?)null), (writing.Runner, writing.InPlace, writing.LocalCopy, writing.WritesTheTree!("the runner 'writer'")));
 
-        var count = legs.Asked.Count;
+        // The agent's rule, as the service asks it of each that writes - the runner, or a run check of it.
         var writes = "the runner 'writer' writes the tree (writesTree)";
         (FlowLegToolsGround Ground, string Why)[] refusals =
         [
             (at with { Ground = Ground(repository.Path, [AgentCapability.Read, AgentCapability.Run]) }, $"{writes}, and this agent writes no file. Nothing was run."),
             (at with { Ground = Ground(repository.Path, writes: ["src/**", "docs/**"]) }, $"{writes}, and this step writes src/**, docs/** alone, which a runner's writes cannot be held to. Nothing was run."),
             (at with { LocalCopy = true }, $"{writes}, and this agent has no tree of its own to write: it reads the main checkout. Nothing was run."),
-            (at, DeclaredName.NotDeclared("absent", "predefinedRunners", context.Config.PredefinedRunners.Keys)),
         ];
 
         foreach (var (ground, why) in refusals)
         {
-            var refused = await tools.Of(ground)!.RunRunner!(new AgentRunnerCall("c4", why.StartsWith(writes, StringComparison.Ordinal) ? "writer" : "absent", [], new Dictionary<string, string>(), Records("c4")), Token);
+            _ = await tools.Of(ground)!.RunRunner!(new AgentRunnerCall("c4", "writer", [], new Dictionary<string, string>(), Records("c4")), Token);
 
-            Assert.Equal((false, false, why), (refused.Passed, refused.Wrote, refused.Refusal));
-            Assert.Null(refused.Output);
+            Assert.Equal(why, Assert.IsType<RunnerLegsRequest>(legs.Asked[^1]).WritesTheTree!("the runner 'writer'"));
         }
 
+        Assert.Equal(
+            "the run check 'writer' of the runner 'probe' writes the tree (writesTree), and this agent writes no file. Nothing was run.",
+            Assert.IsType<RunnerLegsRequest>(legs.Asked[^3]).WritesTheTree!("the run check 'writer' of the runner 'probe'"));
+
+        var count = legs.Asked.Count;
+        var absent = await given.RunRunner!(new AgentRunnerCall("c5", "absent", [], new Dictionary<string, string>(), Records("c5")), Token);
+
+        Assert.Equal((false, false, DeclaredName.NotDeclared("absent", "predefinedRunners", context.Config.PredefinedRunners.Keys)), (absent.Passed, absent.Wrote, absent.Refusal));
+        Assert.Null(absent.Output);
         Assert.Equal(count, legs.Asked.Count);
     }
 
@@ -168,8 +190,11 @@ public sealed partial class LegStepRunnerTests
         var given = Tools(harness, legs, new TestIsolation()).Of(at)!;
         string Records(string id) => Path.Combine(step, "measures", id);
 
-        var measured = await given.Measure!(new AgentMeasureCall("m1", "native", "debug", "Shape", "the cell", Records("m1")), Token);
+        Func<CancellationToken, Task<IDisposable?>> hold = _ => Task.FromResult<IDisposable?>(null);
+        var measured = await given.Measure!(new AgentMeasureCall("m1", "native", "debug", "Shape", "the cell", Records("m1")) { HoldTree = hold }, Token);
         var asked = Assert.IsType<TestLegsRequest>(Assert.Single(legs.Asked));
+
+        Assert.Same(hold, asked.TreeHold);
 
         Assert.Equal((true, false, "failed", "a test failed", null), (measured.Measured, measured.Passed, measured.Verdict, measured.Detail, measured.Reason));
         Assert.Equal(("native", "test", "a test failed"), (measured.Red!["leg"]!.GetValue<string>(), measured.Red["phase"]!.GetValue<string>(), measured.Red["detail"]!.GetValue<string>()));
@@ -194,6 +219,32 @@ public sealed partial class LegStepRunnerTests
         Assert.Equal((false, $"the measure call 'm4' of 'implement' {why}"), (unmeasured.Measured, unmeasured.Reason));
         Assert.Equal($"the build_leg call 'b1' of 'implement' {why}", unbuiltLegs.Refusal);
         Assert.Equal($"the run_runner call 'r1' of 'implement' {why}", unran.Refusal);
+        Assert.Single(legs.Asked);
+    }
+
+    /// <summary>
+    /// A measure call naming its leg in another case than the configuration declares it is the declared leg's, resolved
+    /// once at the door: the test service is asked for the leg by its declared name and its line found by it, so the cell
+    /// is measured - never answered unmeasured after a whole run - and a refusal names the leg as declared.
+    /// </summary>
+    [Fact]
+    public async Task AMeasureCall_NamingItsLegInAnotherCase_MeasuresTheDeclaredLeg()
+    {
+        var (harness, repository) = await RepositoryAsync(Writing(Config(localCopy: false)));
+        var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
+        var legs = new FakeLegs();
+        var step = repository.Combine("step");
+        var at = new FlowLegToolsGround(context, repository.Path, LocalCopy: false, Ground(repository.Path), step, "'implement'", "reason", RedLogs: false);
+        var given = Tools(harness, legs, new TestIsolation()).Of(at)!;
+
+        var measured = await given.Measure!(new AgentMeasureCall("m1", "NATIVE", "debug", string.Empty, "the cell", Path.Combine(step, "measures", "m1")), Token);
+
+        Assert.Equal((true, true, "passed", (string?)null), (measured.Measured, measured.Passed, measured.Result, measured.Reason));
+        Assert.Equal(["native"], Assert.IsType<TestLegsRequest>(Assert.Single(legs.Asked)).LegNames);
+
+        var unbuilt = await given.Measure!(new AgentMeasureCall("m2", "Native", "release", string.Empty, "the cell", Path.Combine(step, "measures", "m2")), Token);
+
+        Assert.Equal((false, "the leg 'native' builds the configuration 'debug'"), (unbuilt.Measured, unbuilt.Reason));
         Assert.Single(legs.Asked);
     }
 

@@ -3028,10 +3028,11 @@ public sealed class ImplementationFlowTests
 
         /// <summary>
         /// The steps whose prompts read the history with git_history - the review's scope, a reviewer and the round's
-        /// self-audit - read it from the main tree's repository, wherever the step stands: each in a tree of its own, its
-        /// git_history call - on the step's own ground and workspace, as its client opens the tool runtime - shows the
-        /// item's work folded and committed in the main tree, its diff from the run's start commit to HEAD and its log
-        /// from that commit headed by the main tree's HEAD, with the item's checkpoint among it.
+        /// self-audit - read the main tree's history as their own tree holds it, the main tree's HEAD as the step started,
+        /// as their prompts say: each in a tree of its own, its git_history call - on the step's own ground and workspace,
+        /// as its client opens the tool runtime - shows the item's work folded and committed in the main tree, its diff from
+        /// the run's start commit to HEAD and its log from that commit headed by the main tree's HEAD as the step started,
+        /// with the item's checkpoint among it - and none of a commit the main tree moved on to after the step started.
         /// </summary>
         [Fact]
         public async Task TheReviewAndTheSelfAudit_ReadTheHistoryFromTheMainTreesRepository_WhereverTheStepStands()
@@ -3043,11 +3044,12 @@ public sealed class ImplementationFlowTests
                 temp,
                 commits: true,
                 machine: steps => itemFold = steps.Hold("fold", run => run.Instance == "rounds#1.items[0].fold"));
-            var read = new System.Collections.Concurrent.ConcurrentQueue<(string Definition, string Working, string Head, DssHarness.Core.Agents.Runtime.AgentToolCallResult Diff, DssHarness.Core.Agents.Runtime.AgentToolCallResult Log)>();
+            var read = new System.Collections.Concurrent.ConcurrentQueue<(string Definition, string Working, string Head, string Moved, DssHarness.Core.Agents.Runtime.AgentToolCallResult Diff, DssHarness.Core.Agents.Runtime.AgentToolCallResult Log)>();
             var opened = 0;
 
-            // Each step that reads the history, as it works: its call answered by the runtime its client opens over its own
-            // ground and workspace, beside the main tree's HEAD as the call is made.
+            // Each step that reads the history, as it works: the main tree moved on by a commit of its own once the step has
+            // started - under the main tree's lock, so no write of the engine's comes between, and moved back after - and the
+            // step's call answered meanwhile by the runtime its client opens over its own ground and workspace.
             kit.Agents.Events = async (step, _) =>
             {
                 if (step.AgentDefinition is not ("review-scope" or "reviewer-correctness" or "auditor") || step.Ground is not { } ground)
@@ -3057,10 +3059,26 @@ public sealed class ImplementationFlowTests
 
                 var start = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(instance => instance.Instance == "orient").Output!["startCommit"]!.GetValue<string>();
                 var records = Directory.CreateDirectory(Path.Combine(calls.Path, $"{step.AgentDefinition}-{Interlocked.Increment(ref opened)}")).FullName;
-                var head = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Tree.Path, "HEAD", Token))!;
-                var (diff, log) = await HistoryAsync(kit, step, ground, records, start);
 
-                read.Enqueue((step.AgentDefinition!, ground.WorkingDirectory, head, diff, log));
+                using (await MainTreeWriteLock.HoldAsync(kit.Tree.Path, Token))
+                {
+                    var head = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Tree.Path, "HEAD", Token))!;
+
+                    await kit.Harness.RunGitAsync(kit.Tree.Path, ["commit", "--quiet", "--allow-empty", "-m", "The main tree moved on"], Token);
+
+                    var moved = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Tree.Path, "HEAD", Token))!;
+
+                    try
+                    {
+                        var (diff, log) = await HistoryAsync(kit, step, ground, records, start);
+
+                        read.Enqueue((step.AgentDefinition!, ground.WorkingDirectory, head, moved, diff, log));
+                    }
+                    finally
+                    {
+                        await kit.Harness.RunGitAsync(kit.Tree.Path, ["reset", "--quiet", "--soft", head], Token);
+                    }
+                }
             };
 
             var ledger = new FoldLedger(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System);
@@ -3094,10 +3112,12 @@ public sealed class ImplementationFlowTests
 
                 Assert.NotEmpty(reads);
 
-                foreach (var (_, working, head, diff, log) in reads)
+                foreach (var (_, working, head, moved, diff, log) in reads)
                 {
-                    // The step stands in a tree of its own, never the main checkout - and its history is the main tree's.
+                    // The step stands in a tree of its own, never the main checkout - and its history is the main tree's, as
+                    // its tree holds it: the main tree's HEAD as the step started, never the commit it moved on to.
                     Assert.NotEqual(Path.GetFullPath(kit.Tree.Path), Path.GetFullPath(working));
+                    Assert.NotEqual(head, moved);
                     Assert.True(diff.Ok, $"{definition}: {diff.Text}");
                     Assert.Contains("+the item's folded work", diff.Text, StringComparison.Ordinal);
                     Assert.True(log.Ok, $"{definition}: {log.Text}");
@@ -3105,6 +3125,7 @@ public sealed class ImplementationFlowTests
                     var commits = log.Text.Split('\n');
 
                     Assert.StartsWith(head[..12], commits[0], StringComparison.Ordinal);
+                    Assert.DoesNotContain(commits, commit => commit.StartsWith(moved[..12], StringComparison.Ordinal));
                     Assert.Contains(commits, commit => commit.EndsWith("\tThe report", StringComparison.Ordinal));
                 }
             }

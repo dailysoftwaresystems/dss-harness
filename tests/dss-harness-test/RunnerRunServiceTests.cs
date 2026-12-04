@@ -2350,6 +2350,55 @@ public sealed partial class RunnerRunServiceTests
     }
 
     /// <summary>
+    /// The machine a leg runs on holds an agent's values to more by its own, as the last line of defence: what an agent's
+    /// call gives for an input this machine's .env supplies, or for one named as one of its secrets, is refused before the
+    /// first step, naming each input and who gave it, nothing run - the same values a person gives win, as above.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentsValuesForInputsThisMachinesEnvOrSecretsSupply_AreRefusedBeforeTheFirstStep()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        temp.WriteFile(Path.Combine(".harness-config", "runner", ".env", "ci.env"), "runner=wget\n");
+        WriteSecret(temp);
+
+        await WriteActionAsync(factory, temp, """
+            name: corpus
+            inputs:
+              runner:
+                default: curl
+              harness_token:
+                default: none
+            steps:
+              - name: version
+                run: |
+                  dotnet --version
+            """);
+
+        var config = Config();
+        config.Tools.Add(new ToolConfig { Name = "dotnet" });
+
+        var request = Request(temp, new RunnerConfig { Action = "corpus/corpus.yml" }) with
+        {
+            Inputs = new Dictionary<string, string> { ["runner"] = "dotnet", ["harness_token"] = "typed" },
+            InputsGivenBy = InputsGivenBy.Agent,
+        };
+
+        var refusal = await Assert.ThrowsAsync<HarnessException>(
+            () => Service(factory).RunAsync(config, request, TestContext.Current.CancellationToken));
+        var path = factory.FileSystem.ResolveLinks(temp.Combine(".harness-config", "runner", "actions", "corpus", "corpus.yml"));
+
+        Assert.Equal(HarnessExit.UsageError, refusal.ExitCode);
+        Assert.Equal(
+            $"'{path}' declares what its inputs take, and this run's are not that: input 'runner', given by an agent's call, is "
+                + "one the runner's .env supplies, which an agent's call never overrides: leave it out of the call; input "
+                + "'harness_token', given by an agent's call, is named as one of the runner's secrets, which an agent's call never "
+                + "gives a value in place of: leave it out of the call. Nothing was run.",
+            refusal.Message);
+        Assert.False(Directory.Exists(temp.Combine(".harness-config", "runs", RunId)));
+    }
+
+    /// <summary>
     /// A required input with no value anywhere is refused before the first step, naming every place
     /// a value could have come from - --input among them - and one given with --input runs.
     /// </summary>

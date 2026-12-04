@@ -284,12 +284,12 @@ public static class AgentTools
             // wherever the run gives it, its operations chosen by the step's capabilities already.
             new(AgentGraphSupport.ToolName, AgentCapability.Read, false, CodebaseGraphTool.Description(graph), CodebaseGraphTool.Schema(graph)) { OfTheRun = true, ByCapability = false },
 
-            // The run's measure tool: a build and a test run, never a read beside others, so alone in its turn and holding a
-            // side-task's lock.
+            // The run's measure tool: a build and a test run, never a read beside others, so alone in its turn - a
+            // side-task's legs holding its lock themselves, each that works in the main tree once it is admitted.
             new(AgentMeasureSupport.ToolName, AgentCapability.Run, true, AgentMeasureSupport.Told, AgentMeasureSupport.Asked) { OfTheRun = true },
 
-            // The run's other leg tools, alone in their turns and holding a side-task's lock as measure does: a build alone,
-            // and a runner the configuration declares, its runners named where the offer names them.
+            // The run's other leg tools, alone in their turns, a side-task's legs holding its lock as measure's do: a build
+            // alone, and a runner the configuration declares, its runners named where the offer names them.
             new(AgentLegCalls.BuildToolName, AgentCapability.Run, true, AgentLegCalls.BuildTold, AgentLegCalls.BuildAsked) { OfTheRun = true },
             new(AgentLegCalls.RunRunnerToolName, AgentCapability.Run, true, AgentLegCalls.RunRunnerTold, AgentLegCalls.RunRunnerAsked(offer.Runners ?? [])) { OfTheRun = true },
         ];
