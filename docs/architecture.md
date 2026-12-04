@@ -4872,17 +4872,27 @@ form of `git config` but a reading one), as it would answer done and be lost - a
 mirror holds is one the tool made (`TreeMirror.ConfigurationMade`); no object fetched as it is read
 (`GIT_NO_LAZY_FETCH`, `GitOver.Given`), so a partial clone of the work's reaches its remote from no question;
 its `objects/info/alternates` kept as a copy only where each directory it names is a pinned repository's objects
-(`GitDirectoryPins.ObjectStores`, read by `GitAlternates.Named`), no line of the copy ever naming a real object
-directory any live launch's work may write: the tree's own is the mirror's own objects, and another pinned
-repository's that the work may write (its git directory the work's, or a place the work writes holding it,
-`GitObjectStore.Written`) a mirror of those objects the mirror keeps in its own place (`borrowed/`,
-`Walking.Borrowed`) - held as the git directories are, each regular file linked by its handle and kept once told
-regular, a pipe left out and said, never opened, its own alternates made by the same rule, synced once a sync however
-many alternates name it and removed once none does (`TreeMirror.Borrowed`, named in an answer as the directory it
-mirrors). Where no open waits, a sealed tree whose alternates name such a directory is met over its mirror too, its git
-directories mirrored, the tree itself its work tree (`GitDirectoryPins.BorrowsWritten`) - alternates that could not be
-read met so too, but none there (no `objects/info`, or a file in its stead) borrowing nothing, as git finds none there
-(`GitDirectoryFiles.Read`); a worktree's own files (`config.worktree`, `commondir`, `gitdir`), each remote
+(`GitDirectoryPins.ObjectStores`), read as git reads the file (`GitAlternates.Named`: up to its first NUL, a line that
+begins with `#` a comment, a line git wrote in its C quoting read back by the one reader of that quoting,
+`GitName.Unquoted` - which a diff's header and a path `count-objects` prints are read back by too - and a line not
+whole made so from the object directory as the system names it, each link followed, as git resolves one) and judged
+along the whole chain git follows: each store's own alternates read in turn, by handles, a pipe refused unopened,
+every store once however many name it and a chain that comes back to one ending there, in time linear in the stores
+and their lines, as deep as the chain goes - git stops five deep, and weighing more than it reads errs safe - and a
+store the work may write never read, its alternates the work's (`GitAlternates.Reached`). So no line of the copy ever
+names a real object directory from which git would reach one any live launch's work may write: the tree's own is the
+mirror's own objects; another pinned repository's that the work may write (its git directory the work's, or a place
+the work writes holding it, `GitObjectStore.Written`), or whose chain reaches one, a mirror of those objects the
+mirror keeps in its own place (`borrowed/`, `Walking.Borrowed`) - held as the git directories are, each regular file
+linked by its handle and kept once told regular, a pipe left out and said, never opened, its own alternates made by
+the same rule, the work's where it may write the store and else the person's, judged as a sealed git directory's
+are, synced once a sync however many alternates name it and removed once none does (`TreeMirror.Borrowed`, named in
+an answer as the directory it mirrors); and a line naming any other place whose chain reaches one, or whose alternates
+could not be read, leaves the copy out, said. Where no open waits, a sealed tree whose alternates' chain reaches such a
+directory is met over its mirror too, its git directories mirrored, the tree itself its work tree
+(`GitDirectoryPins.BorrowsWritten`) - alternates that could not be read met so too, but none there (no
+`objects/info`, or a file in its stead) borrowing nothing, as git finds none there (`GitDirectoryFiles.Read`); a
+worktree's own files (`config.worktree`, `commondir`, `gitdir`), each remote
 it records the old way (in `remotes/`, `branches/`), its submodules' and linked worktrees' git directories (`modules/`,
 `worktrees/`) and, where it is the tree's own, every `.git` file of its work tree left out and said; a mirror's place in
 it passed in silence. A `.git` file below such a repository is refused (`GitDirectoryPins.Above`), as the tool mirrors
@@ -4930,8 +4940,8 @@ given by `TreeMirror`) - and a `config.worktree` the same, in it and in each lin
 record; its `modules/` and its own `commondir` passed in silence, as a question in a submodule is asked over that one's
 mirror and git over the mirror is given its common directory; the records of its linked worktrees held as data, which
 git reads to tell which branch each holds; its alternates kept as a copy where each directory they name is a pinned
-repository's objects - a mirror of them where a live launch's work may write them, as above - or one the work cannot
-write. Whether the work writes a place has one answer (`GitDirectoryPins.WorkWrites`, `WrittenHolding`): every live
+repository's objects - a mirror of them where a live launch's work may write them or their chain reaches such, as
+above - or one the work cannot write whose chain reaches none. Whether the work writes a place has one answer (`GitDirectoryPins.WorkWrites`, `WrittenHolding`): every live
 launch's of every process's - this process's pins, another process's pins of the same tree, whose places written are
 kept though this process's pin is the one met, and every live record's (`GitWorkRecords.Writes`) - a place weighed both
 as spelt and whole, every link on the way followed (`GitWorkRecords.Whole`), as each launch names the places its work

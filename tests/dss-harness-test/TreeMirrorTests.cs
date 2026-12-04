@@ -906,6 +906,65 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
+    /// What git over the mirror reads along a chain of alternates is judged whole (<see cref="GitAlternates.Reached"/>), on
+    /// every system: a pinned repository's objects no live launch's work writes, whose own alternates lead to a pinned one's
+    /// the work may write - by a line made whole from where the lender's objects stand as the system names them, a link on
+    /// the way to them followed, as git resolves one - are named by the mirror of them the mirror keeps, as those are - the
+    /// lender's alternates there the person's, made by the rule of a sealed git directory's, so a line naming a place no pin
+    /// holds and no work writes is kept. Where no pin holds the lender's objects, the line naming them, whose chain leads to
+    /// objects the work may write, leaves the copy out, said, and no mirror of objects is kept.
+    /// </summary>
+    [Fact]
+    public void AChainOfAlternates_LeadingToObjectsTheWorkMayWrite_IsMirroredAlongIt_OnEverySystem()
+    {
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+
+        // The lender reached through a link: five up from its real objects is the test's directory, from the link its parent.
+        TestLinks.DirectoryLink(temp.Combine("linked"), Directory.CreateDirectory(temp.Combine("real", "lenders")).FullName);
+        var lender = temp.Combine("linked", "lender");
+        var lent = Path.Combine(lender, ".git", "objects");
+        var main = temp.Combine("main");
+        var objects = Path.Combine(main, ".git", "objects");
+        var reference = Directory.CreateDirectory(temp.Combine("reference", "objects")).FullName;
+        Directory.CreateDirectory(Path.Combine(objects, "ab"));
+        File.WriteAllText(Path.Combine(objects, "ab", "cdef"), "object");
+        Directory.CreateDirectory(Path.Combine(lent, "info"));
+        File.WriteAllText(Path.Combine(lent, "info", "alternates"), $"{Path.Combine("..", "..", "..", "..", "..", "main", ".git", "objects")}\n{reference}\n");
+        Write(temp, ".git/objects/info/alternates", lent + "\n");
+        GitObjectStore[] stores = [new GitObjectStore(lent, lender, Written: false), new GitObjectStore(objects, main, Written: true)];
+
+        using var mirror = TreeMirror.Hold(
+            HeldDirectory.SystemNative,
+            new HiddenPlaces(new HarnessFactory().FileSystem, []),
+            tree,
+            Path.Combine(tree, ".git"),
+            place,
+            objects: () => stores,
+            workWrites: _ => false);
+
+        mirror.SyncGit(Token);
+
+        var alternates = Path.Combine(place, "git", "objects", "info", "alternates");
+        var borrowedLent = Path.Combine(place, "borrowed", HeldDirectory.KeyOf(lent));
+        var borrowed = Path.Combine(place, "borrowed", HeldDirectory.KeyOf(objects));
+        Assert.Equal(borrowedLent + "\n", File.ReadAllText(alternates));
+        Assert.Equal($"{borrowed}\n{reference}\n", File.ReadAllText(Path.Combine(borrowedLent, "info", "alternates")));
+        Assert.Equal(["ab/cdef"], Files(borrowed));
+        Assert.Empty(mirror.LeftOut);
+
+        // No pin holds the lender's objects now: the line naming them leaves the copy out, said.
+        stores = [new GitObjectStore(objects, main, Written: true)];
+        mirror.SyncGit(Token);
+
+        Assert.False(File.Exists(alternates));
+        Assert.Equal(
+            [(".git/objects/info/alternates", $"a git directory's alternates the tool keeps no copy of: it names '{lent}', no pinned repository's object directory, whose alternates lead to '{objects}', one the work may write")],
+            Sorted(mirror.LeftOut));
+        Assert.Empty(mirror.Borrowed);
+    }
+
+    /// <summary>
     /// A linked worktree's mirror holds its common git directory whole, its own record in it where git looks for it - the
     /// mirror's own .git leading there, never the tree's own .git file, which the walk of the tree passes - and its index read
     /// from that record; the mirror's own place in the record, and every other mirror's place, passed in silence.

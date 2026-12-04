@@ -2797,6 +2797,94 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// Whether a pinned tree borrows objects the work may write is judged along the whole chain of alternates git reads
+    /// (<see cref="GitAlternates.Reached"/>), on every system: a store the tree's alternates name, whose own alternates name
+    /// another, and on, as deep as the chain goes - past the five git itself reads, which errs safe - each store's alternates
+    /// held once however many name it, and a chain that comes back to a store ending there; a line git wrote in its C quoting
+    /// read back as git reads it (<see cref="GitName.Unquoted"/>), and a line that is not whole made so from where its store
+    /// stands as the system names it, a link on the way to the store followed, as git resolves one. A store the work may
+    /// write is reached and never read: its alternates are the work's, a pipe it put there never held nor opened, witnessed
+    /// where the system makes one. A chain that reaches one borrows written objects; one that reaches none borrows nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("plain", true)]
+    [InlineData("quoted", true)]
+    [InlineData("relative", true)]
+    [InlineData("deep", true)]
+    [InlineData("shared", true)]
+    [InlineData("cycle", false)]
+    public void AChainOfAlternates_IsJudgedWhole_EachStoreHeldOnce_OnEverySystem(string shape, bool borrows)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var tree = Directory.CreateDirectory(temp.Combine("tree")).FullName;
+        var git = temp.Combine("git");
+        var written = Path.TrimEndingDirectorySeparator(harness.FileSystem.ResolveLinks(Directory.CreateDirectory(temp.Combine("written")).FullName));
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git, written: [written]);
+
+        // The stores reached through a link, where a line names one from where it stands: three up from the real one is the
+        // test's directory, from the link its parent.
+        if (shape == "relative")
+        {
+            TestLinks.DirectoryLink(temp.Combine("linked"), Directory.CreateDirectory(temp.Combine("real", "stores")).FullName);
+        }
+
+        // What each store's alternates name, by the chain's shape; "t" the store the work writes.
+        (string From, string[] To)[] chain = shape switch
+        {
+            "deep" => [.. Enumerable.Range(1, 7).Select(at => ($"s{at}", new[] { at == 7 ? "t" : $"s{at + 1}" }))],
+            "shared" => [("u", ["w"]), ("v", ["w"]), ("w", ["t"])],
+            "cycle" => [("u", ["v"]), ("v", ["u"])],
+            _ => [("u", ["t"])],
+        };
+        string[] first = shape switch { "deep" => ["s1"], "shared" => ["u", "v"], _ => ["u"] };
+        string Store(string name) => name == "t"
+            ? Path.Combine(written, "objects")
+            : shape switch
+            {
+                "quoted" => temp.Combine("stores", name + "é"),
+                "relative" => temp.Combine("linked", name),
+                _ => temp.Combine("stores", name),
+            };
+        string Line(string name) => shape switch
+        {
+            "quoted" => CQuoted(Store(name)),
+            "relative" when name == "t" => Path.Combine("..", "..", "..", "written", "objects"),
+            _ => Store(name),
+        };
+        string Lines(string[] names) => string.Concat(names.Select(name => Line(name) + "\n"));
+
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(git, "objects", "info")).FullName, "alternates"), Lines(first));
+
+        foreach (var (from, to) in chain)
+        {
+            File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(Store(from), "info")).FullName, "alternates"), Lines(to));
+        }
+
+        var release = PipeWhereMade(Path.Combine(Directory.CreateDirectory(Path.Combine(Store("t"), "info")).FullName, "alternates"), Lines(first));
+        var counted = new HoldsKept(harness.FileSystem);
+        bool answered;
+        int opened;
+
+        try
+        {
+            answered = pins.BorrowsWritten(pins.Of(tree)!, counted);
+        }
+        finally
+        {
+            opened = release();
+        }
+
+        // The tree's own alternates held first, then each other store's once, the written one's never.
+        string[] each = [Path.Combine(git, "objects", "info"), .. chain.Select(one => Path.Combine(Store(one.From), "info")).Order(StringComparer.Ordinal)];
+        string[] held = [.. counted.Held.Take(1), .. counted.Held.Skip(1).Order(StringComparer.Ordinal)];
+
+        Assert.Equal((borrows, 0), (answered, opened));
+        Assert.Equal(each, held);
+    }
+
+    /// <summary>
     /// A pin made again for the same tree and git directories keeps what it held and learns more: once a launch says the work
     /// writes the git directory, it is mirrored as one the work writes for the life of the process, whatever a later pin
     /// says - as the work may have written it before - and what the work writes is the union of what each said, none known
@@ -3787,6 +3875,47 @@ public sealed class GitMirrorTests
     private sealed class SpellingKept : PassThroughNative
     {
         public override string FinalPathOf(Microsoft.Win32.SafeHandles.SafeFileHandle handle, string path) => path;
+    }
+
+    /// <summary>This system's file system, each directory it is asked to hold kept, in the order asked.</summary>
+    private sealed class HoldsKept(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public List<string> Held { get; } = [];
+
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+        {
+            Held.Add(directory);
+            return base.Hold(anchor, directory, make, asked);
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="path"/> as git's C quoting writes it (<c>quote_c_style</c>): in double quotes, a backslash and a double
+    /// quote escaped, and each byte of its UTF-8 past ASCII as three octal digits.
+    /// </summary>
+    private static string CQuoted(string path)
+        => "\"" + string.Concat(Encoding.UTF8.GetBytes(path).Select(one => one switch
+        {
+            (byte)'\\' => "\\\\",
+            (byte)'"' => "\\\"",
+            >= 0x80 => "\\" + Convert.ToString(one, 8),
+            _ => new string((char)one, 1),
+        })) + "\"";
+
+    /// <summary>
+    /// A pipe at <paramref name="path"/> with a witness of its opens where the system makes one
+    /// (<see cref="TestLinks.Witnessed(string)"/>), else a file of <paramref name="text"/>: what releases the witness, telling
+    /// how many times it was opened - none where it is a file.
+    /// </summary>
+    private static Func<int> PipeWhereMade(string path, string text)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllText(path, text);
+            return () => 0;
+        }
+
+        return TestLinks.Witnessed(path).Release;
     }
 
     /// <summary>

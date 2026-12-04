@@ -249,47 +249,14 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
     private static HarnessException Unread(string tree, string why)
         => new(HarnessExit.CommandFailed, $"The configuration of the repository at '{ReportText.Printable(tree)}' could not be read: {why.TrimEnd('.')}.");
 
-    /// <summary>A path git printed, read back: one in double quotes has its C-style escapes undone, its octal ones as UTF-8 bytes.</summary>
+    /// <summary>
+    /// A path git printed, read back: one in double quotes as git reads one back, by the one reader of its quoting
+    /// (<see cref="GitName.Unquoted"/>), its bytes UTF-8; any other as printed, as git reads such a text as it stands.
+    /// </summary>
     private static string Unquoted(string printed)
     {
-        if (printed.Length < 2 || printed[0] != '"' || printed[^1] != '"')
-        {
-            return printed;
-        }
+        var bytes = Encoding.UTF8.GetBytes(printed);
 
-        var bytes = new List<byte>();
-        var inner = printed[1..^1];
-
-        for (var index = 0; index < inner.Length; index++)
-        {
-            if (inner[index] != '\\' || index + 1 == inner.Length)
-            {
-                bytes.AddRange(Encoding.UTF8.GetBytes(inner[index].ToString()));
-                continue;
-            }
-
-            var escaped = inner[++index];
-
-            if (escaped is >= '0' and <= '7' && index + 2 < inner.Length)
-            {
-                bytes.Add(Convert.ToByte(inner.Substring(index, 3), 8));
-                index += 2;
-                continue;
-            }
-
-            bytes.Add(escaped switch
-            {
-                'n' => (byte)'\n',
-                't' => (byte)'\t',
-                'b' => (byte)'\b',
-                'r' => (byte)'\r',
-                'a' => (byte)'\a',
-                'f' => (byte)'\f',
-                'v' => (byte)'\v',
-                _ => (byte)escaped,
-            });
-        }
-
-        return Encoding.UTF8.GetString([.. bytes]);
+        return GitName.Unquoted(bytes, out var end) is { } unquoted && end == bytes.Length ? Encoding.UTF8.GetString(unquoted) : printed;
     }
 }

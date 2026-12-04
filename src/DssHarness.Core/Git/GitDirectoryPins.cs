@@ -459,25 +459,28 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
 
     /// <summary>
     /// Whether a git of the tool's over <paramref name="pin"/>'s tree, as it stands, would read objects a live launch's work
-    /// may write through its alternates (<c>objects/info/alternates</c>, read by its handle, a pipe refused unopened): a line
-    /// naming a pinned repository's object directory the work may write (<see cref="ObjectStores"/>), or another place the
-    /// work writes (<see cref="WorkWrites"/>) - or one that cannot be read, said as such. Such a tree is met over its mirror
-    /// on every system, whose alternates name the mirror's objects in their stead (<see cref="FileSystem.TreeMirror"/>), never
-    /// the real directory.
+    /// may write through its alternates (<c>objects/info/alternates</c>, read by its handle, a pipe refused unopened, each
+    /// line made whole from the object directory as the system names it, as git resolves one) - along the whole chain git
+    /// follows, each store's own alternates read in turn, every store once, as deep as it goes
+    /// (<see cref="GitAlternates.Reached"/>): a store that is a pinned repository's object directory the work may write
+    /// (<see cref="ObjectStores"/>), or another place the work writes (<see cref="WorkWrites"/>) - or alternates that cannot be
+    /// read, said as such. Such a tree is met over its mirror on every system, whose alternates name the mirror's objects in
+    /// their stead (<see cref="FileSystem.TreeMirror"/>), never the real directory.
     /// </summary>
     /// <param name="pin">The pin met.</param>
-    /// <param name="fileSystem">Holds the git directory and reads the file.</param>
+    /// <param name="fileSystem">Holds the git directories and reads the files.</param>
     internal bool BorrowsWritten(GitDirectoryPin pin, IFileSystem fileSystem)
     {
         ArgumentNullException.ThrowIfNull(pin);
         ArgumentNullException.ThrowIfNull(fileSystem);
 
-        var objects = Path.Join(pin.CommonDirectory, "objects");
+        var alternates = Path.Join(pin.CommonDirectory, "objects", GitAlternates.Information, GitAlternates.FileName);
         byte[]? bytes;
+        string? information;
 
         try
         {
-            bytes = GitDirectoryFiles.Read(fileSystem, pin.Tree, Path.Join(objects, "info", "alternates"), WorkWrites);
+            bytes = GitDirectoryFiles.Read(() => GitDirectoryFiles.Held(fileSystem, pin.Tree, alternates, WorkWrites), GitAlternates.FileName, out information);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -489,20 +492,21 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
             return false;
         }
 
-        IReadOnlyList<string> named;
+        var stores = ObjectStores;
 
         try
         {
-            named = GitAlternates.Named(bytes, objects);
+            return GitAlternates.Reached(
+                GitAlternates.Named(bytes, Path.GetDirectoryName(information!)!),
+                whole => stores.FirstOrDefault(store => store.Names(whole)) is { } store ? store.Written : WorkWrites(whole),
+                store => GitDirectoryFiles.Read(() => fileSystem.Hold(store, Path.Join(store, GitAlternates.Information), make: false), GitAlternates.FileName, out var held) is { } read
+                    ? (read, Path.GetDirectoryName(held!)!)
+                    : null).Count > 0;
         }
-        catch (Exception ex) when (ex is FormatException or ArgumentException)
+        catch (ArgumentException)
         {
             return true;
         }
-
-        var stores = ObjectStores;
-
-        return named.Any(whole => stores.FirstOrDefault(store => store.Names(whole)) is { } store ? store.Written : WorkWrites(whole));
     }
 
     /// <summary>

@@ -55,11 +55,31 @@ internal static class GitDirectoryFiles
     /// <exception cref="IOException">It is no regular file, a directory on the way is a link that is not followed, or it could not be read.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
     public static byte[]? Read(IFileSystem fileSystem, string top, string path, Func<string, bool> workWrites)
+        => Read(() => Held(fileSystem, top, path, workWrites), Path.GetFileName(path), out _);
+
+    /// <summary>
+    /// The bytes of the file <paramref name="name"/> in the directory <paramref name="hold"/> holds, opened only where it is a
+    /// regular file, a pipe refused unopened; null where nothing is there - the file, or a directory on the way to it, missing
+    /// or a file in the directory's stead, as it stands or gone between the look and the read. The one read of a git
+    /// directory's file once its directory is held, whoever holds it.
+    /// </summary>
+    /// <param name="hold">Holds the file's directory.</param>
+    /// <param name="name">The file's name in it.</param>
+    /// <param name="directory">
+    /// The directory as the system names it by its handle, each link on its way followed - as git resolves a path the file
+    /// names from it; null where nothing is there.
+    /// </param>
+    /// <exception cref="IOException">It is no regular file, a directory on the way is a link that is not followed, or it could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
+    public static byte[]? Read(Func<HeldDirectory> hold, string name, out string? directory)
     {
+        ArgumentNullException.ThrowIfNull(hold);
+
+        directory = null;
+
         try
         {
-            using var held = Held(fileSystem, top, path, workWrites);
-            var name = Path.GetFileName(path);
+            using var held = hold();
 
             if (held.KindOf(name) is PathKind.None)
             {
@@ -69,6 +89,7 @@ internal static class GitDirectoryFiles
             using var read = held.OpenRead(name);
             using var bytes = new MemoryStream();
             read.CopyTo(bytes);
+            directory = held.FinalPath();
 
             return bytes.ToArray();
         }
