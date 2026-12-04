@@ -627,7 +627,7 @@ public sealed class SideTaskService(
     /// <param name="task">The side-task's name, as Claude Code's readiness names what needs it.</param>
     /// <param name="form">How the person gives a level of a model's own, as a refusal's remedy says it: <c>--effort</c>, or the chat's <c>/effort</c>.</param>
     /// <param name="cancellationToken">Stops the setting up.</param>
-    /// <returns>The set-up, or why there is none: a usage error (10), the configuration (12), an update of the program refused (13), the program missing or no isolation where it is required (14).</returns>
+    /// <returns>The set-up, or why there is none: a usage error (10), the configuration (12), an update of the program refused (13), the program missing (14).</returns>
     private async Task<(SideTaskSetUp? SetUp, CommandOutcome? Refused)> SetUpAsync(SideTaskCommon common, SideTaskRunsOn runsOn, string task, string form, CancellationToken cancellationToken)
     {
         try

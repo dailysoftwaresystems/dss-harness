@@ -40,8 +40,9 @@ public sealed record SideTaskTurn(
     public IReadOnlyList<AgentServedModel> Served { get; init => field = value ?? []; } = Served ?? [];
 
     /// <summary>
-    /// The operating system's isolation the agent's launch ran under in this turn: the mode, and the mechanism and its
-    /// version, or why there was none. Null in a record written before the isolation was decided.
+    /// The operating system's isolation a process of the agent's ran under in this turn, where its attempt started one: the
+    /// mode, and the mechanism and its version, or why there was none - and else that none was needed. Null in a record
+    /// written before the isolation was decided, and in a turn stopped before its run's result came back.
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Isolation.AgentIsolationRecord? Isolation { get; init; }

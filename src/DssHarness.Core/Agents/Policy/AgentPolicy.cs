@@ -103,6 +103,7 @@ public sealed partial class AgentPolicy
     private readonly string? _resolvedReporterRoot;
     private readonly IReadOnlyList<string> _gitTrees;
     private readonly IReadOnlyCollection<string> _guardedNames;
+    private readonly Dictionary<string, StringComparison> _permits;
 
     /// <summary>
     /// Reads the ground once: its roots and the places no action reaches resolved, its restrictions
@@ -124,7 +125,9 @@ public sealed partial class AgentPolicy
 
         // The places a refusal names, one by any case of its spelling, as every path asked is compared.
         _refusalReadRoots = [.. _readRoots.Distinct(StringComparer.OrdinalIgnoreCase)];
-        _allRoots = [.. Resolve(ground.Roots(platform.PathComparison)).Distinct(StringComparer.OrdinalIgnoreCase)];
+        // Every root by its own spelling: a refusal beneath one compares without case, and a check that lets something
+        // through compares as the root's volume does (Permits).
+        _allRoots = Resolve(ground.Roots(StringComparison.Ordinal));
         _unreachable =
         [
             new(Resolve(ground.SlotDirectories), "the credential slots", "is a credential slot of this tool"),
@@ -160,6 +163,13 @@ public sealed partial class AgentPolicy
         // its names, and lands where the other says.
         _reporterRoot = ground.ReporterRoot is { } root ? Whole(Plain(root, ground.WorkingDirectory)) : null;
         _resolvedReporterRoot = ground.ReporterRoot is { } given ? Resolved(Whole(given)) : null;
+
+        // How a check that lets a path through compares it beneath each root: as the root's own file system says, per
+        // volume - on a case-sensitive volume of macOS two spellings are two places, which the system's rule takes for one
+        // - and exactly where it cannot say, so no spelling of another place passes.
+        _permits = _allRoots.Concat(_writableRoots).Append(_workingRoot).Concat(new[] { _reporterRoot, _resolvedReporterRoot }.OfType<string>())
+            .Distinct(StringComparer.Ordinal)
+            .ToDictionary(place => place, place => PathCase.Permitting(fileSystem, place), StringComparer.Ordinal);
 
         // Every tree whose git's own files no write reaches: the agent's roots, and the trees it touches beyond them.
         _gitTrees = [.. _allRoots.Concat(Resolve(ground.Trees ?? [])).Distinct(StringComparer.OrdinalIgnoreCase)];
@@ -528,7 +538,7 @@ public sealed partial class AgentPolicy
             return outside;
         }
 
-        if (!_writableRoots.Any(root => InsideOrSameOf(root, resolved, _platform.PathComparison)))
+        if (!_writableRoots.Any(root => InsideOrSameOf(root, resolved, Permits(root))))
         {
             return new AgentPolicyAnswer.Denied(
                 "the writable roots",
@@ -563,7 +573,7 @@ public sealed partial class AgentPolicy
                 {
                     foreach (var (pattern, policyText) in _worktreePolicyWrites)
                     {
-                        if (pattern.Matches(relative, Refusals) && !SkillsException(relative, _platform.PathComparison))
+                        if (pattern.Matches(relative, Refusals) && !SkillsException(relative, Permits(root)))
                         {
                             return new AgentPolicyAnswer.Denied(
                                 $"Write({policyText})",
@@ -629,8 +639,8 @@ public sealed partial class AgentPolicy
                 continue;
             }
 
-            if (_allRoots.Any(root => PathContainment.IsInsideOrSame(root, resolved, _platform.PathComparison)
-                && PathContainment.IsStrictlyInside(state, root, _platform.PathComparison)))
+            if (_allRoots.Any(root => PathContainment.IsInsideOrSame(root, resolved, Permits(root))
+                && PathContainment.IsStrictlyInside(state, root, Permits(root))))
             {
                 continue;
             }
@@ -709,8 +719,15 @@ public sealed partial class AgentPolicy
         return Covers(relative);
     }
 
-    /// <summary>Whether one of the step's <c>writes</c> patterns names <paramref name="relative"/>, as the platform compares names.</summary>
-    private bool Covers(string relative) => _writes.Any(write => write.Pattern.Matches(relative, _platform.PathComparison));
+    /// <summary>Whether one of the step's <c>writes</c> patterns names <paramref name="relative"/>, as the worktree's file system compares names (<see cref="Permits"/>).</summary>
+    private bool Covers(string relative) => _writes.Any(write => write.Pattern.Matches(relative, Permits(_workingRoot)));
+
+    /// <summary>
+    /// How a check that lets a path through compares it beneath <paramref name="root"/>, one of the ground's: as the root's
+    /// own file system says (<see cref="PathCase.Permitting"/>), exactly where it cannot say - and for a place the ground does
+    /// not hold.
+    /// </summary>
+    private StringComparison Permits(string root) => _permits.TryGetValue(root, out var names) ? names : StringComparison.Ordinal;
 
     /// <summary>
     /// The step's <c>writes</c>, the one source that narrows: where a step has them, a write under
@@ -741,7 +758,7 @@ public sealed partial class AgentPolicy
             var said = $"'{resolved}' is outside the paths this step may write: {string.Join(", ", _writes.Select(write => write.Text))}";
 
             // An entry the reading from the root changed the meaning of says how to write what it meant.
-            if (GlobPattern.WrittenFor(_writes, [relative], _platform.PathComparison) is { } written)
+            if (GlobPattern.WrittenFor(_writes, [relative], Permits(_workingRoot)) is { } written)
             {
                 said += $"; {written}";
             }
@@ -773,15 +790,13 @@ public sealed partial class AgentPolicy
             return null;
         }
 
-        var comparison = _platform.PathComparison;
-
         // Both of its forms must stand inside, each in the root as it is spelled: the path as asked
         // inside the root by either of its names - as given, a link it is reached through kept, or
         // where that resolves - and where it resolves inside where the root resolves, for a link
         // inside the root that resolves outside it is a read of what it points at, which is outside
-        // what the reporter may read.
-        if ((PathContainment.IsInsideOrSame(root, asked, comparison) || PathContainment.IsInsideOrSame(resolvedRoot, asked, comparison))
-            && PathContainment.IsInsideOrSame(resolvedRoot, resolved, comparison))
+        // what the reporter may read. Each compared as its root's volume compares names.
+        if ((PathContainment.IsInsideOrSame(root, asked, Permits(root)) || PathContainment.IsInsideOrSame(resolvedRoot, asked, Permits(resolvedRoot)))
+            && PathContainment.IsInsideOrSame(resolvedRoot, resolved, Permits(resolvedRoot)))
         {
             return null;
         }
@@ -1456,9 +1471,12 @@ public sealed partial class AgentPolicy
     /// <summary>The path made absolute as the runtime makes it - on Windows each short name along it given as its long name, as far as it exists - its trailing separator gone.</summary>
     private static string Whole(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
-    /// <summary>Every directory of the ground, resolved once and spelled as every path asked is, its duplicates gone.</summary>
+    /// <summary>
+    /// Every directory of the ground, resolved once and spelled as every path asked is, its duplicates by spelling gone: two
+    /// spellings of one place compare alike in each check, and two places are never taken for one.
+    /// </summary>
     private IReadOnlyList<string> Resolve(IReadOnlyList<string> directories)
         => [.. directories
             .Select(directory => Resolved(Whole(directory)))
-            .Distinct(StringComparer.FromComparison(_platform.PathComparison))];
+            .Distinct(StringComparer.Ordinal)];
 }

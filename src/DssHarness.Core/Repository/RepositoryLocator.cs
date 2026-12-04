@@ -91,7 +91,7 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
         // An agent's tree is a repository of its own, which git names its own main checkout: its mark names the main
         // checkout it was made from, taken as the tree's only where that checkout still lends it its objects. One whose
         // checkout does not is refused, never taken for a main checkout: every path derived from it would be the agent's.
-        if (!PathContainment.AreSame(main.Path, repositoryRoot, HeldDirectory.NamesCompared))
+        if (!PathContainment.AreSame(main.Path, repositoryRoot, PathCase.Compared))
         {
             return new HarnessLayout(repositoryRoot, main.Path);
         }

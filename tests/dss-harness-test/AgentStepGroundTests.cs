@@ -292,7 +292,7 @@ public sealed class AgentStepGroundTests
     /// <summary>
     /// On Linux, which tells two spellings of a name apart letter by letter, an agent's worktree spelt in another letter
     /// case than the main checkout is another tree, by the one rule of whether two paths are one place
-    /// (<see cref="HeldDirectory.NamesCompared"/>): the step's ground keeps both trees and seals the tool's state under each.
+    /// (<see cref="PathCase.Compared"/>): the step's ground keeps both trees and seals the tool's state under each.
     /// </summary>
     [Fact]
     public void AWorktreeSpeltInAnotherCaseThanTheMainCheckout_IsAnotherTree_ItsStateSealed_WhereTheSystemTellsTheCasesApart()

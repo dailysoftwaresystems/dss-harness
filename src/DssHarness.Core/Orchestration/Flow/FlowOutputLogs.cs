@@ -279,7 +279,7 @@ public sealed class FlowOutputLogs(
 
         var repository = directory is null ? null : await LocateAsync(directory, cancellationToken).ConfigureAwait(false);
 
-        if (repository is not null && PathContainment.IsInsideOrSame(Resolved(repository.OrchestratorsDirectory), Resolved(target), HeldDirectory.NamesCompared))
+        if (repository is not null && PathContainment.IsInsideOrSame(Resolved(repository.OrchestratorsDirectory), Resolved(target), PathCase.Compared))
         {
             return $"{Option} names '{target}', inside '{repository.OrchestratorsDirectory}', where every run keeps its own records; "
                 + "name a file outside it. Nothing was started.";
@@ -468,14 +468,14 @@ public sealed class FlowOutputLogs(
         var common = await AgentRepositoryMark.CommonDirectoryAsync(git, tree, "keeps its git directory", cancellationToken).ConfigureAwait(false);
         var runs = await AgentRepositoryMark.CommonDirectoryAsync(git, repository.MainCheckoutRoot, "keeps its git directory", cancellationToken).ConfigureAwait(false);
 
-        if (PathContainment.AreSame(Resolved(common), Resolved(runs), HeldDirectory.NamesCompared))
+        if (PathContainment.AreSame(Resolved(common), Resolved(runs), PathCase.Compared))
         {
             return true;
         }
 
         return AgentRepositoryMark.Read(fileSystem, tree, place => GitDirectoryPins.WorkWritesOf(pins, place)) is { } mark
             && Path.IsPathFullyQualified(mark.MainCheckout)
-            && PathContainment.AreSame(Resolved(mark.MainCheckout), Resolved(repository.MainCheckoutRoot), HeldDirectory.NamesCompared);
+            && PathContainment.AreSame(Resolved(mark.MainCheckout), Resolved(repository.MainCheckoutRoot), PathCase.Compared);
     }
 
     /// <summary>The repository <paramref name="directory"/> is in; null where it is in none, or git could not say.</summary>

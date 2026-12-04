@@ -333,8 +333,9 @@ public sealed record AgentRunResult(
     public IReadOnlyList<string> Uncontained { get; init; } = [];
 
     /// <summary>
-    /// The operating system's isolation the launch's agent ran under, as the engine decided it: the mode, and the mechanism
-    /// and its version, or why there was none. Null where none was decided, and not written then.
+    /// The operating system's isolation a process of the launch's agent ran under, where an attempt started one - the mode,
+    /// and the mechanism the engine decided and its version, or why there was none - and else that none was needed
+    /// (<see cref="Isolation.LaunchIsolation.RecordFor"/>). Null where none was decided, and not written then.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Isolation.AgentIsolationRecord? Isolation { get; init; }

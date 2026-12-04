@@ -78,13 +78,13 @@ public sealed class SessionTreesTests
 
     /// <summary>
     /// Where the system takes one letter case for another, a tree's root spelt in another case is the root the session
-    /// located, by the one rule of whether two paths are one place (<see cref="Core.FileSystem.HeldDirectory.NamesCompared"/>):
+    /// located, by the one rule of whether two paths are one place (<see cref="Core.FileSystem.PathCase.Compared"/>):
     /// a load of it is answered from the session, starting no git, and a forgetting of it forgets the tree.
     /// </summary>
     [Fact]
     public async Task ATreesRootSpeltInAnotherCase_IsTheRootTheSessionLocated_WhereTheSystemTakesOneCaseForAnother()
     {
-        Assert.SkipUnless(Core.FileSystem.HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
+        Assert.SkipUnless(Core.FileSystem.PathCase.Compared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
 
         using var temp = new TempDirectory();
         var (kit, counted) = await PrepareAsync(temp);

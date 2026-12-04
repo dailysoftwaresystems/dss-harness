@@ -55,7 +55,7 @@ public sealed class ClaudeSettingsTests
     [Fact]
     public void TheSettingsHoldWhatTheEngineDecidesAndNothingElse()
     {
-        var rendered = ClaudeSettings.Render(Served, SettingsGround(Windows, []), StringComparison.OrdinalIgnoreCase);
+        var rendered = ClaudeSettings.Render(Served, SettingsGround(Windows, []), _ => StringComparison.OrdinalIgnoreCase);
 
         Assert.Equal(
             """
@@ -100,7 +100,7 @@ public sealed class ClaudeSettingsTests
     [Fact]
     public void AnIsolatedLaunch_TurnsClaudeCodesOwnSandboxOff()
     {
-        var rendered = ClaudeSettings.Render(Served, SettingsGround(Posix, []), StringComparison.Ordinal, isolated: true);
+        var rendered = ClaudeSettings.Render(Served, SettingsGround(Posix, []), _ => StringComparison.Ordinal, isolated: true);
         var whole = JsonNode.Parse(rendered)!;
 
         Assert.False(whole["sandbox"]!["enabled"]!.GetValue<bool>());
@@ -121,7 +121,7 @@ public sealed class ClaudeSettingsTests
         var rendered = ClaudeSettings.Render(
             Served,
             PolicyGrounds.Of(worktree, [main], [worktree, work], [slot], [claude], []),
-            StringComparison.OrdinalIgnoreCase);
+            _ => StringComparison.OrdinalIgnoreCase);
 
         Assert.Equal([slotRule, claudeRule], Deny(rendered));
     }
@@ -141,7 +141,7 @@ public sealed class ClaudeSettingsTests
         var rendered = ClaudeSettings.Render(
             Served,
             PolicyGrounds.Of(worktree, [main], [worktree, work], [], [], [], credentialPlaces: [new(home + separator + ".ssh", Directory: true), new(home + separator + ".netrc", Directory: false)]),
-            StringComparison.OrdinalIgnoreCase);
+            _ => StringComparison.OrdinalIgnoreCase);
 
         Assert.Equal([directoryRule, fileRule], Deny(rendered));
     }
@@ -186,7 +186,7 @@ public sealed class ClaudeSettingsTests
                     new("Write(.github/**)", AgentPolicySource.Config),
                     new("Read(secrets/**)", AgentPolicySource.Agent),
                 ]),
-            StringComparison.OrdinalIgnoreCase);
+            _ => StringComparison.OrdinalIgnoreCase);
 
         // The working directory first, then the main checkout, then the work directory: the one list of roots, in its
         // order.
@@ -206,7 +206,7 @@ public sealed class ClaudeSettingsTests
         var rendered = ClaudeSettings.Render(
             Served,
             PolicyGrounds.Of(worktree, [main], [], [], [], [new("Read(secrets/**)", AgentPolicySource.Config)]),
-            StringComparison.OrdinalIgnoreCase);
+            _ => StringComparison.OrdinalIgnoreCase);
 
         Assert.Equal([worktreeRead, mainRead], Deny(rendered));
     }
@@ -224,16 +224,77 @@ public sealed class ClaudeSettingsTests
         var rendered = ClaudeSettings.Render(
             Served,
             SettingsGround(Ground(system), [new("Write(.orchestrators/**)", AgentPolicySource.Config)]),
-            StringComparison.OrdinalIgnoreCase);
+            _ => StringComparison.OrdinalIgnoreCase);
 
         Assert.Equal([worktreeEdit, workEdit], Deny(rendered));
+    }
+
+    /// <summary>
+    /// Each place denied is denied by each spelling it is given - a root, a credential slot, a place the user keeps
+    /// credentials in - however names compare beneath it: on a volume that tells cases apart two spellings are two places,
+    /// and a deny left out for either would let a tool of Claude Code's reach it.
+    /// </summary>
+    [Fact]
+    public void EachPlaceDenied_IsDeniedByEachSpellingItIsGiven()
+    {
+        var (main, worktree, work) = Posix;
+        const string Other = "/home/dev/Repo";
+
+        var rendered = ClaudeSettings.Render(
+            Served,
+            PolicyGrounds.Of(
+                worktree,
+                [main, Other],
+                [worktree, work],
+                [main + "/.harness-config/workflows/.env", Other + "/.harness-config/workflows/.env"],
+                [],
+                [new("Read(secrets/**)", AgentPolicySource.Config)],
+                credentialPlaces: [new("/home/dev/.ssh", Directory: true), new("/home/dev/.SSH", Directory: true)]),
+            _ => StringComparison.OrdinalIgnoreCase);
+
+        Assert.Equal(
+            [
+                "Read(//home/dev/repo/.harness-config/workflows/.env/**)",
+                "Read(//home/dev/Repo/.harness-config/workflows/.env/**)",
+                "Read(//home/dev/.ssh/**)",
+                "Read(//home/dev/.SSH/**)",
+                "Read(//home/dev/worktrees/a1/secrets/**)",
+                "Read(//home/dev/repo/secrets/**)",
+                "Read(//home/dev/Repo/secrets/**)",
+                "Read(//home/dev/repo/.orchestrators/r1/work/a1/secrets/**)",
+            ],
+            Deny(rendered));
+    }
+
+    /// <summary>
+    /// Whether a rule would cover a root the launch writes is asked as names compare beneath each root, on its own volume:
+    /// a rule spelt in another case than the work directory it would cover is left out for the main checkout where its
+    /// volume finds a name in any case, and written for it where that volume tells cases apart, for there it names another
+    /// place - whatever the other roots' volumes do.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ARuleIsLeftOutForARoot_OnlyAsNamesCompareBeneathThatRoot(bool mainFolds)
+    {
+        var main = Posix.Main;
+        string[] expected = mainFolds
+            ? ["Edit(//home/dev/worktrees/a1/.ORCHESTRATORS/**)", "Edit(//home/dev/repo/.orchestrators/r1/work/a1/.ORCHESTRATORS/**)"]
+            : ["Edit(//home/dev/worktrees/a1/.ORCHESTRATORS/**)", "Edit(//home/dev/repo/.ORCHESTRATORS/**)", "Edit(//home/dev/repo/.orchestrators/r1/work/a1/.ORCHESTRATORS/**)"];
+
+        var rendered = ClaudeSettings.Render(
+            Served,
+            SettingsGround(Posix, [new("Write(.ORCHESTRATORS/**)", AgentPolicySource.Config)]),
+            root => root == main && mainFolds ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+        Assert.Equal(expected, Deny(rendered));
     }
 
     [Fact]
     public void WebRulesAreWebFetchDomainRules_AndTheWebWholeWebSearchBesideIt()
     {
-        var domain = ClaudeSettings.Render(["WebFetch", "WebSearch"], SettingsGround(Posix, [new("Web(pastebin.com)", AgentPolicySource.Config)]), StringComparison.Ordinal);
-        var whole = ClaudeSettings.Render(["WebFetch", "WebSearch"], SettingsGround(Posix, [new("Web(*)", AgentPolicySource.Config)]), StringComparison.Ordinal);
+        var domain = ClaudeSettings.Render(["WebFetch", "WebSearch"], SettingsGround(Posix, [new("Web(pastebin.com)", AgentPolicySource.Config)]), _ => StringComparison.Ordinal);
+        var whole = ClaudeSettings.Render(["WebFetch", "WebSearch"], SettingsGround(Posix, [new("Web(*)", AgentPolicySource.Config)]), _ => StringComparison.Ordinal);
 
         Assert.Equal(["WebFetch(domain:pastebin.com)"], Deny(domain));
         Assert.Equal(["WebFetch", "WebSearch"], Deny(whole));

@@ -1199,7 +1199,7 @@ breaks a linked worktree. A repository whose making fails part way is taken back
 directory and its keepalive, and what could not be is said. Inside the main checkout the way to
 it is walked before anything is made by handles held from the main checkout's root, each entry
 asked of the directory held above it (`UnfollowedFiles.HeldLinkOnTheWay`) - inside by the one rule of
-whether two paths are one place (`HeldDirectory.NamesCompared`), so a worktrees root spelt in another
+whether two paths are one place (`PathCase.Compared`), so a worktrees root spelt in another
 letter case where the system takes one for another is inside all the same: a link on it - one a
 work over the main checkout made - refuses the making, naming it, since the directory and git's
 init would follow it wherever it leads, into the main checkout's git directory among it; and the
@@ -4285,7 +4285,15 @@ isolation of the launch through `ReasonLaunch.IsolationAsync`, which keys it on 
 the agent's (`ReasonLaunch.StartsAProcess`: an entry its order may serve from is on the `claude-code` client), never on
 what the agent is given: one that starts none - an API client's, which reaches the model from the tool's own process -
 needs none (`LaunchIsolation.Unneeded`, `LaunchIsolation.StartsNoProcess`), its record names no mechanism, and nothing
-is probed: it starts on any machine; one that does asks `IAgentIsolation` (`AgentIsolation.ForLaunchAsync`). A launch and an execution of the tool's own reach one builder (`AgentIsolation`'s held decision,
+is probed: it starts on any machine; one that does asks `IAgentIsolation` (`AgentIsolation.ForLaunchAsync`). The
+decision is taken by the attempt that starts the process alone: the runner says its notice - none, or a mechanism that
+leaves something reached - and each linked worktree's as the first attempt on `claude-code` is handed its run, past
+every wait, and an attempt an API client serves says none (`AgentRunner`'s `IsolationToSay`, asking
+`LaunchIsolation.StartsAProcess`, the one owner of which client starts one, `ReasonLaunch.StartsAProcess` among its
+askers); the run's record and each side-task turn's name the decision's mechanism only where an attempt started the
+process - a chat's launch held open is Claude Code's alone, the one client that renders its conversations - which ran under
+it, and else that none was needed (`LaunchIsolation.RecordFor`) - the mechanism a process ran
+under, never the launch's plan. A launch and an execution of the tool's own reach one builder (`AgentIsolation`'s held decision,
 over an `IsolationGround` made of either's ground), which keeps no list of its own beside the ground's and the
 declared caches. The platform's mechanism, proved once per process (`IIsolationPlatform`), and a profile
 of the ground, the machine read-only: written, the ground's writable roots, what git writes of each of its trees that
@@ -4690,7 +4698,8 @@ and, by the same grammar, the one writer of the work tree that reaches repositor
 as a writer's ever is. The repository is the first operand of a `fetch`, a `pull`, a `push` and an `ls-remote`, counted
 past the values their options take as the next word; what follows it - a refspec, a pattern - names none. Every operand of a `fetch --multiple` and of a `remote
 update` is a configured remote or group alone, any other word refused by git and so reaching none, and a `fetch --all`
-reaches every remote. A `remote`'s first operand is its subcommand, which names none: `add` names the address it adds,
+reaches every remote - of `--multiple` and `--no-multiple`, and of `--all` and `--no-all`, each by its whole name or
+any start of it, the last given winning, as git's parse-options reads them. A `remote`'s first operand is its subcommand, which names none: `add` names the address it adds,
 `show`, `prune` and `set-head` the remotes they ask, `update` the remotes and groups it fetches, and every other
 subcommand - `get-url`, `set-url`, `rename`, `remove`, `set-branches` - reads or writes the configuration by a remote's
 name and reaches no repository by what it names. Which addresses such a command reaches has one owner, `GitRemotes`
@@ -4703,9 +4712,11 @@ that does not start with `/`, `team/up` among them - or where a legacy file of t
 (`remotes/<name>`, `branches/<name>`, each read by its handle where git reads one, `GitRemotes.Legacy`, for a name git
 reads them by, `GitRemotes.IsNick`); a group's remotes (`remotes.<group>`) where a fetch, a push, a `--multiple` or a
 `remote update` names a group, every group once; and the address it spells where git has no remote by it. No word reaches
-the remote git defaults to: a fetch's and an `ls-remote`'s the branch's remote, else `origin`, and a fetch every remote
-where `fetch.all` is set; a push's the branch's push remote, else `remote.pushDefault`, else the branch's remote, else
-`origin`, a group's remotes where it names one; a `remote update`'s - and a last word `default` where no group is
+the remote git defaults to: a fetch's and an `ls-remote`'s the branch's remote, else the sole remote where git's
+configuration gives exactly one (git's `remote.c`, `remotes_remote_for_branch`; `GitRemoteSettings.Names` counts as its
+`remotes_nr` does) and `origin` beside it, which a git before that rule (2.30 among them) picks - each weighed - and a
+fetch every remote where `fetch.all` is set; a push's the branch's push remote, else `remote.pushDefault`, else the
+branch's remote, else the sole remote and `origin` so, a group's remotes where it names one; a `remote update`'s - and a last word `default` where no group is
 named so - the group `default`, else every remote; the branch HEAD names asked of git only where a branch's remote is
 set (`GitRemotes.BranchAsked`). An `--all` reaches every remote its `skipFetchAll` and `skipDefaultUpdate` leave. The
 addresses chosen are given git as remotes of the tool's own (`dssharness-reach-<n>`, by settings on the environment,
@@ -4713,7 +4724,7 @@ addresses chosen are given git as remotes of the tool's own (`dssharness-reach-<
 it, its `insteadOf` and `pushInsteadOf` rewrites made - three questions of git at most, however many words, remotes and
 groups, each asked where and as the command runs, so over a mirror of the configuration git there reads, and none where
 the tree is refused. Where git's versions part - an empty address that clears those before it, `skipFetchAll`,
-`fetch.all`, a push to a group - what any of them reaches is weighed. Where git cannot answer - an include it cannot
+`fetch.all`, a push to a group, the remote no word names where git has one alone - what any of them reaches is weighed. Where git cannot answer - an include it cannot
 read, a legacy file that could not be read - which repositories the command reaches is not known: it is refused, said in
 git's words, and runs nowhere, never taken for one that reaches none. Each address reached by a path on this machine is
 weighed as a name, an address by another transport naming none (`GitTransport.Of`); one in a place the work writes is
@@ -4726,14 +4737,24 @@ the main checkout's origin as git reads it through that include. Where a word on
 other option it knows starts so, the count of the operands from there is not known, and each one from there is weighed;
 so is it after an option one git takes its value for from the next word and another only glued (`pull`'s `-j`,
 `GitRepositoryWords.Unsure`).
-`GitMirrors.Naming` weighs each name against the tree, the input (`-`) none:
+`GitMirrors.Naming` weighs each name against the tree, the input (`-`) a file option names none - a repository named
+`-` is a path, as git's parse-options reads a lone `-`:
 one that leads into the tree from where git is asked meets the mirror's work tree, synced first and listed as a
 writer's, so a tag reads its message as the file stands and the packs a `pack-objects` writes come back, on every
 system - a reader's (`ls-remote`, `rev-parse`) too, git over the mirror's work tree where no open waits as well; one
-that leads out of the tree from where it is asked, which git over the mirror would find elsewhere, and one named whole
+that leads out of the tree - a file's name from where git is asked, a repository's path from the tree's top, where git
+reads one, its `setup.c` having moved there - which git over the mirror would find elsewhere, and one named whole
 in a place the work writes (`GitDirectoryPins.WorkWrites`), which git would open as it stands, are refused, said, run
 nowhere, as is `fast-import --allow-unsafe-features`, whose input names files no command line shows; one named whole
-of a place no work writes is git's to open as it stands. A long option is weighed by any start of its name, as git takes
+of a place no work writes is git's to open as it stands. A repository's path is placed by one owner, `GitLocalPlace`,
+as git places it: git's `connect.c` (`parse_connect_url`) decodes a URL's `%` escapes (`url.c`'s `url_decode`, an
+escape of NUL left) and passes a `file://` URL's host over - where the system reads two separators as a share on a host
+(Windows, git's `offset_1st_component`), that share, which the tool cannot tell from a place on this machine and
+refuses - a drive after it kept, `file:///C:/` among them; `path.c`'s `interpolate_path` reads a leading `~` as git's
+home (`GitHome`), a user's home by name refused; and `setup.c`'s `enter_repo`, as `upload-pack` and `receive-pack` open
+a repository, tries `<p>/.git`, `<p>`, `<p>.git/.git` and `<p>.git`, following a `.git` file (`GitFile.Named`) - each
+place weighed, and one the owner cannot place - a bracketed host, escapes that spell no UTF-8, a drive's own directory
+- refused both ways, never passed. A long option is weighed by any start of its name, as git takes
 one, and a short one glued or in a cluster, so no spelling git reads passes unweighed; a word an option takes as its
 value is weighed as an operand where operands are names. A `hash-object` of files of the caller's own outside the tree,
 read unfiltered (`GitMirrors.HashesNoTreeFile`, each file named whole by `GitClient.HashAsync`), a writer into the
@@ -4859,7 +4880,7 @@ include. Each tree has
 one lock (`MirrorLock`: a file named by the place a pin of the tree of its own keeps its mirror in - its git directory
 whole as the system names it, every link on the way followed (`GitMirrors.LockOf`), letter case folded
 where the system folds it (`HeldDirectory.KeyOf`), the one rule the pins, the mirrors, their stamps and the mirrors of
-borrowed objects are keyed by too (`HeldDirectory.NamesCompared`; letter by letter on Linux alone, in any case on Windows,
+borrowed objects are keyed by too (`PathCase.Compared`; letter by letter on Linux alone, in any case on Windows,
 macOS and any system whose rule the tool does not know, where one place errs safe), so one place spelt in two cases is one
 pin, one mirror and one stamp; the places a launch's or an execution's isolation names (`AgentIsolation`,
 `ExecutionGrounds`, `AgentStepGround`) and the tool's state under each tree it names (`HarnessLayout.StatePathsUnder`),
@@ -4867,7 +4888,12 @@ so a tree spelt in another case than the main checkout on Linux is a tree of its
 agents' repositories inside the main checkout, the main checkout a mark names (`AgentRepositories`,
 `AgentRepositoryMark`, `RepositoryLocator`, `FlowOutputLogs`) and the trees an engine's session keeps (`SessionTrees`)
 are told by the same rule, and the machine's comparison of paths answers it (`IHostPlatform.PathComparison`,
-`HostPlatform`), never another rule beside it,
+`HostPlatform`), never another rule beside it - its one owner, `PathCase`, answers a check that permits per volume
+instead, as the file system there says (`PathCase.Permitting`, `PathCase.In`), for on a case-sensitive volume of macOS
+two spellings are two places: the agent policy's writable roots, its own place within the tool's state, the step's
+writes, the reporter's root, the directory the policy resolves from and the deny rules a launch's settings leave out,
+each compared exactly where the file system cannot answer, while a check that refuses compares without case wherever
+it is, so neither errs to letting through,
 `MirrorLock.PathOf` - in the directory of the mirrors' locks,
 `GitDirectoryPins.Locks`: the account's `mirror-locks`, which every launch hides - made by the first take, by handle,
 below the account's isolation directory, which a launch makes below the account's home as it records what its work

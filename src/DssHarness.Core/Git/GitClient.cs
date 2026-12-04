@@ -2562,7 +2562,7 @@ public sealed partial class GitClient(
     /// copy's entries listed by git over the mirror (<c>ls-files -t</c>, its tags telling an entry the index marks already),
     /// then each change made by git's own <c>update-index</c>, the paths handed on its input, ended by NULs. Every path as the
     /// system gave its bytes, one character a byte, so a name that is no UTF-8 is named exactly; compared as the system
-    /// compares names (<see cref="HeldDirectory.NamesCompared"/>). Linear in the copy's entries and the paths left out.
+    /// compares names (<see cref="PathCase.Compared"/>). Linear in the copy's entries and the paths left out.
     /// </summary>
     /// <param name="over">Where git runs: the mirror's work tree, the copy named.</param>
     /// <param name="leftOut">The paths the mirror leaves out, from the tree's root, one character a byte.</param>
@@ -2572,7 +2572,7 @@ public sealed partial class GitClient(
     /// <exception cref="IOException">git could not list or mark the copy: the question is not asked over a copy that would answer an entry left out as gone.</exception>
     private async Task<IReadOnlySet<string>> MarkAsync(GitOver over, IReadOnlyList<string> leftOut, IReadOnlySet<string> marked, CancellationToken cancellationToken)
     {
-        var comparison = HeldDirectory.NamesCompared;
+        var comparison = PathCase.Compared;
         var listed = await RunCoreAsync(over.Directory, ["ls-files", "-z", "-t"], echoOutput: false, indexFile: null, standardInput: null, cancellationToken, outputEncoding: Encoding.Latin1, over: over).ConfigureAwait(false);
 
         if (!listed.Succeeded)

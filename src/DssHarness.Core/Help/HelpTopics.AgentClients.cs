@@ -259,8 +259,9 @@ public static partial class HelpTopics
         builder.AppendLine("credential slot or a Claude Code directory of the run's, or of a place the user keeps");
         builder.AppendLine("credentials in (the isolation's list, below), and every search over one.");
         builder.AppendLine("No agent starts while this tool itself runs elevated: its step is recorded never started,");
-        builder.AppendLine("saying so, before any client is taken. A path is decided as asked and as resolved, and a");
-        builder.AppendLine("refusal's places compare in any case on every system. On Windows each segment of a path is");
+        builder.AppendLine("saying so, before any client is taken. A path is decided as asked and as resolved; a");
+        builder.AppendLine("refusal's places compare in any case on every system, and a writable root lets a path through");
+        builder.AppendLine("as its own volume compares names, exactly where it cannot say. On Windows each segment of a path is");
         builder.AppendLine("read as the name Windows reaches by it before any refusal compares it, in every path a");
         builder.AppendLine("file tool is given - a read's, a write's, a move's and a removal's alike: its trailing");
         builder.AppendLine("dots and spaces dropped (.git., k. .), an NTFS stream's or attribute's suffix dropped");
