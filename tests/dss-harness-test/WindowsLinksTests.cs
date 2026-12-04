@@ -3,6 +3,7 @@ using System.Runtime.Versioning;
 using System.Text;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Tests;
 
@@ -14,7 +15,8 @@ public sealed class WindowsLinksTests
 {
     private const uint Junction = 0xA0000003;
 
-    private const uint SymbolicLink = 0xA000000C;
+    /// <summary>The tag Windows keeps on a symbolic link.</summary>
+    internal const uint SymbolicLink = 0xA000000C;
 
     /// <summary>The volume that some of these lead to, by a number no volume has.</summary>
     private const string Volume = @"\??\Volume{00000000-0000-0000-0000-000000000000}\";
@@ -25,8 +27,8 @@ public sealed class WindowsLinksTests
     /// <summary>
     /// A whole path on a drive or a share is that path, whichever kind of link says it, and a volume by its number is one
     /// to ask Windows about. Whatever else a whole one says is no place, whichever way it is spelt, and so is a name that
-    /// Windows would read another way where it is asked for it: a stream, and one the system takes for another
-    /// (<see cref="ANameTheSystemTakesForAnother_IsNoPlace_AndOneWindowsKeepsIsAPlace"/>).
+    /// Windows would read another way where it is asked for it: a stream, a machine or a share named with a colon, and one
+    /// the system takes for another (<see cref="ANameTheSystemTakesForAnother_IsNoPlace_AndOneWindowsKeepsIsAPlace"/>).
     /// </summary>
     [Theory]
     [InlineData(@"\??\C:\a\b", nameof(LinkTargetKind.Whole), @"C:\a\b")]
@@ -51,6 +53,8 @@ public sealed class WindowsLinksTests
     [InlineData(@"\??\UNC\\share", nameof(LinkTargetKind.NoPlace), @"\??\UNC\\share")]
     [InlineData(@"\??\UNC\?\share", nameof(LinkTargetKind.NoPlace), @"\??\UNC\?\share")]
     [InlineData(@"\??\UNC\.\share", nameof(LinkTargetKind.NoPlace), @"\??\UNC\.\share")]
+    [InlineData(@"\??\UNC\m:x\share\a", nameof(LinkTargetKind.NoPlace), @"\??\UNC\m:x\share\a")]
+    [InlineData(@"\??\UNC\machine.invalid\s:x\a", nameof(LinkTargetKind.NoPlace), @"\??\UNC\machine.invalid\s:x\a")]
     [InlineData(@"\??\UNC\machine.invalid\share\a:b", nameof(LinkTargetKind.NoPlace), @"\??\UNC\machine.invalid\share\a:b")]
     public void AWholePath_IsOnADriveOrAShare_OrAVolumeByItsNumber_AndOtherwiseNoPlace(string said, string kind, string path)
     {
@@ -63,8 +67,9 @@ public sealed class WindowsLinksTests
     /// <summary>
     /// What a symbolic link says is a path from where it is only where its data says so, and where it is names alone: no
     /// drive or stream, and nothing Windows reads as a whole path wherever it is said - a share, by either separator, a
-    /// device by <c>\\?\</c> or <c>\\.\</c>, or any form of the object manager's names (<c>\??\</c>) - each of which is
-    /// never opened from where the link is. What a junction says never is a path from where it is, whatever it reads as.
+    /// device by <c>\\?\</c> or <c>\\.\</c>, or any form of the object manager's names (<c>\??\</c>), by either separator
+    /// too (<see cref="PlatformPaths.IsWindowsAbsolute"/>) - each of which is never opened from where the link is. What a
+    /// junction says never is a path from where it is, whatever it reads as.
     /// </summary>
     [Theory]
     [InlineData(@"..\a", nameof(LinkTargetKind.Relative))]
@@ -82,6 +87,7 @@ public sealed class WindowsLinksTests
     [InlineData(Volume + "a", nameof(LinkTargetKind.NoPlace))]
     [InlineData(@"\??\GLOBALROOT\Device\HarddiskVolume3\a", nameof(LinkTargetKind.NoPlace))]
     [InlineData(@"\??\a", nameof(LinkTargetKind.NoPlace))]
+    [InlineData("/??/a", nameof(LinkTargetKind.NoPlace))]
     [InlineData("a.txt:stream", nameof(LinkTargetKind.NoPlace))]
     [InlineData("a/b:c", nameof(LinkTargetKind.NoPlace))]
     public void APathFromWhereTheLinkIs_IsSaidSoByTheLink_AndNeverByAJunction(string said, string kind)
@@ -249,7 +255,7 @@ public sealed class WindowsLinksTests
     /// <paramref name="flags"/>, and the names, the one it shows people after the other unless
     /// <paramref name="shownFirst"/>.
     /// </summary>
-    private static byte[] Data(uint tag, string said, uint flags = 0, string shown = "", bool shownFirst = false)
+    internal static byte[] Data(uint tag, string said, uint flags = 0, string shown = "", bool shownFirst = false)
     {
         var names = tag == SymbolicLink ? 20 : 16;
         var (followed, other) = (Encoding.Unicode.GetBytes(said), Encoding.Unicode.GetBytes(shown));

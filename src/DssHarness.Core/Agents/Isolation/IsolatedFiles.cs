@@ -131,7 +131,7 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Read of the link the walk holds, by its handle in the directory it is in (<see cref="HeldDirectory.LinkOf"/>), never of the
+    /// Read of the link the walk holds, by its handle in the directory it is in (<see cref="HeldDirectory.LinkOf(string)"/>), never of the
     /// path again: a link in a hidden place, or beyond one, says nothing, as the walk reaches nothing there.
     /// </remarks>
     public string? SymbolicLinkTarget(string path)

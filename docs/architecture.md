@@ -204,13 +204,17 @@ and one that says no drive, no share and no mounted volume, as another device, l
 it cannot be followed: a whole one is read by Windows' own form of it - `\??\C:\` a drive's,
 `\??\UNC\machine\share` a share's, `\??\Volume{...}` a volume's, `\??\GLOBALROOT` and every other
 form no place. A symbolic link's that is from where it is holds names alone, or leads to no place:
-one Windows reads as a whole path wherever it is said - a share's by either separator, a device's by
-`\\?\` or `\\.\`, any form of the object manager's names (`\??\`) - is never opened from where the
-link is, and nor is a drive or a stream of a file. So does one that says a name the system takes
-for another where a path is asked for (`SpeltPath.TakesForAnother`, the one rule of such a name):
-the system follows a link by what it says, and the walks ask for that by a path made whole by
-Windows' rule. It is told where the walks make the path whole - names from the link's own
-directory, a drive's or a share's path from its root - never from where this process is. Where the system itself follows a
+one Windows reads as a whole path wherever it is said - a drive's, a share's by either separator, a
+device's by `\\?\` or `\\.\`, any form of the object manager's names (`\??\`), as
+`PlatformPaths.IsWindowsAbsolute` reads it from the text, the one reading of that - is never opened
+from where the link is, and nor is a drive's place by its own directory or a stream of a file. So
+does one that says a name the system takes for another where a path is asked for
+(`SpeltPath.TakesForAnother`, the one rule of such a name): the system follows a link by what it
+says, and the walks ask for that by a path made whole by Windows' rule. It is told where the walks
+make the path whole - names from the directory of the link as each walk spells it, which below a
+volume reached by its number is the name the system gives that volume, never the number the walk by
+handles holds it by, by which Windows takes nothing off a name; a drive's or a share's path from
+its root - never from where this process is. Where the system itself follows a
 path, its own bound on a chain of links is its fact, met there. On Linux and macOS what a link
 says is read by one reader (`UnixFiles.LinkBytesOf`), which takes the system's word on why it
 could not be read: none is there only where the system says so - nothing there, no link, or no
@@ -11048,7 +11052,9 @@ it. So:
     gives what was opened there; a link is followed by what it says, and one
     that leads into one, or to another machine or a device, says where and leads to nothing, and one
     to no place that can be told raises (`LinkWalk.Nowhere`, below); a volume
-    mounted on a directory is told by the name the system gives it, and hidden where it gives none;
+    mounted on a directory is told by the name the system gives it, and hidden where it gives none,
+    and what a link below it says from where it is is told from that name, from which the walk makes
+    it whole, never from the volume's number the walk holds it by;
     what is there is told by the name it has, as macOS itself says it, which takes other spellings of
     it for that one, and a place on macOS's data volume is below that volume's own name and what
     holds it, `/System/Volumes` and `/System`, as it is below its own name's parents. A name the

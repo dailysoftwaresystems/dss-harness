@@ -24,7 +24,7 @@ public static class PlatformPaths
 
     /// <summary>
     /// Whether <paramref name="path"/> is absolute on a <paramref name="platformKey"/> machine: a
-    /// drive or a share on Windows, a leading <c>/</c> everywhere else.
+    /// drive or a share on Windows (<see cref="IsWindowsAbsolute"/>), a leading <c>/</c> everywhere else.
     /// </summary>
     /// <param name="path">The path as a configuration spells it.</param>
     /// <param name="platformKey">The platform that reads it.</param>
@@ -83,10 +83,13 @@ public static class PlatformPaths
     }
 
     /// <summary>
-    /// Whether <paramref name="path"/> is rooted at a drive - <c>C:\</c> or <c>C:/</c> - or names a
-    /// share: what Windows reads as absolute.
+    /// Whether <paramref name="path"/> is rooted at a drive - <c>C:\</c> or <c>C:/</c> - names a share or a device by two
+    /// separators (<see cref="NamesAShare"/>), or begins with a separator, either kind, and a <c>?</c>, the object
+    /// manager's own names (<c>\??\</c>) - a drive's, a share's or a device's alike: what Windows reads as absolute
+    /// wherever it is said, as .NET reads a fully qualified path there (<see cref="Path.IsPathFullyQualified(string)"/>).
+    /// The one reading of that from a path's text, a configuration's or what a link on Windows keeps.
     /// </summary>
-    /// <param name="path">The path as a configuration spells it.</param>
+    /// <param name="path">The path as a configuration spells it, or as a link says it.</param>
     /// <remarks>
     /// <c>C:tools</c> is not: it is relative to whatever directory that drive was last in.
     /// </remarks>
@@ -99,7 +102,7 @@ public static class PlatformPaths
             && path[1] == ':'
             && path[2] is '\\' or '/';
 
-        return drive || NamesAShare(path);
+        return drive || NamesAShare(path) || (path.Length >= 2 && path[0] is '\\' or '/' && path[1] == '?');
     }
 
     /// <summary>
