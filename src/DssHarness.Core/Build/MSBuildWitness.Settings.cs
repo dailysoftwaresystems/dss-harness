@@ -1012,7 +1012,7 @@ internal sealed partial class MSBuildWitness
 
         try
         {
-            using var stream = UnfollowedFiles.OpenRead(_fileSystem, SpeltPath.Holds(tree, file, comparison) ? tree : Path.GetPathRoot(file)!, file);
+            using var stream = UnfollowedFiles.OpenReadFrom(_fileSystem, tree, file, comparison);
             using var copy = new MemoryStream();
 
             stream.CopyTo(copy);

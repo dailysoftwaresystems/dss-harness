@@ -1,4 +1,5 @@
 using System.Text;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Core.Git;
 
@@ -162,8 +163,8 @@ internal static class GitLocalPlace
         }
 
         // A host that does not start with a separator or a drive, which the system reads after two separators as a share's
-        // host: the share, separators and all.
-        if (!host.StartsWith('/') && !Drive(host) && Path.GetPathRoot("//" + host) is { Length: > 1 })
+        // host, or a device's, as it reads every root (PlatformPaths.Root): the share, separators and all.
+        if (!host.StartsWith('/') && !Drive(host) && PlatformPaths.Root("//" + host) is null or { Length: > 1 })
         {
             return ("//" + host, null);
         }
@@ -192,9 +193,12 @@ internal static class GitLocalPlace
     /// <summary>Whether <paramref name="path"/> starts with a drive, as the system reads one (git's <c>has_dos_drive_prefix</c>): never where it reads no drives.</summary>
     private static bool Drive(string path) => path.Length > 1 && char.IsAsciiLetter(path[0]) && path[1] == ':' && Path.IsPathRooted(path[..2]);
 
-    /// <summary>Whether the system reads <paramref name="whole"/> as a share on a host, or a device's path: its root two separators and more.</summary>
+    /// <summary>
+    /// Whether the system reads <paramref name="whole"/> as a share on a host, or a device's path: its root, as the system
+    /// reads every root (<see cref="PlatformPaths.Root"/>), two separators and more, or one its text cannot place.
+    /// </summary>
     private static bool Share(string whole)
-        => Path.GetPathRoot(whole) is { Length: > 2 } root && root[0] is '/' or '\\' && root[1] is '/' or '\\';
+        => PlatformPaths.Root(whole) is not { } root || (root.Length > 2 && root[0] is '/' or '\\' && root[1] is '/' or '\\');
 
     /// <summary>
     /// <paramref name="url"/> with each <c>%</c> and two hexadecimal digits made the byte they spell, as git's

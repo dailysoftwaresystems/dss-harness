@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using DssHarness.Core.Text;
 using Microsoft.Win32;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Core.Hosts;
 
@@ -52,13 +53,17 @@ public sealed class WslDiskImages : IWslDiskImages
         return null;
     }
 
-    /// <summary><paramref name="basePath"/> without the <c>\\?\</c> WSL writes before some of them, which no drive lookup takes.</summary>
+    /// <summary>
+    /// <paramref name="basePath"/> without the <c>\\?\</c> WSL writes before some of them, which no drive lookup takes: the
+    /// drive's or the share's path it names, as every device prefix is read (<see cref="PlatformPaths.WindowsUndeviced"/>);
+    /// one naming neither as it was registered.
+    /// </summary>
     /// <param name="basePath">A <c>BasePath</c> as WSL registered it.</param>
     public static string Plain(string basePath)
     {
         ArgumentNullException.ThrowIfNull(basePath);
 
-        return basePath.StartsWith(@"\\?\", StringComparison.Ordinal) ? basePath[4..] : basePath;
+        return PlatformPaths.WindowsUndeviced(basePath) ?? basePath;
     }
 }
 

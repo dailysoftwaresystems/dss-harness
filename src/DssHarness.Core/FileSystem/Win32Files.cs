@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using DssHarness.Core.Platform;
 using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Core.FileSystem;
@@ -78,7 +79,9 @@ internal static class Win32Files
     /// <summary>
     /// <paramref name="path"/> as Windows reads it past 260 characters, as the runtime's own calls write it: a
     /// worktree's build directory holds paths that long. A drive path and a UNC path are given the prefix each
-    /// takes; a path that already names a device, as either prefix and Windows' own form do, is left as it is.
+    /// takes; a path that already names a device, as either prefix and Windows' own form do by either separator
+    /// (<see cref="PlatformPaths.HasWindowsDevicePrefix"/>), and one from a root its text cannot place
+    /// (<see cref="PlatformPaths.WindowsRoot"/>), are left as they are.
     /// </summary>
     /// <param name="path">A fully qualified path.</param>
     /// <remarks>
@@ -89,14 +92,18 @@ internal static class Win32Files
     /// </remarks>
     internal static string Extended(string path)
     {
-        if (path.StartsWith(@"\\?\", StringComparison.Ordinal)
-            || path.StartsWith(@"\\.\", StringComparison.Ordinal)
-            || path.StartsWith(@"\??\", StringComparison.Ordinal))
+        // A device's prefix, by either separator, as the one test of one reads it.
+        if (PlatformPaths.HasWindowsDevicePrefix(path))
         {
             return path;
         }
 
-        var root = Path.GetPathRoot(path) ?? string.Empty;
+        // The root as Windows reads it, the one reading of one (PlatformPaths.WindowsRoot).
+        if (PlatformPaths.WindowsRoot(path) is not { } root)
+        {
+            return path;
+        }
+
         var parts = new List<string>();
 
         foreach (var part in path[root.Length..].Split('\\', '/'))

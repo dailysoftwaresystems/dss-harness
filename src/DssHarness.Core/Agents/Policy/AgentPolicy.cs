@@ -436,9 +436,13 @@ public sealed partial class AgentPolicy
             return false;
         }
 
-        var root = Path.GetPathRoot(path)!.Length;
+        // Read from its root as this system reads it (PlatformPaths.Root); one its text cannot place is read no further.
+        if (PlatformPaths.Root(path) is not { } root)
+        {
+            return false;
+        }
 
-        for (var at = root; at < path.Length;)
+        for (var at = root.Length; at < path.Length;)
         {
             var end = path.IndexOfAny(['/', '\\'], at);
 
@@ -1212,9 +1216,13 @@ public sealed partial class AgentPolicy
             return false;
         }
 
-        var root = Path.GetPathRoot(path)!.Length;
+        // Read from its root as this system reads it (PlatformPaths.Root); one its text cannot place is read no further.
+        if (PlatformPaths.Root(path) is not { } root)
+        {
+            return false;
+        }
 
-        for (var at = root; at < path.Length;)
+        for (var at = root.Length; at < path.Length;)
         {
             var end = path.IndexOfAny(['/', '\\'], at);
 

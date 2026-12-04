@@ -40,7 +40,8 @@ public sealed class PlatformPathsTests
     /// a drive's, a share's, either of them by a device's or the object manager's prefix, and a volume by its number by such
     /// a prefix; a separator alone where no drive is named, and none where it is relative. A prefix naming any other
     /// device, or none, and a separator and a '?' that begin no prefix, start from a root the text cannot place, which is
-    /// not known. A path may name a root alone where nothing but separators follows it, or where its root is not known.
+    /// not known. A path may name a root alone where nothing follows it but separators, '.' parts and '..' parts that take
+    /// back what came before them, or where its root is not known.
     /// </summary>
     [Theory]
     [InlineData(@"C:\", @"C:\", true)]
@@ -78,6 +79,14 @@ public sealed class PlatformPathsTests
     [InlineData(@"\x", @"\", false)]
     [InlineData("x", "", false)]
     [InlineData("", "", false)]
+    [InlineData(@"C:\.", @"C:\", true)]
+    [InlineData(@"C:\x\..\", @"C:\", true)]
+    [InlineData(@"C:\..", @"C:\", true)]
+    [InlineData(@"C:\x\.", @"C:\", false)]
+    [InlineData("C:.", "C:", true)]
+    [InlineData("/.", "/", true)]
+    [InlineData(@"\\server\share\.\", @"\\server\share", true)]
+    [InlineData(@"\\.\C:\.", @"\\.\C:\", true)]
     public void AWindowsPathsRoot_IsOneReading_InEverySpellingWindowsReadsAsWhole(string path, string? root, bool alone)
     {
         Assert.Equal(root, PlatformPaths.WindowsRoot(path));
@@ -112,6 +121,59 @@ public sealed class PlatformPathsTests
         Assert.Equal(undeviced, read);
         Assert.Equal(string.Equals(undeviced, path, StringComparison.Ordinal), ReferenceEquals(read, path));
     }
+
+    /// <summary>
+    /// A path's root on this machine is one reading of its text: on Windows its Windows root - a share by a device's prefix
+    /// and UNC in any case, and none known where its text cannot place one - and elsewhere '/' where it begins with one,
+    /// and none where it does not.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\x", @"C:\", "")]
+    [InlineData("/x/y", "/", "/")]
+    [InlineData("//machine/share/x", "//machine/share", "/")]
+    [InlineData(@"\\?\unc\machine\share\x", @"\\?\unc\machine\share", "")]
+    [InlineData(@"\\?\GLOBALROOT\Device\HarddiskVolume3\x", null, "")]
+    [InlineData(@"\\.\pipe\x", null, "")]
+    [InlineData("x/y", "", "")]
+    [InlineData("", "", "")]
+    public void APathsRootHere_IsTheOneReadingOfItsText_OnThisMachinesSystem(string path, string? windows, string elsewhere)
+        => Assert.Equal(OperatingSystem.IsWindows() ? windows : elsewhere, PlatformPaths.Root(path));
+
+    /// <summary>
+    /// A device's prefix is its four characters by either separator: two separators and a '?' or a '.', or a separator and
+    /// two '?' - then a separator; nothing shorter, and no share by two separators alone.
+    /// </summary>
+    [Theory]
+    [InlineData(@"\\?\x", true)]
+    [InlineData(@"\\.\x", true)]
+    [InlineData(@"\??\x", true)]
+    [InlineData("//./x", true)]
+    [InlineData("/??/", true)]
+    [InlineData(@"\??", false)]
+    [InlineData(@"\?\x", false)]
+    [InlineData(@"\\?x", false)]
+    [InlineData(@"\\server\share", false)]
+    [InlineData(@"C:\x", false)]
+    public void ADevicesPrefix_IsReadByItsFourCharacters_EitherSeparator(string path, bool prefixed)
+        => Assert.Equal(prefixed, PlatformPaths.HasWindowsDevicePrefix(path));
+
+    /// <summary>
+    /// A path read from where it starts names that place itself where its parts, at either separator, leave none: '.'
+    /// parts dropped and each '..' taking the part before it away, none where there is none, as at a root.
+    /// </summary>
+    [Theory]
+    [InlineData("", true)]
+    [InlineData(".", true)]
+    [InlineData("./", true)]
+    [InlineData(@"x\..\.", true)]
+    [InlineData("x/y/../..", true)]
+    [InlineData("..", true)]
+    [InlineData("x", false)]
+    [InlineData("./x", false)]
+    [InlineData("x/../y", false)]
+    [InlineData(@"x\y\..", false)]
+    public void APath_StaysWhereItStarts_WhereItsDotsAndDotDotsLeaveNoPart(string path, bool stays)
+        => Assert.Equal(stays, PlatformPaths.StaysWhereItStarts(path));
 
     /// <summary>
     /// Absolute somewhere is absolute on one platform or the other: what a setting read on any

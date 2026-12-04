@@ -554,6 +554,7 @@ public sealed class HiddenPlacesTests
         Assert.False(new HiddenPlaces(fileSystem, [], [@"\\machine.invalid\SHARE\tree"]).Of(@"\\machine.invalid\share", itself: true).Hidden);
         Assert.True(new HiddenPlaces(fileSystem, [], [@"\\machine.invalid\SHARE\tree"]).Of(@"\\machine.invalid\other", itself: true).Hidden);
         Assert.False(new HiddenPlaces(fileSystem, [], [@"\\machine.invalid\SHARE\tree"]).Of(@"\\?\UNC\machine.invalid\share", itself: true).Hidden);
+        Assert.False(new HiddenPlaces(fileSystem, [], [@"\\machine.invalid\SHARE\tree"]).Of(@"\\?\unc\machine.invalid\share", itself: true).Hidden);
         Assert.False(new HiddenPlaces(fileSystem, [], [@"\\?\UNC\machine.invalid\SHARE\tree"]).Of(@"\\machine.invalid\share", itself: true).Hidden);
     }
 

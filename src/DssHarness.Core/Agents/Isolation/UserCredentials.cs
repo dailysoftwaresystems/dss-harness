@@ -99,8 +99,10 @@ public static class UserCredentials
 
     /// <summary>
     /// Every place hidden on this machine, each once: each declared one of this system's - where its variable names one, the
-    /// place it names - then each <c>agentPolicy.hiddenPlaces</c> names: <c>~/</c> in the home, a whole path as it is, one
-    /// spelt ending with a separator a directory, any other a file; one whole on another system alone is none of this one's.
+    /// place it names - then each <c>agentPolicy.hiddenPlaces</c> names: <c>~/</c> in the home, a whole path as it is - on
+    /// Windows one by a device's prefix as the place on a drive or a share it names (<see cref="PlatformPaths.WindowsUndeviced"/>),
+    /// so every reader is handed that one place - one spelt ending with a separator a directory, any other a file; one whole
+    /// on another system alone is none of this one's.
     /// Whether each is there is the isolation's to see as it builds a profile.
     /// </summary>
     /// <param name="config">The configuration, whose <c>agentPolicy.hiddenPlaces</c> adds places.</param>
@@ -126,9 +128,14 @@ public static class UserCredentials
         foreach (var spelled in config.AgentPolicy?.HiddenPlaces ?? [])
         {
             var directory = spelled.EndsWith('/') || spelled.EndsWith('\\');
+
+            // On Windows a place by a device's prefix is the place on a drive or a share it names, as the words policy, the
+            // isolation and Claude Code's own rules each read it; one naming no such place the configuration refuses.
             var path = PlatformPaths.IsHomeRelative(spelled)
                 ? Path.Combine([home, .. spelled[2..].Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)])
-                : Path.IsPathFullyQualified(spelled) ? spelled : null;
+                : !Path.IsPathFullyQualified(spelled) ? null
+                : platform == PlatformId.Windows ? PlatformPaths.WindowsUndeviced(spelled) ?? spelled
+                : spelled;
 
             if (path is not null)
             {
@@ -142,9 +149,11 @@ public static class UserCredentials
     /// <summary>
     /// Why <paramref name="policy"/>'s <c>hiddenPlaces</c> does not read, each by its entry: the list given empty - leaving
     /// it out adds none - or an entry that names no one place from the root, a drive or the home, climbs with <c>..</c>,
-    /// holds a pattern, or names a root or the home itself, which hold the trees an agent works in - on Windows a root in any
-    /// spelling it reads as whole, a share's or by a device's prefix too, and a place from a root its text cannot place,
-    /// which may be one (<see cref="PlatformPaths.MayNameAWindowsRoot"/>).
+    /// holds a pattern, names a device that is no drive and no share - a volume by its number, a pipe, the object manager's
+    /// own tree - whose place its text cannot tell (<see cref="PlatformPaths.WindowsUndeviced"/>, as <see cref="Of"/> and the
+    /// words policy read every entry), or names a root or the home itself, which hold the trees an agent works in, its
+    /// <c>.</c> parts read as nothing (<see cref="PlatformPaths.StaysWhereItStarts"/>) - on Windows a root in any spelling
+    /// it reads as whole, a share's or by a device's prefix too (<see cref="PlatformPaths.MayNameAWindowsRoot"/>).
     /// </summary>
     /// <param name="policy">The configuration's <c>agentPolicy</c>; null where it has none.</param>
     public static IReadOnlyList<string> Problems(AgentPolicyConfig? policy)
@@ -178,11 +187,14 @@ public static class UserCredentials
             {
                 problems.Add($"{named} holds a pattern, which names no one place: name each place whole");
             }
-            else if ((home ? place[2..] : place).TrimEnd('/', '\\').Length == 0 || (!home && PlatformPaths.MayNameAWindowsRoot(place)))
+            else if (PlatformPaths.WindowsUndeviced(place) is null)
             {
-                problems.Add(!home && PlatformPaths.WindowsRoot(place) is null
-                    ? $"{named} starts from a root its text cannot place, no drive's, share's or volume's: name the place from a drive, a share or the root"
-                    : $"{named} is {(home ? "the home" : "a root")} itself, which holds the trees an agent works in: name the places inside it that hold credentials");
+                // Read on Windows as the place on a drive or a share it names, as every reader of it reads it, or not at all.
+                problems.Add($"{named} names a device that is no drive and no share, whose place its text cannot tell: name the place from a drive, a share or the root");
+            }
+            else if (home ? PlatformPaths.StaysWhereItStarts(place[2..]) : PlatformPaths.MayNameAWindowsRoot(place))
+            {
+                problems.Add($"{named} is {(home ? "the home" : "a root")} itself, which holds the trees an agent works in: name the places inside it that hold credentials");
             }
         }
 

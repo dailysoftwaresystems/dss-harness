@@ -330,6 +330,21 @@ public sealed class LinkPathsTests
     }
 
     /// <summary>
+    /// A path from a root its text cannot place - the object manager's own, or a pipe's - is hidden as it is spelt, nothing
+    /// on it walked: where it leads is the system's to say, and its resolution is the path itself.
+    /// </summary>
+    [Theory]
+    [InlineData(@"\\?\GLOBALROOT\Device\Nothing.invalid\a")]
+    [InlineData(@"\\.\pipe\nothing.invalid")]
+    public void APathFromARootItsTextCannotPlace_IsHiddenAsItIsSpelt(string path)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows spells a device in a path.");
+
+        Assert.Equal(new LinkWalk.Place(path, path, Hidden: true), new LinkWalk(new Dictionary<string, LinkWalk.Place>(StringComparer.Ordinal)).To(path));
+        Assert.Equal(path, LinkPaths.Resolve(path));
+    }
+
+    /// <summary>
     /// The one look at what is there itself tells a link by the kind it is of itself where asked: on Windows a file's link
     /// a file and a directory's link or a junction a directory, whatever each leads to; elsewhere, where a link is of no kind
     /// of its own, a link. What is no link is what it is, and nothing is nothing; asked as itself, with no kind of its own

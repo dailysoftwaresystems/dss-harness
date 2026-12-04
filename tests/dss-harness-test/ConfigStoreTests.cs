@@ -587,6 +587,18 @@ public sealed class ConfigStoreTests
         Assert.True(config.Hosts.Ssh.ContainsKey("vps"));
     }
 
+    /// <summary>
+    /// A WSL distribution's repositoryPath is read as Linux reads it, never as a Windows root: <c>//srv/repo</c> is Linux's
+    /// <c>/srv/repo</c>, where Windows would read a share's root.
+    /// </summary>
+    [Fact]
+    public void Load_AcceptsAWslRepositoryPath_ThatLinuxReadsAsItsDirectory()
+    {
+        var config = LoadValid("""{ "wslDistros": ["Ubuntu"], "hosts": { "wsl": { "Ubuntu": { "repositoryPath": "//srv/repo" } } } }""");
+
+        Assert.Equal("//srv/repo", config.Hosts.Wsl["Ubuntu"].RepositoryPath);
+    }
+
     [Theory]
     [InlineData("""{ "hostOs": "beos", "hostProcessor": "x86_64", "processor": "arm64", "witness": { "command": ["w"], "pattern": "x" } }""", "emulator 'e' hostOs is 'beos'")]
     [InlineData("""{ "hostOs": "linux", "hostProcessor": "x86_64", "processor": "x86_64", "witness": { "command": ["w"], "pattern": "x" } }""", "which needs no emulator")]
