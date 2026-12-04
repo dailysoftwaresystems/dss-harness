@@ -64,7 +64,7 @@ public sealed record LegRedTest(string Name, string? Unit = null, int? Shard = n
 
 /// <summary>
 /// Why a part of a red leg's run that failed, and whose reports name red tests, may have failed beyond them: its runner
-/// defines nothing that says its failure is theirs alone, or what it defines says otherwise (<see cref="LegRed.BeyondOf"/>).
+/// defines nothing that says its failure is theirs alone, or what it defines says otherwise (<see cref="LegRed.BeyondOfAsync"/>).
 /// </summary>
 /// <param name="Part">The part, as its line names it - a shard, the whole command its shards are held to; <see langword="null"/> for a leg's one process.</param>
 /// <param name="Why">What its runner says of its failure beside those tests, or why it says nothing, as a clause.</param>
@@ -98,7 +98,7 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
 
     /// <summary>
     /// The first part of the leg's run that failed, its reports naming red tests, that may have failed beyond them
-    /// (<see cref="BeyondOf"/>); <see langword="null"/> where each such part's failure is known to be its red tests' alone. Where
+    /// (<see cref="BeyondOfAsync"/>); <see langword="null"/> where each such part's failure is known to be its red tests' alone. Where
     /// it says something, the leg is never proved red before the work item's changes by its named tests: its run's failure
     /// may be more than they stand for.
     /// </summary>
@@ -121,7 +121,7 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
     /// <summary>
     /// Why a part of a leg's run - one process, a shard's, the whole command its shards are held to - that failed, and whose
     /// reports name red tests, may have failed beyond them: what the one strategy that serves its runner says of a run of it
-    /// that ended as <paramref name="ended"/> says (<see cref="Shards.ITestShardStrategy.Beyond"/>), by what that runner itself
+    /// that ended as <paramref name="ended"/> says (<see cref="Shards.ITestShardStrategy.BeyondAsync"/>), by what that runner itself
     /// defines; and where none serves it, that nothing is read (<see cref="NoStrategy"/>). <see langword="null"/> where it did
     /// not fail, where its reports name no red test - its failure is none of theirs (<see cref="Unexplained"/>) - and where
     /// what its runner defines says its failure is theirs alone. The one owner of whether a failed part's red is wholly its
@@ -132,13 +132,20 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
     /// <param name="namesRed">Whether a report of it names a red test.</param>
     /// <param name="strategy">The one strategy that serves the leg's runner; <see langword="null"/> where none does.</param>
     /// <param name="ended">How it ended, and what it was started as: asked of only where it failed and names red tests.</param>
-    public static LegRedBeyond? BeyondOf(string? part, bool failed, bool namesRed, Shards.ITestShardStrategy? strategy, Func<Shards.RedRunEnded> ended)
+    /// <param name="cancellationToken">Cancels what the strategy reads of the run.</param>
+    public static async Task<LegRedBeyond?> BeyondOfAsync(
+        string? part,
+        bool failed,
+        bool namesRed,
+        Shards.ITestShardStrategy? strategy,
+        Func<Shards.RedRunEnded> ended,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(ended);
 
         return !failed || !namesRed ? null
             : strategy is null ? new LegRedBeyond(part, NoStrategy)
-            : strategy.Beyond(ended()) is { } why ? new LegRedBeyond(part, why)
+            : await strategy.BeyondAsync(ended(), cancellationToken).ConfigureAwait(false) is { } why ? new LegRedBeyond(part, why)
             : null;
     }
 

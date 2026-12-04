@@ -282,7 +282,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     /// never closes, which pytest refuses; pytest reads its options with no interpolation, so no text is computed.
     /// </summary>
     private static IEnumerable<string> PytestRoots(string option, Entry entry)
-        => option == "pythonpath" ? ((entry.Element ? [entry.Value] : ShellWords(entry.Value)) ?? []).Select(Root).OfType<string>() : [];
+        => option == "pythonpath" ? (ArgsWords(entry) ?? []).Select(Root).OfType<string>() : [];
 
     /// <summary>
     /// Of pytest's option <paramref name="option"/>, where it is its <c>testpaths</c>, each directory <paramref name="entry"/>
@@ -293,7 +293,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     /// </summary>
     private static IEnumerable<string> PytestOutside(string option, Entry entry)
         => option != "testpaths" ? []
-            : ((entry.Element ? [entry.Value] : ShellWords(entry.Value)) ?? []).Select(path => path.Trim())
+            : (ArgsWords(entry) ?? []).Select(path => path.Trim())
                 .Where(written => written.Length > 0 && (Rooted(written) || CodeGraphIds.Normalize(written) is null));
 
     /// <summary>Whether <paramref name="written"/>, a path, is written from the root of a disk: a separator first, or a drive.</summary>
@@ -323,9 +323,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
             return true;
         }
 
-        List<string>? words = entry.Element ? [entry.Value] : ShellWords(entry.Value);
-
-        if (words is null)
+        if (ArgsWords(entry) is not { } words)
         {
             return false;
         }
@@ -344,26 +342,36 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     {
         if (option == "addopts")
         {
-            return entry.Element ? [entry.Value] : ShellWords(entry.Value);
+            return ArgsWords(entry);
         }
 
         return string.Equals(option, "DJANGO_SETTINGS_MODULE", StringComparison.OrdinalIgnoreCase) ? [$"--ds={entry.Value.Trim()}"] : [];
     }
 
     /// <summary>
-    /// The words of the <c>addopts</c> pytest's configuration in the file <paramref name="path"/> sets, whose lines are
-    /// <paramref name="lines"/>, in the order it sets them: read as <see cref="Extract"/> reads its options, in the tables pytest
-    /// reads by the file's name (<see cref="PytestTables"/>) - those of a file of any name a run is handed by <c>-c</c> among
-    /// them - each element of an array as written, and each word a string writes (<see cref="PytestWords"/>); none where it sets
-    /// none. <see langword="null"/> where a value of the file never closes, or a quote of its <c>addopts</c>, which pytest
-    /// refuses: what it sets is then not read.
+    /// The words of an option of pytest's of the args kind - its <c>addopts</c>, its <c>testpaths</c>, its <c>pythonpath</c>,
+    /// its naming's - as pytest reads them by <paramref name="entry"/>: an element of an array as written, and one string each
+    /// word it writes (<see cref="ShellWords"/>); <see langword="null"/> where a quote never closes, which pytest refuses. The
+    /// one reading of them.
+    /// </summary>
+    private static List<string>? ArgsWords(Entry entry) => entry.Element ? [entry.Value] : ShellWords(entry.Value);
+
+    /// <summary>
+    /// The words of the option <paramref name="option"/> - its <c>addopts</c> or its <c>testpaths</c> - pytest's configuration
+    /// in the file <paramref name="path"/> sets, whose lines are <paramref name="lines"/>, in the order it sets them: read as
+    /// <see cref="Extract"/> reads its options, in the tables pytest reads by the file's name (<see cref="PytestTables"/>) -
+    /// those of a file of any name a run is handed by <c>-c</c> among them - each element of an array as written, and each
+    /// word a string writes (<see cref="ArgsWords"/>); none where it sets none. <see langword="null"/> where a value of the
+    /// file never closes, or a quote of the option's, which pytest refuses: what it sets is then not read.
     /// </summary>
     /// <param name="path">The file's path, whose name says how pytest reads it.</param>
     /// <param name="lines">Its lines.</param>
-    internal static List<string>? PytestAddopts(string path, IReadOnlyList<string> lines)
+    /// <param name="option">The option, as pytest names it.</param>
+    internal static List<string>? PytestArgs(string path, IReadOnlyList<string> lines, string option)
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(lines);
+        ArgumentNullException.ThrowIfNull(option);
 
         var claimed = CodeGraphIds.FileName(path).ToLowerInvariant();
         var tables = PytestTables(claimed);
@@ -372,12 +380,12 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
 
         foreach (var entry in IniForm(claimed) ? Ini(lines, []) : Toml(lines, unclosed, []))
         {
-            if (PytestOption(entry.Path, tables) is not { } option || option != "addopts")
+            if (PytestOption(entry.Path, tables) != option)
             {
                 continue;
             }
 
-            if (PytestWords(option, entry) is not { } written)
+            if (ArgsWords(entry) is not { } written)
             {
                 return null;
             }

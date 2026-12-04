@@ -3174,11 +3174,11 @@ public sealed class ShardedTestsTests
         /// <summary>How each part it was asked of ended, in the order it was asked.</summary>
         public System.Collections.Concurrent.ConcurrentQueue<RedRunEnded> Ended { get; } = new();
 
-        string? ITestShardStrategy.Beyond(RedRunEnded ended)
+        Task<string?> ITestShardStrategy.BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken)
         {
             Ended.Enqueue(ended);
 
-            return AloneBy is { } alone && ended.ExitCode == alone ? null : $"it ended {ended.ExitCode?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "otherwise"}";
+            return Task.FromResult(AloneBy is { } alone && ended.ExitCode == alone ? null : $"it ended {ended.ExitCode?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "otherwise"}");
         }
 
         /// <summary>Whether its runner's console says its summary, which a success pattern is read from.</summary>

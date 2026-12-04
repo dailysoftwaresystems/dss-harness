@@ -416,10 +416,11 @@ public sealed partial class HelpTests
                 + "it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal "
                 + "error, 4 at a usage error, 5 where it collected no test - where its run loads no plugin beyond pytest's own: its "
                 + "header names none, -p names none but one it unloads (no:) on its command line, in PYTEST_ADDOPTS, in an addopts "
-                + "-o gives or in its configuration file's addopts, PYTEST_PLUGINS is not set, and no conftest.py pytest loads for "
-                + "the tests it is given by node id - its root directory's and one in each directory down to a test's file - binds "
-                + "pytest_plugins or any other name that begins pytest_, a hook's, at its top. Every other leaves it untold, naming "
-                + "why: "
+                + "-o gives or in its configuration file's addopts, PYTEST_PLUGINS is not set, and no conftest.py pytest may load "
+                + "for its tests binds pytest_plugins or any other name that begins pytest_, a hook's, at its top: one in each "
+                + "directory from each path it is given - its testpaths, or where it starts, where it is given none - up to its "
+                + "root directory, or past it up to where --confcutdir or its configuration file's directory stops it, and each "
+                + "below a directory it is given, as its tree's listing lists them. Every other leaves it untold, naming why: "
                 + string.Join(", ", untold)
                 + "; and where no one strategy serves a runner, nothing it defines is read. A leg whose run may have failed beyond the "
                 + "tests it named is never held as red before a work item's changes ('help workflows').",
@@ -431,8 +432,9 @@ public sealed partial class HelpTests
                 + "theirs alone, by what the runner itself defines, read of that run where the runner reads it, and anything unread "
                 + "leaves it untold, naming what: pytest, by its exit code 1 where its run loads no plugin beyond pytest's own - its "
                 + "header names none, no `-p` loads one on its command line, in `PYTEST_ADDOPTS` or in its configuration file's "
-                + "`addopts`, `PYTEST_PLUGINS` is not set, and no `conftest.py` it loads for its tests binds `pytest_plugins` or a "
-                + "hook at its top; Microsoft.Testing.Platform, by `dotnet test` ending 2, which it ends with only where each "
+                + "`addopts`, `PYTEST_PLUGINS` is not set, and no `conftest.py` it may load for its tests - one in each directory up "
+                + "to its root directory from each path it is given, and each below a directory it is given - binds "
+                + "`pytest_plugins` or a hook at its top; Microsoft.Testing.Platform, by `dotnet test` ending 2, which it ends with only where each "
                 + "application that failed ended 2, where each test it was dealt reported an outcome - a leg run as one process "
                 + "lists none - nothing its applications read - their command line, their configuration file, their variables, "
                 + "their project's own - asks for a least count of tests, coverage or a deadline, and their builds register no "
@@ -457,15 +459,21 @@ public sealed partial class HelpTests
                 + "the header that run printed names none it ran with, its `plugins:` line absent or empty - a header its output "
                 + "does not show, as `-q` and `--no-header` leave it, is not read; no `-p` loads one - `-p no:` unloads one - on "
                 + "its command line, in `PYTEST_ADDOPTS` of its environment, in an `addopts` either of those sets with `-o`, or in "
-                + "the `addopts` of the configuration file its header names, read by the owner that reads its `python_files` and "
-                + "the rest (`PyprojectExtractor.PytestAddopts`) - one in another directory than its root directory is not read; "
-                + "`PYTEST_PLUGINS` is not set; and no `conftest.py` pytest loads for its tests - its root directory's and one in "
-                + "each directory down to the file of each test it is given by node id, where no `--confcutdir` moves where it "
-                + "stops - binds a name at its top that begins `pytest_`, its `pytest_plugins` or a hook, declared, assigned or "
-                + "imported alike, as the graph's reading of Python reads it (`PythonExtractor.TopNames`): one that holds "
-                + "fixtures alone leaves it told, and one that cannot be read whole, or whose `*` import may bind any name, is not "
-                + "read; nor is a run given its tests otherwise than by node id, as a leg run as one process is given them "
-                + "(`PytestShards.Conftests`).",
+                + "the `addopts` of the configuration file its header names from its root directory, read by the owner that reads "
+                + "its `python_files` and the rest (`PyprojectExtractor.PytestArgs`); `PYTEST_PLUGINS` is not set; and no "
+                + "`conftest.py` pytest may load for its tests binds a name at its top that begins `pytest_`, its `pytest_plugins` "
+                + "or a hook, declared, assigned or imported alike, as the graph's reading of Python reads it "
+                + "(`PythonExtractor.TopNames`): one that holds fixtures alone leaves it told, and one that cannot be read whole, "
+                + "or whose `*` import may bind any name, is not read. Those it may load are read as more than it loads, never "
+                + "fewer (`PytestShards.ConftestsAsync`): one in each directory from each path it is given - a node id by its "
+                + "file; where it is given none, each of its `testpaths` where it starts in its root directory, and where it "
+                + "starts where it does not, or where none of them may be there - up to the highest of its root directory, its "
+                + "configuration file's directory and each `--confcutdir` names, where pytest stops at one of them; and every one "
+                + "below each directory it is given, as the tree's own listing lists them (`SplitTests.Listed`, the listing "
+                + "`GitTreeFiles.ListTreeFilesAsync` makes), of which pytest passes some by. A path the tree cannot place, a "
+                + "`conftest.py` not named in UTF-8, a tree whose files cannot be listed, `--pyargs` - with which pytest finds "
+                + "what it is given as modules where Python imports them - and a word that may be an option's value or a test "
+                + "beside it each leave it untold.",
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -483,7 +491,7 @@ public sealed partial class HelpTests
         foreach (var owner in new[]
         {
             $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.Beyond)}",
-            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.BeyondOf)}",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.BeyondOfAsync)}",
             $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.NoStrategy)}",
             nameof(DssHarness.Core.Testing.LegRedBeyond),
             $"{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy)}.{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy.Tells)}",
@@ -492,8 +500,10 @@ public sealed partial class HelpTests
             $"{nameof(DssHarness.Core.Testing.DotnetTest)}.{nameof(DssHarness.Core.Testing.DotnetTest.Reading)}",
             $"{nameof(DssHarness.Core.Build.MSBuildWitness)}.{nameof(DssHarness.Core.Build.MSBuildWitness.Applications)}",
             $"{nameof(DssHarness.Core.Testing.Shards.RedRunEnded)}.{nameof(DssHarness.Core.Testing.Shards.RedRunEnded.Started)}",
-            $"{nameof(DssHarness.Core.Codebase.Languages.PyprojectExtractor)}.{nameof(DssHarness.Core.Codebase.Languages.PyprojectExtractor.PytestAddopts)}",
+            $"{nameof(DssHarness.Core.Codebase.Languages.PyprojectExtractor)}.{nameof(DssHarness.Core.Codebase.Languages.PyprojectExtractor.PytestArgs)}",
             $"{nameof(DssHarness.Core.Codebase.Languages.PythonExtractor)}.{nameof(DssHarness.Core.Codebase.Languages.PythonExtractor.TopNames)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.SplitTests)}.{nameof(DssHarness.Core.Testing.Shards.SplitTests.Listed)}",
+            $"{nameof(DssHarness.Core.Git.GitTreeFiles)}.{nameof(DssHarness.Core.Git.GitTreeFiles.ListTreeFilesAsync)}",
             $"{nameof(DssHarness.Core.Testing.Shards.TestsRan)}.{nameof(DssHarness.Core.Testing.Shards.TestsRan.RedBeyond)}",
             $"{nameof(DssHarness.Core.Orchestration.Flow.FlowProof)}.{nameof(DssHarness.Core.Orchestration.Flow.FlowProof.HeldOnly)}",
             $"{nameof(DssHarness.Core.Orchestration.Flow.FlowProofLeg)}.{nameof(DssHarness.Core.Orchestration.Flow.FlowProofLeg.Beyond)}",

@@ -160,7 +160,7 @@ public sealed class PytestShards : ITestShardStrategy
 
         return [.. Options.Read(StartOf(tests.Command)!.Own).Options
             .Where(option => option.Name is "-c" or "--config-file" or "--rootdir" or "-p"
-                || (option.Name is "-o" or "--override-ini" && option.Values.Any(value => value.Split('=')[0].Trim() is "python_files" or "python_classes" or "python_functions")))
+                || (Overrides.Contains(option.Name, StringComparer.Ordinal) && option.Values.Any(value => OverriddenKey(value) is "python_files" or "python_classes" or "python_functions")))
             .Select(option => string.Join(' ', option.Arguments))];
     }
 
@@ -175,22 +175,22 @@ public sealed class PytestShards : ITestShardStrategy
     /// <para>
     /// pytest's own exit codes (its <c>ExitCode</c>): 1 alone says tests it ran failed; 5 was measured (<see cref="NoTests"/>).
     /// A plugin may end a run beside its tests, so a run is its red tests' alone only where it loads none beyond pytest's
-    /// own, by any way pytest loads one, each read where pytest reads it (<see cref="Beyond"/>): the plugins installed that
+    /// own, by any way pytest loads one, each read where pytest reads it (<see cref="BeyondAsync"/>): the plugins installed that
     /// it loaded, which its own header names - its line of them, after the line of its platform and versions, absent or
     /// empty (<see cref="Header"/>), one whose header is not in its output - <c>-q</c> and <c>--no-header</c> leave it
     /// out - not read; a plugin <c>-p</c> loads, in each place pytest reads its options (<see cref="Places"/>) - but one
-    /// <c>-p no:</c> unloads; those <c>PYTEST_PLUGINS</c> names; and each <c>conftest.py</c> it loads for its tests, a plugin
-    /// of its own, that loads others by its <c>pytest_plugins</c> or is one by a hook (<see cref="Conftests"/>).
+    /// <c>-p no:</c> unloads; those <c>PYTEST_PLUGINS</c> names; and each <c>conftest.py</c> it may load for its tests, a
+    /// plugin of its own, that loads others by its <c>pytest_plugins</c> or is one by a hook (<see cref="ConftestsAsync"/>).
     /// </para>
     /// </remarks>
-    public string? Tells => "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where its run loads no plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its command line, in PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, PYTEST_PLUGINS is not set, and no conftest.py pytest loads for the tests it is given by node id - its root directory's and one in each directory down to a test's file - binds pytest_plugins or any other name that begins pytest_, a hook's, at its top";
+    public string? Tells => "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where its run loads no plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its command line, in PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, PYTEST_PLUGINS is not set, and no conftest.py pytest may load for its tests binds pytest_plugins or any other name that begins pytest_, a hook's, at its top: one in each directory from each path it is given - its testpaths, or where it starts, where it is given none - up to its root directory, or past it up to where --confcutdir or its configuration file's directory stops it, and each below a directory it is given, as its tree's listing lists them";
 
     /// <inheritdoc/>
     /// <remarks>
     /// Its failure is its red tests' alone where pytest ended 1 and it loads no plugin beyond pytest's own (<see cref="Tells"/>);
     /// anything else says why not, each way it may load one that is not read or loads one named.
     /// </remarks>
-    public string? Beyond(RedRunEnded ended)
+    public async Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(ended);
 
@@ -231,8 +231,17 @@ public sealed class PytestShards : ITestShardStrategy
             why.Add($"its header names the plugins it ran with, {installed}");
         }
 
+        // Its root directory, whole, as its header names it: where its configuration file is named from, and where it stops
+        // loading conftest.py files above its tests.
+        var root = Said(header, RootLine) is { Length: > 0 } named ? named : null;
+
+        if (header is not null && root is null)
+        {
+            why.Add($"its header names no root directory, so neither its configuration file nor which {Conftest} files pytest loads for its tests is read");
+        }
+
         // Each plugin -p loads, in each place pytest reads its options; but one it unloads.
-        var places = Places(ended, header, why);
+        var (places, configured) = Places(ended, header, root, why);
 
         foreach (var (place, words) in places)
         {
@@ -245,7 +254,10 @@ public sealed class PytestShards : ITestShardStrategy
         // The plugins its environment names, which pytest loads as it starts.
         why.AddRange(Set(ended, PluginsVariable).Select(variable => $"{variable.Name} is set in its environment, and pytest loads each plugin it names"));
 
-        Conftests(ended, places, why);
+        if (root is not null)
+        {
+            await ConftestsAsync(ended, root, places, configured, why, cancellationToken).ConfigureAwait(false);
+        }
 
         return why.Count == 0 ? null : $"pytest ends 1 where a test failed, whatever else a plugin it loads did, and {string.Join("; ", why)}";
     }
@@ -265,8 +277,17 @@ public sealed class PytestShards : ITestShardStrategy
     /// <summary>The option of pytest's configuration whose words it reads before its command line's.</summary>
     private const string ConfiguredOptions = "addopts";
 
+    /// <summary>The option of pytest's configuration whose paths it collects where it is given none, and starts in its root directory.</summary>
+    private const string TestPaths = "testpaths";
+
+    /// <summary>The options that set a key of pytest's configuration for its run, over its configuration file's, as <c>key=value</c>.</summary>
+    private static readonly string[] Overrides = ["-o", "--override-ini"];
+
     /// <summary>The option that moves where pytest stops loading <see cref="Conftest"/> files above its tests' directories.</summary>
     private const string ConftestCut = "--confcutdir";
+
+    /// <summary>The option with which pytest finds what it is given as modules, where Python imports them.</summary>
+    private const string Modules = "--pyargs";
 
     /// <summary>The file pytest loads as a plugin of its own from each directory of its tests, down from where it stops.</summary>
     private const string Conftest = "conftest.py";
@@ -277,8 +298,33 @@ public sealed class PytestShards : ITestShardStrategy
     /// </summary>
     private const string PluginNames = "pytest_";
 
+    /// <summary>What a <see cref="TestPaths"/> entry holds that makes it a pattern, as Python's <c>glob</c> reads it.</summary>
+    private static readonly char[] Pattern = ['*', '?', '['];
+
     /// <summary>The reading of Python every <see cref="Conftest"/> is read by: the graph's.</summary>
     private static readonly Codebase.Languages.PythonExtractor Python = new();
+
+    /// <summary>The configuration file a run read, as its header names it.</summary>
+    /// <param name="Named">The file, as its header names it, from its root directory.</param>
+    /// <param name="Whole">The file, whole.</param>
+    /// <param name="Testpaths">
+    /// What its <see cref="TestPaths"/> holds, as pytest reads it; none where it sets none, or it could not be read, which is
+    /// said already; <see langword="null"/> where something in it never closes.
+    /// </param>
+    private sealed record Configured(string Named, string Whole, List<string>? Testpaths);
+
+    /// <summary>
+    /// The key of pytest's configuration a value given one of <see cref="Overrides"/> sets: what stands before its first
+    /// <c>=</c>, trimmed. The one reading of it.
+    /// </summary>
+    /// <param name="value">The value.</param>
+    private static string OverriddenKey(string value) => value.Split('=', 2)[0].Trim();
+
+    /// <summary>What each value <paramref name="words"/> give <see cref="Overrides"/> sets the key <paramref name="key"/> to, in order.</summary>
+    /// <param name="words">A command line's words, read.</param>
+    /// <param name="key">The key of pytest's configuration.</param>
+    private static IEnumerable<string> Overridden(RunnerWords words, string key)
+        => words.Values(Overrides).Where(value => value.Contains('=', StringComparison.Ordinal) && OverriddenKey(value) == key).Select(value => value[(value.IndexOf('=', StringComparison.Ordinal) + 1)..]);
 
     /// <summary>
     /// Each variable its program starts with that is <paramref name="name"/> and holds a value, by its name, in every spelling
@@ -296,16 +342,16 @@ public sealed class PytestShards : ITestShardStrategy
     /// The run's options in each place pytest reads them, by what says that place, each read as its command line is
     /// (<see cref="Options"/>): its command line; <see cref="OptionsVariable"/> in its environment, split as pytest splits
     /// it (<see cref="Codebase.Languages.PyprojectExtractor.ShellWords"/>); the <see cref="ConfiguredOptions"/> each of
-    /// those gives with <c>-o</c> or <c>--override-ini</c>, which pytest reads in place of its configuration file's; and its
-    /// configuration file's, the file its header names, read by the one owner of pytest's configuration
-    /// (<see cref="Codebase.Languages.PyprojectExtractor.PytestAddopts"/>) - a configuration file in another directory than
-    /// its root directory, which then stops what it loads there, not read. Why one cannot be read is added to
-    /// <paramref name="why"/>.
+    /// those gives with <see cref="Overrides"/>, which pytest reads in place of its configuration file's; and its
+    /// configuration file's - the file its header names from its root directory (<paramref name="root"/>), read by the one
+    /// owner of pytest's configuration (<see cref="Codebase.Languages.PyprojectExtractor.PytestArgs"/>) - with what else of
+    /// that file is read. Why one cannot be read is added to <paramref name="why"/>.
     /// </summary>
     /// <param name="ended">How the run ended.</param>
     /// <param name="header">The lines of the header it printed; none where it printed none, or it cannot be read.</param>
+    /// <param name="root">Its root directory, whole, as its header names it; none where it names none.</param>
     /// <param name="why">Why its failure may be beyond its red tests.</param>
-    private static List<(string Place, RunnerWords Words)> Places(RedRunEnded ended, List<string>? header, List<string> why)
+    private static (List<(string Place, RunnerWords Words)> Places, Configured? Config) Places(RedRunEnded ended, List<string>? header, string? root, List<string> why)
     {
         var tests = ended.Tests;
         var places = new List<(string Place, RunnerWords Words)> { ("its command line", Options.Read(StartOf(ended.Command)!.Own)) };
@@ -318,42 +364,34 @@ public sealed class PytestShards : ITestShardStrategy
         // An addopts its options set with -o, which pytest reads over its configuration file's: read beside it.
         foreach (var (place, words) in places.ToList())
         {
-            foreach (var value in words.Values("-o", "--override-ini"))
+            foreach (var given in Overridden(words, ConfiguredOptions))
             {
-                if (value.Split('=', 2) is [var key, var given] && key.Trim() == ConfiguredOptions)
-                {
-                    Add($"the {ConfiguredOptions} that {place} sets with -o", Codebase.Languages.PyprojectExtractor.ShellWords(given));
-                }
+                Add($"the {ConfiguredOptions} that {place} sets with -o", Codebase.Languages.PyprojectExtractor.ShellWords(given));
             }
         }
 
-        if (Said(header, ConfigLine) is not { Length: > 0 } file)
+        if (root is null || Said(header, ConfigLine) is not { Length: > 0 } file)
         {
-            return places;
+            return (places, null);
         }
 
-        if (file.IndexOfAny(['/', '\\']) >= 0)
-        {
-            why.Add($"its configuration file, '{file}', is not in its root directory, so neither its {ConfiguredOptions} nor which {Conftest} files pytest loads up to its directory is read");
-            return places;
-        }
-
+        var whole = Path.Combine(root, file);
         string text;
 
         try
         {
-            text = tests.Files.ReadAllText(Path.Combine(tests.Start, file));
+            text = tests.Files.ReadAllText(whole);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             why.Add($"its configuration file, '{file}', could not be read, so which plugins its {ConfiguredOptions} load is not read: {ex.Message.TrimEnd('.')}");
-            return places;
+            return (places, new Configured(file, whole, []));
         }
 
         using var code = Codebase.CodeText.Of(text);
 
-        Add($"the {ConfiguredOptions} of '{file}', its configuration file,", Codebase.Languages.PyprojectExtractor.PytestAddopts(file, code.Lines));
-        return places;
+        Add($"the {ConfiguredOptions} of '{file}', its configuration file,", Codebase.Languages.PyprojectExtractor.PytestArgs(Path.GetFileName(whole), code.Lines, ConfiguredOptions));
+        return (places, new Configured(file, whole, Codebase.Languages.PyprojectExtractor.PytestArgs(Path.GetFileName(whole), code.Lines, TestPaths)));
 
         void Add(string place, List<string>? words)
         {
@@ -369,62 +407,175 @@ public sealed class PytestShards : ITestShardStrategy
     }
 
     /// <summary>
-    /// Adds to <paramref name="why"/> why a <see cref="Conftest"/> pytest loads for the run's tests may load a plugin, or be one
-    /// beside pytest's own: each it loads - its root directory's, where its tests start, and one in each directory down to the
-    /// file of each test it is given by node id (read in every place it reads its options, <paramref name="places"/>), up to
-    /// which pytest loads them where nothing moves it (<see cref="ConftestCut"/>) - that binds a name at its top that begins
-    /// <see cref="PluginNames"/>, as its reading reads them (<see cref="Codebase.Languages.PythonExtractor.TopNames"/>): its
-    /// <c>pytest_plugins</c>, whose plugins pytest loads with it, and any other, a hook pytest calls of it - one declared,
-    /// assigned or imported alike. A run given a test by anything but a node id, whose tests pytest collects below it, and
-    /// one that cannot be read, are not read.
+    /// Adds to <paramref name="why"/> why a <see cref="Conftest"/> pytest may load for the run's tests may load a plugin, or be
+    /// one beside pytest's own: of every one it may load - more than it loads, never fewer - each that binds a name at its top
+    /// that begins <see cref="PluginNames"/>, as its reading reads them (<see cref="Codebase.Languages.PythonExtractor.TopNames"/>):
+    /// its <c>pytest_plugins</c>, whose plugins pytest loads with it, and any other, a hook pytest calls of it - one declared,
+    /// assigned or imported alike. Those it may load are each in a directory from each path it is given - in every place it
+    /// reads its options (<paramref name="places"/>), a node id by its file - or, where it is given none, from each of its
+    /// <see cref="TestPaths"/> where it starts in its root directory, and from where it starts where it does not, or none of
+    /// them may be there; up to the first directory above its root directory, its configuration file's and each that
+    /// <see cref="ConftestCut"/> names - where pytest stops at one of them; and each below a directory it is given, as the
+    /// tree's own listing lists them (<see cref="SplitTests.Listed"/>), of which pytest may pass some by. One that cannot be
+    /// read, a path the tree's listing cannot place, and what pytest finds as a module (<see cref="Modules"/>) are not read.
     /// </summary>
     /// <param name="ended">How the run ended.</param>
+    /// <param name="root">Its root directory, whole, as its header names it.</param>
     /// <param name="places">Its options, in each place pytest reads them (<see cref="Places"/>).</param>
+    /// <param name="configured">The configuration file it read; none where it read none.</param>
     /// <param name="why">Why its failure may be beyond its red tests.</param>
-    private static void Conftests(RedRunEnded ended, List<(string Place, RunnerWords Words)> places, List<string> why)
+    /// <param name="cancellationToken">Cancels the listing of its tree.</param>
+    private static async Task ConftestsAsync(
+        RedRunEnded ended,
+        string root,
+        List<(string Place, RunnerWords Words)> places,
+        Configured? configured,
+        List<string> why,
+        CancellationToken cancellationToken)
     {
         var tests = ended.Tests;
 
-        why.AddRange(places.Where(place => place.Words.Gives(ConftestCut))
-            .Select(place => $"{place.Place} gives {ConftestCut}, which moves where pytest stops loading {Conftest} files above its tests, so which it loads is not read"));
-
-        var ids = places.SelectMany(place => place.Words.Targets).ToList();
-
-        if (ids.Count == 0)
+        // What a command line gives that may be an option's value or a test is not known to be either.
+        if (places.FirstOrDefault(place => place.Words.Unclear is not null) is { Place: { } unclear, Words: { } read })
         {
-            why.Add($"it is given no test by node id, so which {Conftest} files pytest loads for those it collects is not read");
+            why.Add($"{unclear} gives {read.Unclear}, and nothing says whether that is an option and its value or a test beside it, so which {Conftest} files pytest loads for its tests is not read");
             return;
         }
 
-        if (ids.FirstOrDefault(id => !id.Contains(Separator, StringComparison.Ordinal)) is { } path)
+        if (places.FirstOrDefault(place => place.Words.Gives(Modules)) is { Place: { } modules })
         {
-            why.Add($"it is given '{path}', no node id, whose tests pytest collects below it, so which {Conftest} files it loads for them is not read");
+            why.Add($"{modules} gives {Modules}, with which pytest finds what it is given as modules where Python imports them, so which {Conftest} files it loads for them is not read");
             return;
         }
 
-        // Each directory from its root directory down to each test's file, the root's first: each directory is added once, and
-        // a file's walk up ends at the first it reaches that is.
-        var directories = new SortedSet<string>(StringComparer.Ordinal) { string.Empty };
-
-        foreach (var id in ids)
+        // Where its root directory is in the tree, and where its tests start.
+        if (Placed(tests, root) is not { } rooted)
         {
-            var file = id[..id.IndexOf(Separator, StringComparison.Ordinal)];
+            why.Add($"its root directory, '{root}', is not in its tree, so which {Conftest} files pytest loads for its tests is not read");
+            return;
+        }
 
-            if (file.StartsWith('/') || Codebase.CodeGraphIds.Normalize(file) != file)
+        if (Placed(tests, tests.Start) is not { } started)
+        {
+            why.Add($"its tests start in '{tests.Start}', which is not in its tree, so which {Conftest} files pytest loads for them is not read");
+            return;
+        }
+
+        // Each directory pytest may stop at, loading none above it: its root directory, its configuration file's and each
+        // --confcutdir names - one alone is where it stops, so it reads up to the highest of them.
+        var cuts = new List<string> { rooted };
+
+        if (configured is not null)
+        {
+            if (Placed(tests, configured.Whole) is not { } file)
             {
-                why.Add($"it is given '{id}', whose file pytest does not name below its root directory, so which {Conftest} files it loads for it is not read");
+                why.Add($"its configuration file, '{configured.Named}', is not in its tree, so which {Conftest} files pytest loads up to its directory is not read");
                 return;
             }
 
-            for (var slash = file.LastIndexOf('/'); slash > 0 && directories.Add(file[..slash]); slash = file.LastIndexOf('/', slash - 1))
+            cuts.Add(Codebase.CodeGraphIds.DirectoryOf(file));
+        }
+
+        foreach (var (place, words) in places)
+        {
+            foreach (var cut in words.Values(ConftestCut))
+            {
+                if (Placed(tests, cut) is not { } stops)
+                {
+                    why.Add($"{place} gives {ConftestCut} '{cut}', which is not in its tree, so which {Conftest} files pytest loads up to it is not read");
+                    return;
+                }
+
+                cuts.Add(stops);
+            }
+        }
+
+        // What it is given, a node id by its file; and where it is given none, what it collects then.
+        List<(string Path, bool Node, string Said)> given =
+        [
+            .. places.SelectMany(place => place.Words.Targets)
+                .Select(target => target.IndexOf(Separator, StringComparison.Ordinal) is var node and >= 0
+                    ? (target[..node], true, $"it is given '{target}'")
+                    : (target, false, $"it is given '{target}'")),
+        ];
+
+        if (given.Count == 0)
+        {
+            if (Unnamed(tests, rooted, started, places, configured, why) is not { } collected)
+            {
+                return;
+            }
+
+            given = collected;
+        }
+
+        // Each directory from each path up to where pytest may stop, a file's from its directory: each is added once, and a
+        // walk up ends at the first it reaches that is, or that is above every directory it may stop at.
+        var directories = new HashSet<string>(StringComparer.Ordinal);
+        var below = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (path, node, said) in given)
+        {
+            if (Placed(tests, path) is not { } placed)
+            {
+                why.Add($"{said}, which is not in its tree, so which {Conftest} files pytest loads for it is not read");
+                return;
+            }
+
+            // A node id names a file; anything else is a file or a directory, as it is there.
+            var file = node || tests.Files.FileExists(Path.Combine(tests.Start, path));
+
+            if (!file)
+            {
+                below.Add(placed);
+            }
+
+            for (var directory = file ? Codebase.CodeGraphIds.DirectoryOf(placed) : placed;
+                 !cuts.All(cut => Above(directory, cut)) && directories.Add(directory) && directory.Length > 0;
+                 directory = Codebase.CodeGraphIds.DirectoryOf(directory))
             {
             }
         }
 
-        foreach (var directory in directories)
+        // Each below a directory it is given, as the tree's listing names them: a file of its, wherever its case differs.
+        if (below.Count > 0)
+        {
+            IReadOnlyList<Git.GitName> listed;
+
+            try
+            {
+                listed = await tests.Listed(cancellationToken).ConfigureAwait(false);
+            }
+            catch (HarnessException ex)
+            {
+                why.Add($"its tree's files could not be listed, so which {Conftest} files pytest loads below the directories it is given is not read: {ex.Message.TrimEnd('.')}");
+                return;
+            }
+
+            foreach (var name in listed.Where(name => Codebase.CodeGraphIds.FileName(name.Text) == Conftest))
+            {
+                var directory = Codebase.CodeGraphIds.DirectoryOf(name.Text);
+
+                if (!Within(directory))
+                {
+                    continue;
+                }
+
+                if (name.IsUtf8)
+                {
+                    directories.Add(directory);
+                }
+                else
+                {
+                    why.Add($"'{name.Quoted}', which pytest may load for its tests, is not named in UTF-8, so whether it loads a plugin or is one is not read");
+                }
+            }
+        }
+
+        foreach (var directory in directories.Order(StringComparer.Ordinal))
         {
             var conftest = Codebase.CodeGraphIds.In(directory, Conftest);
-            var at = Path.Combine(tests.Start, conftest);
+            var at = Path.Combine(tests.Tree, conftest);
 
             if (!tests.Files.FileExists(at))
             {
@@ -439,7 +590,7 @@ public sealed class PytestShards : ITestShardStrategy
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                why.Add($"'{conftest}', which pytest loads for its tests, could not be read, so whether it loads a plugin or is one is not read: {ex.Message.TrimEnd('.')}");
+                why.Add($"'{conftest}', which pytest may load for its tests, could not be read, so whether it loads a plugin or is one is not read: {ex.Message.TrimEnd('.')}");
                 continue;
             }
 
@@ -448,14 +599,128 @@ public sealed class PytestShards : ITestShardStrategy
 
             if (unread is not null)
             {
-                why.Add($"'{conftest}', which pytest loads for its tests, is not read whole - {unread} - so whether it loads a plugin or is one is not read");
+                why.Add($"'{conftest}', which pytest may load for its tests, is not read whole - {unread} - so whether it loads a plugin or is one is not read");
             }
             else if (names.Where(name => name.StartsWith(PluginNames, StringComparison.Ordinal)).ToList() is { Count: > 0 } plugin)
             {
-                why.Add($"'{conftest}', which pytest loads for its tests, binds {string.Join(", ", plugin)} at its top - pytest_plugins loads the plugins it names, and any other name that begins {PluginNames} is a hook pytest calls of it");
+                why.Add($"'{conftest}', which pytest may load for its tests, binds {string.Join(", ", plugin)} at its top - pytest_plugins loads the plugins it names, and any other name that begins {PluginNames} is a hook pytest calls of it");
+            }
+        }
+
+        // Whether a directory is one it is given, or below one.
+        bool Within(string directory)
+        {
+            for (var at = directory; ; at = Codebase.CodeGraphIds.DirectoryOf(at))
+            {
+                if (below.Contains(at))
+                {
+                    return true;
+                }
+
+                if (at.Length == 0)
+                {
+                    return false;
+                }
             }
         }
     }
+
+    /// <summary>
+    /// What pytest collects where it is given nothing, each by what says it: where it starts in its root directory, each of
+    /// its <see cref="TestPaths"/> - its configuration file's and each <see cref="Overrides"/> sets, any of which it reads - a
+    /// pattern below the directory before its first part that holds one; and where it starts where it does not, or none of
+    /// them may be there - a pattern, or a path that is not. <see langword="null"/> where what one holds cannot be read, which
+    /// is added to <paramref name="why"/>.
+    /// </summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="rooted">Its root directory, in its tree.</param>
+    /// <param name="started">Where its tests start, in its tree.</param>
+    /// <param name="places">Its options, in each place pytest reads them (<see cref="Places"/>).</param>
+    /// <param name="configured">The configuration file it read; none where it read none.</param>
+    /// <param name="why">Why its failure may be beyond its red tests.</param>
+    private static List<(string Path, bool Node, string Said)>? Unnamed(
+        SplitTests tests,
+        string rooted,
+        string started,
+        List<(string Place, RunnerWords Words)> places,
+        Configured? configured,
+        List<string> why)
+    {
+        var collected = new List<(string Path, bool Node, string Said)>();
+        var anywhere = true;
+
+        // pytest reads its testpaths only where it starts in its root directory: two spellings of one directory are read as two
+        // directories, where it collects where it starts, which holds more.
+        if (string.Equals(started, rooted, StringComparison.Ordinal))
+        {
+            var testpaths = new List<(string Source, List<string>? Paths)>();
+
+            if (configured is not null)
+            {
+                testpaths.Add(($"the {TestPaths} of '{configured.Named}', its configuration file,", configured.Testpaths));
+            }
+
+            foreach (var (place, words) in places)
+            {
+                testpaths.AddRange(Overridden(words, TestPaths).Select(value => ($"the {TestPaths} that {place} sets with -o", Codebase.Languages.PyprojectExtractor.ShellWords(value))));
+            }
+
+            if (testpaths.FirstOrDefault(source => source.Paths is null) is { Source: { } unclosed })
+            {
+                why.Add($"{unclosed} cannot be read as pytest reads it - something in it never closes - so which {Conftest} files pytest loads for its tests is not read");
+                return null;
+            }
+
+            // Where there are none, or any of them may hold no path that is there - none at all among them - pytest may collect
+            // where it starts.
+            anywhere = testpaths.Count == 0;
+
+            foreach (var (_, paths) in testpaths)
+            {
+                var there = false;
+
+                foreach (var entry in paths!)
+                {
+                    var parts = entry.Split('/', '\\');
+                    var plain = parts.TakeWhile(part => part.IndexOfAny(Pattern) < 0).ToList();
+
+                    there |= plain.Count == parts.Length
+                        && (tests.Files.FileExists(Path.Combine(tests.Start, entry)) || tests.Files.DirectoryExists(Path.Combine(tests.Start, entry)));
+                    collected.Add((string.Join('/', plain), false, $"its {TestPaths} give '{entry}'"));
+                }
+
+                anywhere |= !there;
+            }
+        }
+
+        if (anywhere)
+        {
+            collected.Add((string.Empty, false, $"it starts in '{tests.Start}'"));
+        }
+
+        return collected;
+    }
+
+    /// <summary>
+    /// Where the directory <paramref name="path"/> names is in the leg's tree, from its root with <c>/</c> between - empty for
+    /// the root itself - a relative path read from where its tests start, as the machine that holds them writes it;
+    /// <see langword="null"/> where it is not in it.
+    /// </summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="path">The path, as it is written.</param>
+    private static string? Placed(SplitTests tests, string path)
+    {
+        var trimmed = path.TrimEnd('/', '\\');
+        var conftest = path.Length == 0 ? Conftest : trimmed.Length == 0 ? path + Conftest : $"{trimmed}/{Conftest}";
+
+        return Platform.PlatformPaths.RelativeAsWritten(tests.Tree, conftest, tests.Start) is { } placed ? Codebase.CodeGraphIds.DirectoryOf(placed) : null;
+    }
+
+    /// <summary>Whether the directory <paramref name="directory"/> is above <paramref name="cut"/>, and not it, both from the tree's root.</summary>
+    /// <param name="directory">A directory, from the tree's root.</param>
+    /// <param name="cut">Another.</param>
+    private static bool Above(string directory, string cut)
+        => directory.Length == 0 ? cut.Length > 0 : cut.StartsWith(directory + "/", StringComparison.Ordinal);
 
     /// <summary>The line pytest begins the header of its session with.</summary>
     private static readonly Regex SessionStarts = LinearRegex.Compile(@"^=+ test session starts =+$");
@@ -465,6 +730,15 @@ public sealed class PytestShards : ITestShardStrategy
 
     /// <summary>What the line of its header that names the plugins it ran with begins with.</summary>
     private const string PluginsLine = "plugins:";
+
+    /// <summary>What the line of its header that names its root directory, whole, begins with.</summary>
+    private const string RootLine = "rootdir:";
+
+    /// <summary>
+    /// What stands in the line of its root directory, in the header of a pytest before 8, before what its own line says in a
+    /// later one's: its configuration file, and its testpaths.
+    /// </summary>
+    private static readonly string[] OnTheRootLine = [", " + ConfigLine + " ", ", testpaths: "];
 
     /// <summary>
     /// What the line of its header that names the configuration file it read begins with, the file named from its root
@@ -484,7 +758,9 @@ public sealed class PytestShards : ITestShardStrategy
     /// <summary>
     /// The lines of the header pytest printed of its session in <paramref name="output"/>, the first its platform's: those
     /// after the line that begins it, up to the first that says what it collects or is empty; <see langword="null"/> where
-    /// the output holds none, or one without its platform's line.
+    /// the output holds none, or one without its platform's line. A pytest before 8 says its configuration file and its
+    /// testpaths in the line of its root directory, after it (<see cref="OnTheRootLine"/>): each is read as its own line,
+    /// as a later one prints it.
     /// </summary>
     /// <exception cref="Execution.PhaseOutputUnreadException">The output could not be read.</exception>
     private static List<string>? Header(Execution.PhaseOutput output)
@@ -494,6 +770,9 @@ public sealed class PytestShards : ITestShardStrategy
             .SkipWhile(line => !SessionStarts.IsMatch(line))
             .Skip(1)
             .TakeWhile(line => line.Length > 0 && !line.StartsWith("collect", StringComparison.Ordinal))
+            .SelectMany(line => line.StartsWith(RootLine, StringComparison.Ordinal)
+                ? OnTheRootLine.Aggregate(line, (whole, said) => whole.Replace(said, "\n" + said[2..], StringComparison.Ordinal)).Split('\n')
+                : [line])
             .ToList();
 
         return header is [var first, ..] && PlatformLine.IsMatch(first) ? header : null;

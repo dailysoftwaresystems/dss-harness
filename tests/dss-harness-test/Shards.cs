@@ -75,14 +75,36 @@ internal static class Shards
             Variable = _ => null,
             Variables = () => [],
             Ask = answers.AskAsync,
+            Listed = _ => Task.FromResult(Listing(directory)),
         };
     }
 
-    /// <summary>What a pytest run prints that failed by a test, its header naming no plugin it ran with.</summary>
+    /// <summary>
+    /// The files below <paramref name="directory"/>, by their paths from it with <c>/</c> between, as a tree's own listing names
+    /// them: every one, as no ignore rule leaves any out.
+    /// </summary>
+    /// <param name="directory">The tree.</param>
+    public static IReadOnlyList<DssHarness.Core.Git.GitName> Listing(string directory)
+        =>
+        [
+            .. Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+                .Select(file => new DssHarness.Core.Git.GitName(Path.GetRelativePath(directory, file).Replace(Path.DirectorySeparatorChar, '/'), IsUtf8: true))
+                .OrderBy(name => name.Text, StringComparer.Ordinal),
+        ];
+
+    /// <summary>
+    /// What a pytest run prints that failed by a test, its header naming no plugin it ran with, and its root directory as
+    /// <c>{root}</c> (<see cref="RootedIn"/>).
+    /// </summary>
     public const string PytestRan =
         "============================= test session starts ==============================\n"
-        + "platform linux -- Python 3.14.3, pytest-9.2.0, pluggy-1.6.0\nrootdir: /w/tests\ncollected 2 items\n\n"
+        + "platform linux -- Python 3.14.3, pytest-9.2.0, pluggy-1.6.0\nrootdir: {root}\ncollected 2 items\n\n"
         + "tests/test_cart.py .F                                                    [100%]\n";
+
+    /// <summary>What <paramref name="output"/> prints with its root directory, <c>{root}</c> in it, as <paramref name="root"/>.</summary>
+    /// <param name="output">What a pytest run prints (<see cref="PytestRan"/>).</param>
+    /// <param name="root">Its root directory, whole.</param>
+    public static string RootedIn(string output, string root) => output.Replace("{root}", root, StringComparison.Ordinal);
 
     /// <summary>
     /// How a run that failed, its reports naming red tests, ended, as its strategy is asked of it: with

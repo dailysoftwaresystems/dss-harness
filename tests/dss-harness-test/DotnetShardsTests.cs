@@ -34,14 +34,14 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(null)]
-    public void Vstest_LeavesItUntold_WhetherAFailureIsItsRedTestsAlone(int? exitCode)
+    public async Task Vstest_LeavesItUntold_WhetherAFailureIsItsRedTestsAlone(int? exitCode)
     {
         ITestShardStrategy vstest = new VstestShards();
 
         Assert.Null(vstest.Tells);
         Assert.Equal(
             "dotnet test on VSTest ends 1 wherever its run failed, and its report's run information repeats its adapter's messages, each failed test's among them, so neither tells a run that failed by its red tests alone from one that failed beside them too",
-            vstest.Beyond(Shards.Ended(exitCode)));
+            await vstest.BeyondAsync(Shards.Ended(exitCode), TestContext.Current.CancellationToken));
     }
 
     /// <summary>What dotnet test on Microsoft.Testing.Platform says first of a run that ended 2 that may have failed beyond its red tests.</summary>
@@ -87,7 +87,7 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("unlisted", Session + "which tests it was dealt is not listed, so whether each reported an outcome is not read")]
     [InlineData("unreported", Session + "it did not report each test it was dealt, as a session aborted does not")]
     [InlineData("several", Session + "a least count of tests is asked by '--minimum-expected-tests'; it did not report each test it was dealt, as a session aborted does not")]
-    public void ThePlatform_TellsAFailureIsItsRedTestsAlone_OnlyWhereItEnded2_AndNothingElseCouldHaveEndedItsSession(string condition, string beyond)
+    public async Task ThePlatform_TellsAFailureIsItsRedTestsAlone_OnlyWhereItEnded2_AndNothingElseCouldHaveEndedItsSession(string condition, string beyond)
     {
         var application = _temp.Combine("bin", "T.dll");
         var config = TestingPlatformConfiguration.Beside(application);
@@ -159,7 +159,7 @@ public sealed class DotnetShardsTests : IDisposable
 
         Assert.Equal(
             beyond.Length == 0 ? null : beyond.Replace("{app}", application, StringComparison.Ordinal).Replace("{config}", config, StringComparison.Ordinal),
-            new TestingPlatformShards().Beyond(ended));
+            await new TestingPlatformShards().BeyondAsync(ended, TestContext.Current.CancellationToken));
     }
 
     // ---- Which strategy serves which tests.

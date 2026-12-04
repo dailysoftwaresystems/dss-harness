@@ -453,11 +453,11 @@ public sealed partial class TestServiceTests
         /// <summary>How each part it was asked of ended, in the order it was asked.</summary>
         public System.Collections.Concurrent.ConcurrentQueue<RedRunEnded> Ended { get; } = new();
 
-        public string? Beyond(RedRunEnded ended)
+        public Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken)
         {
             Ended.Enqueue(ended);
 
-            return null;
+            return Task.FromResult<string?>(null);
         }
 
         public string Runner => "dotnet test of the test's own";

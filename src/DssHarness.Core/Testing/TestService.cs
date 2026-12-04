@@ -799,7 +799,7 @@ public sealed class TestService(
         // part's own reports in shards, read as each shard's were; in one process, the reports of each test its results name.
         // And of a run again, whatever it came to, how each red test it asked of came out, read from the same reports.
         var read = split is null && processes.Count > 0 && (reached.Verdict == LegVerdict.Failed || request.Again is not null)
-            ? ReadReports(
+            ? await ReadReportsAsync(
                 ResultsRead(),
                 paths.ResultsDirectory!,
                 working,
@@ -810,7 +810,8 @@ public sealed class TestService(
                 {
                     Variables = Variables(request.HostEnvironment)(command),
                     Started = witness?.Applications(request.PhaseName),
-                })
+                },
+                cancellationToken).ConfigureAwait(false)
             : ((LegRed Red, IReadOnlyDictionary<string, string> Came)?)null;
         var redTests = reached.Verdict != LegVerdict.Failed ? null
             : split is null ? read?.Red ?? new LegRed([], LegRed.NoReport)
@@ -863,7 +864,7 @@ public sealed class TestService(
     /// test, the leg's tests write no report the harness reads, and which are red is not known (<see cref="LegRed.NoReport"/>);
     /// and where the run failed though those read whole name no red test, its failure is none of theirs, and what failed is
     /// not known (<see cref="LegRed.Unexplained"/>); where it failed and they name red tests, whether its runner says its failure
-    /// is theirs alone, by how it ended (<see cref="LegRed.BeyondOf"/>).
+    /// is theirs alone, by how it ended (<see cref="LegRed.BeyondOfAsync"/>).
     /// </summary>
     /// <param name="reports">The files its results name, whole.</param>
     /// <param name="results">The leg's results directory, which none is read through a link below.</param>
@@ -879,7 +880,16 @@ public sealed class TestService(
     /// How its one process ended, and what it was started as, which tests it was dealt not listed
     /// (<see cref="RedRunEnded.Reported"/>).
     /// </param>
-    private (LegRed Red, IReadOnlyDictionary<string, string> Came) ReadReports(IReadOnlyList<string> reports, string results, string start, IReadOnlySet<string>? asked, ITestShardStrategy? strategy, bool failed, Func<RedRunEnded> ended)
+    /// <param name="cancellationToken">Cancels what the strategy reads of the run.</param>
+    private async Task<(LegRed Red, IReadOnlyDictionary<string, string> Came)> ReadReportsAsync(
+        IReadOnlyList<string> reports,
+        string results,
+        string start,
+        IReadOnlySet<string>? asked,
+        ITestShardStrategy? strategy,
+        bool failed,
+        Func<RedRunEnded> ended,
+        CancellationToken cancellationToken)
     {
         var red = new List<LegRedTest>();
         var came = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -936,7 +946,7 @@ public sealed class TestService(
         return (
             new LegRed(red, named ? unknown ?? unnamedFirst ?? LegRed.Unexplained(null, failed, red.Count > 0) : LegRed.NoReport)
             {
-                Beyond = LegRed.BeyondOf(null, failed, red.Count > 0, strategy, ended),
+                Beyond = await LegRed.BeyondOfAsync(null, failed, red.Count > 0, strategy, ended, cancellationToken).ConfigureAwait(false),
             },
             came);
     }
@@ -1466,6 +1476,7 @@ public sealed class TestService(
                 Files = _fileSystem,
                 Variable = name => environment.TryGetValue(name, out var set) ? set : Environment.GetEnvironmentVariable(name),
                 Variables = () => ProcessRunner.Sees(environment),
+                Listed = token => _gitClient.ListTreeFilesAsync(request.TreeRoot, cancellationToken: token),
             };
         }
 

@@ -29,11 +29,11 @@ public sealed class VitestShardsTests : IDisposable, IListsItsFixture<VitestShar
     [InlineData(1)]
     [InlineData(0)]
     [InlineData(null)]
-    public void Vitest_LeavesItUntold_WhetherAFailureIsItsRedTestsAlone(int? exitCode)
+    public async Task Vitest_LeavesItUntold_WhetherAFailureIsItsRedTestsAlone(int? exitCode)
     {
         const string Untold = "vitest ends 1 where a test failed, as it does where a coverage threshold was missed or an error came outside its tests, and its report's success counts failed files and tests alone, so neither tells a run that failed by its red tests alone from one that failed beside them too";
 
-        Assert.Equal((null, Untold, Untold), (((ITestShardStrategy)_strategy).Tells, _strategy.Untold, ((ITestShardStrategy)_strategy).Beyond(Shards.Ended(exitCode))));
+        Assert.Equal((null, Untold, Untold), (((ITestShardStrategy)_strategy).Tells, _strategy.Untold, await ((ITestShardStrategy)_strategy).BeyondAsync(Shards.Ended(exitCode), TestContext.Current.CancellationToken)));
     }
 
     /// <summary>

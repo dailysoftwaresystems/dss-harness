@@ -15246,7 +15246,7 @@ A part that failed and whose reports name red tests may have failed beyond them,
 why where it may (`LegRedBeyond`, the part and why, carried in `--json` as `red.beyond`): a structured
 entry of the leg's red, never text in its digest. Only the strategy that serves its runner says that
 failure is theirs alone, by what the runner itself defines (`ITestShardStrategy.Tells`, and its
-`Beyond` given how the part ended, `RedRunEnded`: the code its program ended with, its output, what it
+`BeyondAsync` given how the part ended, `RedRunEnded`: the code its program ended with, its output, what it
 was started as, whether each test it was dealt reported an outcome - not listed of a leg's one
 process - the variables its applications start with, and each application it started with what MSBuild
 said of it as it was about to start it), read of that run where the
@@ -15257,15 +15257,22 @@ pytest's own, by any way pytest loads one, each read through its one owner: the 
 printed names none it ran with, its `plugins:` line absent or empty - a header its output does not
 show, as `-q` and `--no-header` leave it, is not read; no `-p` loads one - `-p no:` unloads one - on
 its command line, in `PYTEST_ADDOPTS` of its environment, in an `addopts` either of those sets with
-`-o`, or in the `addopts` of the configuration file its header names, read by the owner that reads
-its `python_files` and the rest (`PyprojectExtractor.PytestAddopts`) - one in another directory than
-its root directory is not read; `PYTEST_PLUGINS` is not set; and no `conftest.py` pytest loads for
-its tests - its root directory's and one in each directory down to the file of each test it is given
-by node id, where no `--confcutdir` moves where it stops - binds a name at its top that begins
-`pytest_`, its `pytest_plugins` or a hook, declared, assigned or imported alike, as the graph's
-reading of Python reads it (`PythonExtractor.TopNames`): one that holds fixtures alone leaves it
-told, and one that cannot be read whole, or whose `*` import may bind any name, is not read; nor is
-a run given its tests otherwise than by node id, as a leg run as one process is given them (`PytestShards.Conftests`).
+`-o`, or in the `addopts` of the configuration file its header names from its root directory, read
+by the owner that reads its `python_files` and the rest (`PyprojectExtractor.PytestArgs`);
+`PYTEST_PLUGINS` is not set; and no `conftest.py` pytest may load for its tests binds a name at its
+top that begins `pytest_`, its `pytest_plugins` or a hook, declared, assigned or imported alike, as
+the graph's reading of Python reads it (`PythonExtractor.TopNames`): one that holds fixtures alone
+leaves it told, and one that cannot be read whole, or whose `*` import may bind any name, is not
+read. Those it may load are read as more than it loads, never fewer (`PytestShards.ConftestsAsync`):
+one in each directory from each path it is given - a node id by its file; where it is given none,
+each of its `testpaths` where it starts in its root directory, and where it starts where it does
+not, or where none of them may be there - up to the highest of its root directory, its configuration
+file's directory and each `--confcutdir` names, where pytest stops at one of them; and every one
+below each directory it is given, as the tree's own listing lists them (`SplitTests.Listed`, the
+listing `GitTreeFiles.ListTreeFilesAsync` makes), of which pytest passes some by. A path the tree
+cannot place, a `conftest.py` not named in UTF-8, a tree whose files cannot be listed, `--pyargs` -
+with which pytest finds what it is given as modules where Python imports them - and a word that may
+be an option's value or a test beside it each leave it untold.
 Microsoft.Testing.Platform ends 2 where a test failed before it
 asks whether its session was aborted, stopped at a deadline, ran fewer tests than its minimum or missed
 a coverage threshold (read of 1.9.1's and 2.5.1's own code), and `dotnet test` ends 2 only where each
@@ -15290,7 +15297,7 @@ success, false wherever a test failed, vitest ending 1 by a coverage threshold a
 tests too (read of 4.1.12's code); an invocation's own shard form says nothing of its runner; and where no
 one strategy serves the runner, nothing it defines is read (`LegRed.NoStrategy`). A shard is judged by
 each of its processes, each by its own reports and its own exit, and by what it reported wrongly beside
-its red tests (`TestsRan.RedBeyond`), the whole command alike; the one owner is `LegRed.BeyondOf`, read
+its red tests (`TestsRan.RedBeyond`), the whole command alike; the one owner is `LegRed.BeyondOfAsync`, read
 by one process's reader and by each shard's and the whole command's. A leg whose run may have failed
 beyond its named tests is never held as red before a work item's changes (`FlowProof.HeldOnly`), whatever
 those tests were proved.

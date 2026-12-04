@@ -134,7 +134,7 @@ internal abstract record TestsRan(ReachedVerdict Reached, IReadOnlyList<TestProc
 
     /// <summary>
     /// Why it may have failed beyond the red tests its reports name, where it failed and they name some: what its runner says
-    /// of a process of it that failed (<see cref="LegRed.BeyondOf"/>), or what was wrong with what it reported; <see langword="null"/>
+    /// of a process of it that failed (<see cref="LegRed.BeyondOfAsync"/>), or what was wrong with what it reported; <see langword="null"/>
     /// where its failure is known to be theirs alone.
     /// </summary>
     public LegRedBeyond? RedBeyond { get; init; }
@@ -452,7 +452,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             // Their whole command, while whatever lets them run still lets it. What a red shard ran shows nothing.
             if (told is not null)
             {
-                ran = EndedAll();
+                ran = await EndedAllAsync().ConfigureAwait(false);
                 whole = ran.All(shard => shard.Reached.Verdict == LegVerdict.Passed)
                     ? await WholeAsync(leg, listing, unitOf, ran.Count, told, starts, cancellationToken).ConfigureAwait(false)
                     : null;
@@ -461,7 +461,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
 
         if (told is null)
         {
-            ran = EndedAll();
+            ran = await EndedAllAsync().ConfigureAwait(false);
         }
 
         leg.Costs?.Keep(leg.Leg, seconds);
@@ -472,11 +472,17 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
 
         // Where every shard runs, one of their processes must show that a test ran, as the leg's whole run must. The other
         // shards of one run alone run elsewhere; what a listing says would run none of its tests was refused already.
-        IReadOnlyList<ShardRan> EndedAll()
+        async Task<IReadOnlyList<ShardRan>> EndedAllAsync()
         {
             var shownHere = running.Any(shard => shard.Ran.Any(process => process.Phase.Witnessed == true));
+            var ended = new List<ShardRan>();
 
-            return [.. running.Select(shard => Ended(leg, shard, listing, unitOf, dealtTo, shownHere, seconds, told))];
+            foreach (var shard in running)
+            {
+                ended.Add(await EndedAsync(leg, shard, listing, unitOf, dealtTo, shownHere, seconds, told, cancellationToken).ConfigureAwait(false));
+            }
+
+            return ended;
         }
     }
 
@@ -819,7 +825,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         // Where its process failed and its reports name red tests, its runner says whether that failure is theirs alone - each
         // test it ran reported as its shards between them reported it, or not; and where what it reported is wrong, it failed
         // by that too.
-        var beyond = LegRed.BeyondOf(WholePart, own.Verdict == LegVerdict.Failed, red.Count > 0, leg.Strategy, () => EndedAs(leg, process, unread is null && missed.Count == 0 && added.Count == 0))
+        var beyond = await LegRed.BeyondOfAsync(WholePart, own.Verdict == LegVerdict.Failed, red.Count > 0, leg.Strategy, () => EndedAs(leg, process, unread is null && missed.Count == 0 && added.Count == 0), cancellationToken).ConfigureAwait(false)
             ?? (wrong.Count > 0 && red.Count > 0 ? new LegRedBeyond(WholePart, string.Join("; ", wrong)) : null);
 
         if (wrong.Count > 0)
@@ -936,7 +942,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// for no match of the success pattern, which only tests that ran need print, where the leg's tests are known to run
     /// without it: where <paramref name="shownHere"/> says another process here ran some, or where one shard is run alone.
     /// </summary>
-    private ShardRan Ended(
+    private async Task<ShardRan> EndedAsync(
         ShardedLeg leg,
         Running shard,
         TestListing listing,
@@ -944,7 +950,8 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         Dictionary<string, string?> dealtTo,
         bool shownHere,
         Dictionary<string, double> seconds,
-        Dictionary<Told, int>? told)
+        Dictionary<Told, int>? told,
+        CancellationToken cancellationToken)
     {
         var dealt = shard.Dealt;
         var (unreported, undealt, unread, red, unnamed, outcomes, namesRed) = Read(leg, shard, listing, unitOf, dealtTo, shownHere, seconds, told);
@@ -992,6 +999,16 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             .Select((ran, at) => (Part: Path.GetFileName(ran.Run.Results), Ran: ran, NamesRed: namesRed[at], Failed: leg.Verdict(ran.Phase, ran.Run.Command).Verdict == LegVerdict.Failed))
             .Where(ran => ran.Failed)
             .ToList();
+        LegRedBeyond? beyond = null;
+
+        foreach (var ran in failed)
+        {
+            if (await LegRed.BeyondOfAsync(ran.Part, ran.Failed, ran.NamesRed, leg.Strategy, () => EndedAs(leg, ran.Ran, reported), cancellationToken).ConfigureAwait(false) is { } said)
+            {
+                beyond = said;
+                break;
+            }
+        }
 
         // A unit it was dealt and did not report whole may hold a red test no report names: which are red is then not known
         // whole, as where a report could not be read, one named a failure by no test its runner can be given, or it failed
@@ -1005,14 +1022,14 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
                 ?? unnamed
                 ?? failed.Select(ran => LegRed.Unexplained(ran.Part, ran.Failed, ran.NamesRed)).FirstOrDefault(why => why is not null)
                 ?? LegRed.Unexplained(dealt.Name, reached.Verdict == LegVerdict.Failed, red.Count > 0),
-            RedBeyond = failed.Select(ran => LegRed.BeyondOf(ran.Part, ran.Failed, ran.NamesRed, leg.Strategy, () => EndedAs(leg, ran.Ran, reported))).FirstOrDefault(beyond => beyond is not null)
+            RedBeyond = beyond
                 ?? (wrongly is not null && red.Count > 0 ? new LegRedBeyond(dealt.Name, wrongly) : null),
         };
     }
 
     /// <summary>
     /// How <paramref name="process"/> of the leg's tests ended, and what it was started as: what the leg's strategy reads to
-    /// say whether its failure is its red tests' alone (<see cref="LegRed.BeyondOf"/>).
+    /// say whether its failure is its red tests' alone (<see cref="LegRed.BeyondOfAsync"/>).
     /// </summary>
     /// <param name="leg">The leg.</param>
     /// <param name="process">The process.</param>

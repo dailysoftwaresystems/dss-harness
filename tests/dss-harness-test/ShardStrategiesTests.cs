@@ -19,20 +19,26 @@ public sealed class ShardStrategiesTests : IDisposable
     /// tells it.
     /// </summary>
     [Fact]
-    public void AFailureIsItsRedTestsAlone_OnlyWhereItsRunnersOwnStrategySaysSo()
+    public async Task AFailureIsItsRedTestsAlone_OnlyWhereItsRunnersOwnStrategySaysSo()
     {
         Assert.Equal(["dotnet test on Microsoft.Testing.Platform", "pytest"], TestShardStrategies.All.Where(strategy => strategy.Tells is not null).Select(strategy => strategy.Runner));
-        Assert.All(
-            TestShardStrategies.All.Where(strategy => strategy.Tells is null),
-            strategy => Assert.All(
-                new int?[] { null, 0, 1, 2, 3, 8, 13, 14 },
-                code => Assert.Equal(strategy.Untold ?? $"{strategy.Runner} defines nothing that tells a run that failed by its red tests alone from one that failed beside them too", strategy.Beyond(Shards.Ended(code)))));
+
+        foreach (var strategy in TestShardStrategies.All.Where(strategy => strategy.Tells is null))
+        {
+            foreach (var code in new int?[] { null, 0, 1, 2, 3, 8, 13, 14 })
+            {
+                Assert.Equal(
+                    strategy.Untold ?? $"{strategy.Runner} defines nothing that tells a run that failed by its red tests alone from one that failed beside them too",
+                    await strategy.BeyondAsync(Shards.Ended(code), TestContext.Current.CancellationToken));
+            }
+        }
+
         Assert.Equal(
             "Catch2 defines nothing that tells a run that failed by its red tests alone from one that failed beside them too",
-            TestShardStrategies.All.Single(strategy => strategy.Runner == "Catch2").Beyond(Shards.Ended(2)));
+            await TestShardStrategies.All.Single(strategy => strategy.Runner == "Catch2").BeyondAsync(Shards.Ended(2), TestContext.Current.CancellationToken));
         Assert.Equal(
             "its runner is known only by the invocation's own shard form, which says nothing of what that runner ends with or reports beside its tests",
-            ((ITestShardStrategy)new ConfiguredShardStrategy()).Beyond(Shards.Ended(1)));
+            await ((ITestShardStrategy)new ConfiguredShardStrategy()).BeyondAsync(Shards.Ended(1), TestContext.Current.CancellationToken));
     }
 
     /// <summary>Each usual way of starting a runner is served by that runner's strategy and by no other; what may start another is served by none.</summary>

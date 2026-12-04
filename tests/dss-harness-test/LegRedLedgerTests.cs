@@ -115,17 +115,19 @@ public sealed class LegRedLedgerTests
     /// says it after the count.
     /// </summary>
     [Fact]
-    public void APartThatFailedAndNamedRedTests_MayHaveFailedBeyondThem_UnlessItsRunnerSaysOtherwise()
+    public async Task APartThatFailedAndNamedRedTests_MayHaveFailedBeyondThem_UnlessItsRunnerSaysOtherwise()
     {
         var pytest = new Core.Testing.Shards.PytestShards();
         const string Interrupted = "pytest ended 2, which it ends with where its run was interrupted";
-        var given = new Core.Testing.TestCommand("pytest", ["tests/test_cart.py::test_adds"], new Dictionary<string, string>());
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var temp = new TempDirectory();
+        var given = Shards.Tests(temp.Path, "pytest", _ => ["tests/test_cart.py::test_adds"], new Answers((_, _) => throw new InvalidOperationException("Nothing is asked.")));
 
-        Assert.Null(LegRed.BeyondOf("s1of2", failed: false, namesRed: true, pytest, () => Shards.Ended(2, Shards.PytestRan)));
-        Assert.Null(LegRed.BeyondOf("s1of2", failed: true, namesRed: false, pytest, () => Shards.Ended(2, Shards.PytestRan)));
-        Assert.Null(LegRed.BeyondOf("s1of2", failed: true, namesRed: true, pytest, () => Shards.Ended(1, Shards.PytestRan) with { Command = given }));
-        Assert.Equal(new LegRedBeyond("s1of2", Interrupted), LegRed.BeyondOf("s1of2", failed: true, namesRed: true, pytest, () => Shards.Ended(2, Shards.PytestRan)));
-        Assert.Equal(new LegRedBeyond(null, LegRed.NoStrategy), LegRed.BeyondOf(null, failed: true, namesRed: true, strategy: null, () => Shards.Ended(1, Shards.PytestRan)));
+        Assert.Null(await LegRed.BeyondOfAsync("s1of2", failed: false, namesRed: true, pytest, () => Shards.Ended(2, Shards.PytestRan), cancellationToken));
+        Assert.Null(await LegRed.BeyondOfAsync("s1of2", failed: true, namesRed: false, pytest, () => Shards.Ended(2, Shards.PytestRan), cancellationToken));
+        Assert.Null(await LegRed.BeyondOfAsync("s1of2", failed: true, namesRed: true, pytest, () => Shards.Ended(1, Shards.RootedIn(Shards.PytestRan, temp.Path), given), cancellationToken));
+        Assert.Equal(new LegRedBeyond("s1of2", Interrupted), await LegRed.BeyondOfAsync("s1of2", failed: true, namesRed: true, pytest, () => Shards.Ended(2, Shards.PytestRan), cancellationToken));
+        Assert.Equal(new LegRedBeyond(null, LegRed.NoStrategy), await LegRed.BeyondOfAsync(null, failed: true, namesRed: true, strategy: null, () => Shards.Ended(1, Shards.PytestRan), cancellationToken));
         Assert.Equal(
             $"1 test(s) reported red; s1of2 may have failed beyond the tests its reports name red: {Interrupted}",
             new LegRed([new LegRedTest("t")]) { Beyond = new LegRedBeyond("s1of2", Interrupted) }.Describe());

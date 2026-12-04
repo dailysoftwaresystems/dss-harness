@@ -73,7 +73,16 @@ public sealed class TestingPlatformShards : ITestShardStrategy
             + "where the platform's MSBuild package is there to generate it, never of its project's own";
 
     /// <inheritdoc/>
-    public string? Beyond(RedRunEnded ended)
+    /// <remarks>All it reads is read of the run as it ended (<see cref="Beyond"/>).</remarks>
+    public Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken) => Task.FromResult(Beyond(ended));
+
+    /// <summary>
+    /// Why a run that failed, as <paramref name="ended"/> says it ended, and whose reports name red tests, may have failed
+    /// beyond them; <see langword="null"/> where dotnet test ended 2 and nothing its applications read or register may end a
+    /// session 2 otherwise than a test failed (<see cref="Tells"/>).
+    /// </summary>
+    /// <param name="ended">How the run ended, and what it was started as.</param>
+    private string? Beyond(RedRunEnded ended)
     {
         ArgumentNullException.ThrowIfNull(ended);
 

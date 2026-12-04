@@ -25,11 +25,11 @@ public sealed class JestShardsTests : IDisposable
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(null)]
-    public void Jest_LeavesItUntold_WhetherAFailureIsItsRedTestsAlone(int? exitCode)
+    public async Task Jest_LeavesItUntold_WhetherAFailureIsItsRedTestsAlone(int? exitCode)
     {
         const string Untold = "jest ends with one code wherever its run failed, and its report says that as one success, false wherever a test failed, so neither tells a run that failed by its red tests alone from one that failed beside them too";
 
-        Assert.Equal((null, Untold, Untold), (((ITestShardStrategy)_strategy).Tells, _strategy.Untold, ((ITestShardStrategy)_strategy).Beyond(Shards.Ended(exitCode))));
+        Assert.Equal((null, Untold, Untold), (((ITestShardStrategy)_strategy).Tells, _strategy.Untold, await ((ITestShardStrategy)_strategy).BeyondAsync(Shards.Ended(exitCode), TestContext.Current.CancellationToken)));
     }
 
     /// <summary>

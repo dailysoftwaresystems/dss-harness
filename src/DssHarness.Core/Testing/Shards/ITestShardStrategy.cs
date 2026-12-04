@@ -118,7 +118,7 @@ public interface ITestShardStrategy
     /// <summary>
     /// How its runner says that a run of it that failed failed by the red tests its reports name alone, by what it defines
     /// itself - an exit code it ends with only so - as help says it; <see langword="null"/> where nothing it defines says so,
-    /// and a failed run of it that names red tests may have failed beyond them (<see cref="Beyond"/>). Null, unless a strategy
+    /// and a failed run of it that names red tests may have failed beyond them (<see cref="BeyondAsync"/>). Null, unless a strategy
     /// says otherwise: a red is never taken for its named tests' alone on a guess.
     /// </summary>
     string? Tells => null;
@@ -135,10 +135,11 @@ public interface ITestShardStrategy
     /// Why a run of its runner that failed, as <paramref name="ended"/> says it ended, and whose reports name red tests, may
     /// have failed beyond them, as a clause; <see langword="null"/> where what its runner defines says its failure is theirs
     /// alone (<see cref="Tells"/>). Its <see cref="Untold"/> reason, or that it defines nothing that tells it, unless a
-    /// strategy says otherwise. Read by the one owner of it (<see cref="LegRed.BeyondOf"/>).
+    /// strategy says otherwise. Read by the one owner of it (<see cref="LegRed.BeyondOfAsync"/>).
     /// </summary>
     /// <param name="ended">How the run ended, and what it was started as.</param>
-    string? Beyond(RedRunEnded ended) => Untold ?? $"{Runner} defines nothing that tells a run that failed by its red tests alone from one that failed beside them too";
+    /// <param name="cancellationToken">Cancels what it reads of the run.</param>
+    Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken) => Task.FromResult<string?>(Untold ?? $"{Runner} defines nothing that tells a run that failed by its red tests alone from one that failed beside them too");
 
     /// <summary>
     /// Why no two of its runs over one leg may run at once, to follow that they run one at a time: what they share, and
@@ -355,6 +356,16 @@ public sealed record SplitTests
         = (_, _) => throw new InvalidOperationException("Nothing is asked of a runner before its leg is built.");
 
     /// <summary>
+    /// Lists the files of the leg's tree, by their paths from its root, as the tree's own listing names them - those git
+    /// tracks and those it would add, its ignore rules applied (<see cref="Git.GitTreeFiles.ListTreeFilesAsync"/>): what a
+    /// strategy reads of the files its runner may find below a directory it is given, which no command names. Not asked of
+    /// tests that are only recognized.
+    /// </summary>
+    /// <exception cref="HarnessException">The tree's files could not be listed.</exception>
+    public Func<CancellationToken, Task<IReadOnlyList<Git.GitName>>> Listed { get; init; }
+        = _ => throw new InvalidOperationException("Nothing lists the tree of tests that are only recognized.");
+
+    /// <summary>
     /// Whether they are listed for the affected-tests selection, which asks which units hold a test
     /// (<see cref="ITestShardStrategy.Holding"/>), and not only to be dealt to shards: a strategy whose units start other
     /// runners' programs lists those then (<see cref="TestListing.Programs"/>), and never for a run that only deals them, which
@@ -382,7 +393,7 @@ public sealed record BuiltApplication(IReadOnlyList<string>? Extensions, IReadOn
 
 /// <summary>
 /// How a part of a leg's run that failed, its reports naming red tests, ended, and what it was started as: what the strategy
-/// that serves its runner reads to say whether that failure is those tests' alone (<see cref="ITestShardStrategy.Beyond"/>).
+/// that serves its runner reads to say whether that failure is those tests' alone (<see cref="ITestShardStrategy.BeyondAsync"/>).
 /// </summary>
 /// <param name="ExitCode">The code its program ended with; <see langword="null"/> where it ended otherwise.</param>
 /// <param name="Output">What it printed, as its phase keeps it.</param>
