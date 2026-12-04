@@ -1215,6 +1215,39 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
+    /// On Linux, which tells two spellings of a name apart letter by letter, a tree spelt in another letter case than the
+    /// main checkout is another tree, by the one rule of whether two paths are one place (<see cref="HeldDirectory.NamesCompared"/>):
+    /// an execution's ground keeps both trees and both places it writes, and seals the tool's state under each - a place
+    /// of it spelt as a written place in another case among it - and a worktrees root configured as a slot spelt in another
+    /// case is a place of the state beside that slot.
+    /// </summary>
+    [Fact]
+    public void ATreeSpeltInAnotherCase_IsAnotherTree_ItsStateSealed_WhereTheSystemTellsTheCasesApart()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux tells two spellings of a name apart letter by letter.");
+
+        var config = new HarnessConfig();
+        IReadOnlyList<string> underBoth =
+        [
+            .. HarnessLayout.StatePathsUnder("/src/app", WorktreeSettings.DefaultRoot),
+            .. HarnessLayout.StatePathsUnder("/src/App", WorktreeSettings.DefaultRoot),
+        ];
+
+        var hooks = ExecutionGrounds.OfHooks(config, "/src/app", "/src/App", sshAgent: false);
+        var leg = ExecutionGrounds.OfLeg(config, "/src/app", "/src/app", "/src/App", ["/src/app", "/src/app/.M"]);
+
+        Assert.Equal(["/src/app", "/src/App"], hooks.Trees);
+        Assert.Equal(["/src/App"], hooks.WritableRoots);
+        Assert.Equal(underBoth, hooks.StateDirectories);
+        Assert.Equal(["/src/app", "/src/App"], leg.Trees);
+        Assert.Equal(["/src/App", "/src/app", "/src/app/.M"], leg.WritableRoots);
+        Assert.Equal(underBoth, leg.StateDirectories);
+        Assert.Equal(
+            (true, true),
+            (HarnessLayout.StatePathsUnder("/src/app", ".M").Contains("/src/app/.M"), HarnessLayout.StatePathsUnder("/src/app", ".M").Contains("/src/app/.m")));
+    }
+
+    /// <summary>
     /// A tree that is a directory below its repository's top - a leg's copy inside an agent's repository - is answered by
     /// git from the top, where git moves before it reads: the repository's own configuration and what it includes
     /// relatively are named there, never below the directory asked about.

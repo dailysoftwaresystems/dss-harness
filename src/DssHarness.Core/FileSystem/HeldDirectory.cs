@@ -147,7 +147,9 @@ public sealed class HeldDirectory : IDisposable
     /// below an anchor, the pins, the mirrors and their locks, the agents' repositories inside the main checkout, the places a
     /// launch's isolation names: in any letter case where the system takes one for another, as Windows and macOS do, and on
     /// any system whose rule the tool does not know, where taking two spellings for one place errs safe; letter by letter on
-    /// Linux alone. The one rule of it, never <see cref="Platform.IHostPlatform.PathComparison"/> beside it.
+    /// Linux alone. The one rule of it: the agents' repositories, the main checkout a mark names and the trees an engine's
+    /// session keeps ask it, and so does the machine's comparison of paths (<see cref="Platform.IHostPlatform.PathComparison"/>),
+    /// which answers it - never another rule beside it.
     /// </summary>
     internal static readonly StringComparison NamesCompared = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 

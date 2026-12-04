@@ -77,6 +77,31 @@ public sealed class SessionTreesTests
     }
 
     /// <summary>
+    /// Where the system takes one letter case for another, a tree's root spelt in another case is the root the session
+    /// located, by the one rule of whether two paths are one place (<see cref="Core.FileSystem.HeldDirectory.NamesCompared"/>):
+    /// a load of it is answered from the session, starting no git, and a forgetting of it forgets the tree.
+    /// </summary>
+    [Fact]
+    public async Task ATreesRootSpeltInAnotherCase_IsTheRootTheSessionLocated_WhereTheSystemTakesOneCaseForAnother()
+    {
+        Assert.SkipUnless(Core.FileSystem.HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
+
+        using var temp = new TempDirectory();
+        var (kit, counted) = await PrepareAsync(temp);
+        var respelt = kit.Main.ToUpperInvariant();
+
+        using (EngineSession.Begin())
+        {
+            Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(kit.Main, Token)));
+            Assert.Empty(await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(respelt, Token)));
+
+            Core.Repository.SessionTrees.Forget(respelt);
+
+            Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(kit.Main, Token)));
+        }
+    }
+
+    /// <summary>
     /// A worktree the session located is answered from the session until it is deleted: made again under the same name, at
     /// the same path, it is located anew, as the tree it now is.
     /// </summary>
@@ -159,7 +184,7 @@ public sealed class SessionTreesTests
     {
         using var temp = new TempDirectory();
         var (kit, counted) = await PrepareAsync(temp);
-        var repositories = new AgentRepositories(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.Platform);
+        var repositories = new AgentRepositories(kit.Harness.GitClient, kit.Harness.FileSystem);
         var address = WorktreeAddress.Nested(OrchestrationKit.Orchestrator, "ag");
 
         using var session = EngineSession.Begin();

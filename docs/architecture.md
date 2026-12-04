@@ -5124,8 +5124,13 @@ whole as the system names it, every link on the way followed (`GitMirrors.LockOf
 where the system folds it (`HeldDirectory.KeyOf`), the one rule the pins, the mirrors, their stamps and the mirrors of
 borrowed objects are keyed by too (`HeldDirectory.NamesCompared`; letter by letter on Linux alone, in any case on Windows,
 macOS and any system whose rule the tool does not know, where one place errs safe), so one place spelt in two cases is one
-pin, one mirror and one stamp, and the places a launch's isolation names and the agents' repositories inside the main
-checkout are told by the same rule (`AgentIsolation`, `AgentRepositories`), never the platform's comparison of paths beside it,
+pin, one mirror and one stamp; the places a launch's or an execution's isolation names (`AgentIsolation`,
+`ExecutionGrounds`, `AgentStepGround`) and the tool's state under each tree it names (`HarnessLayout.StatePathsUnder`),
+so a tree spelt in another case than the main checkout on Linux is a tree of its own whose state is sealed, the
+agents' repositories inside the main checkout, the main checkout a mark names (`AgentRepositories`,
+`AgentRepositoryMark`, `RepositoryLocator`, `FlowOutputLogs`) and the trees an engine's session keeps (`SessionTrees`)
+are told by the same rule, and the machine's comparison of paths answers it (`IHostPlatform.PathComparison`,
+`HostPlatform`), never another rule beside it,
 `MirrorLock.PathOf` - in the directory of the mirrors' locks,
 `GitDirectoryPins.Locks`: the account's `mirror-locks`, which every launch hides - made by the first take, by handle,
 below the account's isolation directory, which a launch makes below the account's home as it records what its work

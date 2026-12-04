@@ -1,4 +1,5 @@
 using DssHarness.Core.Configuration;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Repository;
@@ -128,7 +129,7 @@ public static class AgentStepGround
             ReporterRoot: null,
             WorktreeRules: policy.WorktreeRules ?? true,
             ProtectedPaths: policy.ProtectedPaths ?? true,
-            [.. trees.SelectMany(tree => HarnessLayout.StatePathsUnder(tree, config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot)).Distinct(StringComparer.OrdinalIgnoreCase)])
+            [.. trees.SelectMany(tree => HarnessLayout.StatePathsUnder(tree, config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot)).Distinct(HeldDirectory.NamesComparer)])
         {
             Trees = trees,
             Child = AgentChildSettings.Of(policy),
@@ -174,5 +175,5 @@ public static class AgentStepGround
 
     /// <summary>The paths, each once, in the order they were given.</summary>
     private static IReadOnlyList<string> Distinct(IReadOnlyList<string> paths)
-        => [.. paths.Distinct(StringComparer.OrdinalIgnoreCase)];
+        => [.. paths.Distinct(HeldDirectory.NamesComparer)];
 }

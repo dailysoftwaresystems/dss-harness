@@ -55,7 +55,7 @@ public sealed class HarnessFactory
         ProcessRunner = processes is null ? runner : processes(runner);
         ProcessTable = ProcessTableFactory.Create(Platform, ProcessRunner);
         GitClient = new GitClient(ProcessRunner, Output, localVariables: LocalVariables);
-        RepositoryLocator = new RepositoryLocator(GitClient, FileSystem, Platform);
+        RepositoryLocator = new RepositoryLocator(GitClient, FileSystem);
         ConfigStore = new JsonConfigStore(FileSystem);
         GitIgnoreManager = new GitIgnoreManager(FileSystem);
         ProjectDetector = new ProjectDetector(FileSystem);

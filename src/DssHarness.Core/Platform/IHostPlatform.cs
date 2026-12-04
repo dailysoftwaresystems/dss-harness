@@ -53,7 +53,12 @@ public interface IHostPlatform
     /// </summary>
     bool IsPrivilegedProcess { get; }
 
-    /// <summary>How file system paths compare on this platform (case insensitive on Windows).</summary>
+    /// <summary>
+    /// How file system paths compare on this platform: whether two paths are one place, by the one rule of it
+    /// (<see cref="FileSystem.HeldDirectory.NamesCompared"/>) - in any letter case on Windows, macOS and any system whose
+    /// rule the tool does not know, letter by letter on Linux alone. The machine answers that rule; a double answers for
+    /// the system it stands in for.
+    /// </summary>
     StringComparison PathComparison { get; }
 
     /// <summary>

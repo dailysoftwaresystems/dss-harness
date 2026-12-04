@@ -354,8 +354,8 @@ public static class ExecutionGrounds
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckout);
 
         var worktreesRoot = config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot;
-        IReadOnlyList<string> over = [.. trees.Prepend(mainCheckout).Distinct(StringComparer.OrdinalIgnoreCase)];
-        IReadOnlyList<string> written = [.. writable.Distinct(StringComparer.OrdinalIgnoreCase)];
+        IReadOnlyList<string> over = [.. trees.Prepend(mainCheckout).Distinct(HeldDirectory.NamesComparer)];
+        IReadOnlyList<string> written = [.. writable.Distinct(HeldDirectory.NamesComparer)];
 
         // A place of the tool's state the execution writes as a whole - the slot a sweep keeps its workers in - is its own,
         // and is not sealed: the profile keeps a place both sealed and written sealed.
@@ -365,8 +365,8 @@ public static class ExecutionGrounds
             written,
             HarnessLayout.SecretSlotDirectoriesUnder(mainCheckout),
             [.. over.SelectMany(each => HarnessLayout.StatePathsUnder(each, worktreesRoot))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Where(state => !written.Contains(state, StringComparer.OrdinalIgnoreCase))]);
+                .Distinct(HeldDirectory.NamesComparer)
+                .Where(state => !written.Contains(state, HeldDirectory.NamesComparer))]);
     }
 }
 
