@@ -3207,7 +3207,9 @@ step's stored stream whose id a closure record's `measuredBy` cites. Beside it, 
 as a `build` step builds them, and - where the repository declares runners - `run_runner` runs one as a `run` step
 runs it, on the legs and with the values of its action's inputs the call gives, never a command of the agent's - a
 leg among the runner's own where it names them, and no value standing in for one the runner's `.env` or secrets
-supply, nor one beginning with `-` the input's `pattern` does not take; what a runner reaches is the same whoever
+supply, nor one a step's line splices into the script it hands a shell (`sh -c`, `cmd /c`, `pwsh -Command`, `ssh`'s
+remote command) or names in a line the reader of such scripts cannot read whole, where the input declares no
+`pattern`, nor one beginning with `-` the input's `pattern` does not take; what a runner reaches is the same whoever
 starts it, its `.env`, its secrets and the network as the isolation leaves it. A runner that writes the tree
 (`writesTree`, as the configuration the legs run with declares it) runs in the agent's tree itself, and is refused
 where the agent writes no file, where its step's `writes` narrow what it writes, and where it has no tree of its own.

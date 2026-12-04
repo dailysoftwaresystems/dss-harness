@@ -174,6 +174,76 @@ public sealed class ActionInputsTests
     }
 
     /// <summary>
+    /// An agent's value never stands where a shell reads it as commands - in the script a step's line hands a shell: sh
+    /// -c's and the words after it, which the script may run, pwsh -Command's, cmd /c's - nor anywhere in a line that
+    /// reading cannot read whole, unless the input declares a pattern, the person's own word on what it may be, which the
+    /// value is then held to; each refused naming the input, the step and its line, and for another machine's steps alike.
+    /// A value a program is handed as its own argument is taken, and every value a person gives, as it always was.
+    /// </summary>
+    [Fact]
+    public void AnAgentsValueAShellWouldReadAsCommands_IsRefusedNamingTheInputAndTheStep_UnlessTheInputDeclaresAPattern()
+    {
+        var file = ActionKit.Parse("probe.yml", """
+            inputs:
+              message:
+                description: what to say
+              label:
+                pattern: '[a-z]+'
+              target:
+                description: what to name
+              path:
+                description: what to list
+              tool:
+                description: what to run
+            steps:
+              - name: greet
+                run: |
+                  sh -c "echo {message} {label}"
+                  echo {target}
+              - name: list
+                inputs:
+                  depth:
+                    description: how deep
+                run: |
+                  pwsh -NoProfile -Command Get-ChildItem -Depth {depth}
+                  sh -c "ls $1" sh {path}
+              - name: dir
+                inputs:
+                  folder:
+                    description: which folder
+                run: |
+                  cmd /d /c dir {folder}
+                  sh -c "$RUNNER {tool}"
+            """);
+        var given = Given(("message", "hi"), ("label", "abc"), ("target", "a; reboot"), ("path", "docs"), ("tool", "make"), ("depth", "2"), ("folder", "src"));
+        const string Read = "where it is read as commands, not as a value: an agent's call gives none there unless the input declares a pattern";
+
+        var agent = ActionInputs.Resolve(file, given, Given(), InputsGivenBy.Agent);
+
+        Assert.Equal(
+            [
+                $"input 'message', given by an agent's call, is spliced into the script step 'greet' hands a shell in 'sh -c \"echo {{message}} {{label}}\"', {Read}",
+                $"input 'path', given by an agent's call, is spliced into the script step 'list' hands a shell in 'sh -c \"ls $1\" sh {{path}}', {Read}",
+                "input 'tool', given by an agent's call, stands in 'sh -c \"$RUNNER {tool}\"' of step 'dir', which cannot be read whole - '$RUNNER' "
+                    + "names the program it runs by a variable, which this does not read - so a shell may read it as commands: an agent's call gives "
+                    + "none there unless the input declares a pattern",
+                $"input 'depth' of step 'list', given by an agent's call, is spliced into the script step 'list' hands a shell in 'pwsh -NoProfile -Command Get-ChildItem -Depth {{depth}}', {Read}",
+                $"input 'folder' of step 'dir', given by an agent's call, is spliced into the script step 'dir' hands a shell in 'cmd /d /c dir {{folder}}', {Read}",
+            ],
+            agent.Refused);
+        Assert.Equal(Given(("label", "abc"), ("target", "a; reboot")), agent.Action);
+        Assert.Equal([agent.Refused[0]], ActionInputs.Resolve(file, Given(("message", "hi")), values: null, InputsGivenBy.Agent).Refused);
+        Assert.Equal(
+            ["input 'label', given by an agent's call, is 'abc; reboot', which its pattern '[a-z]+' does not match"],
+            ActionInputs.Resolve(file, Given(("label", "abc; reboot")), Given(), InputsGivenBy.Agent).Refused);
+
+        var person = ActionInputs.Resolve(file, given, Given(), InputsGivenBy.Person);
+
+        Assert.Empty(person.Refused);
+        Assert.Equal(Given(("message", "hi"), ("label", "abc"), ("target", "a; reboot"), ("path", "docs"), ("tool", "make")), person.Action);
+    }
+
+    /// <summary>
     /// Every missing input and every refused value is refused in one usage error, the missing first, with where a value
     /// could have come from - as its giver gives one: a person with --input, an agent's call in its run_runner call's
     /// inputs - and a secret a quoted value holds masked; with none, nothing is refused.

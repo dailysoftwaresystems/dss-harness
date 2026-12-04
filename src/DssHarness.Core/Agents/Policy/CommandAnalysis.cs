@@ -68,14 +68,49 @@ public static partial class CommandAnalysis
     public static IReadOnlyList<AnalyzedCommand> Commands(IReadOnlyList<string> argv, bool splitByItsProgram = false, bool inputGiven = true)
     {
         ArgumentNullException.ThrowIfNull(argv);
+
+        return Uncut([.. Flattened(FromArgv(argv, splitByItsProgram, inputGiven)).Where(command => command.Whole.Count > 0)]);
+    }
+
+    /// <summary>
+    /// Every script <paramref name="argv"/> hands a shell to read, as the reading of
+    /// <see cref="Commands(IReadOnlyList{string}, bool, bool)"/> goes into it - read as a runner's step and a set-up's line
+    /// are, given no input - each as its text stood when it was handed on, before any script it runs in turn: <c>sh -c</c>'s
+    /// and the words after it, which the script may run; <c>cmd /c</c>'s, <c>pwsh -Command</c>'s, <c>eval</c>'s; the
+    /// command line ssh hands the remote shell, a git setting git runs, a variable naming a program another runs; and each
+    /// script one of them runs in turn. What stands in one is read by a shell as commands, whatever it holds.
+    /// </summary>
+    /// <param name="argv">The command: a program and its arguments, never a shell string.</param>
+    /// <exception cref="NotSupportedException">The command holds what this does not read, named.</exception>
+    public static IReadOnlyList<string> Scripts(IReadOnlyList<string> argv)
+    {
+        ArgumentNullException.ThrowIfNull(argv);
+
+        var scripts = new List<string>();
+
+        foreach (var command in Flattened(FromArgv(argv, splitByItsProgram: false, inputGiven: false), scripts.Add))
+        {
+            Uncut(command.Whole);
+        }
+
+        return scripts;
+    }
+
+    /// <summary>
+    /// The reading of <paramref name="argv"/>, an argument list, as its steps: each word spelled as it stands - an argument
+    /// list crosses no shell, so a variable, a substitution and a cmd percent in one are what they spell - but where its
+    /// program splits its own command line (<paramref name="splitByItsProgram"/>), which may still expand a pattern or a
+    /// brace in it, read as open.
+    /// </summary>
+    /// <exception cref="NotSupportedException">A word holds a NUL.</exception>
+    private static IEnumerable<Step> FromArgv(IReadOnlyList<string> argv, bool splitByItsProgram, bool inputGiven)
+    {
         Uncut(argv);
 
-        // An argument list crosses no shell: a variable, a substitution and a cmd percent in one are what they spell. A
-        // program that splits its own command line may still expand a pattern or a brace in it, which is read as open.
         IReadOnlyList<string> spelled = [.. argv.Select(word => string.Concat(word.Select(character
             => splitByItsProgram && ExpandedByItsProgram.Contains(character) ? WordQuoting.Open : WordQuoting.Literal)))];
 
-        return Uncut([.. Flattened(FromWords(argv, spelled, [], [], inputGiven: inputGiven)).Where(command => command.Whole.Count > 0)]);
+        return FromWords(argv, spelled, [], [], inputGiven: inputGiven);
     }
 
     /// <summary>
@@ -3631,7 +3666,10 @@ public static partial class CommandAnalysis
     }
 
     /// <summary>What a script gone into is known by while it is read (<see cref="Flattened"/>): its text, apart from every words' key.</summary>
-    private static string ScriptKey(string script) => "script\n" + script;
+    private static string ScriptKey(string script) => ScriptKeyStart + script;
+
+    /// <summary>What every script's key (<see cref="ScriptKey"/>) begins with, and no words' key (<see cref="WordsKey"/>).</summary>
+    private const string ScriptKeyStart = "script\n";
 
     /// <summary>
     /// What the words of a command line another program splits or fills in are known by while they are read
@@ -3645,9 +3683,10 @@ public static partial class CommandAnalysis
     /// its own: each script or program another runs gone into as its step comes, however deep they nest, so no depth of
     /// going into overflows the stack or is refused. A script whose text is met again while it is still being read - one
     /// that runs itself - is not gone into again: the reading in progress reads every command it holds, and what it would
-    /// add is that reading's again. What a command in the background runs is in the background with it.
+    /// add is that reading's again. What a command in the background runs is in the background with it. Each script gone
+    /// into is told to <paramref name="goneInto"/> as it is, before a command of it is read.
     /// </summary>
-    private static IEnumerable<AnalyzedCommand> Flattened(IEnumerable<Step> steps)
+    private static IEnumerable<AnalyzedCommand> Flattened(IEnumerable<Step> steps, Action<string>? goneInto = null)
     {
         var reading = new Stack<(IEnumerator<Step> Steps, string? Script, bool Background)>();
         var inProgress = new HashSet<string>(StringComparer.Ordinal);
@@ -3684,6 +3723,11 @@ public static partial class CommandAnalysis
                 if (step.Inner is not { } inner || (step.Script is { } text && !inProgress.Add(text)))
                 {
                     continue;
+                }
+
+                if (goneInto is not null && step.Script is { } key && key.StartsWith(ScriptKeyStart, StringComparison.Ordinal))
+                {
+                    goneInto(key[ScriptKeyStart.Length..]);
                 }
 
                 reading.Push((inner.GetEnumerator(), step.Script, background || step.Background));

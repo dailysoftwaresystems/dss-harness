@@ -197,8 +197,9 @@ public sealed partial class HelpTests
 
     /// <summary>
     /// The runners topic says where an input's value comes from, in which order, that a secret never
-    /// gives it one, what becomes of one with none, what --input refuses, and that a secret does not
-    /// go there.
+    /// gives it one, what becomes of one with none, what --input refuses, that a secret does not
+    /// go there, and that an agent's call never gives a value a shell would read as commands unless
+    /// its input declares a pattern, which a person's --input is not held to.
     /// </summary>
     [Fact]
     public async Task RunnersTopic_SaysWhereAnInputsValueComesFrom()
@@ -216,6 +217,12 @@ public sealed partial class HelpTests
             "--input takes one name=value each time it is given",
             "an empty value and a name given twice",
             "a secret stays in",
+            "so is a value a step's line splices into the script it hands a shell - sh -c's and the words after it, which the script may "
+                + "run, cmd /c's, pwsh -Command's, the command line ssh hands the remote shell: each script the reader of heavy commands "
+                + "reads - or names anywhere in a line that reader cannot read whole, where a shell would read it as commands, unless the "
+                + "input declares a pattern, the person's own word on what its value may be;",
+            $"Each is refused naming the input, and a line that splices it with its step. A host running one of the call's legs is told "
+                + $"the values are an agent's and holds them so by its own values. A person's own {CommandLineInputs.Option} is held to none of these.",
         })
         {
             Assert.Contains(text, words, StringComparison.Ordinal);

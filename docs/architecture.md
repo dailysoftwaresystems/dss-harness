@@ -4269,8 +4269,9 @@ tree of its own - the agent's rule, asked by the one owner of whether a run writ
 configuration the legs run with (`RunnerLegsRequest.WritesTheTree`), never decided by the run's own reading - and
 followed as every write is (`AfterWrites`, by `LegRunResult.WritesTheTree`); its inputs are held to what an agent's
 call may give (`InputsGivenBy.Agent`, read by `ActionInputs` here and, by `--inputs-of-an-agent`, on the machine each
-leg runs on): never a value the runner's `.env` or secrets supply, never one beginning with `-` its input's pattern
-does not take; each answers a leg step's own output
+leg runs on): never a value the runner's `.env` or secrets supply, never one a step's line splices into the script
+it hands a shell, or names in a line that reading cannot read whole, where its input declares no pattern
+(`CommandAnalysis.Scripts`), never one beginning with `-` its input's pattern does not take; each answers a leg step's own output
 (`LegStepRunner.Output`) with the run's summary and its isolation, its records in `builds/<call id>/` or
 `runner-runs/<call id>/` of the step's directory (`AgentLegCalls.RecordsOf`, `call.json` holding the answer). A red
 leg's entry - in a leg step's output, a `measure` answer's `red` and the other leg tools' answers alike - is made by one
@@ -12799,10 +12800,15 @@ sibling directory whose name merely starts the same way is outside, not inside.
   `run` and a workflow's `run` step (`RunnerLegs`) before any leg is placed, synced, locked or
   admitted, and by each leg's runner as it starts. It is told who gave the values
   (`InputsGivenBy`): an agent's `run_runner` call's are held to more - never one the runner's
-  `.env` supplies or one its secrets name, never one beginning with `-` unless the input's own
-  pattern takes it - and a host running one of its legs is told so with the hidden
+  `.env` supplies or one its secrets name; never one a step's line splices into the script it
+  hands a shell - every script the reader of heavy commands reads, `sh -c`'s and the words after
+  it, `cmd /c`'s, `pwsh -Command`'s, `ssh`'s remote command, read with each name in its place as a
+  mark of its own (`CommandAnalysis.Scripts`) - or names anywhere in a line that reader cannot
+  read whole, unless the input declares a pattern, the person's own word on what the value may
+  be; never one beginning with `-` unless the input's own pattern takes it - and a host running
+  one of its legs is told so with the hidden
   `--inputs-of-an-agent`, so it holds them by its own values; a person's `--input` is held to
-  neither. One owner words every refusal that says how a value is given or what named an input
+  none of these. One owner words every refusal that says how a value is given or what named an input
   (`InputsGiven`), by who gives them - a person `--input`, an agent's call its `run_runner` call's
   inputs - a runner a run check starts said in the words of the run that started it. A runner that names its `legs` runs on them alone: `RunnerLegs` refuses any other
   before a host is measured, from the command line and an agent's call alike. A required input with no value and a value its

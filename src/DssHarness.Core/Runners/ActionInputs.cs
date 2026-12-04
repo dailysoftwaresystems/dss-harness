@@ -1,3 +1,5 @@
+using System.Globalization;
+using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Results;
 
@@ -145,7 +147,7 @@ public static class ActionInputs
 
         var missing = new List<string>();
         var refused = new List<string>();
-        var giver = new Giver(givenBy, secretNames ?? []);
+        var giver = new Giver(givenBy, secretNames ?? [], file);
         var action = Resolve(file.Inputs, given, values, giver, missing, refused, step: null);
 
         // Each step's own, by the same rule - only the steps this run runs are in the file by now, so a step left out
@@ -439,24 +441,36 @@ public static class ActionInputs
     /// Who gave a run's values, and what the giver may not give: the one place an agent's values are held to more than a
     /// person's. How each gives a value is worded by <see cref="InputsGiven"/>.
     /// </summary>
-    /// <param name="By">Who gave them.</param>
-    /// <param name="SecretNames">The names the runner's secrets hold on the machine the steps run on; none where its values are another machine's.</param>
-    private sealed record Giver(InputsGivenBy By, IReadOnlyCollection<string> SecretNames)
+    /// <param name="by">Who gave them.</param>
+    /// <param name="secretNames">The names the runner's secrets hold on the machine the steps run on; none where its values are another machine's.</param>
+    /// <param name="file">The steps one run runs on one machine, whose lines say where each value stands.</param>
+    private sealed class Giver(InputsGivenBy by, IReadOnlyCollection<string> secretNames, ActionFile file)
     {
+        /// <summary>
+        /// Why an agent's value may not stand where each input stands in the steps' lines, by input (<see cref="Spliced"/>) -
+        /// a step's own input named only in its own lines, every other name of it refused as no name it can fill: read once,
+        /// when a value of an agent's first asks it.
+        /// </summary>
+        private ILookup<string, string>? _spliced;
+
         /// <summary>Where a given value came from, as a refusal says it.</summary>
-        public string Said => By.Said();
+        public string Said => by.Said();
 
         /// <summary>
         /// Why <paramref name="value"/>, given <paramref name="input"/>, is one this giver may not give, as what follows
         /// where it came from; null where it may - every value a person gives, whatever its declaration says of it then.
         /// An agent's call never overrides what the runner's <c>.env</c> supplies here - the match a value is supplied by,
         /// exact - or names one of its secrets - matched as the environment a secret is handed in may match it, whatever
-        /// the case - and never gives a value that begins with <c>-</c>, which its program would read as an option, unless
-        /// the input's pattern takes it.
+        /// the case - never gives one that a step's line hands a shell as commands (<see cref="Spliced"/>) unless the input
+        /// declares a pattern, the person's own word on what its value may be, and never one that begins with <c>-</c>,
+        /// which its program would read as an option, unless the input's pattern takes it.
         /// </summary>
+        /// <param name="input">The input.</param>
+        /// <param name="value">What the call gave it.</param>
+        /// <param name="values">What the runner's <c>.env</c> supplies on the machine the steps run on, or null where that is another's.</param>
         public string? Refusal(ActionInput input, string value, IReadOnlyDictionary<string, string>? values)
         {
-            if (By != InputsGivenBy.Agent)
+            if (by != InputsGivenBy.Agent)
             {
                 return null;
             }
@@ -466,14 +480,155 @@ public static class ActionInputs
                 return "is one the runner's .env supplies, which an agent's call never overrides: leave it out of the call";
             }
 
-            if (SecretNames.Any(secret => string.Equals(secret, input.Name, StringComparison.OrdinalIgnoreCase)))
+            if (secretNames.Any(secret => string.Equals(secret, input.Name, StringComparison.OrdinalIgnoreCase)))
             {
                 return "is named as one of the runner's secrets, which an agent's call never gives a value in place of: leave it out of the call";
+            }
+
+            _spliced ??= Spliced(file).ToLookup(spliced => spliced.Input, spliced => spliced.Why, StringComparer.Ordinal);
+
+            if (input.Pattern is null && _spliced[input.Name].FirstOrDefault() is { } why)
+            {
+                return why;
             }
 
             return value.StartsWith('-') && (input.Pattern is null || input.Refusal(value) is not null)
                 ? $"is '{value}', which begins with '-', so its program would read it as an option: an agent's call gives none unless the input's pattern takes it"
                 : null;
+        }
+    }
+
+    /// <summary>
+    /// Each name a run line of <paramref name="file"/> holds where a shell reads it as commands, with why - its step and its
+    /// line named: in a script the line hands a shell - <c>sh -c</c>'s and the words after it, which the script may run,
+    /// <c>bash -c</c>'s, <c>cmd /c</c>'s, <c>pwsh -Command</c>'s, the command line ssh hands the remote shell: each script
+    /// the one owner of what a shell's script is reads (<see cref="CommandAnalysis.Scripts"/>) - or anywhere in a line that
+    /// reading cannot read whole, where it may. A value there is spliced into the commands the shell runs, so what it holds
+    /// is a command line of its giver's.
+    /// </summary>
+    /// <param name="file">The steps one run runs on one machine.</param>
+    /// <remarks>
+    /// Each line is read with each name it holds put in place by the grammar every line is filled in by
+    /// (<see cref="LegPathNames.Fill"/>) - a doubled brace one brace, a <c>${...}</c> as written - as a mark of its own
+    /// (<see cref="Marks"/>), so the line is read as its own shape says, whatever value each name is given, and a script
+    /// holding a name's mark holds the name. Each line read once, and each script it hands a shell searched once: linear in
+    /// what the reading reads.
+    /// </remarks>
+    private static IEnumerable<(string Input, string Why)> Spliced(ActionFile file)
+    {
+        const string Unless = "an agent's call gives none there unless the input declares a pattern";
+
+        foreach (var step in file.Steps)
+        {
+            foreach (var command in step.Commands)
+            {
+                var names = command.Arguments.SelectMany(LegPathNames.NamesIn).Distinct(StringComparer.Ordinal).ToList();
+
+                if (names.Count == 0)
+                {
+                    continue;
+                }
+
+                var stem = Marks.Stem(command.Arguments);
+                var filled = names.Select((name, at) => (name, at)).ToDictionary(named => named.name, named => Marks.Of(stem, named.at), StringComparer.Ordinal);
+                var spliced = new bool[names.Count];
+                string? unread = null;
+
+                try
+                {
+                    foreach (var script in CommandAnalysis.Scripts([.. command.Arguments.Select(word => LegPathNames.Fill(word, filled, $"'{step.Name}' run line"))]))
+                    {
+                        foreach (var at in Marks.In(script, stem, names.Count))
+                        {
+                            spliced[at] = true;
+                        }
+                    }
+                }
+                catch (NotSupportedException exception)
+                {
+                    unread = names.Aggregate(exception.Message, (said, name) => said.Replace(filled[name], $"{{{name}}}", StringComparison.Ordinal));
+                }
+
+                for (var at = 0; at < names.Count; at++)
+                {
+                    if (unread is not null)
+                    {
+                        yield return (names[at], $"stands in '{command.Line}' of step '{step.Name}', which cannot be read whole - {unread} - so a shell may read it as commands: {Unless}");
+                    }
+                    else if (spliced[at])
+                    {
+                        yield return (names[at], $"is spliced into the script step '{step.Name}' hands a shell in '{command.Line}', where it is read as commands, not as a value: {Unless}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// The word each name of a run line stands as while the line is read for where a shell reads it (<see cref="Spliced"/>):
+    /// its number between two of a stem - <c>harness_value</c> and one <c>x</c> more than any the line holds after it -
+    /// which the line holds nowhere, and which no part of the line can make with a mark beside it, the stem beginning with
+    /// no character it ends with. Letters, digits and <c>_</c>: no shell, cmd or PowerShell expands, splits or quotes one,
+    /// and the <c>_</c> keeps one from being read as base64, as PowerShell's <c>-EncodedCommand</c> would decode it away.
+    /// </summary>
+    private static class Marks
+    {
+        /// <summary>What every stem begins with.</summary>
+        private const string Start = "harness_value";
+
+        /// <summary>The stem of <paramref name="words"/>' marks: <see cref="Start"/> and one <c>x</c> more than any of the words holds after it.</summary>
+        /// <param name="words">The line's words.</param>
+        public static string Stem(IEnumerable<string> words)
+        {
+            var longest = 0;
+
+            foreach (var word in words)
+            {
+                for (var at = word.IndexOf(Start, StringComparison.Ordinal); at >= 0; at = word.IndexOf(Start, at + Start.Length, StringComparison.Ordinal))
+                {
+                    var end = at + Start.Length;
+
+                    while (end < word.Length && word[end] == 'x')
+                    {
+                        end++;
+                    }
+
+                    longest = Math.Max(longest, end - at - Start.Length);
+                }
+            }
+
+            return Start + new string('x', longest + 1);
+        }
+
+        /// <summary>The mark of the name numbered <paramref name="at"/>.</summary>
+        /// <param name="stem">The line's stem.</param>
+        /// <param name="at">The name's number.</param>
+        public static string Of(string stem, int at) => $"{stem}{at.ToString(CultureInfo.InvariantCulture)}{stem}";
+
+        /// <summary>The number of each name whose mark <paramref name="text"/> holds, searched once.</summary>
+        /// <param name="text">A script the line hands a shell.</param>
+        /// <param name="stem">The line's stem.</param>
+        /// <param name="count">How many names the line holds.</param>
+        public static IEnumerable<int> In(string text, string stem, int count)
+        {
+            for (var at = text.IndexOf(stem, StringComparison.Ordinal); at >= 0; at = text.IndexOf(stem, at + stem.Length, StringComparison.Ordinal))
+            {
+                var digits = at + stem.Length;
+                var end = digits;
+
+                while (end < text.Length && char.IsAsciiDigit(text[end]))
+                {
+                    end++;
+                }
+
+                if (end > digits
+                    && text.AsSpan(end).StartsWith(stem, StringComparison.Ordinal)
+                    && int.TryParse(text.AsSpan(digits, end - digits), NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+                    && number < count)
+                {
+                    yield return number;
+                }
+            }
         }
     }
 }
