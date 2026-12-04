@@ -200,7 +200,14 @@ one reader says what a link says, of the link itself, and whether it is from whe
 (`WindowsLinks`), where .NET's own takes a junction's for a path whatever it is: a junction's never is,
 and one that says no drive, no share and no mounted volume, as another device, leads to no place, so
 it cannot be followed. Where the system itself follows a
-path, its own bound on a chain of links is its fact, met there. The room a path has is measured
+path, its own bound on a chain of links is its fact, met there. On Linux and macOS what a link
+says is read by one reader (`UnixFiles.LinkBytesOf`), which takes the system's word on why it
+could not be read: none is there only where the system says so - nothing there, no link, or no
+directory on the way; what the system would not look up, and where this process may not look,
+are raised, never taken for no link. The path's length alone cannot say it: macOS counts what a
+link on the way says with the rest of the path against its bound, as BSD's lookup does, so a
+path well under that bound can still be more than it takes, where Linux bounds the path as given
+and what each link says, each alone. The room a path has is measured
 where that walk leads it (`PhysicalFileSystem.MeasuredAt`), then at the nearest directory there
 that exists. A volume that
 cannot rename so - FAT, some shares - is renamed Windows' own way. Off Windows, a read refuses a pipe, a socket or a
