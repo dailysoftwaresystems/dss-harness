@@ -5127,10 +5127,11 @@ macOS and any system whose rule the tool does not know, where one place errs saf
 pin, one mirror and one stamp, and the places a launch's isolation names and the agents' repositories inside the main
 checkout are told by the same rule (`AgentIsolation`, `AgentRepositories`), never the platform's comparison of paths beside it,
 `MirrorLock.PathOf` - in the directory of the mirrors' locks,
-`GitDirectoryPins.Locks`: the account's `mirror-locks`, which every launch hides - made by whichever take or launch comes
-first, with every directory on its way that is not there, a fresh account's cache among them, each below the deepest that
-stands made by handle - or, for pins no records keep, as a test makes them, one of the process's own under the system's
-temporary directory; `flock` on Linux and macOS,
+`GitDirectoryPins.Locks`: the account's `mirror-locks`, which every launch hides - made by the first take, by handle,
+below the account's isolation directory, which a launch makes below the account's home as it records what its work
+writes, before it pins any tree; nothing above it is made, and a take where that directory is not there is refused,
+said (`MirrorLock.MadeHeld`) - or, for pins no records keep, as a test makes them, one of the process's own under the
+system's temporary directory; `flock` on Linux and macOS,
 `LockFileEx` on Windows, each hold an open of the file of its own, so two holds in one process exclude each other as two
 processes' do, and a process that ends lets go of what it held by the system's own hand; a hold is let go by unlocking
 it before its file is closed - `LOCK_UN`, `UnlockFileEx` (`IHeldNative.Unlock`) - since a program the process starts
