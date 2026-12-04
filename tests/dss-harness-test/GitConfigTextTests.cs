@@ -203,7 +203,7 @@ public sealed class GitConfigTextTests
             + "[includeIf \"onbranch:main\"]\n\tpath = /branch.inc\n[remote \"o\\\"r\"]\n\turl = a b\n");
         var asked = new List<string>();
 
-        var whole = GitMirrorSettings.Whole(entries, directory, Names, Copy);
+        var whole = GitMirrorSettings.Whole(entries, Path.Combine(directory, "config"), Names, Copy);
 
         Assert.NotNull(whole);
         Assert.Equal(
@@ -235,13 +235,14 @@ public sealed class GitConfigTextTests
 
         Assert.Equal(
             "[include]\n\tpath = \"~/home.inc\"\n",
-            GitMirrorSettings.Whole(GitConfigText.Read("[include]\n\tpath = ~/home.inc\n"), directory, Names with { Home = null }, Copy)!.Text);
-        Assert.Null(GitMirrorSettings.Whole(GitConfigText.Read("[core]\n\tbare = false\n[includeIf \"hasconfig:remote.*.url:x\"]\n\tother = 1\n"), directory, Names, Copy));
-        Assert.Null(GitMirrorSettings.Whole(GitConfigText.Read("k = v\n[include]\n\tpath = more.inc\n"), directory, Names, Copy));
+            GitMirrorSettings.Whole(GitConfigText.Read("[include]\n\tpath = ~/home.inc\n"), Path.Combine(directory, "config"), Names with { Home = null }, Copy)!.Text);
+        Assert.Null(GitMirrorSettings.Whole(GitConfigText.Read("[core]\n\tbare = false\n[includeIf \"hasconfig:remote.*.url:x\"]\n\tother = 1\n"), Path.Combine(directory, "config"), Names, Copy));
+        Assert.Null(GitMirrorSettings.Whole(GitConfigText.Read("k = v\n[include]\n\tpath = more.inc\n"), Path.Combine(directory, "config"), Names, Copy));
 
-        // The copy of each file found, as the mirror makes one; none of one not there.
-        string? Copy(string path)
+        // The copy of each file found, as the mirror makes one; none of one not there. None is one a condition on the remotes includes.
+        string? Copy(string path, bool forbidsRemoteAddresses)
         {
+            Assert.False(forbidsRemoteAddresses);
             asked.Add(path);
 
             return path == "/absent.inc" ? null : "/copies" + path;
@@ -253,18 +254,20 @@ public sealed class GitConfigTextTests
     /// <summary>
     /// A condition on the remotes in a configuration a made one carries whole is weighed as git weighs it against every address
     /// the repository's configuration sets (<see cref="GitDirectoryNames.RemoteAddresses"/>), which the made one does not all
-    /// carry: one an address matches kept with no condition, one none matches kept as it is - git over the mirror weighs it
-    /// against the rest of git's configuration - and none weighed where no addresses are given.
+    /// carry: one an address matches kept with no condition - its file told it is one a condition on the remotes includes,
+    /// as git reads it - one none matches kept as it is - git over the mirror weighs it against the rest of git's
+    /// configuration, and reads it so itself - and none weighed where no addresses are given.
     /// </summary>
     [Fact]
     public async Task AConditionOnTheRemotes_InACarriedConfiguration_IsWeighedAgainstTheRepositorysAddresses()
     {
         using var temp = new TempDirectory();
-        var directory = temp.Combine(".git");
+        var file = temp.Combine(".git", "config");
         var entries = GitConfigText.Read("[includeIf \"hasconfig:remote.*.url:file://**\"]\n\tpath = /local.inc\n[includeIf \"hasconfig:remote.*.url:https://*/x\"]\n\tpath = /web.inc\n");
+        var told = new List<(string, bool)>();
 
-        var addressed = GitMirrorSettings.Whole(entries, directory, Names with { RemoteAddresses = ["file:///srv/r"] }, path => "/copies" + path);
-        var unaddressed = GitMirrorSettings.Whole(entries, directory, Names, path => "/copies" + path);
+        var addressed = GitMirrorSettings.Whole(entries, file, Names with { RemoteAddresses = ["file:///srv/r"] }, Copy);
+        var unaddressed = GitMirrorSettings.Whole(entries, file, Names, Copy);
 
         Assert.Equal(
             new (string, string?)[] { ("include.path", "/copies/local.inc"), ("includeif.hasconfig:remote.*.url:https://*/x.path", "/copies/web.inc") },
@@ -272,6 +275,55 @@ public sealed class GitConfigTextTests
         Assert.Equal(
             new (string, string?)[] { ("includeif.hasconfig:remote.*.url:file://**.path", "/copies/local.inc"), ("includeif.hasconfig:remote.*.url:https://*/x.path", "/copies/web.inc") },
             await ListedAsync(unaddressed!.Text));
+        Assert.Equal([("/local.inc", true), ("/web.inc", false), ("/local.inc", false), ("/web.inc", false)], told);
+
+        // The copy of each file, as the mirror makes one, told whether git reads it as one a condition on the remotes includes.
+        string? Copy(string path, bool forbidsRemoteAddresses)
+        {
+            told.Add((path, forbidsRemoteAddresses));
+
+            return "/copies" + path;
+        }
+    }
+
+    /// <summary>
+    /// A file git reads as one a condition on the remotes includes - directly, or through the files that one includes - that
+    /// sets a remote's address is refused, as git refuses it and the configuration with it (its <c>forbid_remote_url</c>),
+    /// naming the key and the file; each file it includes told it is one such, as git reads it; a remote's push address, a
+    /// key named <c>url</c> of no remote, and the same file read as any other, refuse nothing.
+    /// </summary>
+    [Fact]
+    public void AFileAConditionOnTheRemotesIncludes_ThatSetsARemotesAddress_IsRefused_AsGitRefusesIt()
+    {
+        using var temp = new TempDirectory();
+        var file = temp.Combine("local.inc");
+        var told = new List<(string, bool)>();
+        var addressed = GitConfigText.Read("[include]\n\tpath = /more.inc\n[remote \"y\"]\n\tpushurl = file:///push\n[remote]\n\turl = file:///none\n[Remote \"Y\"]\n\tURL = file:///else\n");
+
+        var refused = Assert.Throws<GitRemoteAddressRefusedException>(() => GitMirrorSettings.Whole(addressed, file, Names, Copy, forbidsRemoteAddresses: true));
+
+        Assert.Equal(
+            $"'remote.Y.url' is set in '{file}', which includeIf.hasconfig:remote.*.url includes, directly or through other includes, which git refuses: no remote's address is set in a file included so",
+            refused.Message);
+        Assert.Empty(told);
+        Assert.Equal(
+            [
+                new GitConfigEntry("include", null, "path", "/copies/more.inc"), new GitConfigEntry("remote", "y", "pushurl", "file:///push"),
+                new GitConfigEntry("remote", null, "url", "file:///none"), new GitConfigEntry("remote", "Y", "url", "file:///else"),
+            ],
+            GitConfigText.Read(GitMirrorSettings.Whole(addressed, file, Names, Copy)!.Text));
+        Assert.Equal(
+            [new GitConfigEntry("include", null, "path", "/copies/more.inc"), new GitConfigEntry("remote", "y", "pushurl", "file:///push")],
+            GitConfigText.Read(GitMirrorSettings.Whole(addressed.Take(2), file, Names, Copy, forbidsRemoteAddresses: true)!.Text));
+        Assert.Equal([("/more.inc", false), ("/more.inc", true)], told);
+
+        // The copy of each file, as the mirror makes one, told whether git reads it as one a condition on the remotes includes.
+        string? Copy(string path, bool forbidsRemoteAddresses)
+        {
+            told.Add((path, forbidsRemoteAddresses));
+
+            return "/copies" + path;
+        }
     }
 
     /// <summary>What the real git lists of <paramref name="text"/>, a file of its own, key by key and in order; null where git refuses it.</summary>

@@ -1450,20 +1450,23 @@ internal sealed partial class TreeMirror : IDisposable
         /// directory weighed from its own directory, whole (<paramref name="names"/>'s, made so), and each file it includes
         /// named by the tool's copy of it (<see cref="Included"/>), at <paramref name="depth"/> and one deeper; what it does
         /// not carry added to <paramref name="notCarried"/>, said from the file where it is not the configuration itself;
-        /// <paramref name="made"/> whether it is reached through a configuration the tool made (<see cref="Included"/>).
+        /// <paramref name="made"/> whether it is reached through a configuration the tool made (<see cref="Included"/>);
+        /// <paramref name="forbidsRemoteAddresses"/> whether git reads it as a file a condition on the remotes includes, where
+        /// a remote's address refuses the configuration whole, as git refuses it (<see cref="GitRemoteAddressRefusedException"/>).
         /// Null where nothing of it is made - git reads it as it stands - or where the tool cannot read it as git does.
         /// </summary>
+        /// <exception cref="GitRemoteAddressRefusedException">It, or a file it includes, sets a remote's address where git refuses one.</exception>
         /// <exception cref="IOException">A file it includes is in a hidden place, or is no regular file, or could not be read.</exception>
         /// <exception cref="UnauthorizedAccessException">This process may not read a file it includes, or one is a directory.</exception>
-        private string? WholeOf(byte[] bytes, string path, GitDirectoryNames names, int depth, List<string> notCarried, bool made)
+        private string? WholeOf(byte[] bytes, string path, GitDirectoryNames names, int depth, List<string> notCarried, bool made, bool forbidsRemoteAddresses = false)
         {
             GitMadeConfiguration? whole;
 
             try
             {
-                whole = GitMirrorSettings.Whole(GitConfigText.Read(StrictUtf8.GetString(bytes)), System.IO.Path.GetDirectoryName(path)!, names, file => Included(file, depth + 1, names, notCarried, made));
+                whole = GitMirrorSettings.Whole(GitConfigText.Read(StrictUtf8.GetString(bytes)), path, names, (file, forbids) => Included(file, depth + 1, names, notCarried, made, forbids), forbidsRemoteAddresses);
             }
-            catch (Exception ex) when (ex is (FormatException and not TooDeep) or DecoderFallbackException)
+            catch (Exception ex) when (ex is (FormatException and not TooDeep and not GitRemoteAddressRefusedException) or DecoderFallbackException)
             {
                 return null;
             }
@@ -1496,7 +1499,7 @@ internal sealed partial class TreeMirror : IDisposable
         /// <exception cref="IOException">The file is in a hidden place, or is no regular file, or could not be read.</exception>
         /// <exception cref="UnauthorizedAccessException">This process may not read it, or it is a directory.</exception>
         /// <exception cref="TooDeep">Reached through a made configuration, it is deeper than git follows.</exception>
-        private string? Included(string path, int depth, GitDirectoryNames names, List<string> notCarried, bool made)
+        private string? Included(string path, int depth, GitDirectoryNames names, List<string> notCarried, bool made, bool forbidsRemoteAddresses = false)
         {
             byte[] bytes;
             string directory;
@@ -1543,7 +1546,7 @@ internal sealed partial class TreeMirror : IDisposable
                 return null;
             }
 
-            var carried = WholeOf(bytes, path, names with { ConfigurationDirectory = directory }, depth, notCarried, made);
+            var carried = WholeOf(bytes, path, names with { ConfigurationDirectory = directory }, depth, notCarried, made, forbidsRemoteAddresses);
 
             if (carried is null && !Readable(bytes))
             {

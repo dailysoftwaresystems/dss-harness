@@ -4754,7 +4754,10 @@ lets in kept with no condition and one it keeps out left out, one from another u
 whose real path the tool cannot tell kept and said, every other condition kept, as git over the mirror weighs `onbranch:` against the same `HEAD` and
 `hasconfig:remote.*.url:` against the same configuration - but in a sealed configuration a made one carries, whose
 remotes the made one does not all carry, where it is weighed against every address the repository's configuration
-sets, read first (`GitDirectoryNames.RemoteAddresses`): one an address matches kept with no condition, any other kept
+sets, read first (`GitDirectoryNames.RemoteAddresses`): one an address matches kept with no condition - its file, and
+each that one includes, read as git reads a file such a condition includes, so one that sets a remote's address
+refuses the made configuration, left out and said, as git where it stands refuses the configuration
+(`GitRemoteAddressRefusedException`, git's `forbid_remote_url`) - any other kept
 as it is - and nothing else changed (`GitMirrorSettings.Whole`, each
 key written by `GitConfigText.Entry`; the tree's git directory named and whole and the configuration's directory whole
 given by `TreeMirror`) - and a `config.worktree` the same, in it and in each linked worktree's

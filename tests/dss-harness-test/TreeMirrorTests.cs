@@ -654,7 +654,8 @@ public sealed class TreeMirrorTests
     /// A condition on the remotes in a configuration the isolation seals, carried whole by one the tool makes of the work's,
     /// is weighed as git weighs it where it stands: against every address the repository's configuration sets, read first -
     /// one set after the include among them - not the made configuration's alone: one an address matches is an include with
-    /// no condition in the copy.
+    /// no condition in the copy; and the file it includes, once it sets a remote's address, refuses the configuration as git
+    /// refuses it where it stands: left out and said, never read by git over the mirror as a plain include.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -678,6 +679,18 @@ public sealed class TreeMirrorTests
         var copies = Path.Combine(place, "included");
         Assert.Equal("[user]\n\tname = Local\n", File.ReadAllText(Path.Combine(copies, "0")));
         Assert.Equal($"[include]\n\tpath = \"{copies}/0\"\n", File.ReadAllText(Path.Combine(copies, "1")));
+        Assert.True(File.Exists(Path.Combine(place, "git", "config")));
+
+        File.WriteAllText(Path.Combine(sealedOne, "local.inc"), "[user]\n\tname = Local\n[remote \"y\"]\n\turl = file:///else\n");
+        mirror.SyncGit(Token);
+
+        Assert.False(File.Exists(Path.Combine(place, "git", "config")));
+        Assert.Equal(
+            new LeftOutOf(
+                ".git/config",
+                $"a git directory's configuration the tool could not read as git does: 'remote.y.url' is set in '{Path.Combine(sealedOne, "local.inc")}', "
+                    + "which includeIf.hasconfig:remote.*.url includes, directly or through other includes, which git refuses: no remote's address is set in a file included so"),
+            Assert.Single(mirror.LeftOut, left => left.Path == ".git/config"));
     }
 
     /// <summary>
