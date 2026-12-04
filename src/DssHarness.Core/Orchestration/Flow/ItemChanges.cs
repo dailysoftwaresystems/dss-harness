@@ -146,7 +146,7 @@ public sealed class ItemChanges(
         var left = except.Select(run.ItemOf).OfType<string>().ToHashSet(StringComparer.Ordinal);
         List<string> asked = items is null
             ? [
-                .. (ledger?.Folds ?? []).Select(fold => (fold.Instance, fold.Agent))
+                .. (ledger?.Folds ?? []).Select(fold => (Instance: (string?)fold.Instance, fold.Agent))
                     .Concat((ledger?.Moves ?? []).Select(move => (move.Instance, move.Agent)))
                     .SelectMany(entry => MayBeOf(run, entry.Instance, entry.Agent))
                     .Distinct(StringComparer.Ordinal)
@@ -1048,7 +1048,7 @@ public sealed record ItemFileSides(string Path, ItemSide? Before, ItemSide? Afte
     /// <summary>
     /// Its fold's place among every entry of the run's ledger, from 0, in the order they were made; for what is not folded,
     /// after them all (<see cref="int.MaxValue"/>): what puts the sides of several items' changes of one file in the order
-    /// they were made, so they are taken out newest first together (<see cref="RerunTree.ViewAsync(OrchestratorLayout, string, string, string?, string, IReadOnlyList{ItemOwnChanges}, CancellationToken)"/>).
+    /// they were made, so they are taken out newest first together (<see cref="RerunTree.ViewAsync(OrchestratorLayout, string, string, string?, string, IReadOnlyList{ItemOwnChanges}, Anchors.AnchorIdRules, CancellationToken)"/>).
     /// </summary>
     public int Place { get; init; } = int.MaxValue;
 }

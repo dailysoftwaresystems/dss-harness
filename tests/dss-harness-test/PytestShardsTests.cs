@@ -77,7 +77,7 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
         Assert.Equal(
             "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where the header its run prints names no plugin it ran with",
             _strategy.Tells);
-        Assert.Null(_strategy.Untold);
+        Assert.Null(((ITestShardStrategy)_strategy).Untold);
     }
 
     /// <summary>
