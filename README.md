@@ -1730,8 +1730,9 @@ it in this tool's environment (`GNUPGHOME`, `DOCKER_CONFIG`, `GH_CONFIG_DIR`, `K
 Windows gh's, GnuPG's and Google Cloud's under `%APPDATA%`. Under MXC's container, which grants nothing
 beneath a denial, `~/.ssh` is hidden whole. `agentPolicy.hiddenPlaces` adds more and takes none away:
 each a whole path or one under `~/`, a directory where it ends with a separator, else a file - refused
-given empty, and where an entry is no whole path, climbs with `..`, holds a pattern, or is a root or
-the home itself. The policy refuses a file tool's read and write in one, ssh's own files among them,
+given empty, and where an entry is no whole path, climbs with `..`, holds a pattern, is a root or
+the home itself, or starts from a root its text cannot place (`\\.\pipe\...`, no drive's, share's or
+volume's). The policy refuses a file tool's read and write in one, ssh's own files among them,
 and a search over one, as it refuses a slot. Left out, for builds read them: NuGet's
 `~/.nuget/NuGet/NuGet.Config` (`%APPDATA%\NuGet\NuGet.Config` on Windows), whose package sources
 every restore reads, and Maven's `~/.m2/settings.xml`, whose mirrors and repositories every Maven

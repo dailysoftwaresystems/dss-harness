@@ -88,7 +88,8 @@ public sealed class HomeShorthandTests
 
     /// <summary>
     /// A home that cannot be shortened writes everything as it is: none at all, a relative one, and a
-    /// filesystem's root, which as <c>~</c> would rewrite every path there is.
+    /// filesystem's root, which as <c>~</c> would rewrite every path there is - on Windows in every spelling it
+    /// reads as whole, a share's and by a device's prefix too, and one from a root its text cannot place, which may be one.
     /// </summary>
     [Theory]
     [InlineData(null, PlatformNames.Linux)]
@@ -96,10 +97,13 @@ public sealed class HomeShorthandTests
     [InlineData("/", PlatformNames.Linux)]
     [InlineData("home/alice", PlatformNames.Linux)]
     [InlineData(@"C:\", PlatformNames.Windows)]
+    [InlineData(@"\\server\share\", PlatformNames.Windows)]
+    [InlineData(@"\\?\C:\", PlatformNames.Windows)]
+    [InlineData(@"\\?\GLOBALROOT\Device\HarddiskVolume3\Users\alice", PlatformNames.Windows)]
     [InlineData(@"C:\Users\alice", PlatformNames.Linux)]
     public void AHomeThatCannotBeShortened_WritesEverythingAsItIs(string? home, string platform)
     {
-        const string Text = @"'/home/alice/x' and 'C:\Users\alice' and 'home/alice/x' and '/usr/bin'";
+        const string Text = @"'/home/alice/x' and 'C:\Users\alice' and 'home/alice/x' and '/usr/bin' and '\\server\share\x' and '\\?\C:\x' and '\\?\GLOBALROOT\Device\HarddiskVolume3\Users\alice\x'";
 
         Assert.Equal(Text, HomeShorthand.For([home], platform).Shown(Text));
         Assert.Equal(Text, HomeShorthand.None.Shown(Text));

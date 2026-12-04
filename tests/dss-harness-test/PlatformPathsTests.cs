@@ -36,6 +36,84 @@ public sealed class PlatformPathsTests
         => Assert.Equal(absolute, PlatformPaths.IsAbsoluteOn(path, platform));
 
     /// <summary>
+    /// A Windows path's root is one reading of its text, in every spelling Windows reads as whole and by either separator:
+    /// a drive's, a share's, either of them by a device's or the object manager's prefix, and a volume by its number by such
+    /// a prefix; a separator alone where no drive is named, and none where it is relative. A prefix naming any other
+    /// device, or none, and a separator and a '?' that begin no prefix, start from a root the text cannot place, which is
+    /// not known. A path may name a root alone where nothing but separators follows it, or where its root is not known.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\", @"C:\", true)]
+    [InlineData("C:", "C:", true)]
+    [InlineData("c:/x", "c:/", false)]
+    [InlineData("C:x", "C:", false)]
+    [InlineData(@"\\server\share", @"\\server\share", true)]
+    [InlineData(@"\\server\share\\", @"\\server\share", true)]
+    [InlineData("//server/share/x", "//server/share", false)]
+    [InlineData(@"\\server", @"\\server", true)]
+    [InlineData(@"\\?\C:\", @"\\?\C:\", true)]
+    [InlineData(@"\\?\C:", @"\\?\C:", true)]
+    [InlineData(@"\\.\C:\x", @"\\.\C:\", false)]
+    [InlineData(@"\??\C:\", @"\??\C:\", true)]
+    [InlineData(@"\??\C:", @"\??\C:", true)]
+    [InlineData("/??/C:/", "/??/C:/", true)]
+    [InlineData("//?/C:/x", "//?/C:/", false)]
+    [InlineData(@"\\?\UNC\server\share", @"\\?\UNC\server\share", true)]
+    [InlineData(@"\??\unc\server\share\x", @"\??\unc\server\share", false)]
+    [InlineData(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\", @"\\?\Volume{00000000-0000-0000-0000-000000000000}\", true)]
+    [InlineData(@"\??\Volume{00000000-0000-0000-0000-000000000000}\x", @"\??\Volume{00000000-0000-0000-0000-000000000000}\", false)]
+    [InlineData(@"\\?\volume{0C1D3A5E-0000-0000-0000-100000000000}", @"\\?\volume{0C1D3A5E-0000-0000-0000-100000000000}", true)]
+    [InlineData(@"\\?\GLOBALROOT\Device\HarddiskVolume3\x", null, true)]
+    [InlineData(@"\??\GLOBALROOT\Device\HarddiskVolume3", null, true)]
+    [InlineData("//?/GLOBALROOT/Device/HarddiskVolume3/x", null, true)]
+    [InlineData(@"\\.\pipe\x", null, true)]
+    [InlineData(@"\\.\PhysicalDrive0", null, true)]
+    [InlineData(@"\\?\Volume{x}\", null, true)]
+    [InlineData(@"\\?\C:x", null, true)]
+    [InlineData(@"\\?\UNC", null, true)]
+    [InlineData(@"\\?\", null, true)]
+    [InlineData(@"\?x", null, true)]
+    [InlineData("/??", null, true)]
+    [InlineData(@"\", @"\", true)]
+    [InlineData(@"\x", @"\", false)]
+    [InlineData("x", "", false)]
+    [InlineData("", "", false)]
+    public void AWindowsPathsRoot_IsOneReading_InEverySpellingWindowsReadsAsWhole(string path, string? root, bool alone)
+    {
+        Assert.Equal(root, PlatformPaths.WindowsRoot(path));
+        Assert.Equal(alone, PlatformPaths.MayNameAWindowsRoot(path));
+    }
+
+    /// <summary>
+    /// A path by a device's or the object manager's prefix, either separator, is the place on a drive or a share it names
+    /// - a drive's path after the prefix, a share's after its <c>UNC</c> in any case, by the two separators that name a
+    /// share - and a path with no such prefix is itself, the very string; a prefix naming no drive and no share names a
+    /// place the text cannot tell, which is none.
+    /// </summary>
+    [Theory]
+    [InlineData(@"\\?\C:\x", @"C:\x")]
+    [InlineData("//?/C:/x", "C:/x")]
+    [InlineData(@"\??\C:", "C:")]
+    [InlineData(@"\\.\C:\x", @"C:\x")]
+    [InlineData(@"\??\UNC\server\share\x", @"\\server\share\x")]
+    [InlineData(@"\\.\unc\server\share", @"\\server\share")]
+    [InlineData(@"C:\x", @"C:\x")]
+    [InlineData(@"\\server\share\x", @"\\server\share\x")]
+    [InlineData("/home/x", "/home/x")]
+    [InlineData(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\x", null)]
+    [InlineData(@"\\?\GLOBALROOT\Device\HarddiskVolume3\x", null)]
+    [InlineData(@"\\.\pipe\x", null)]
+    [InlineData(@"\\?\C:x", null)]
+    [InlineData(@"\\?\", null)]
+    public void APathByADevicesPrefix_IsThePlaceItNames_WhereThatIsADriveOrAShare(string path, string? undeviced)
+    {
+        var read = PlatformPaths.WindowsUndeviced(path);
+
+        Assert.Equal(undeviced, read);
+        Assert.Equal(string.Equals(undeviced, path, StringComparison.Ordinal), ReferenceEquals(read, path));
+    }
+
+    /// <summary>
     /// Absolute somewhere is absolute on one platform or the other: what a setting read on any
     /// machine, for a machine it cannot tell, may be. '~/' is the home of whoever reads it, and only
     /// with its slash.
@@ -92,6 +170,10 @@ public sealed class PlatformPathsTests
     [InlineData(@"C:\work\tree", "file:///C:/work/tree/src/a%20b.cs", true)]
     [InlineData(@"\\server\share\tree", "//server/share/tree/a.cs", true)]
     [InlineData(@"\\server\share\tree", @"\\server\share\..\tree\a.cs", true)]
+    [InlineData(@"\\?\UNC\server\share\tree", @"\\?\UNC\server\share\..\..\tree\a.cs", true)]
+    [InlineData(@"\\.\C:\tree", @"\\.\C:\tree\src\a.cs", true)]
+    [InlineData(@"\\.\C:\tree", @"\\.\C:\tree\..\other\a.cs", false)]
+    [InlineData(@"\\?\GLOBALROOT\Device\HarddiskVolume3\tree", @"\\?\GLOBALROOT\Device\HarddiskVolume3\tree\a.cs", false)]
     [InlineData("/home/u/tree", "/home/u/tree/src/a.c", true)]
     [InlineData("/home/u/tree", "/home/u/Tree/src/a.c", false)]
     [InlineData("/home/u/tree", "/home/u/tree/../other/a.c", false)]
@@ -113,7 +195,8 @@ public sealed class PlatformPathsTests
 
     /// <summary>
     /// A path inside a tree is named below its root by '/' on every machine, whichever form and separators it was written
-    /// in, '.' and '..' resolved by the text, a file URI as the path it names; a relative path is read from the directory
+    /// in, '.' and '..' resolved by the text and never above a root, a device's prefix and all, a file URI as the path it
+    /// names; a relative path is read from the directory
     /// the tool that wrote it ran in - a compiler in the build directory writing <c>../../src/a.c</c> names the tree's
     /// <c>src/a.c</c> - and from the root where none is given; where no rooted place is known to be the tree's, only a
     /// relative path is inside it; a path not strictly inside is named nothing.
@@ -124,6 +207,7 @@ public sealed class PlatformPathsTests
     [InlineData(@"C:\work\tree", @"..\..\src\a.cs", @"C:\work\tree\build\debug", "src/a.cs")]
     [InlineData(@"C:\work\tree", @"..\..\..\a.cs", @"C:\work\tree\build\debug", null)]
     [InlineData(@"C:\work\tree", @"src\a.cs", null, "src/a.cs")]
+    [InlineData(@"\\.\C:\tree", @"\\.\C:\tree\..\..\tree\a.cs", null, "a.cs")]
     [InlineData("/home/u/tree", @"src\a.cs", null, "src/a.cs")]
     [InlineData("/home/u/tree", "../../src/a.c", "/home/u/tree/build/debug", "src/a.c")]
     [InlineData("/home/u/tree", "a.c", "/home/u/elsewhere", null)]

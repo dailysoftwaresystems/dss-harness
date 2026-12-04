@@ -3355,7 +3355,9 @@ answer): `AgentRunner`, which every client's launch passes, records such a step 
 (`AgentNotStartedBecause.Elevated`, in the words of `AgentPolicy.RefusedWhileElevated`) before it
 takes a client. A path is decided as asked and as resolved, its home expanded - and on Windows its
 device prefix (`\\?\`, `\\.\`, `\??\`, in either separator) dropped from the text and from what
-`Path.GetFullPath` makes of it, one naming no drive and no share undecided, and a shell's spelling
+`Path.GetFullPath` makes of it, one naming no drive and no share undecided
+(`PlatformPaths.WindowsUndeviced`, the one reading of a path by a device's prefix, whose
+`PlatformPaths.WindowsRoot` reads a root by it), and a shell's spelling
 of a drive (`/c/x`, `/cygdrive/c/x`, `/mnt/c/x`) read both as the drive and as the directory it
 names on the current drive, each decided and the action allowed only where both are
 (`AgentPolicy.Spelled`, `AgentPolicy.Plain`) - and a refusal's places compare in any case on every
