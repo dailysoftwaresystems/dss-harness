@@ -52,6 +52,9 @@ public sealed class GhProcess(IProcessRunner processRunner, GitLocalVariables? l
     /// </summary>
     internal const string RepositoryOverrideVariable = "GH_REPO";
 
+    /// <summary>The variable that keeps git from looking for a repository in a directory above where it starts (<see cref="RunApartAsync"/>).</summary>
+    internal const string CeilingVariable = "GIT_CEILING_DIRECTORIES";
+
     /// <summary>The variable that sends a <c>gh</c> call that names no host to another host than github.com.</summary>
     public const string HostVariable = "GH_HOST";
 
@@ -192,6 +195,29 @@ public sealed class GhProcess(IProcessRunner processRunner, GitLocalVariables? l
         return host.Equals("github.com", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".ghe.com", StringComparison.OrdinalIgnoreCase)
             ? TokenVariable
             : EnterpriseTokenVariable;
+    }
+
+    /// <summary>
+    /// Runs <c>gh</c> with <paramref name="arguments"/>, which name the repository it answers for (<c>--repo</c>), in
+    /// <paramref name="directory"/> - a directory of the tool's own, which no work writes and which holds no repository -
+    /// with git told to look for none above it (<see cref="CeilingVariable"/>, its parent): so each git it runs to read
+    /// its remotes, its branch or its uncommitted changes finds no repository, and none reads, or waits on, what a work
+    /// left in one. Its answer as <see cref="RunAsync"/>'s.
+    /// </summary>
+    /// <param name="directory">The directory, whole.</param>
+    /// <param name="arguments">Its arguments, the repository by name among them.</param>
+    /// <param name="notDone">What a call that did not answer leaves undone (<see cref="RunAsync"/>).</param>
+    /// <param name="limit">How long the call may take; <see cref="Limit"/> where null.</param>
+    /// <param name="cancellationToken">Stops the call.</param>
+    /// <param name="late">What a call that did not answer in time leaves (<see cref="RunAsync"/>).</param>
+    /// <exception cref="HarnessException">As <see cref="RunAsync"/>'s.</exception>
+    public Task<string> RunApartAsync(string directory, IReadOnlyList<string> arguments, string notDone, TimeSpan? limit, CancellationToken cancellationToken, string? late = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+
+        var whole = Path.GetFullPath(directory);
+
+        return RunAsync(whole, arguments, notDone, limit, cancellationToken, late, new Dictionary<string, string?>(StringComparer.Ordinal) { [CeilingVariable] = Path.GetDirectoryName(whole) ?? whole });
     }
 
     /// <summary>Runs <c>gh</c> with <paramref name="arguments"/> in <paramref name="repositoryRoot"/> and answers what it printed.</summary>

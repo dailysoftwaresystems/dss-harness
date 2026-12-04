@@ -1,4 +1,5 @@
 using System.Text;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Git;
 
@@ -131,6 +132,48 @@ internal static class GitConfigText
     /// <returns>Each key, its section and subsection with it, and its value; null where it has none, which git takes for true.</returns>
     /// <exception cref="FormatException">The text is none git reads: git refuses the file, and nothing of it is taken.</exception>
     public static IReadOnlyList<GitConfigEntry> Read(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        return Entries(text);
+    }
+
+    /// <summary>
+    /// Every key the configuration file of <paramref name="bytes"/> sets, as git reads it (<see cref="Read"/>): as UTF-8;
+    /// or, where they are none - which git reads all the same, as bytes - each byte as the character of its own value, a
+    /// byte order mark at the start passed, which reads every section's and key's name as git does, these being ASCII.
+    /// Such a file that names a file to include (<see cref="Includes"/>) is refused: its name is bytes the tool cannot
+    /// name a file by as git finds it, so neither can it weigh what that file includes in turn.
+    /// </summary>
+    /// <param name="bytes">The file's bytes.</param>
+    /// <exception cref="FormatException">They are none git reads; or no UTF-8, and they name a file to include.</exception>
+    public static IReadOnlyList<GitConfigEntry> ReadBytes(byte[] bytes)
+    {
+        ArgumentNullException.ThrowIfNull(bytes);
+
+        if (Utf8Text.TryDecode(bytes, out var text, out var problem))
+        {
+            return Entries(text);
+        }
+
+        var marked = Utf8Text.OpensWithByteOrderMark(bytes) ? Encoding.UTF8.Preamble.Length : 0;
+        var entries = Entries(Encoding.Latin1.GetString(bytes, marked, bytes.Length - marked));
+
+        return entries.Any(Includes)
+            ? throw new FormatException($"it {problem}, and names a file to include, which the tool cannot name as git finds it")
+            : entries;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="entry"/> names a file to include, as git takes one whether its condition holds or not:
+    /// <c>include.path</c>, or <c>includeIf.&lt;condition&gt;.path</c>.
+    /// </summary>
+    /// <param name="entry">A key a configuration file sets.</param>
+    public static bool Includes(GitConfigEntry entry)
+        => entry is { Section: "include", Subsection: null, Key: "path" } or { Section: "includeif", Subsection: not null, Key: "path" };
+
+    /// <summary>Every key <paramref name="text"/> sets (<see cref="Read"/>).</summary>
+    private static List<GitConfigEntry> Entries(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
 

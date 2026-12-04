@@ -202,7 +202,14 @@ one reader says what a link says, of the link itself, and whether it is from whe
 (`WindowsLinks`), where .NET's own takes a junction's for a path whatever it is: a junction's never is,
 and one that says no drive, no share and no mounted volume, as another device, leads to no place, so
 it cannot be followed. Where the system itself follows a
-path, its own bound on a chain of links is its fact, met there. The room a path has is measured
+path, its own bound on a chain of links is its fact, met there. On Linux and macOS what a link
+says is read by one reader (`UnixFiles.LinkBytesOf`), which takes the system's word on why it
+could not be read: none is there only where the system says so - nothing there, no link, or no
+directory on the way; what the system would not look up, and where this process may not look,
+are raised, never taken for no link. The path's length alone cannot say it: macOS counts what a
+link on the way says with the rest of the path against its bound, as BSD's lookup does, so a
+path well under that bound can still be more than it takes, where Linux bounds the path as given
+and what each link says, each alone. The room a path has is measured
 where that walk leads it (`PhysicalFileSystem.MeasuredAt`), then at the nearest directory there
 that exists. A volume that
 cannot rename so - FAT, some shares - is renamed Windows' own way. Off Windows, a read refuses a pipe, a socket or a
@@ -456,7 +463,9 @@ each writable root written, each place inside it written by nobody; the places r
 hidden one (`Reopened`); a temporary directory of the child's own (`Temp`); the variables set inside
 (`Environment`: `TMPDIR` and each declared tool cache's, and for an agent's launch
 `AgentIsolation.GitVariablesOver` - `safe.bareRepository=explicit` through `GIT_CONFIG_COUNT`, counted after the person's
-own pairs, which the child inherits as they are, as the last of them, so git reads it last; a count git would refuse
+own pairs, which the child inherits as they are, as the last of them, so it stands over each of theirs; git reads
+`GIT_CONFIG_PARAMETERS` - a `git -c` above the launch, inherited - after them all, so a setting there stands over this
+one, as the person's own choice; a count git would refuse
 (read as git's `strtoul` reads it, or a pair it counts unset) refuses the launch, naming it - a default, not a guard,
 as the seal's threat model says); the Unix sockets outside it reaches
 (`Sockets`); and, of the places it names, the anchors (`IsolationProfile.Anchors`: every directory
@@ -1133,11 +1142,13 @@ repositories are its own contents, and do not make it such a directory.
 
 An agent's worktree is a repository of its own (`AgentRepositories`): one that git records
 nowhere, so the main checkout's `git worktree list` holds the main checkout alone, whose own `.git/config` carries the mark naming this main checkout and the agent's address
-(`harness.mainCheckout`, `harness.agent`, read by `AgentRepositoryMark` from that file alone, never
-through the main checkout's configuration it includes, and asked of git only where the file holds a header
-that may open the `harness` section - every location of a main checkout looks, and a file whose values
-merely spell the word, a user's address or a remote's name, starts no git), and which borrows the main checkout's
-objects. It is taken for the agent's worktree only where all three hold at the address it sits at.
+(`harness.mainCheckout`, `harness.agent`, read by `AgentRepositoryMark` itself from that file alone, never
+through the main checkout's configuration it includes: through the `.git` directory held, a `.git` that is
+a link refused, never followed, and the file opened only where it is a regular file, so a pipe the work put
+there is refused, never waited on; parsed as git parses it only where it holds a header that may open the
+`harness` section - every location of a main checkout looks, and a file whose values merely spell the word,
+a user's address or a remote's name, is not parsed - and no git started for it, so none is handed the
+file's real name to open), and which borrows the main checkout's objects. It is taken for the agent's worktree only where all three hold at the address it sits at.
 A directory a deletion takes away while git is asked about it is none: another command's deletion,
 a person's, or the engine's own of an agent that only read once its work is over, which runs beside
 the run's next steps - the making of their agents and their legs' look at the trees here among them,
@@ -1170,7 +1181,14 @@ checkout. What git itself keeps of the main checkout does not apply in it: its `
 configuration is weighed against the repository. A partial clone's missing objects are fetched into
 the agent's own store. Its own objects go with it, and moving the main checkout breaks it, as it
 breaks a linked worktree. A repository whose making fails part way is taken back whole, its
-directory and its keepalive, and what could not be is said.
+directory and its keepalive, and what could not be is said. Inside the main checkout the way to
+it is walked before anything is made by handles held from the main checkout's root, each entry
+asked of the directory held above it (`UnfollowedFiles.HeldLinkOnTheWay`): a link on it - one a
+work over the main checkout made - refuses the making, naming it, since the directory and git's
+init would follow it wherever it leads, into the main checkout's git directory among it; and the
+directory is made and taken back by the same held handles (`UnfollowedFiles.CreateDirectory`,
+`UnfollowedFiles.DeleteDirectory`), so a link made on the way since the look is never followed
+either - the making fails naming it, and the take-back leaves what is there as it stands.
 
 Work comes back from it as files, never as objects: agents never commit (a HEAD moved off its
 base is refused by every verb), and fold-agent lists what changed from the repository's status
@@ -4591,7 +4609,8 @@ read again (`Reopened`); hidden too, on every system, each tree's mirror place i
 directory, `dssharness-mirror`, made first where it is not there, which holds the mirror of the tree, of its git
 directories and of every repository of its own below the tree - a main checkout's walks every agent tree below it: a
 command that could write the place could put there what git over a mirror opens; and, whatever trees the launch works
-over, the directory of the mirrors' locks in the isolation's own (`GitWorkRecords.LocksIn`, `mirror-locks`), made first,
+over, the directory of the mirrors' locks in the account's isolation directory (`GitWorkRecords.LocksIn`, `mirror-locks`,
+in `UserState.AccountIsolationDirectory`, which no variable moves, so it is every process's of the account), made first,
 which holds the lock of every mirror's place (`MirrorLock`): a command that could open a lock's file - of its own trees'
 places or another launch's - could hold it for ever, and every git of the tool's over that place wait on it; hidden too, every place the user keeps credentials in (`AgentPolicyGround.CredentialPlaces`,
 from the one declared list `UserCredentials.Declared` and `agentPolicy.hiddenPlaces`, which adds and never takes away,
@@ -4696,22 +4715,27 @@ The threat the seal guards is the work's code reaching the tool's rights: a conf
 an alias the work could have written, run by a git of the tool's outside the isolation. So every git of the tool's over
 a tree an isolated agent works over reads no configuration the work wrote - over the tree's mirror, with the person's
 configuration kept whole or one the tool made of the work's, or on Windows as it stands where it reads none of the
-work's (`GitMirrors.MeetAsync`) - and runs a hook only as a commit or a push at a launch's own pin (`GitMirrors.Hooked`); and none
+work's (`GitMirrors.MeetAsync`): there every file each configuration git reads for the tree names to include - the
+tree's own, each submodule's at any depth and each linked worktree's `config.worktree`
+(`AgentIsolation.ConfigurationsBelow`) - is sealed by the launch whether its condition holds or not, each read by the
+tool itself as git reads it (`AgentIsolation.IncludedBy`, never a git handed its name), one it cannot so read keeping
+the launch from any isolation, named - and runs a hook only as a commit or a push at a launch's own pin (`GitMirrors.Hooked`); and none
 starts in, or names, a place a running launch's work writes that no pinned tree covers (`GitMirrors.InTheWorks`, the
 first rule `GitClient` meets for every git it starts, hooked or not; `GitDirectoryPins.WrittenHolding`, by what the paths
 say alone, over this process's pins and every live launch's recorded ones). A repository the agent made there - in its
 caches, or in a temporary directory outside every tree it works over - is the agent's own code, as a script it wrote is: its
-configuration and hooks run only when the agent's own commands run git in it, inside the isolation, with the work's
-rights, which the words policy reads (`AgentPolicy`); the tool runs no git in one, and only ever deletes it with the
+configuration and hooks run only when the work's own commands - what the leg tools run of what `config.json` declares -
+run git in it, inside the isolation, with the work's rights; the tool runs no git in one, and only ever deletes it with the
 agent. Its work directory is below the main checkout, which every launch pins, and an agent's tree under a
 `worktrees.root` outside the main checkout is pinned for its launch: a repository made below either is met as below any
 pinned tree. The launch's `safe.bareRepository=explicit` (`AgentIsolation.GitVariablesOver`, counted after the person's
 own pairs) is a cheap default, not a guard: every place git reads that setting from - the system's file, the global
 ones, the variables of its command line - is chosen through the environment of the process that runs git, so no
-isolation makes it one the work cannot undo. Nothing leans on it. An agent has no general command line, in a flow or a
+isolation makes it one the work cannot undo. Nothing leans on it. An agent has no command line, in a flow or a
 side-task: it runs no git and sets no environment of its own, and what it writes runs only through the tool's build,
-measure and runner tools, inside the isolation, with the agent's own rights; and no git of the tool's starts in a
-repository the agent made (`GitMirrors.InTheWorks`).
+measure and runner tools, inside the isolation, with the work's rights; the setting is no more than this default for the
+gits the launch's own process runs. No git of the tool's starts in a repository the agent made
+(`GitMirrors.InTheWorks`).
 On Linux and macOS, where an open of a file can wait for ever - a pipe the work put where git reads, a `.gitignore`, a
 `.gitattributes`, a `.gitmodules`, a file it compares - a git of the tool's meets a tree an isolated agent works over by
 its verb's class, every verb a git of the tool's runs listed by what it opens by one owner
@@ -4731,7 +4755,8 @@ walk the work tree is mirrored by: each regular file hard-linked by its handle f
 no git over the mirror, whenever it runs - while another sync goes on among them - meets anything else in it, a pipe, a
 socket or a device removed there and said, a link left out and said (git writes none, and the tool
 follows none there), the hooks and a mirror's place passed in silence - but a file git may write in place, every one
-but the object store's and those git writes only through its lock and a rename, is a copy (below). The mirror's own
+but the object store's, the large-file store's and those git writes only through its lock and a rename, is a copy
+(below). The mirror's own
 `.git` is a link to the mirror of the tree's own git directory - the common one, or a linked worktree's record in it (`TreeMirror.GitDirectoryPath`) - and
 every git over the mirror is given the mirror's git directories by name. A question - a verb that reads the work tree and
 writes neither it nor the index: a status, a listing, a diff, a search, a hash of its files, a `log` whose rename
@@ -4780,8 +4805,8 @@ objects, that mirror synced and held until it has run (`GitMet.Objects`, `GitMet
 read objects of a pinned tree that no mirror of the repository it is met for stands in for is refused, said
 (`GitMirrors.ObjectsUnmet`). An index the caller names at or below a pinned git directory is the one of the same name in
 that directory's mirror (`GitMet.Index`), carried back as every file of it - git opens no name of a pinned git
-directory - and an index the tool puts in place itself is built beside it and renamed over it through its directory
-held, a lock a stopped git left on it stopping nothing (`GitClient.IndexExactlyAsync`). A file of a git directory the tool reads or copies itself by a name git
+directory - and an index the tool puts in place itself is built beside it and put in place by git's own lock protocol
+through its directory held (`GitClient.IndexExactlyAsync`), below. A file of a git directory the tool reads or copies itself by a name git
 answered - `MERGE_HEAD`, `shallow`, an index it copies - is reached through its directory held by its handle from the
 repository's top, a link on the way refused, and opened only as a regular file, a pipe refused unopened
 (`GitDirectoryFiles`), never by the path alone. A question in a directory below the tree is asked in that directory of the
@@ -4802,8 +4827,8 @@ places the launches' work writes (`GitDirectoryPin.Written`). Whether the work w
 launch's fact, of every process's, never one process's alone (`GitWorkRecords`): each launch records, before its work
 starts, the git directories it pins that its work writes no part of and the places its work writes - every place, left
 out, for work `agentPolicy.isolation: preferred` runs without the isolation (`AgentIsolation.HeldAsync`) - into its
-process's one record, united over the process's launches for its life, in `git-directories.json` in the isolation's
-own directory, changed under the machine-wide lock every file processes decide by is changed under (`MachineWideFile`)
+process's one record, united over the process's launches for its life, in `git-directories.json` in the account's
+isolation directory (`UserState.AccountIsolationDirectory`, which no variable of a process moves), changed under the machine-wide lock every file processes decide by is changed under (`MachineWideFile`)
 and read under it, a record whose process no longer stands (`IProcessIdentity.Stands`) read no more and swept at the next
 change; a record that cannot be kept refuses the launch, and a file that cannot be read is written over by no change.
 Each record names the trees its launches pin too (`GitWorkRecord.Pins`), as each pinned them, and every process's pins
@@ -4840,7 +4865,17 @@ form of `git config` but a reading one), as it would answer done and be lost - a
 mirror holds is one the tool made (`TreeMirror.ConfigurationMade`); no object fetched as it is read
 (`GIT_NO_LAZY_FETCH`, `GitOver.Given`), so a partial clone of the work's reaches its remote from no question;
 its `objects/info/alternates` kept as a copy only where each directory it names is a pinned repository's objects
-(`GitDirectoryPins.ObjectDirectories`); a worktree's own files (`config.worktree`, `commondir`, `gitdir`), each remote
+(`GitDirectoryPins.ObjectStores`, read by `GitAlternates.Named`), no line of the copy ever naming a real object
+directory any live launch's work may write: the tree's own is the mirror's own objects, and another pinned
+repository's that the work may write (its git directory the work's, or a place the work writes holding it,
+`GitObjectStore.Written`) a mirror of those objects the mirror keeps in its own place (`borrowed/`,
+`Walking.Borrowed`) - held as the git directories are, each regular file linked by its handle and kept once told
+regular, a pipe left out and said, never opened, its own alternates made by the same rule, synced once a sync however
+many alternates name it and removed once none does (`TreeMirror.Borrowed`, named in an answer as the directory it
+mirrors). Where no open waits, a sealed tree whose alternates name such a directory is met over its mirror too, its git
+directories mirrored, the tree itself its work tree (`GitDirectoryPins.BorrowsWritten`) - alternates that could not be
+read met so too, but none there (no `objects/info`, or a file in its stead) borrowing nothing, as git finds none there
+(`GitDirectoryFiles.Read`); a worktree's own files (`config.worktree`, `commondir`, `gitdir`), each remote
 it records the old way (in `remotes/`, `branches/`), its submodules' and linked worktrees' git directories (`modules/`,
 `worktrees/`) and, where it is the tree's own, every `.git` file of its work tree left out and said; a mirror's place in
 it passed in silence. A `.git` file below such a repository is refused (`GitDirectoryPins.Above`), as the tool mirrors
@@ -4857,13 +4892,16 @@ from its own directory, from the mirror's - or includes one on a condition on th
 it with each include naming the tool's copy of the file it names, found as git finds it (whole, from `HOME` after `~/`,
 else from the including file's directory) and made the same way in the mirror's place (`included/`, `TreeMirror`
 `Walking.Included`, `WholeOf`; one not there left out, as git passes it in silence; one from another user's home or
-git's prefix, or a file the tool cannot read as git does, left naming the file and said; each copy named in an answer as
+git's prefix, or a file the tool cannot read as git does - none git reads, or no UTF-8 and naming a file to include
+(`GitConfigText.ReadBytes`) - left out and said, never handed to git over the mirror as it stands, as what it includes
+the tool could not weigh; the configuration itself so unread left out and said, but one no UTF-8 that names no file to
+include kept as it stands; each copy named in an answer as
 its file, `TreeMirror.Included`), at every depth git follows - git's own bound of ten (`MAX_INCLUDE_DEPTH`): an
 eleventh that is there is left naming the file, read by the tool not at all, so git over the mirror refuses the
 configuration as git does where it stands; one met through a configuration the tool made of the work's, which git over
 the mirror reads with every include of the work's in it, so it counts the copy's depth from one, refuses that
 configuration as its own includes do (`TreeMirror.TooDeep`); and the tool adds no bound of its own. An include of a
-file in a place the work may write (`GitDirectoryPin.WorkWrites`, a sealed place below a written one among them, as the
+file in a place the work may write (`GitDirectoryPins.WorkWrites`, a sealed place below a written one among them, as the
 work may replace it) is the work's, never carried whole: left out, as git passes an include of nothing, and said - each such condition weighed as git's `include_by_gitdir` weighs it against the tree's own git directory as named and
 whole (`GitMirrorSettings.GitDirectoryMatches`, git's wildmatch with names parted by slashes in `GitWildmatch`, an
 automaton's states stepped a byte at a time: `~` from the real path of `HOME`, each link followed, as git's
@@ -4875,15 +4913,22 @@ lets in kept with no condition and one it keeps out left out, one from another u
 whose real path the tool cannot tell kept and said, every other condition kept, as git over the mirror weighs `onbranch:` against the same `HEAD` and
 `hasconfig:remote.*.url:` against the same configuration - but in a sealed configuration a made one carries, whose
 remotes the made one does not all carry, where it is weighed against every address the repository's configuration
-sets, read first (`GitDirectoryNames.RemoteAddresses`): one an address matches kept with no condition, any other kept
+sets, read first (`GitDirectoryNames.RemoteAddresses`): one an address matches kept with no condition - its file, and
+each that one includes, read as git reads a file such a condition includes, so one that sets a remote's address
+refuses the made configuration, left out and said, as git where it stands refuses the configuration
+(`GitRemoteAddressRefusedException`, git's `forbid_remote_url`) - any other kept
 as it is - and nothing else changed (`GitMirrorSettings.Whole`, each
 key written by `GitConfigText.Entry`; the tree's git directory named and whole and the configuration's directory whole
 given by `TreeMirror`) - and a `config.worktree` the same, in it and in each linked worktree's
 record; its `modules/` and its own `commondir` passed in silence, as a question in a submodule is asked over that one's
 mirror and git over the mirror is given its common directory; the records of its linked worktrees held as data, which
 git reads to tell which branch each holds; its alternates kept as a copy where each directory they name is a pinned
-repository's objects or one the work cannot write (`GitDirectoryPin.WorkWrites`, by the places the launches' work
-writes, a sealed place below one taken for written all the same). Where a launch since wrote a git directory a mirror
+repository's objects - a mirror of them where a live launch's work may write them, as above - or one the work cannot
+write. Whether the work writes a place has one answer (`GitDirectoryPins.WorkWrites`, `WrittenHolding`): every live
+launch's of every process's - this process's pins, another process's pins of the same tree, whose places written are
+kept though this process's pin is the one met, and every live record's (`GitWorkRecords.Writes`) - a place weighed both
+as spelt and whole, every link on the way followed (`GitWorkRecords.Whole`), as each launch names the places its work
+writes; a sealed place below a written one taken for written all the same. Where a launch since wrote a git directory a mirror
 held sealed, the next sync forgets what the syncs knew and holds every entry to the rules of one the work writes. One
 where any other `.git` stands between - a link, a file
 naming a git directory elsewhere - is refused, said, for the tool neither made nor pinned it, and where it leads is the
@@ -4893,12 +4938,27 @@ verb that opens no name of the work tree of its own and may write the git direct
 over the mirror as a writer does - a fetch, a push, a reading of the configuration or of a credential reading the
 configuration the mirror holds, the person's kept whole where the isolation seals it and the one the tool made where the
 work writes it, what it wrote (refs, objects) carried back - over the mirror of the git directories alone, the work
-tree's neither synced nor listed but where it is asked below the root, unless it opens what its command line names or
-makes a work tree (`AgentPolicy.GitTreelessNamingFiles`: `init`, `worktree`, `merge-file`, `unpack-file`); so is a
-`hash-object` of files of the caller's own outside the tree, read unfiltered (`GitMirrors.HashesNoTreeFile`, each file
-named whole by `GitClient.HashAsync`), a writer into the repository's store or a question into a store of its own - so a
-fold that merges k paths costs k syncs of the git directories and the tree once, never k times the tree - but a verb of worktrees that writes their records, which
-name the git directory each worktree's `.git` leads to: where the isolation seals them it runs where it is asked with the
+tree's neither synced nor listed but where it is asked below the root, unless its command line names a file of the tree
+or a repository at a path in it, or it makes a work tree. What each such verb's command line names for it to open is one
+table (`AgentPolicy.GitNamingForms`, each verb's `GitNamedForm`): the options whose value is a name (`tag`'s and
+`notes`'s `-F`/`--file`, `config`'s `--file`, `fast-import`'s marks, `index-pack`'s `-o`, `push`'s `--repo`,
+`rev-parse`'s `--resolve-git-dir`, `maintenance`'s `--config-file`), whether its operands are names (`index-pack`,
+`pack-objects`, `merge-file`) or repositories (`fetch`, `push`, `ls-remote`, `remote`: an address git reaches by
+another transport than a path on this machine names none, `GitTransport.Of`), and the verbs whose every form opens the
+tree (`init`, `worktree`, `unpack-file`). `GitMirrors.Naming` weighs each name against the tree, the input (`-`) none:
+one that leads into the tree from where git is asked meets the mirror's work tree, synced first and listed as a
+writer's, so a tag reads its message as the file stands and the packs a `pack-objects` writes come back, on every
+system - a reader's (`ls-remote`, `rev-parse`) too, git over the mirror's work tree where no open waits as well; one
+that leads out of the tree from where it is asked, which git over the mirror would find elsewhere, and one named whole
+in a place the work writes (`GitDirectoryPins.WorkWrites`), which git would open as it stands, are refused, said, run
+nowhere, as is `fast-import --allow-unsafe-features`, whose input names files no command line shows; one named whole
+of a place no work writes is git's to open as it stands. A long option is weighed by any start of its name, as git takes
+one, and a short one glued or in a cluster, so no spelling git reads passes unweighed; a word an option takes as its
+value is weighed as an operand where operands are names. A `hash-object` of files of the caller's own outside the tree,
+read unfiltered (`GitMirrors.HashesNoTreeFile`, each file named whole by `GitClient.HashAsync`), a writer into the
+repository's store or a question into a store of its own, meets the git directories alone too - so a fold that merges k
+paths costs k syncs of the git directories and the tree once, never k times the tree. A verb of worktrees that writes
+their records, which name the git directory each worktree's `.git` leads to, runs otherwise: where the isolation seals them it runs where it is asked with the
 tree's pinned git directories, as over the mirror a worktree it made would name the mirror's; where the work writes them
 it is refused, as the tool mirrors no linked worktree of such a repository, the records of its linked worktrees are the
 work's and its mirror leaves them out, and a listing of them is answered there only while it records none. An `init`
@@ -4910,7 +4970,10 @@ tree's; it is refused, naming the place, where the repository would be made anyw
 the root, whose git directory it would make again, a place outside the tree or named from the root of the file system,
 a place at or below a git directory - the tree's own or a nested repository's - which the way back would carry a
 repository into as that directory's own files, a git directory made elsewhere (`--separate-git-dir`) - from a template other than the empty one, read from a place the
-work could have written, or with a word of none of these (`GitMirrors.Unmade`). Where a `.git` the tool neither made nor
+work could have written, or with a word of none of these (`GitMirrors.Unmade`) - or where a link stands on the way from
+the tree's root to where it makes the repository, walked by handles held from the root as the system has it, each entry
+asked of the directory held above it, never by its names (`UnfollowedFiles.HeldLinkOnTheWay`): git would follow it
+wherever it leads, into a git directory or out of the tree, over the mirror, which holds the tree's links as links. Where a `.git` the tool neither made nor
 pinned stands between, it is refused as a
 question is. Every answer of a git over a
 mirror names the tree and its git directories, never the mirror (`GitAnswered.Of`): each mention of the mirror's work
@@ -4970,17 +5033,24 @@ directory's file changed since it is not carried, its lock taken away, said; the
 removed is removed through its lock the same way; an object, a pack or a reftable's table, written once and named by
 what it holds, is linked in where nothing is there under its name, and never removed; a directory is made, and never
 removed; a lock git left and a temporary of its object store are carried never, nor a link git made, which is said; and
-a file the tool made (`TreeMirror.Known.Made`, listed apart in `MirrorListing.GitMade`) is never carried, its rewrite or
-removal by git said. A file of a git directory git writes in place - a reflog it appends to, `FETCH_HEAD`, `ORIG_HEAD`,
-a message or a state file it rewrites: every one but those of the object store and those git writes only through its
-lock and a rename, a ref, `HEAD`, `packed-refs`, the index, `shallow` and a configuration (`TreeMirror.WrittenInPlace`)
-- is held in the mirror as a copy, never the git directory's inode, which git over the mirror would write past every
-weighing, what the copy held kept (`TreeMirror.Copy.Digest`); one git wrote in place is made a file of its own before
-the mirror is listed again (`TreeMirror.Rewritten`), so it is carried as every other write is. The git directory's file
-is weighed against the baseline by its identity and by its length and the time it was last written
-(`TreeMirror.Weighed`), so one the work appended to meanwhile, the very inode, is changed, left as the work wrote it and
-said; and every reflog's step comes after every ref's, none carried where a ref's was not (`TreeMirror.AppliedAll`), as
-it would record a move the git directory never made. A lock of the tool's a crash left is told by the inode it is a link of and finished. The plan is
+a file the tool made (`TreeMirror.Known.Made`) is never carried, its rewrite or removal by git said. A file of a git
+directory git writes in place - a reflog it appends to, `FETCH_HEAD`, `ORIG_HEAD`, a message or a state file it
+rewrites: every one but those of the object store, those of the large-file store (`lfs/objects/`, written once and
+named by what it holds, linked and carried as an object is, and its temporaries in `lfs/tmp/`, carried never) and those
+git writes only through its lock and a rename, a ref, `HEAD`, `packed-refs`, the index, `shallow` and a configuration
+(`TreeMirror.WrittenInPlace`) - is held in the mirror as a copy, never the git directory's inode, which git over the
+mirror would write past every weighing: its bytes read once, what they hold taken as they are copied
+(`TreeMirror.Copy.Digest`), the copy given the file's time of last write, and how both stood kept
+(`TreeMirror.HeldCopy`), so it is copied again only once either side moved. One git wrote in place is made a file of its
+own before the mirror is listed again (`TreeMirror.Rewritten`) - its bytes read only where the copy's own standing
+moved, or where it was made too lately for that to tell - so it is carried as every other write is. The git directory's
+file is weighed against the baseline by its identity, its length and the time it was last written
+(`TreeMirror.Weighed`), and a copied one by what it held when copied as well (`TreeMirror.WeighedAs`), so one the work
+appended to or rewrote meanwhile, the very inode - to the same length within one tick of its clock among them - is
+changed, left as the work wrote it and said; and every reflog's step comes after every ref's, a reflog's not carried
+where its own ref's was not - for `HEAD`'s, the branch the mirror's `HEAD` names; for every one, the packed refs'
+(`TreeMirror.Withheld`) - as it would record a move the git directory never made, and every other reflog's carried. A
+lock of the tool's a crash left is told by the inode it is a link of and finished. The plan is
 journaled whole in the mirror's place before the
 first write, made durable first - its bytes before it is put in place, the place's entries after (`HeldDirectory.Write`'s
 `durable`, `IHeldNative.Synced`: `fsync` on Linux; on macOS `fcntl(F_FULLFSYNC)`, which Apple documents as what writes
@@ -4988,36 +5058,62 @@ past the drive's own cache, `fsync` where the file system takes none - unproved 
 so a machine that stops part way leaves it, not a process
 alone; a sync back a crash stopped part way is finished from its journal when the mirror is next held, before
 what the crash left is removed, each step done again only where it is not done, and what it could not carry is said
-(`TreeMirror.Finished`); a sync back that could not be made at all is git's refusal (128). A writer so costs its sync
-and two listings of the mirror's work tree, before and after it, each reading every directory's entries once - linear in
-the tree's entries, as git's own status of the tree is - and the journal, linear in what git changed; one that opens no
-name of the work tree lists the git directories alone (`TreeMirror.Listed(tree: false)`). Whether a path a writer names
+(`TreeMirror.Finished`); a sync back that could not be made at all is git's refusal (128). A writer so costs its sync,
+two listings of the mirror, before and after it, and the journal, linear in what git changed: a listing reads the
+entries of a directory only where its times moved since the last listing read it, or were too new then to tell
+(`ListedDirectory.Stands`) - else it takes what that one found, entering only the directories in it and looking at each
+file in it git locks to write that the mirror links (`TreeMirror.StillWeighed`) - and the way back weighs only the
+directories whose entries differ (`TreeMirror.Changes`). What the syncs knew of every directory git did not change, and
+of every copy that stands on both sides, outlives the writer (`TreeMirror.Unstood`), so a fold of k writers reads and
+copies the bytes of the git directory once, each writer after looking at each directory and each copy alone, as a sync
+that stands every directory does. One that opens no name of the work tree lists the git directories alone
+(`TreeMirror.Listed(tree: false)`) and leaves all the syncs knew of the work tree. Whether a path a writer names
 meets what the mirror leaves out is a lookup of the path and each directory above it in two sets made once for the command
 (`GitMirrors.Meets`), linear in the paths named, whatever is left out; `update-index` reading its paths from its input
 runs where it sets or clears a flag alone (`--[no-]skip-worktree`, `--[no-]assume-unchanged`), which stages nothing. The
 records every process keeps (`GitWorkRecords`) are read and parsed once for each change - the file is written anew whole
 at each, so one that stands as it stood holds what the last read found - and a made configuration asks for the sealed
 configurations once for its whole reading, so the pins a sync answers cost a look at the file each and a lookup per
-include. Each place has
-one lock (`MirrorLock`: a file named by the place itself - whole, as git names its git directory, letter case folded
-where the system folds it, `MirrorLock.PathOf` - in the directory of the mirrors' locks,
-`GitDirectoryPins.Locks`: the isolation's own `mirror-locks`, which every launch hides, or, for pins no records keep, as a
-test makes them, one of the process's own under the system's temporary directory; `flock` on Linux and macOS,
+include. Each tree has
+one lock (`MirrorLock`: a file named by the place a pin of the tree of its own keeps its mirror in - its git directory
+whole as the system names it, every link on the way followed (`GitMirrors.LockOf`), letter case folded
+where the system folds it (`HeldDirectory.KeyOf`), the one rule the pins, the mirrors and their stamps are keyed by too
+(`HeldDirectory.NamesCompared`), so one place spelt in two cases is one pin, one mirror and one stamp,
+`MirrorLock.PathOf` - in the directory of the mirrors' locks,
+`GitDirectoryPins.Locks`: the account's `mirror-locks`, which every launch hides - made by whichever take or launch comes
+first, with every directory on its way that is not there, a fresh account's cache among them, each below the deepest that
+stands made by handle - or, for pins no records keep, as a test makes them, one of the process's own under the system's
+temporary directory; `flock` on Linux and macOS,
 `LockFileEx` on Windows, each hold an open of the file of its own, so two holds in one process exclude each other as two
-processes' do, and a process that ends lets go of what it held by the system's own hand). A launch's place's lock holds
-every mirror kept in it - the nested mirrors of repositories of their own among them - and a submodule's or a linked
-worktree's place has its own, whichever pin led there: one met below a main checkout and one pinned as a launch's tree
-take the one lock. Whatever writes a mirror holds it alone - its hold (what a crash left finished, the place cleared, the
+processes' do, and a process that ends lets go of what it held by the system's own hand; a hold is let go by unlocking
+it before its file is closed - `LOCK_UN`, `UnlockFileEx` (`IHeldNative.Unlock`) - since a program the process starts
+on another thread holds a copy of every handle from its start until it runs its own code, and a close alone would leave
+the hold to that copy until then). A launch's place's lock holds
+every mirror kept in it - the nested mirrors of repositories of their own among them, each held under its own tree's lock
+beside it, the one a pin of that repository as a launch's tree takes, so no two gits carry what they did into one tree
+under two locks - and a submodule's or a linked worktree's place has its own, whichever pin led there: one met below a
+main checkout and one pinned as a launch's tree take the one lock, the place's lock taken first, the tree's after, so no
+two holders wait on each other. Whatever writes a mirror holds it alone - its hold (what a crash left finished, the place cleared, the
 mirror made), its sync, a writer from its sync to its sync back - and a git that reads a mirror holds it beside the
 others that read until it has run (`GitMet.Back` lets it go); so nothing syncs into what git is reading or writing, and
 no process finishes another's live sync back or clears a mirror under another's git. The file holds a stamp each
 exclusive holder writes anew as it takes it (`MirrorLock.Restamp`); a holder that finds another than the one it last
 wrote makes every mirror of the place again (`GitMirrors.Held.Drop`), as another wrote the place since - a whole sync,
-linear in the tree. A git that reads takes its shared hold once its sync's exclusive one is let go, and where the stamp
-it then reads is not the one its own sync wrote, another holder wrote the place between the two, and it meets the place
-again - its sync and its git one hold, as near as two holds of `flock` can be. A wait for another's hold is said as it
+linear in the tree. The stamp counts the holders that wrote the place otherwise than by bringing it up to date
+(`MirrorLock.Writes`): one that made a mirror again, or ran a git that writes. A git that reads takes its shared hold once
+its sync's exclusive one is let go - no system gives a shared hold for an exclusive one with no gap on Linux, macOS and
+Windows alike - and reads where the count stands as its own sync left it: a holder between that only synced, another
+question of the same process's, left a mirror as fresh as its own, so questions asked together sync once each. Where the
+count moved, a holder wrote the place between the two, and it meets the place again, holding that round's exclusive hold
+through its git: no holder comes between, so a git meets its place twice at most, however many holders come and go. A wait for another's hold is said as it
 begins and every five minutes while it lasts, through the running operation's teller (`Waits.ForAsync`, `Waits.Told`),
-and waited on a thread of its own for as long as that hold stands; no launch's work can open the file to hold it. No
+and waited on a thread of its own for as long as that hold stands; no launch's work can open the file to hold it. After
+the stamp the file records its place, and at each launch's start the lock of every place whose git directory is gone -
+an agent's repository taken back with its tree - is swept (`MirrorLock.Sweep`), as the caches of scopes gone are: one
+pass over the locks, each removed only while it is held alone at once and its name still holds the very file held, so a
+taker that opened it before finds the name gone or another file there once it holds it, lets it go, and takes the one
+the name holds then; a lock that records no place holds no stamp either, and is swept too, and one whose place's
+directory cannot be told gone is kept. No
 hook ever runs over a mirror: the one git of the tool's that runs the repository's hooks, a run's commit and push, runs inside the isolation
 over the tree itself, and every other runs none.
 On Windows no open waits (`IHeldNative.WaitsOnOpens`), and a git of the tool's meets a pinned tree as it stands - below
@@ -5033,7 +5129,13 @@ place of the work's - with `GIT_WORK_TREE` the tree itself and the index of the 
 repository's own, which a question reads with no copy made and writes none; but a git that writes the tree or what its
 command line names (`mirrorsTree`) runs over the mirror's work tree too, synced as on every system, and its work comes
 back through held directories, so no write of the tool's follows a junction the work swapped in for a directory of its
-tree between git's look at a path and its open of it by name; a git
+tree between git's look at a path and its open of it by name; so does a git that meets the tree's names (`meetsTree`:
+one that writes the tree or what its command line names, or reads a file of the tree its command line names) in a tree
+whose git directories the isolation seals and whose work tree any live launch's work writes (`overWritten`, by
+`GitDirectoryPins.WorkWrites`, the one answer to whether the work writes a place) - an agent's linked worktree an
+earlier version made, a submodule's in it - over the mirror of its sealed git directories, the person's configuration
+kept whole, a git of a verb the tool has not classed refused there as over every mirror, a question there reading the
+tree itself with the sealed git directories as they stand (`GitMirrors.Sealed`); a git
 at a `.git` the tool neither made nor pinned is refused, as everywhere; and an init runs in the mirror's work tree,
 made anew for it holding nothing but the directories on the way to where it is asked and to what it makes, each one the
 tree holds as a directory of its own (`TreeMirror.Way`), and is carried into the tree by the way back, refused where a
@@ -6134,8 +6236,11 @@ request is found - among those gh lists from the branch's name, never one from a
 or opened through `GhProcess` on the repository `GitRemotes.ForgeAddress` reads from the remote's
 address (`FlowCheckout.Forge`, read with the checkout; a remote whose address names none - a path on this machine, a
 `file://` address, a path on an ssh server - is refused, 13, by `FlowCheckout.NotOnForge`, and `orient.onForge` is the
-same fact, which the shipped flow's pull request and CI wait, and `orient.ciConfigured`, read) - its host as ssh's configuration names it where the address is over ssh (`SshHostNames`, `ssh -G`, asked through `Waits` with no limit of its own and told every five minutes while it lasts), and none,
-leaving gh to read the remotes itself, where it cannot be told - against `FlowCheckout.BaseBranch`, its body the workflow's file the coordinator read and filled where the step
+same fact, which the shipped flow's pull request and CI wait, and `orient.ciConfigured`, read) - its host as ssh's configuration names it where the address is over ssh (`SshHostNames`, `ssh -G`, asked through `Waits` with no limit of its own and told every five minutes while it lasts), and as the address names it
+where that cannot be told, as gh takes it then: gh is always given the repository by name (`--repo`) and started in the
+step's own directory - the tool's state, which no work writes - with `GIT_CEILING_DIRECTORIES` its parent
+(`GhProcess.RunApartAsync`), so each git it runs - its remotes, its branch, its count of uncommitted changes - finds no
+repository, never the main checkout's, whose git directory a side-task's work may write - against `FlowCheckout.BaseBranch`, its body the workflow's file the coordinator read and filled where the step
 started (`WorkflowNamedFiles.ReadText`, the one rule the definition's check holds a named file to) and the runner wrote
 to the step's directory; `FlowReports.LeftForAPerson` names each pull request the run opened or found, and each path
 its folds changed that git ignores, as its commits answered them. Every command a
@@ -10205,6 +10310,22 @@ each said naming the variable. The test suite gives its own process a directory 
 its temporary root through it, which every child it starts inherits, so no test reads or writes what
 the machine's user keeps, and every reader of `~` still reads the machine's home.
 
+What every process of the account must share is the account's, never a variable's: the lock of every
+mirror's place and the record of what each launch's work writes (`GitWorkRecords`) are kept in
+`UserState.AccountIsolationDirectory` - `dssharness-isolation` in the cache directory each system keeps
+below a home by default, of the account's home as the system keeps it (`IHostPlatform.AccountHome`: the
+passwd entry's on Linux and macOS, read through `getpwuid_r` of the effective user, and the profile folder
+`SHGetKnownFolderPath` names by `FOLDERID_Profile` on Windows). No variable moves it - `DSSHARNESS_USER_STATE`,
+`XDG_CACHE_HOME`, `LOCALAPPDATA` and `HOME` among them - so two processes of the account given different
+state, a service's and the user's shell's, hold one lock for a place and read each other's records, and every
+launch hides that one directory of locks, whichever process launched it. `DSSHARNESS_USER_STATE` still moves
+everything else: the settings file, the heavy legs' records, the set-ups' holds and the isolation's caches,
+temporary directories and outside directories; where no variable moves those, the account's isolation
+directory is the process's own. A process whose account the system keeps no home for launches no isolated
+work (`AgentIsolation.AccountUnnamed`) and keeps no records. The test suite's machines give an account's home
+of the test process's own (`TestHost.AccountHome`); a CLI a test starts reads the real account's, where a
+record of its launches is read no more once it ends and a lock of a place gone is swept at the next launch.
+
 A waiting leg says where it stands as it starts each wait - who holds the slots, the memory in use, or
 the room and who claims it - again whenever the holders or the claimants change, and again, as it reads
 then and with how long it has waited of `maxWaitMinutes`, at least every 5 minutes: a consumer's leg
@@ -11988,7 +12109,16 @@ directory here cannot drift apart.
   every build there after the first started from clean and every such guard watched nothing,
   without a word. A file written through a link in the copy is outside it and is not staged; the
   write is warned of, and the verification refuses the copy. A tree git tracks nothing in is now
-  said, by a build and by a step that asked for its inputs held still.
+  said, by a build and by a step that asked for its inputs held still. It is built beside the index
+  git reads and put in place by git's own lock protocol (`GitClient.IndexExactlyAsync`): renamed to
+  `index.lock` where none is there, then over the index, so a git still running in the copy - a
+  build step's `git describe --dirty` refreshing the index - is never written past, nor writes past
+  it. A lock that is there is refused, naming it and saying to remove it once no git runs there:
+  git records no holder in its lock, so a lock is proved a stopped git's only where it is the
+  tool's own. That is the one a sync stopped between its two renames leaves, and it is proved by
+  the record the sync writes beside the index first - the very file the staging is, holding the
+  very bytes, which no other git's lock is, as git makes its lock a new file - and let go by the
+  next sync, as its staging and the lock git took on that are; the syncs of one copy never overlap.
 - **The copy's HEAD names the commit the tree was at** when it was read (`SyncService.CarryHistoryAsync`),
   so what a step asks git about HEAD - which commit, what a file held there - is answered in the
   copy as it is in the tree. It never was: a copy this tool made named no commit, and a clone it

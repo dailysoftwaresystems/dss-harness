@@ -87,15 +87,21 @@ public interface IGitPublisher
     /// The pull request open from <paramref name="target"/>'s head to its base, of the target's own repository; null where
     /// none is - one open from a fork's branch of the same name is none.
     /// </summary>
-    /// <param name="tree">The work tree's root, whose remotes the forge's tool reads where the target names no repository.</param>
+    /// <param name="directory">
+    /// A directory of the tool's own the forge's tool is started in, which no work writes: never the work tree, so no git
+    /// of its reads a repository there (<see cref="GhProcess.RunApartAsync"/>).
+    /// </param>
     /// <param name="target">Where the pull request is.</param>
     /// <param name="limit">How long the read may take: the step's limit; null for its own.</param>
     /// <param name="cancellationToken">Stops the call.</param>
     /// <exception cref="HarnessException">The forge could not be read (<see cref="GhProcess.RunAsync"/>'s codes).</exception>
-    Task<GitPullRequest?> FindPullRequestAsync(string tree, GitPullRequestTarget target, TimeSpan? limit, CancellationToken cancellationToken);
+    Task<GitPullRequest?> FindPullRequestAsync(string directory, GitPullRequestTarget target, TimeSpan? limit, CancellationToken cancellationToken);
 
     /// <summary>Opens a pull request from <paramref name="target"/>'s head to its base.</summary>
-    /// <param name="tree">The work tree's root, whose remotes the forge's tool reads where the target names no repository.</param>
+    /// <param name="directory">
+    /// A directory of the tool's own the forge's tool is started in, which no work writes: never the work tree, so no git
+    /// of its reads a repository there (<see cref="GhProcess.RunApartAsync"/>).
+    /// </param>
     /// <param name="target">Where the pull request is.</param>
     /// <param name="title">Its title.</param>
     /// <param name="bodyFile">The file that holds its body.</param>
@@ -104,17 +110,17 @@ public interface IGitPublisher
     /// <param name="cancellationToken">Stops the call.</param>
     /// <returns>The pull request opened.</returns>
     /// <exception cref="HarnessException">The forge would not open it (<see cref="GhProcess.RunAsync"/>'s codes), or named no address of it (<see cref="HarnessExit.CommandFailed"/>).</exception>
-    Task<GitPullRequest> OpenPullRequestAsync(string tree, GitPullRequestTarget target, string title, string bodyFile, bool draft, TimeSpan? limit, CancellationToken cancellationToken);
+    Task<GitPullRequest> OpenPullRequestAsync(string directory, GitPullRequestTarget target, string title, string bodyFile, bool draft, TimeSpan? limit, CancellationToken cancellationToken);
 }
 
 /// <summary>Where a pull request is: the repository on the forge, and the branches it goes from and to.</summary>
 /// <param name="Repository">
-/// The repository on the forge, as <c>host/owner/name</c> (<see cref="GitForgeAddress.Repository"/>); null where its
-/// remote's address names none, and the forge's tool then reads the work tree's remotes itself.
+/// The repository on the forge, as <c>host/owner/name</c> (<see cref="GitForgeAddress.Repository"/>): the forge's tool is
+/// always given it by name, and reads no work tree's remotes.
 /// </param>
 /// <param name="Base">The branch it goes to.</param>
 /// <param name="Head">The branch it comes from.</param>
-public sealed record GitPullRequestTarget(string? Repository, string Base, string Head);
+public sealed record GitPullRequestTarget(string Repository, string Base, string Head);
 
 /// <summary>A pull request: its number on the forge, and its address.</summary>
 /// <param name="Number">Its number.</param>
@@ -263,14 +269,14 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
     /// asked - every pull request open from the branch's name then read. Two thousand forks' pull requests from a branch of
     /// the same name never hide the run's own.
     /// </remarks>
-    public async Task<GitPullRequest?> FindPullRequestAsync(string tree, GitPullRequestTarget target, TimeSpan? limit, CancellationToken cancellationToken)
+    public async Task<GitPullRequest?> FindPullRequestAsync(string directory, GitPullRequestTarget target, TimeSpan? limit, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(target);
 
         for (var asked = PullRequestsAsked; ; asked = asked > int.MaxValue / 2 ? int.MaxValue : asked * 2)
         {
-            var listed = await gh.RunAsync(
-                tree,
+            var listed = await gh.RunApartAsync(
+                directory,
                 [.. PublisherCommands.FindPullRequest.Leading, .. Where(target), "--limit", asked.ToString(CultureInfo.InvariantCulture)],
                 $"so whether a pull request is open from '{target.Head}' to '{target.Base}' was NOT read",
                 limit,
@@ -321,14 +327,14 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
     internal const int PullRequestsAsked = 100;
 
     /// <inheritdoc/>
-    public async Task<GitPullRequest> OpenPullRequestAsync(string tree, GitPullRequestTarget target, string title, string bodyFile, bool draft, TimeSpan? limit, CancellationToken cancellationToken)
+    public async Task<GitPullRequest> OpenPullRequestAsync(string directory, GitPullRequestTarget target, string title, string bodyFile, bool draft, TimeSpan? limit, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentException.ThrowIfNullOrWhiteSpace(title);
         ArgumentException.ThrowIfNullOrWhiteSpace(bodyFile);
 
-        var said = await gh.RunAsync(
-            tree,
+        var said = await gh.RunApartAsync(
+            directory,
             [.. PublisherCommands.OpenPullRequest.Leading, .. Where(target), "--title", title, "--body-file", bodyFile, .. draft ? ["--draft"] : Array.Empty<string>()],
             $"so no pull request was opened from '{target.Head}' to '{target.Base}'",
             limit,
@@ -360,9 +366,9 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
                 : null;
     }
 
-    /// <summary>The arguments that say which pull request: the repository where the target names one, the base and the head.</summary>
+    /// <summary>The arguments that say which pull request: the repository, by name, the base and the head.</summary>
     private static IReadOnlyList<string> Where(GitPullRequestTarget target)
-        => [.. target.Repository is { } repository ? ["--repo", repository] : Array.Empty<string>(), "--base", target.Base, "--head", target.Head];
+        => ["--repo", target.Repository, "--base", target.Base, "--head", target.Head];
 
     /// <summary>
     /// Runs <paramref name="command"/> with <paramref name="rest"/> after its leading arguments, ended where it has not

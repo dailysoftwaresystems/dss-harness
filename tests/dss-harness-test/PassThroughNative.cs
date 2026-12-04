@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using DssHarness.Core.FileSystem;
 using Microsoft.Win32.SafeHandles;
 
@@ -73,6 +74,8 @@ internal class PassThroughNative(IHeldNative? system = null) : IHeldNative
     public virtual SafeFileHandle OpenLock(SafeFileHandle parent, string name, string path) => _system.OpenLock(parent, name, path);
 
     public virtual bool Lock(SafeFileHandle file, bool shared, bool wait, string path) => _system.Lock(file, shared, wait, path);
+
+    public virtual void Unlock(SafeFileHandle file, string path) => _system.Unlock(file, path);
 
     public virtual void Link(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path) => _system.Link(parent, name, into, newName, path);
 
@@ -237,6 +240,70 @@ internal sealed class LockWaitReached(TaskCompletionSource reached) : PassThroug
     }
 }
 
+/// <summary>This system's own way, counting the lock files it opens (<see cref="IHeldNative.OpenLock"/>).</summary>
+internal sealed class LockOpensCounted : PassThroughNative
+{
+    /// <summary>How many lock files were opened.</summary>
+    public int Opened { get; private set; }
+
+    public override SafeFileHandle OpenLock(SafeFileHandle parent, string name, string path)
+    {
+        Opened++;
+
+        return base.OpenLock(parent, name, path);
+    }
+}
+
+/// <summary>
+/// This system's own way, the locks swept by it before the first lock it takes (<see cref="MirrorLock.Sweep"/>): a file a
+/// taker opened, removed before it holds it, as another process's sweep can. Every lock taken is counted.
+/// </summary>
+/// <param name="locks">The directory of the locks.</param>
+internal sealed class SweptBeforeItsFirstHold(string locks) : PassThroughNative
+{
+    /// <summary>How many locks were taken.</summary>
+    public int Locks { get; private set; }
+
+    public override bool Lock(SafeFileHandle file, bool shared, bool wait, string path)
+    {
+        if (Locks++ == 0)
+        {
+            MirrorLock.Sweep(HeldDirectory.SystemNative, locks);
+        }
+
+        return base.Lock(file, shared, wait, path);
+    }
+}
+
+/// <summary>
+/// This system's own way, the lock file <paramref name="name"/> removed and another made at its name once the first lock
+/// is taken: a file a sweep holds, put away and made again under it by another process's taker. Every lock taken is counted.
+/// </summary>
+/// <param name="locks">The directory of the locks.</param>
+/// <param name="name">The lock's file.</param>
+internal sealed class ReplacedOnceHeld(string locks, string name) : PassThroughNative
+{
+    /// <summary>How many locks were taken.</summary>
+    public int Locks { get; private set; }
+
+    public override bool Lock(SafeFileHandle file, bool shared, bool wait, string path)
+    {
+        var taken = base.Lock(file, shared, wait, path);
+
+        if (Locks++ == 0)
+        {
+            using (var directory = HeldDirectory.Hold(Path.GetDirectoryName(locks)!, locks, make: false))
+            {
+                directory.DeleteFile(name);
+            }
+
+            File.WriteAllBytes(Path.Combine(locks, name), []);
+        }
+
+        return taken;
+    }
+}
+
 /// <summary>A file system that counts how many times each file was opened to read, passing every call on.</summary>
 /// <param name="inner">The file system every call is passed on to.</param>
 internal sealed class ReadCounting(IFileSystem inner) : PassThroughFileSystem(inner)
@@ -252,4 +319,71 @@ internal sealed class ReadCounting(IFileSystem inner) : PassThroughFileSystem(in
 
         return base.OpenRead(path);
     }
+}
+
+/// <summary>
+/// This system's own way, a copy of each handle made as its lock is taken (<see cref="IHeldNative.Lock"/>) and kept open
+/// until this is disposed: what a program the process starts holds from its start until it runs its own code - on Linux and
+/// macOS a duplicate of the descriptor (<c>dup</c>, as a fork's is), on Windows a duplicate of the handle.
+/// </summary>
+internal sealed class CopiedWhenHeld : PassThroughNative, IDisposable
+{
+    private readonly List<SafeFileHandle> _copies = [];
+
+    /// <summary>How many copies were made.</summary>
+    public int Copies => _copies.Count;
+
+    public override bool Lock(SafeFileHandle file, bool shared, bool wait, string path)
+    {
+        var taken = base.Lock(file, shared, wait, path);
+
+        if (taken)
+        {
+            _copies.Add(CopyOf(file));
+        }
+
+        return taken;
+    }
+
+    /// <summary>Closes every copy.</summary>
+    public void Dispose()
+    {
+        foreach (var copy in _copies)
+        {
+            copy.Dispose();
+        }
+    }
+
+    private static SafeFileHandle CopyOf(SafeFileHandle file)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var self = GetCurrentProcess();
+
+            return DuplicateHandle(self, file, self, out var copy, 0, false, SameAccess)
+                ? copy
+                : throw new IOException($"the handle was not copied: {Marshal.GetLastPInvokeError()}");
+        }
+
+        var descriptor = dup((int)file.DangerousGetHandle());
+
+        return descriptor >= 0
+            ? new SafeFileHandle(descriptor, ownsHandle: true)
+            : throw new IOException($"the descriptor was not copied: {Marshal.GetLastPInvokeError()}");
+    }
+
+    /// <summary>DUPLICATE_SAME_ACCESS.</summary>
+    private const uint SameAccess = 2;
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int dup(int descriptor);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DuplicateHandle(IntPtr sourceProcess, SafeFileHandle source, IntPtr targetProcess, out SafeFileHandle target, uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint options);
 }

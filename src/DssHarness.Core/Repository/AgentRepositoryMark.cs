@@ -35,61 +35,63 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
 
     /// <summary>
     /// The mark the repository at <paramref name="tree"/> carries in its own configuration file, or <see langword="null"/>
-    /// where it carries none - its <c>.git</c> is no directory, or names no key of the mark's section.
+    /// where it carries none - its <c>.git</c> is no directory, or the file names no key of the mark's section. Read by the
+    /// tool itself, as git's own parser reads the file (<see cref="GitConfigText.Read"/>), through the <c>.git</c> directory
+    /// held (<see cref="GitDirectoryFiles"/>): a <c>.git</c> that is a link is refused, never followed, and the file is opened
+    /// only where it is a regular file, so a pipe the work put in a git directory it writes is refused, never waited on - and
+    /// no git is started for it, so none is handed the file's real name to open.
     /// </summary>
-    /// <param name="gitClient">Reads the configuration file.</param>
-    /// <param name="fileSystem">Looks for the repository's <c>.git</c> directory.</param>
+    /// <param name="fileSystem">Holds the repository's <c>.git</c> directory.</param>
     /// <param name="tree">The repository's root.</param>
-    /// <param name="cancellationToken">Stops git.</param>
-    /// <exception cref="HarnessException">The configuration file could not be read (<see cref="HarnessExit.CommandFailed"/>).</exception>
-    public static async Task<AgentRepositoryMark?> ReadAsync(IGitClient gitClient, IFileSystem fileSystem, string tree, CancellationToken cancellationToken)
+    /// <exception cref="HarnessException">The configuration file could not be read, or is none git reads (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    public static AgentRepositoryMark? Read(IFileSystem fileSystem, string tree)
     {
-        ArgumentNullException.ThrowIfNull(gitClient);
         ArgumentNullException.ThrowIfNull(fileSystem);
 
-        var gitDirectory = Path.Combine(tree, ".git");
-        var configuration = Path.Combine(gitDirectory, "config");
+        var configuration = Path.Combine(tree, ".git", "config");
+        string text;
 
-        if (!fileSystem.DirectoryExists(gitDirectory) || !fileSystem.FileExists(configuration))
+        try
+        {
+            if (GitDirectoryFiles.Read(fileSystem, tree, configuration) is not { } bytes)
+            {
+                // No .git directory - nothing, or a linked worktree's file - or no file in it, as it stands now.
+                return null;
+            }
+
+            text = Encoding.UTF8.GetString(bytes);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw Unread(tree, ex.Message);
+        }
+
+        // A file that holds no header opening the section holds none of its keys, and is not parsed - whatever its values
+        // spell: a user's address, a remote's name or a path naming the tool.
+        if (!GitConfigText.MayOpenSection(text, SectionName))
         {
             return null;
         }
 
-        // A file that holds no header opening the section holds none of its keys, and git, which would read every main
-        // checkout's configuration at every command, is not asked - whatever its values spell: a user's address, a
-        // remote's name or a path naming the tool. One that cannot be read here is left to git to say.
-        if (OpensSection(fileSystem, configuration) == false)
+        IReadOnlyList<GitConfigEntry> entries;
+
+        try
+        {
+            entries = GitConfigText.Read(text);
+        }
+        catch (FormatException ex)
+        {
+            throw Unread(tree, $"'{ReportText.Printable(configuration)}' is none git reads: {ex.Message}");
+        }
+
+        // Any key of the section marks it, a subsection's among them; of each of the mark's keys, the last value given is
+        // the one git reads, and one given no value names nothing.
+        if (!entries.Any(entry => entry.Section == SectionName))
         {
             return null;
         }
 
-        var read = await gitClient
-            .RunAsync(tree, ["config", "--file", configuration, "--null", "--get-regexp", $@"^{SectionName}\."], cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
-
-        // git answers 1 where no key matches: a repository carrying no mark.
-        if (read.ExitCode == 1 && !read.TimedOut)
-        {
-            return null;
-        }
-
-        if (!read.Succeeded)
-        {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"The configuration of the repository at '{ReportText.Printable(tree)}' could not be read: {read.FailureMessage.TrimEnd('.')}.");
-        }
-
-        var values = read.StandardOutput
-            .Split('\0', StringSplitOptions.RemoveEmptyEntries)
-            .Select(entry => entry.Split('\n', 2))
-            .Where(pair => pair.Length == 2)
-            .GroupBy(pair => pair[0], StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.Last()[1], StringComparer.Ordinal);
-
-        return new AgentRepositoryMark(
-            values.GetValueOrDefault(MainCheckoutKey, string.Empty),
-            values.GetValueOrDefault(AgentKey, string.Empty));
+        return new AgentRepositoryMark(Last(entries, MainCheckoutKey), Last(entries, AgentKey));
     }
 
     /// <summary>
@@ -140,7 +142,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
                 return $"is no main checkout: git answers for it with '{ReportText.Printable(main.Path)}'";
             }
 
-            if (await ReadAsync(gitClient, fileSystem, MainCheckout, cancellationToken).ConfigureAwait(false) is not null)
+            if (Read(fileSystem, MainCheckout) is not null)
             {
                 return "is itself an agent's repository";
             }
@@ -235,21 +237,13 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
             .Any(borrowed => PathContainment.AreSame(Path.GetFullPath(borrowed), Path.GetFullPath(objects), platform.PathComparison));
     }
 
-    /// <summary>
-    /// Whether the configuration file may hold a header opening the mark's section (<see cref="GitConfigText.MayOpenSection"/>);
-    /// null where it cannot be read here.
-    /// </summary>
-    private static bool? OpensSection(IFileSystem fileSystem, string configuration)
-    {
-        try
-        {
-            return GitConfigText.MayOpenSection(fileSystem.ReadAllText(configuration), SectionName);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-    }
+    /// <summary>The last value <paramref name="entries"/> give the key <paramref name="name"/>; empty where they give none.</summary>
+    private static string Last(IReadOnlyList<GitConfigEntry> entries, string name)
+        => entries.LastOrDefault(entry => entry.Value is not null && string.Equals(entry.Name, name, StringComparison.Ordinal))?.Value ?? string.Empty;
+
+    /// <summary>The refusal of a configuration file of the repository at <paramref name="tree"/> that could not be read, saying <paramref name="why"/>.</summary>
+    private static HarnessException Unread(string tree, string why)
+        => new(HarnessExit.CommandFailed, $"The configuration of the repository at '{ReportText.Printable(tree)}' could not be read: {why.TrimEnd('.')}.");
 
     /// <summary>A path git printed, read back: one in double quotes has its C-style escapes undone, its octal ones as UTF-8 bytes.</summary>
     private static string Unquoted(string printed)

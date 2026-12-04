@@ -147,7 +147,8 @@ public sealed partial class HelpTests
     /// Where the help names this tool's per-user directory - the admission topic's records, the mutations topic's fixture -
     /// it names the variable of the tool's own that moves it, read first on every system, the isolation's caches below it,
     /// an empty value counted as unset, and the refusal of any other value that names no directory - the settings file's
-    /// and a heavy leg's; each name read from the code.
+    /// and a heavy leg's; and that the places' locks and the launches' records are the account's, which no variable moves;
+    /// each name read from the code.
     /// </summary>
     [Fact]
     public async Task TheHelp_NamesTheToolsOwnVariable_WhereverItNamesTheToolsPerUserDirectory()
@@ -162,7 +163,11 @@ public sealed partial class HelpTests
                 + "another program keeps in the home or the user data. Set empty, it counts as unset on every system, as the XDG variables' empty "
                 + "values do. Set to anything else that is not a fully qualified path, it names no directory: nothing is read "
                 + "from or kept in the default in its place - the settings file is refused as one that cannot be read, and a heavy leg, whose "
-                + "slot is kept there, is refused - each naming it.",
+                + "slot is kept there, is refused - each naming it. The lock of every mirror's place and the record of what each launch's "
+                + $"work writes are the account's, never the variable's: they are kept in {UserState.IsolationDirectoryName} in the cache "
+                + "directory each system keeps below the account's home as the system keeps it - the passwd entry's on Linux and macOS, the "
+                + $"profile folder on Windows - which no variable moves, {UserState.Variable}, XDG_CACHE_HOME, LOCALAPPDATA and HOME among "
+                + "them, so every process of the account, whatever it was given, holds one lock for a place and reads every launch's record.",
             admission,
             StringComparison.Ordinal);
         Assert.Contains(

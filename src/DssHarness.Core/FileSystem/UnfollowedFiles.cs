@@ -56,6 +56,63 @@ public static class UnfollowedFiles
     }
 
     /// <summary>
+    /// The first entry on the way to <paramref name="path"/> from <paramref name="root"/> down, <paramref name="path"/>
+    /// itself among them, that is a link - a symbolic link or a junction alike - walked by handles held from the root as the
+    /// system has it (<see cref="IFileSystem.Hold"/>): each entry asked of the directory held above it, each directory
+    /// entered by its handle, never named from the root again, so the way is the one the system takes, whatever its names
+    /// say. Null where none is: every entry a directory, or the way ending at nothing yet - which a maker makes - or at what
+    /// is no directory, which whatever follows the way refuses itself.
+    /// </summary>
+    /// <param name="fileSystem">Holds the directories.</param>
+    /// <param name="root">The place's root, which is never asked about itself.</param>
+    /// <param name="path">A path below it.</param>
+    /// <exception cref="ArgumentException"><paramref name="path"/> is not below <paramref name="root"/>.</exception>
+    /// <exception cref="IOException">The root, or a directory on the way, could not be held.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not hold one.</exception>
+    public static string? HeldLinkOnTheWay(IFileSystem fileSystem, string root, string path)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+
+        var parts = Below(root, path);
+        var place = root;
+        var held = fileSystem.Hold(root, root, make: false);
+
+        try
+        {
+            foreach (var part in parts)
+            {
+                place = Path.Combine(place, part);
+
+                switch (held.KindOf(part))
+                {
+                    case PathKind.Link:
+                        return place;
+
+                    case PathKind.Directory:
+                        var below = held.Below(part, make: false, place);
+                        held.Dispose();
+                        held = below;
+                        break;
+
+                    default:
+                        return null;
+                }
+            }
+
+            return null;
+        }
+        catch (LinkOnTheWayException)
+        {
+            // Made a link between the look and the hold: a link all the same.
+            return place;
+        }
+        finally
+        {
+            held.Dispose();
+        }
+    }
+
+    /// <summary>
     /// Whether <paramref name="path"/> lies below a link in the tree at <paramref name="tree"/>: the tree then holds
     /// nothing there, whatever the link leads to. Asked of a path before anything else is - of the file system or of git -
     /// for whatever looks it up goes through the link, out of the tree.

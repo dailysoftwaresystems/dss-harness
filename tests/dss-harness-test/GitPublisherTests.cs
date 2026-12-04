@@ -427,6 +427,40 @@ public sealed class GitPublisherTests
         Assert.Equal([100, 200, 400, 800, 1_600, 3_200], asked);
     }
 
+    /// <summary>
+    /// The forge's tool is started in the directory of the tool's own it is given, named the repository it answers for,
+    /// with git told to look for no repository above that directory: a git started as it is - the real git, in a
+    /// directory inside a work tree - finds none, where one started there without that finds the work tree's; so no git
+    /// the forge's tool runs reads, or waits on, a repository a work may have written.
+    /// </summary>
+    [Fact]
+    public async Task TheForgesTool_IsStartedInADirectoryOfTheToolsOwn_WhereGitFindsNoRepository()
+    {
+        using var temp = new TempDirectory();
+        var harness = await RepositoryAsync(temp);
+        var own = Directory.CreateDirectory(Path.Combine(temp.Path, "state", "step")).FullName;
+        var requests = new List<ProcessRequest>();
+        var runner = Substitute.For<IProcessRunner>();
+        runner.FindExecutable(GhProcess.Executable).Returns(GhProcess.Executable);
+        runner.RunAsync(Arg.Do<ProcessRequest>(requests.Add), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new ProcessResult(0, "[]", string.Empty, TimeSpan.Zero, TimedOut: false)));
+        var publisher = new GitPublisher(harness.GitClient, new GhProcess(runner, GitLocalVariables.Fixed([]), _ => null));
+
+        Assert.Null(await publisher.FindPullRequestAsync(own, new GitPullRequestTarget("github.com/acme/widgets", "main", "work"), null, Token));
+
+        var started = Assert.Single(requests);
+        Assert.Equal(own, started.WorkingDirectory);
+        Assert.Equal(["--repo", "github.com/acme/widgets"], started.Arguments.Skip(PublisherCommands.FindPullRequest.Leading.Count).Take(2));
+
+        var apart = await harness.ProcessRunner.RunAsync(
+            new ProcessRequest { FileName = "git", Arguments = ["rev-parse", "--git-dir"], WorkingDirectory = own, Environment = started.Environment },
+            Token);
+        var within = await harness.ProcessRunner.RunAsync(new ProcessRequest { FileName = "git", Arguments = ["rev-parse", "--git-dir"], WorkingDirectory = own }, Token);
+
+        Assert.Equal(128, apart.ExitCode);
+        Assert.True(within.Succeeded, within.StandardError);
+    }
+
     /// <summary>A repository with <c>a.txt</c> and <c>gone.txt</c> committed.</summary>
     private static async Task<HarnessFactory> RepositoryAsync(TempDirectory temp)
     {

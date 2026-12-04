@@ -62,6 +62,52 @@ public sealed class HostPlatformTests
     {
         Assert.Equal("tool.bat", new HostPlatform().ExecutableName("tool.bat"));
     }
+
+    /// <summary>
+    /// The account's home is the one the system keeps for the account, as the system's own readers name it beside the
+    /// tool: on Windows the profile the registry's profile list records for the account's SID; elsewhere the passwd entry
+    /// getent reads on Linux and id -P prints on macOS - never a variable of the process's. The passwd entry of another
+    /// account, root's, is read alike, which no variable of this process names.
+    /// </summary>
+    [Fact]
+    public async Task AccountHome_IsTheHomeTheSystemKeepsForTheAccount_NeverAVariablesOwn()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var account = System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value;
+            using var profile = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(Path.Join("SOFTWARE", "Microsoft", "Windows NT", "CurrentVersion", "ProfileList", account));
+
+            Assert.Equal(profile?.GetValue("ProfileImagePath") as string, new HostPlatform().AccountHome, StringComparer.OrdinalIgnoreCase);
+            return;
+        }
+
+        var own = (await OutputOfAsync("id", "-u")).Trim();
+
+        Assert.Equal(await KeptHomeAsync(own), new HostPlatform().AccountHome);
+        Assert.Equal(await KeptHomeAsync("0"), HostPlatform.PasswdHomeOf(0));
+    }
+
+    /// <summary>The home the system's passwd database keeps for the account <paramref name="account"/>, as its own reader prints the entry.</summary>
+    private static async Task<string> KeptHomeAsync(string account)
+        => (OperatingSystem.IsMacOS() ? await OutputOfAsync("id", "-P", account) : await OutputOfAsync("getent", "passwd", account)).Trim().Split(':')[^2];
+
+    /// <summary>What <paramref name="program"/> prints, given <paramref name="arguments"/>, where it ends well.</summary>
+    private static async Task<string> OutputOfAsync(string program, params string[] arguments)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo(program) { RedirectStandardOutput = true, UseShellExecute = false };
+
+        foreach (var argument in arguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var output = await process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+        await process.WaitForExitAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, process.ExitCode);
+        return output;
+    }
 }
 
 public sealed class HarnessLayoutTests

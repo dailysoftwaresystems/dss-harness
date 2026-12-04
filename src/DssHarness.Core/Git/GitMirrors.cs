@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
-using System.Security.Cryptography;
 using System.Text;
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Agents.Policy;
@@ -29,7 +28,9 @@ namespace DssHarness.Core.Git;
 /// its own, whose configuration is the work's (<see cref="GitDirectoryPin.GitMirrored"/>), it runs over the mirror of its git
 /// directories, the configuration the tool made of the work's in place of the work's, the tree itself its work tree and the
 /// index of the mirror of its git directory the one it reads, a question writing none - but a git that writes the tree,
-/// which runs over the mirror's work tree too, so no write of it follows what the work swapped in; at a <c>.git</c> the tool neither made nor
+/// which runs over the mirror's work tree too, so no write of it follows what the work swapped in, as such a git does in a
+/// tree whose git directories the isolation seals and whose work tree the work writes - an agent's linked worktree an earlier
+/// version made - over the mirror of the sealed ones (<see cref="GitDirectoryPins.WorkWrites"/>); at a <c>.git</c> the tool neither made nor
 /// pinned it is refused; and an init runs in the mirror, made anew for it (<see cref="TreeMirror.Way"/>), and is carried
 /// into the tree by the way back, refused where a repository stands where it would make one.
 /// </summary>
@@ -41,8 +42,10 @@ namespace DssHarness.Core.Git;
 /// directories alone, the work tree's synced only where one is asked below its root, so its path from there is the tree's,
 /// and nothing carried back; the verbs that open no name of the work tree of their own and may write the git directory
 /// (<see cref="AgentPolicy.GitTreelessVerbs"/>), run over the mirror of the git directories as a writer is - its work tree
-/// neither synced nor listed but where it names a file of its command line's (<see cref="AgentPolicy.GitTreelessNamingFiles"/>),
-/// as a hash of files outside the tree is (<see cref="HashesNoTreeFile"/>) - so that a fetch, a push, a reading of
+/// neither synced nor listed, as a hash of files outside the tree is (<see cref="HashesNoTreeFile"/>), but where its
+/// command line names a file of the tree or a repository at a path in it (<see cref="AgentPolicy.GitNamingForms"/>,
+/// <see cref="Naming"/>): a reader's or a writer's names then met in the mirror's work tree, synced first and carried back,
+/// and one that leads out of the tree from where it is asked, or names whole a place the work writes, refused - so that a fetch, a push, a reading of
 /// the configuration or of a credential reads the configuration the mirror holds - the person's own, kept whole, where the
 /// isolation seals the git directory, and where the work writes it the one the tool made, its remotes carried as data and
 /// reached by a transport git counts safe alone (<see cref="GitTransport"/>), running no program the work configured - but
@@ -65,15 +68,18 @@ namespace DssHarness.Core.Git;
 /// runs none.
 /// </para>
 /// <para>
-/// Each place has one lock (<see cref="MirrorLock"/>), in this process as across processes, named by the place whatever pin
-/// led there and kept in a directory of the tool's own that every launch's isolation hides (<see cref="GitDirectoryPins.Locks"/>),
-/// so no launch's work can hold it: a launch's place's holds every mirror kept in it, the nested ones of repositories of their
-/// own among them, and a submodule's or a linked worktree's place has its own. Held alone by whatever writes a mirror - its
-/// hold, its sync, a writer from its sync to its sync back - and beside each other by the gits that read one, until they
-/// have run; so nothing syncs into what git is reading or writing, no process finishes another's live sync back or clears a
-/// mirror under its git, and a process that finds the place written by another since (<see cref="MirrorLock.Stamp"/>) makes
-/// its mirrors again. A git that reads takes its shared hold after its sync's exclusive one, and meets the place again where
-/// another holder wrote it between the two, so what it reads is what its own sync made. A wait for another's hold is said
+/// Each tree has one lock (<see cref="MirrorLock"/>), in this process as across processes, named by its git directory whole
+/// whatever pin led there (<see cref="LockOf"/>) and kept in a directory of the tool's own that every launch's isolation hides
+/// (<see cref="GitDirectoryPins.Locks"/>), so no launch's work can hold it: a launch's place's holds every mirror kept in it,
+/// the nested ones of repositories of their own among them - each held under its own tree's lock beside it, the one a pin
+/// of that tree of its own takes - and a submodule's or a linked worktree's place has its own. Held alone by whatever writes
+/// a mirror - its hold, its sync, a writer from its sync to its sync back - and beside each other by the gits that read
+/// one, until they have run; so nothing syncs into what git is reading or writing, no process finishes another's live sync
+/// back or clears a mirror under its git, and a process that finds the place written by another since
+/// (<see cref="MirrorLock.Stamp"/>) makes its mirrors again. A git that reads takes its shared hold after its sync's
+/// exclusive one, and meets the place again where a holder wrote it between the two otherwise than by a sync
+/// (<see cref="MirrorLock.Writes"/>), holding that round's exclusive hold through its git; so what it reads is as fresh as
+/// its own sync made it, and it meets the place twice at most. A wait for another's hold is said
 /// (<see cref="Waits.Told"/>). The sync back is
 /// journaled before its first write; one a crash stopped part way is finished when the mirror is next held, and what it
 /// could not carry is said (<see cref="TreeMirror.Finished"/>).
@@ -107,15 +113,16 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
     /// <summary>
     /// The mirrors made, each by its place - in the git directory of the tree it mirrors - with that tree: a git directory
-    /// is one tree's, and a second tree naming the same is asked nothing over the first one's mirror.
+    /// is one tree's, and a second tree naming the same is asked nothing over the first one's mirror. Keyed as the system
+    /// compares names (<see cref="HeldDirectory.NamesComparer"/>), as the place's lock is named: one place, one mirror.
     /// </summary>
-    private readonly ConcurrentDictionary<string, Held> _mirrors = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Held> _mirrors = new(HeldDirectory.NamesComparer);
 
     /// <summary>
     /// The stamp each locked place (<see cref="MirrorLock"/>) was last given by this process, by the place: where its lock
-    /// holds another, another holder wrote the place since.
+    /// holds another, another holder wrote the place since. Keyed as the system compares names, as the lock is named.
     /// </summary>
-    private readonly ConcurrentDictionary<string, Stamped> _stamps = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Stamped> _stamps = new(HeldDirectory.NamesComparer);
 
     /// <summary>
     /// Told the tree each time a git arrives at the mirror of it while another git holds it, after the wait is said and before
@@ -135,7 +142,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// so a test tells a mirror never let go at once, by a count and never by a wait.
     /// </summary>
     /// <param name="tree">The tree's root, as pinned.</param>
-    internal int LetGo(string tree) => _mirrors.Values.Where(held => string.Equals(held.Tree, tree, StringComparison.Ordinal)).Sum(held => held.Released);
+    internal int LetGo(string tree) => _mirrors.Values.Where(held => string.Equals(held.Tree, tree, HeldDirectory.NamesCompared)).Sum(held => held.Released);
 
     /// <summary>
     /// Whether the command <paramref name="arguments"/> ask for is a question: one that reads the work tree and writes
@@ -323,11 +330,13 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// tree it is in - the tree's own, or the submodule's or linked worktree's it is asked in, or a repository of its own's,
     /// whose configuration the mirror makes (<see cref="GitDirectoryPin.GitMirrored"/>) - its git directories' mirror synced
     /// now and given git by name (<see cref="GitOver.Given"/>): a verb that reads the git directory alone with the mirror's
-    /// index of it, the mirror's work tree synced only where it is asked below the tree's root; a question with its copy of
+    /// index of it, the mirror's work tree synced only where it is asked below the tree's root or its command line names a
+    /// file of the tree (<see cref="Naming"/>); a question with its copy of
     /// the tree's index, the work tree synced now, the directory asked in and the work tree of a repository nested in the tree
     /// (<paramref name="nested"/>) as they stand in the mirror; a writer, or a verb that may write the git directory, with the
     /// mirror's index of it, staging what the mirror leaves out never (<see cref="Staged"/>), the mirror held for it until its
-    /// sync back (<see cref="GitMet.Back"/>); a verb of worktrees that writes their records where it is asked, as it always
+    /// sync back (<see cref="GitMet.Back"/>), and refused where its command line names what it cannot meet there
+    /// (<see cref="Naming"/>); a verb of worktrees that writes their records where it is asked, as it always
     /// did, where the isolation seals them, and refused where the work writes them; an init as a writer, in the mirror with no
     /// git directory given, refused where the repository it makes is not below the tree's root (<see cref="Unmade"/>); a write
     /// of a configuration the tool made,
@@ -468,16 +477,47 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         // Where no open waits (Windows), a git of the tool's meets a pinned tree as it stands - nothing there holds it - but
         // where it would read what the work wrote, or write through what the work made: in a repository of its own, whose
         // configuration is the work's (GitDirectoryPin.GitMirrored), or at a .git the tool neither made nor pinned, refused;
-        // and an init, which makes a repository in the tree. Each is met as on every system. Below a pinned root git is
+        // a git that opens names of a sealed tree the work writes (overWritten, below); and an init, which makes a repository
+        // in the tree. Each is met as on every system. Below a pinned root git is
         // never left to find its repository itself, which a .git the work made there since the judgement would be: it is
         // given the git directories the judgement found, the sealed ones as they stand (Sealed); at the root they are given
-        // as the pins give them (GitOwnSettings.Apply).
-        if (!waits && !makes && !ReadsTheWorks(pinned))
+        // as the pins give them (GitOwnSettings.Apply). A sealed tree whose alternates name objects a live launch's work may
+        // write is met over its mirror too, whose alternates name the mirror's own of them (GitDirectoryPins.BorrowsWritten).
+        var borrows = !waits && !makes && pinned is { Refused: null, Pin: { GitMirrored: false } lending } && pins.BorrowsWritten(lending, fileSystem);
+        var kind = apart ? GitVerbKind.Reader : KindOf(arguments, objects is not null);
+
+        // What the command line of a verb that opens no name of the work tree of its own names for it to open - a file, a
+        // repository at a path (AgentPolicy.GitNamingForms) - meets the sync its names need: a name of the tree over the
+        // mirror's work tree, synced and listed as a writer's; one that leads out of the tree from where it is asked, which git
+        // over the mirror would find elsewhere, or one named whole in a place the work writes, which git would open as it
+        // stands, refused. A git apart names what it opens where it runs, in a repository of its own.
+        var naming = apart || pinned.Pin is not { } namedIn ? default : Naming(arguments, directory, namedIn.Tree, pins.WorkWrites);
+
+        // A verb that opens no name of the work tree - a treeless one whose command line names nothing of the tree, and a hash
+        // of files of the caller's own outside the tree, read unfiltered - meets the mirror of the git directories alone: the
+        // work tree's neither synced nor listed, so a fold that hashes k merged files costs k syncs of the git directory and
+        // the tree once, never k times the tree. A verb that reads the git directory alone and names a file of the tree meets
+        // the tree's sync as a writer does.
+        var opensNoTree = kind is GitVerbKind.Treeless && !naming.Tree || pinned.Pin is { } hashedIn && HashesNoTreeFile(arguments, directory, hashedIn.Tree);
+        var readsNamed = naming.Tree && kind is GitVerbKind.Reader;
+
+        // Whether git opens names of the work tree that the work could have swapped a junction in on the way to, where no open
+        // waits: a git that writes the tree or what its command line names, or reads a file of the tree its command line names.
+        var meetsTree = readsNamed || !opensNoTree && kind is GitVerbKind.Writer or GitVerbKind.Treeless;
+
+        // Where no open waits, such a git in a tree whose git directories the isolation seals and whose work tree the work
+        // writes - an agent's linked worktree an earlier version made, a submodule's in it (GitDirectoryPins.WorkWrites, the
+        // one answer to whether the work writes a place) - meets it over its mirror as in a repository of its own: its work
+        // tree the mirror's, what it did carried back through held directories, so no write of it follows what the work
+        // swapped in; and so does a git of a verb the tool has not classed, which is refused there as over every mirror. A
+        // question there reads the tree itself, with the sealed git directories as they stand.
+        var overWritten = !waits && !makes && (kind is null || meetsTree)
+            && pinned is { Refused: null, Pin: { GitMirrored: false } sealedWritten } && pins.WorkWrites(sealedWritten.Tree);
+
+        if (!waits && !makes && !borrows && !overWritten && !ReadsTheWorks(pinned))
         {
             return pinned.Pin is { } sealedPin && pins.Of(directory) is null ? new GitMet(Sealed(sealedPin, directory, nested), null) : default;
         }
-
-        var kind = apart ? GitVerbKind.Reader : KindOf(arguments, objects is not null);
 
         switch (kind)
         {
@@ -494,7 +534,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             return new GitMet(null, refused);
         }
 
-        if (pinned.Pin is not { } pin || (!waits && !makes && !pin.GitMirrored))
+        if (pinned.Pin is not { } pin || (!waits && !makes && !borrows && !overWritten && !pin.GitMirrored))
         {
             return default;
         }
@@ -517,7 +557,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         // holds no repository the tree holds to make again: one that stands where it would make one is refused.
         var target = string.Empty;
 
-        if (makes && (Unmade(arguments, directory, pin.Tree, out target) ?? (waits ? null : Standing(target))) is { } unmade)
+        if (makes && (Unmade(arguments, directory, pin.Tree, out target) ?? Linked(target) ?? (waits ? null : Standing(target))) is { } unmade)
         {
             return new GitMet(
                 null,
@@ -525,20 +565,28 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 + $"there in the tree's mirror, which the isolation seals, and carried into the tree, and {unmade}");
         }
 
+        if (naming.Refused is { } unnamed)
+        {
+            return new GitMet(null, $"'git {string.Join(' ', arguments)}' is refused in '{directory}', a tree an isolated agent works over: {unnamed}");
+        }
+
         // A repository of its own is mirrored in the place of the launch's tree it is met below, which the isolation hides,
-        // that tree's mirror held first: its hold clears what a crash left in the place, nested mirrors among it. Each place
-        // has one lock, named by the place itself, whatever pin led there (MirrorLock): a nested mirror's is the place it is
-        // kept in, the launch's, and a submodule's or a linked worktree's its own, met below a launch's tree or pinned as one.
+        // that tree's mirror held first: its hold clears what a crash left in the place, nested mirrors among it. One tree,
+        // one lock, whatever pin led there - named by its git directory whole as the system names it (LockOf, MirrorLock): a
+        // submodule's or a linked worktree's its own, met below a launch's tree or pinned as one; and a nested mirror held
+        // under the lock of the place it is kept in, the launch's, and its own tree's lock beside it - the one a pin of that
+        // tree of its own takes - so no two gits carry what they did into one tree under two locks.
         var launch = pin.From ?? pin;
         var launchPlace = Path.Join(launch.GitDirectory, PlaceName);
         var nestedOwn = pin is { GitMirrored: true, From: not null };
         var place = nestedOwn
-            ? Path.Join(launchPlace, TreeMirror.Below, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(pin.Tree))))
+            ? Path.Join(launchPlace, TreeMirror.Below, HeldDirectory.KeyOf(pin.Tree))
             : Path.Join(pin.GitDirectory, PlaceName);
-        var locked = nestedOwn ? launchPlace : place;
+        var locked = LockOf(Native, nestedOwn ? launch.GitDirectory : pin.GitDirectory);
+        var treeLock = nestedOwn ? LockOf(Native, pin.GitDirectory) : null;
         var held = HeldFor(pin, place, locked, pins);
 
-        if (!string.Equals(held.Tree, pin.Tree, StringComparison.Ordinal))
+        if (!string.Equals(held.Tree, pin.Tree, HeldDirectory.NamesCompared))
         {
             return new GitMet(
                 null,
@@ -546,68 +594,94 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 + $"no git of the tool's is run over '{pin.Tree}'");
         }
 
-        // A verb that opens no name of the work tree - a treeless one that names no file of its command line's, and a hash of
-        // files of the caller's own outside the tree, read unfiltered - meets the mirror of the git directories alone: the
-        // work tree's neither synced nor listed, so a fold that hashes k merged files costs k syncs of the git directory and
-        // the tree once, never k times the tree.
-        var opensNoTree = kind is GitVerbKind.Treeless && !AgentPolicy.GitTreelessNamingFiles.Contains(arguments[GitHooks.SubcommandAt(arguments)])
-            || HashesNoTreeFile(arguments, directory, pin.Tree);
-
         // A verb that reads the git directory alone, a listing of the worktrees among them and a hash of files outside the
         // tree into a store of its own, meets the work tree's mirror only where it is asked below the tree's root, so its path
-        // from the root is the tree's.
+        // from the root is the tree's, or where its command line names a file of the tree (readsNamed).
         var reads = kind is GitVerbKind.Reader || lists is true || opensNoTree && kind is GitVerbKind.Question;
 
-        // The work tree is mirrored where an open can wait; and where none can, for a git that writes the tree or what its
-        // command line names in a repository of its own, whose tree the work writes: its writes go to the mirror's work tree
-        // and come back through held directories, never through a junction the work swapped in for a directory of its tree,
-        // which git's own look at a path and its open of it by name leave room for.
-        var mirrorsTree = waits || (pin.GitMirrored && !makes && !opensNoTree && kind is GitVerbKind.Writer or GitVerbKind.Treeless);
+        // The work tree is mirrored where an open can wait; and where none can, for a git that meets the tree's names
+        // (meetsTree) in a repository of its own, whose tree the work writes, or in a sealed tree the work writes
+        // (overWritten): its writes go to the mirror's work tree and come back through held directories, and what it reads is
+        // the mirror's, never through a junction the work swapped in for a directory of its tree, which git's own look at a
+        // path and its open of it by name leave room for.
+        var mirrorsTree = waits || !makes && (pin.GitMirrored || overWritten) && meetsTree;
+
+        // A git that reads the place - a question, a reader - brings the mirror up to date and writes nothing else there.
+        var readsAlone = reads || kind is GitVerbKind.Question;
 
         // Whatever writes a mirror holds its place's lock alone - its hold, its sync, a writer to its sync back - in this
         // process as in another, and a git that reads it holds the lock beside the others that read: nothing syncs into what
         // git is reading or writing, and no process finishes another's live sync back or clears a mirror under its git. A
-        // git that reads takes its shared hold once its sync's exclusive one is let go, and where the stamp it then reads is
-        // not the one its own sync wrote, another holder wrote the place between the two: what it synced is not what git
-        // would read, and it meets the place again, until no holder came between.
-        while (true)
+        // git that reads takes its shared hold once its sync's exclusive one is let go, and where the stamp it then reads
+        // counts a holder that wrote the place since its own (MirrorLock.Writes) - a mirror made again, a git that wrote -
+        // what it synced is not what git would read, and it meets the place again, holding that round's exclusive hold through
+        // its git: no holder comes between, so it meets the place twice at most however many come and go. One that only
+        // brought the mirror up to date between - another question's sync - leaves a mirror as fresh as its own, and it reads
+        // it: concurrent questions sync once each.
+        for (var round = 0; ; round++)
         {
             var exclusive = await MirrorLock.TakeAsync(Native, pins.Locks, locked, shared: false, Waits.Told, () => Waiting?.Invoke(pin.Tree), cancellationToken).ConfigureAwait(false);
+            MirrorLock? ownHold = null;
             var handed = false;
-            string written;
+            long writes;
             GitMet met;
 
             try
             {
+                if (treeLock is not null)
+                {
+                    ownHold = await MirrorLock.TakeAsync(Native, pins.Locks, treeLock, shared: false, Waits.Told, () => Waiting?.Invoke(pin.Tree), cancellationToken).ConfigureAwait(false);
+                }
+
                 // Where another holder wrote the place since this process last did, what this process's mirrors of it knew is no
                 // more - its walk's records, its copy of the index, a nested mirror's very directories - and each is made again;
-                // the stamp written anew now, so every other holder knows the same of its own.
+                // the stamp written anew now, so every other holder knows the same of its own, counting a write where a mirror is
+                // made - none held yet, or one dropped just now - or the git writes.
                 var stamps = _stamps.GetOrAdd(locked, _ => new Stamped());
+                var dropped = !string.Equals(exclusive.Stamp, stamps.Last, StringComparison.Ordinal);
 
-                if (!string.Equals(exclusive.Stamp, stamps.Last, StringComparison.Ordinal))
+                if (dropped)
                 {
-                    foreach (var one in _mirrors.Values.Where(one => string.Equals(one.Locked, locked, StringComparison.Ordinal)))
+                    foreach (var one in _mirrors.Values.Where(one => string.Equals(one.Locked, locked, HeldDirectory.NamesCompared)))
                     {
                         one.Drop();
                     }
                 }
 
-                written = exclusive.Restamp();
-                stamps.Last = written;
+                var launchHeld = nestedOwn ? HeldFor(launch, launchPlace, locked, pins) : null;
+                stamps.Last = exclusive.Restamp(writes: !held.Holds || launchHeld is { Holds: false } || !readsAlone);
+                writes = exclusive.Writes;
 
-                if (pin is { GitMirrored: true, From: { } from })
+                if (launchHeld is not null)
                 {
-                    _ = HeldFor(from, locked, locked, pins).Mirror();
-                    HeldDirectory.Hold(Native, locked, Path.Join(locked, TreeMirror.Below), make: true).Dispose();
+                    _ = launchHeld.Mirror();
+                    HeldDirectory.Hold(Native, launchPlace, Path.Join(launchPlace, TreeMirror.Below), make: true).Dispose();
                 }
 
-                met = await MetAsync(held.Mirror(), exclusive).ConfigureAwait(false);
+                var holds = new PlaceHolds(exclusive, ownHold);
+                met = await MetAsync(held.Mirror(), holds).ConfigureAwait(false);
                 handed = met.Back is not null;
+
+                // A git that reads, meeting the place again, holds this round's hold through its git.
+                if (!handed && round > 0 && (met.Over is not null || met.Objects is not null))
+                {
+                    handed = true;
+                    met = met with
+                    {
+                        Back = () =>
+                        {
+                            holds.Dispose();
+                            held.Let();
+                            return null;
+                        },
+                    };
+                }
             }
             finally
             {
                 if (!handed)
                 {
+                    ownHold?.Dispose();
                     exclusive.Dispose();
                     held.Let();
                 }
@@ -627,7 +701,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
             var reading = await MirrorLock.TakeAsync(Native, pins.Locks, locked, shared: true, Waits.Told, () => Waiting?.Invoke(pin.Tree), cancellationToken).ConfigureAwait(false);
 
-            if (string.Equals(reading.Stamp, written, StringComparison.Ordinal))
+            if (reading.Writes == writes)
             {
                 return met with
                 {
@@ -642,7 +716,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             reading.Dispose();
         }
 
-        async Task<GitMet> MetAsync(TreeMirror mirror, MirrorLock exclusive)
+        async Task<GitMet> MetAsync(TreeMirror mirror, PlaceHolds exclusive)
         {
             // What a sync back a crash left part way could not carry, said once.
             if (!held.FinishedTold)
@@ -659,7 +733,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
             // The work tree is mirrored where it is (mirrorsTree). Elsewhere git is given the tree itself, and an init the
             // mirror's work tree made anew holding the directories on the way to where it is asked and to what it makes.
-            if (mirrorsTree && (!(reads || opensNoTree) || Relative(directory).Length > 0))
+            if (mirrorsTree && (!(reads || opensNoTree) || readsNamed || Relative(directory).Length > 0))
             {
                 mirror.Sync(cancellationToken);
             }
@@ -728,6 +802,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 new(mirror.GitPath, pin.CommonDirectory), new(common.FinalPath(), pin.CommonDirectory),
                 new(mirror.GitDirectoryPath, pin.GitDirectory), new(own.FinalPath(), pin.GitDirectory),
                 .. mirror.Included,
+                .. mirror.Borrowed,
             ]);
 
             // Where git works over the mirror: the git directories' mirrors, the index of the one of the tree's own git directory;
@@ -754,7 +829,9 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                     return new GitMet(null, unstaged);
                 }
 
-                var baseline = mirror.Listed(cancellationToken, tree: !opensNoTree);
+                // The mirror's work tree is weighed only where git works over it: never for a verb that opens no name of it,
+                // nor where git is given the tree itself.
+                var baseline = mirror.Listed(cancellationToken, tree: !opensNoTree && (mirrorsTree || makes));
 
                 return new GitMet(over, null)
                 {
@@ -813,6 +890,23 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             => pins.Above(at, fileSystem).Pin is { } there && string.Equals(there.Tree, at, HeldDirectory.NamesCompared)
                 ? $"'{at}' holds a repository already, which no mirror holds where no open waits, so none is made there again"
                 : null;
+
+        // The way from the tree's root to where an init makes its repository, as the system has it - walked by handles held
+        // from the root, never by its names alone (Unmade): a link on it, one the work made, would lead git wherever it leads -
+        // into a git directory, out of the tree - over the mirror, which holds the tree's links as links, as where it stands.
+        string? Linked(string at)
+        {
+            try
+            {
+                return UnfollowedFiles.HeldLinkOnTheWay(fileSystem, pin.Tree, at) is { } link
+                    ? $"'{link}', on the way to '{at}', is a link, which git would follow wherever it leads - into a git directory, or out of the tree"
+                    : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return $"the way to '{at}' could not be held from the tree's root ({ex.Message.TrimEnd('.')})";
+            }
+        }
 
         // A path of the tree from its root, by its names; null where it is no path of the tree.
         string? Below(string path)
@@ -968,6 +1062,153 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         }
 
         return unfiltered && (files > 0 || stdin);
+    }
+
+    /// <summary>
+    /// What the names the command line <paramref name="arguments"/> gives a verb that opens no name of the work tree of its
+    /// own to open (<see cref="AgentPolicy.GitNamingForms"/>) need of a git of the tool's asked in <paramref name="directory"/>,
+    /// over the mirror of the tree <paramref name="tree"/>: whether one is a name of the tree - git, run over the mirror, then
+    /// opens the mirror's, synced first and carried back - or the verb opens one whatever it names; and why one cannot be met,
+    /// null where each can: a name that leads out of the tree from where it is asked, which git over the mirror would find
+    /// elsewhere; one named whole in a place the work writes (<paramref name="workWrites"/>), which git would open as it
+    /// stands; and a form that lets its input name what it opens. A name given whole of a place no work writes is git's to
+    /// open as it stands. The input (<c>-</c>), and an address git reaches by another transport than a path on this machine
+    /// (<see cref="GitTransport.Of"/>), name nothing.
+    /// </summary>
+    /// <param name="arguments">The command's arguments, as git takes them.</param>
+    /// <param name="directory">The directory git is asked in, in the tree.</param>
+    /// <param name="tree">The pinned tree's root.</param>
+    /// <param name="workWrites">Whether any live launch's work writes a place, whole (<see cref="GitDirectoryPins.WorkWrites"/>).</param>
+    internal static (bool Tree, string? Refused) Naming(IReadOnlyList<string> arguments, string directory, string tree, Func<string, bool> workWrites)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+        ArgumentNullException.ThrowIfNull(workWrites);
+
+        var at = GitHooks.SubcommandAt(arguments);
+
+        if (at < 0 || at >= arguments.Count || !AgentPolicy.GitNamingForms.TryGetValue(arguments[at], out var form))
+        {
+            return (false, null);
+        }
+
+        if (form.Always)
+        {
+            return (true, null);
+        }
+
+        var inTree = false;
+
+        foreach (var (option, given) in NamesOf(arguments, at, form))
+        {
+            if (option is not null && form.Unweighed?.Contains(option, StringComparer.Ordinal) is true)
+            {
+                return (inTree, $"its option '{option}' lets its input name the files it opens, which the tool cannot weigh");
+            }
+
+            var name = form.Repositories && given.StartsWith(FileScheme, StringComparison.Ordinal) ? given[FileScheme.Length..] : given;
+
+            if (name.Length == 0 || name == "-" || (form.Repositories && GitTransport.Of(given) != "file"))
+            {
+                continue;
+            }
+
+            var named = option is null ? $"it names '{given}'" : $"its option '{option}' names '{given}'";
+            var whole = Path.GetFullPath(name, directory);
+
+            if (!Path.IsPathFullyQualified(name))
+            {
+                if (!PathContainment.IsInsideOrSame(Path.TrimEndingDirectorySeparator(tree), whole, HeldDirectory.NamesCompared))
+                {
+                    return (inTree, $"{named}, which leads to '{whole}', out of the tree from where it is asked, and git runs over the tree's "
+                        + "mirror, where that name leads elsewhere - a name out of the tree is given whole");
+                }
+
+                inTree = true;
+            }
+            else if (workWrites(whole))
+            {
+                return (inTree, $"{named}, a place an isolated agent's work writes, which git would open as it stands - a file of the tree is "
+                    + "named from where git is asked, so git opens it over the tree's mirror");
+            }
+        }
+
+        return (inTree, null);
+    }
+
+    /// <summary>The start of an address of a repository at a path on this machine, which git reads as the path after it.</summary>
+    private const string FileScheme = "file://";
+
+    /// <summary>
+    /// The names <paramref name="arguments"/> give past their verb at <paramref name="at"/> as <paramref name="form"/> reads
+    /// them (<see cref="GitNamedForm"/>), each with the option that names it - null for an operand - and each option that lets
+    /// the input name what the verb opens (<see cref="GitNamedForm.Unweighed"/>), with an empty name. Linear in the words.
+    /// </summary>
+    private static IEnumerable<(string? Option, string Name)> NamesOf(IReadOnlyList<string> arguments, int at, GitNamedForm form)
+    {
+        var operands = false;
+
+        for (var i = at + 1; i < arguments.Count; i++)
+        {
+            var word = arguments[i];
+
+            if (operands || word.Length < 2 || word[0] != '-')
+            {
+                if (form.Operands)
+                {
+                    yield return (null, word);
+                }
+            }
+            else if (word is "--" or "--end-of-options")
+            {
+                operands = true;
+            }
+            else if (word[1] == '-')
+            {
+                // A long option, by its whole name or any start of it, as git takes a start for the option it begins.
+                var name = word.Split('=', 2)[0];
+
+                if (name.Length <= 2)
+                {
+                    continue;
+                }
+
+                if (form.Unweighed?.FirstOrDefault(option => option.StartsWith(name, StringComparison.Ordinal)) is { } unweighed)
+                {
+                    yield return (unweighed, string.Empty);
+                }
+                else if (form.Options.FirstOrDefault(option => option.Length > 2 && option.StartsWith(name, StringComparison.Ordinal)) is { } option)
+                {
+                    if (word.Length > name.Length)
+                    {
+                        yield return (option, word[(name.Length + 1)..]);
+                    }
+                    else if (i + 1 < arguments.Count)
+                    {
+                        yield return (option, arguments[++i]);
+                    }
+                }
+            }
+            else
+            {
+                // A cluster of short options: the first that names takes the rest of the word, or the next word.
+                for (var letter = 1; letter < word.Length; letter++)
+                {
+                    if (form.Options.FirstOrDefault(option => option.Length == 2 && option[1] == word[letter]) is { } option)
+                    {
+                        if (letter + 1 < word.Length)
+                        {
+                            yield return (option, word[(letter + 1)..]);
+                        }
+                        else if (i + 1 < arguments.Count)
+                        {
+                            yield return (option, arguments[++i]);
+                        }
+
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>Whether the command <paramref name="arguments"/> ask for is git's <c>init</c>, which makes a repository where it is asked.</summary>
@@ -1158,7 +1399,24 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// the git directory.
     /// </summary>
     private Held HeldFor(GitDirectoryPin pin, string place, string locked, GitDirectoryPins pins)
-        => _mirrors.GetOrAdd(place, _ => new Held(pin.Tree, locked, () => TreeMirror.Hold(Native, new HiddenPlaces(fileSystem, pin.Hidden, []), pin.Tree, pin.GitDirectory, place, pin.GitMirrored, () => pins.ObjectDirectories, pin.CommonDirectory, pin.WorkWrites, (pin.From ?? pin).Tree, () => pins.SealedConfigurations)));
+        => _mirrors.GetOrAdd(place, _ => new Held(pin.Tree, locked, () => TreeMirror.Hold(Native, new HiddenPlaces(fileSystem, pin.Hidden, []), pin.Tree, pin.GitDirectory, place, pin.GitMirrored, () => pins.ObjectStores, pin.CommonDirectory, pins.WorkWrites, (pin.From ?? pin).Tree, () => pins.SealedConfigurations)));
+
+    /// <summary>
+    /// The place whose lock holds the mirror of the tree whose git directory is <paramref name="gitDirectory"/>
+    /// (<see cref="MirrorLock.PathOf"/>): the place a pin of that tree of its own keeps its mirror in, the git directory whole
+    /// as the system names it, every link on the way followed - so every route to one tree, a pin of its own or one met below
+    /// a launch's tree, under any spelling, takes the one lock.
+    /// </summary>
+    /// <param name="native">How the git directory is held.</param>
+    /// <param name="gitDirectory">The tree's own git directory.</param>
+    /// <exception cref="IOException">The git directory could not be held, or the system would not name it.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not open it.</exception>
+    internal static string LockOf(IHeldNative native, string gitDirectory)
+    {
+        using var held = HeldDirectory.Hold(native, gitDirectory, gitDirectory, make: false);
+
+        return Path.Join(held.FinalPath(), PlaceName);
+    }
 
     /// <summary>
     /// The one place an answer over a mirror is made to say nothing of what the mirror leaves out, never that it is gone:
@@ -1269,7 +1527,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// go for the next git. The failure, where nothing could be carried, said and answered.
     /// </summary>
     /// <returns>Why what git did could not be carried to the tree; null where it was, but for what is said.</returns>
-    private static string? Back(Held held, MirrorLock exclusive, TreeMirror mirror, MirrorListing baseline, IReadOnlyList<LeftOutOf> leftOut, string tree, Action<string> say)
+    private static string? Back(Held held, PlaceHolds exclusive, TreeMirror mirror, MirrorListing baseline, IReadOnlyList<LeftOutOf> leftOut, string tree, Action<string> say)
     {
         try
         {
@@ -1686,6 +1944,18 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         /// <summary>How many times a git let the mirror go (<see cref="Let"/>).</summary>
         public int Released => Volatile.Read(ref _released);
 
+        /// <summary>Whether a mirror is made - none before the first ask, nor after a <see cref="Drop"/> - so the next ask makes none.</summary>
+        public bool Holds
+        {
+            get
+            {
+                lock (_making)
+                {
+                    return _mirror is not null;
+                }
+            }
+        }
+
         /// <summary>Counts a git's letting the mirror go, its lock let go: the count a test orders gits by.</summary>
         public void Let() => Interlocked.Increment(ref _released);
 
@@ -1703,6 +1973,22 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
         /// <summary>What the configurations the tool made did not carry when it was last said (<see cref="Narrowed"/>), joined; null before any.</summary>
         public string? NarrowedTold { get; set; }
+    }
+}
+
+/// <summary>
+/// The exclusive holds a git of the tool's takes of its place: the lock of the place it is kept in, and, for a nested mirror,
+/// its own tree's lock beside it (<see cref="GitMirrors.LockOf"/>) - let go together, its own tree's first.
+/// </summary>
+/// <param name="place">The hold of the place's lock.</param>
+/// <param name="tree">The hold of a nested mirror's own tree's lock; none where null.</param>
+internal sealed class PlaceHolds(MirrorLock place, MirrorLock? tree) : IDisposable
+{
+    /// <summary>Lets both go.</summary>
+    public void Dispose()
+    {
+        tree?.Dispose();
+        place.Dispose();
     }
 }
 
@@ -1782,8 +2068,10 @@ internal sealed record GitAnswered(IReadOnlyList<KeyValuePair<string, string>> S
     /// <paramref name="text"/>, an answer of git over the mirror, with each mention of a directory of the mirror by one of
     /// <see cref="Spellings"/> - one that starts no deeper in another path and ends there, or goes on below it, and no name
     /// that merely starts or ends the same - as the directory it stands for, the longest spelling first, so one that holds
-    /// another is taken whole; each spelling as <paramref name="encoding"/> reads its bytes, as the answer was read: linear in
-    /// the answer's length for each spelling.
+    /// another is taken whole; each spelling as <paramref name="encoding"/> reads its bytes, as the answer was read, and also
+    /// as git spells a path where the system's separator is no slash - each separator a slash, as git prints an alternate or
+    /// a git directory on Windows - standing for the directory spelt the same way: linear in the answer's length for each
+    /// spelling.
     /// </summary>
     /// <param name="text">The answer, as read.</param>
     /// <param name="encoding">How the answer was read; UTF-8 where null.</param>
@@ -1791,7 +2079,11 @@ internal sealed record GitAnswered(IReadOnlyList<KeyValuePair<string, string>> S
     {
         ArgumentNullException.ThrowIfNull(text);
 
-        foreach (var (spelled, real) in Spellings.DistinctBy(pair => pair.Key, StringComparer.Ordinal).OrderByDescending(pair => pair.Key.Length))
+        var spellings = Path.DirectorySeparatorChar == '/'
+            ? Spellings
+            : [.. Spellings, .. Spellings.Select(pair => new KeyValuePair<string, string>(Slashed(pair.Key), Slashed(pair.Value)))];
+
+        foreach (var (spelled, real) in spellings.DistinctBy(pair => pair.Key, StringComparer.Ordinal).OrderByDescending(pair => pair.Key.Length))
         {
             var from = encoding is null ? spelled : encoding.GetString(Encoding.UTF8.GetBytes(spelled));
             var into = encoding is null ? real : encoding.GetString(Encoding.UTF8.GetBytes(real));
@@ -1821,6 +2113,9 @@ internal sealed record GitAnswered(IReadOnlyList<KeyValuePair<string, string>> S
 
     /// <summary>Whether <paramref name="character"/> may go on a name past where a spelling of the mirror starts or ends: then it is another name's.</summary>
     private static bool Named(char character) => char.IsLetterOrDigit(character) || character is '.' or '-' or '_';
+
+    /// <summary><paramref name="path"/> as git spells it, each of the system's separators a slash.</summary>
+    private static string Slashed(string path) => path.Replace(Path.DirectorySeparatorChar, '/');
 }
 
 /// <summary>How a command that stages from the work tree runs over a mirror (<see cref="GitMirrors.Staged"/>).</summary>

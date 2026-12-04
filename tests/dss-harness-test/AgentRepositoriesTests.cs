@@ -426,7 +426,7 @@ public sealed class AgentRepositoriesTests
     /// <param name="asked">The command the tree is taken away at.</param>
     /// <param name="started">Whether git had started in it when it went.</param>
     [Theory]
-    [InlineData("config", false)]
+    [InlineData("count-objects", false)]
     [InlineData("count-objects", true)]
     public async Task BelowAnOrchestrator_ARepositoryTakenAwayAsItIsAsked_IsNothing(string asked, bool started)
     {
@@ -661,6 +661,65 @@ public sealed class AgentRepositoriesTests
         Assert.True(Directory.Exists(Path.Combine(path, ".git")));
     }
 
+    /// <summary>
+    /// A link on the way to where the agent's repository is made inside the main checkout - one a work over it made,
+    /// leading into the main checkout's git directory - refuses the making, naming it, before anything is made: the way is
+    /// walked by handles held from the main checkout's root, never by its names alone, so neither the directory nor the
+    /// repository is made where the link leads, and no commit is kept alive for it.
+    /// </summary>
+    [Fact]
+    public async Task ALinkOnTheWayToTheAgentsRepository_RefusesTheMaking_AndNothingIsMadeWhereItLeads()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeGitRepositoryAsync(temp.Path, Token);
+        var main = (await harness.GitClient.GetMainWorktreeAsync(temp.Path, Token))!.Path;
+        var modules = Directory.CreateDirectory(Path.Combine(main, ".git", "modules")).FullName;
+        var trees = Path.GetFullPath(Path.Combine(main, "trees"));
+        TestLinks.DirectoryLink(trees, modules);
+        var path = Path.Combine(trees, "o1", "a");
+
+        var made = await Repositories(harness).MakeAsync(main, Address, path, Token);
+
+        Assert.Equal(HarnessExit.Refused, made.Failure!.ExitCode);
+        Assert.Equal(
+            $"'{trees}', on the way to '{path}', where the repository 'o1/a' works in is made, is a link, which the making would follow "
+                + "wherever it leads - into the main checkout's git directory, or out of it: remove it, or make it a directory. Nothing was created.",
+            made.Failure.Message);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(modules));
+        Assert.Null(await harness.GitClient.ResolveCommitAsync(main, "refs/harness/worktree-base/o1/a", Token));
+    }
+
+    /// <summary>
+    /// A link made on the way after it was looked at - here as the directory is about to be made - is never followed: the
+    /// directory is made by handles held from the main checkout's root, so the making fails naming the link, nothing is made
+    /// where it leads, the take-back never follows it either, and the commit kept alive for it is let go.
+    /// </summary>
+    [Fact]
+    public async Task ALinkMadeOnTheWayAfterTheLook_IsNeverFollowed_ByTheMakingNorTheTakeBack()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeGitRepositoryAsync(temp.Path, Token);
+        var main = (await harness.GitClient.GetMainWorktreeAsync(temp.Path, Token))!.Path;
+        var modules = Directory.CreateDirectory(Path.Combine(main, ".git", "modules")).FullName;
+        var trees = Path.GetFullPath(Path.Combine(main, "trees"));
+        var path = Path.Combine(trees, "o1", "a");
+        var linking = new LinksAtTheFirstMakingHold(harness.FileSystem, () => TestLinks.DirectoryLink(trees, modules));
+        var repositories = new AgentRepositories(harness.GitClient, linking, harness.Platform);
+
+        var made = await repositories.MakeAsync(main, Address, path, Token);
+
+        Assert.Equal((1, HarnessExit.CommandFailed), (linking.Linked, made.Failure!.ExitCode));
+        Assert.Equal(
+            $"The repository 'o1/a' works in could not be made at '{path}': '{trees}', on the way to it, became a link once it was looked at, "
+                + $"which the making never follows. What was made of it was taken back, but '{path}' is reached through the link '{trees}', which "
+                + "the take-back never follows: what is there was left as it stands.",
+            made.Failure.Message);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(modules));
+        Assert.Null(await harness.GitClient.ResolveCommitAsync(main, "refs/harness/worktree-base/o1/a", Token));
+    }
+
     /// <summary>The worktree service on <paramref name="fileSystem"/> - and on <paramref name="gitClient"/>, where one is given - everything else the harness's own.</summary>
     private static WorktreeService Service(HarnessFactory harness, IFileSystem fileSystem, IGitClient? gitClient = null)
         => new(harness.ContextLoader, gitClient ?? harness.GitClient, fileSystem, harness.PathBudget, harness.Platform, harness.Output, harness.HostCopies, harness.Local(fileSystem), harness.RunLock, harness.ProcessContext);
@@ -682,6 +741,24 @@ public sealed class AgentRepositoriesTests
             }
 
             return base.FindHeld(path, cancellationToken);
+        }
+    }
+
+    /// <summary>The real file system, except that the first hold that makes what it holds runs <paramref name="link"/> first, as a work would meanwhile.</summary>
+    private sealed class LinksAtTheFirstMakingHold(IFileSystem inner, Action link) : PassThroughFileSystem(inner)
+    {
+        /// <summary>How many times the link ran.</summary>
+        public int Linked { get; private set; }
+
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+        {
+            if (make && Linked == 0)
+            {
+                Linked++;
+                link();
+            }
+
+            return base.Hold(anchor, directory, make, asked);
         }
     }
 

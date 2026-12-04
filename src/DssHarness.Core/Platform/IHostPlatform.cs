@@ -32,6 +32,16 @@ public interface IHostPlatform
     string HomeDirectory { get; }
 
     /// <summary>
+    /// The home of the account this process runs as, as the system keeps it for the account - on Linux and macOS its
+    /// passwd entry's, on Windows the profile folder its known-folder id names - which no variable of the process moves,
+    /// where <see cref="HomeDirectory"/> is the one the process was given; <see langword="null"/> where the system keeps
+    /// none for the account, or names none. What every process of the account agrees on, whatever environment each was
+    /// started with: the lock of every mirror's place and the record of what each launch's work writes are kept below it
+    /// (<see cref="UserState.AccountIsolationDirectory"/>).
+    /// </summary>
+    string? AccountHome { get; }
+
+    /// <summary>
     /// Whether this process itself runs elevated - as root or as an administrator - which is the
     /// runtime's own answer. No agent of this tool starts while it does: every rule of the agents'
     /// policy assumes a user's powers, so a tool elevated past them refuses to start one rather than

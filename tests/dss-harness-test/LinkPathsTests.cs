@@ -169,7 +169,9 @@ public sealed class LinkPathsTests
 
     /// <summary>
     /// What is further down than the system looks up at once is left as it is spelt, though a link can be there, and one
-    /// that is reached by a shorter path is followed: whether one is there cannot be told of the longer.
+    /// that is reached by a shorter path is followed: whether one is there cannot be told of the longer. Through a link on
+    /// the way the system's own word tells it, never the path's length: macOS counts what that link says with the rest of
+    /// the path against its bound, as BSD's lookup does, and Linux counts no such sum.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -179,13 +181,63 @@ public sealed class LinkPathsTests
 
         using var temp = new TempDirectory();
         var real = LinkPaths.Resolve(temp.Path);
-        using var deep = new DeepLink(temp, temp.WriteFile("note.txt", "note"));
+        var note = temp.WriteFile("note.txt", "note");
+        using var deep = new DeepLink(temp, note);
 
         Assert.Equal("note", File.ReadAllText(deep.Link));
         Assert.Equal(Path.Combine(real, "note.txt"), LinkPaths.Resolve(temp.Combine("near")));
         Assert.Equal(Path.Combine(real, Path.GetRelativePath(temp.Path, deep.Whole)), LinkPaths.Resolve(deep.Link));
+        Assert.Equal(note, LinkPaths.TargetOf(deep.Link)?.Path);
         Assert.Throws<PathTooLongException>(() => LinkPaths.TargetOf(deep.Whole));
-        Assert.Null(LinkPaths.TargetOf(temp.Combine("note.txt")));
+        Assert.Null(LinkPaths.TargetOf(note));
+
+        if (OperatingSystem.IsMacOS())
+        {
+            Assert.Throws<PathTooLongException>(() => LinkPaths.TargetOf(deep.ThroughWhole));
+        }
+        else
+        {
+            Assert.Equal(note, LinkPaths.TargetOf(deep.ThroughWhole)?.Path);
+        }
+    }
+
+    /// <summary>
+    /// What a link says is none only where the system says none is there: nothing is, what is there is no link, or a name on
+    /// the way is no directory. A name longer than the system takes - than any name a directory on Linux holds, and than any
+    /// path macOS looks up - and a way this process may not look along are raised, never taken for no link.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void WhatTheSystemWillNotLookUp_IsNeverTakenForNoLink()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows tells what a link says by its own reader, whatever the path's length.");
+
+        using var temp = new TempDirectory();
+        var note = temp.WriteFile("note.txt", "note");
+        var named = temp.Combine(new string('n', 1024));
+        var above = temp.Combine("unsearchable");
+        var inside = temp.WriteFile(Path.Combine("unsearchable", "in"), "in");
+
+        Assert.Null(LinkPaths.TargetOf(temp.Combine("nothing")));
+        Assert.Null(LinkPaths.TargetOf(note));
+        Assert.Null(LinkPaths.TargetOf(Path.Combine(note, "below")));
+        Assert.Equal(
+            $"The system would not look up '{named}' at once: it, a name in it, or what a link on its way says with the rest of it is longer than the system takes, so whether a link is there cannot be told.",
+            Assert.Throws<PathTooLongException>(() => LinkPaths.TargetOf(named)).Message);
+
+        File.SetUnixFileMode(above, UnixFileMode.UserRead);
+
+        try
+        {
+            Assert.SkipWhen(File.Exists(inside), "This user reads past a directory's permissions.");
+            Assert.Equal(
+                $"This process may not look up '{inside}', so whether a link is there cannot be told.",
+                Assert.Throws<UnauthorizedAccessException>(() => LinkPaths.TargetOf(inside)).Message);
+        }
+        finally
+        {
+            File.SetUnixFileMode(above, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
     }
 
     /// <summary>
