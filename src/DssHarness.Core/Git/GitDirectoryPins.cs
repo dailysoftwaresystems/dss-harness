@@ -244,6 +244,14 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     }
 
     /// <summary>
+    /// <see cref="WorkWrites"/> as <paramref name="pins"/> answer it, where a reader is given any: none known where it is
+    /// given none - a reader made with no launch's pins, as a test or another composition makes one.
+    /// </summary>
+    /// <param name="pins">The pins; null where none are given.</param>
+    /// <param name="directory">A directory, whole.</param>
+    public static bool WorkWritesOf(GitDirectoryPins? pins, string directory) => pins is not null && pins.WorkWrites(directory);
+
+    /// <summary>
     /// What the work of each live launch writes, as each says it: every pin's of this process's (<see cref="GitDirectoryPin.Written"/>),
     /// every pin of another process's live launches - those of a tree this process pins too among them, which keep what their
     /// work writes though this process's own pin of the tree is the one met (<see cref="Pinned"/>) - and every live record's
@@ -469,7 +477,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
 
         try
         {
-            bytes = GitDirectoryFiles.Read(fileSystem, pin.Tree, Path.Join(objects, "info", "alternates"));
+            bytes = GitDirectoryFiles.Read(fileSystem, pin.Tree, Path.Join(objects, "info", "alternates"), WorkWrites);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -37,14 +37,17 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
     /// The mark the repository at <paramref name="tree"/> carries in its own configuration file, or <see langword="null"/>
     /// where it carries none - its <c>.git</c> is no directory, or the file names no key of the mark's section. Read by the
     /// tool itself, as git's own parser reads the file (<see cref="GitConfigText.Read"/>), through the <c>.git</c> directory
-    /// held (<see cref="GitDirectoryFiles"/>): a <c>.git</c> that is a link is refused, never followed, and the file is opened
-    /// only where it is a regular file, so a pipe the work put in a git directory it writes is refused, never waited on - and
-    /// no git is started for it, so none is handed the file's real name to open.
+    /// held (<see cref="GitDirectoryFiles"/>): a <c>.git</c> that is a link is refused, never followed, where a live launch's
+    /// work writes the tree - it could have put the link there to have a mark of its choosing read - and followed as git follows
+    /// it where none does, the person's own repository with its git directory kept elsewhere; the file is opened only where it
+    /// is a regular file, so a pipe the work put in a git directory it writes is refused, never waited on - and no git is
+    /// started for it, so none is handed the file's real name to open.
     /// </summary>
     /// <param name="fileSystem">Holds the repository's <c>.git</c> directory.</param>
     /// <param name="tree">The repository's root.</param>
+    /// <param name="workWrites">Whether any live launch's work may write a place, whole (<see cref="GitDirectoryPins.WorkWrites"/>).</param>
     /// <exception cref="HarnessException">The configuration file could not be read, or is none git reads (<see cref="HarnessExit.CommandFailed"/>).</exception>
-    public static AgentRepositoryMark? Read(IFileSystem fileSystem, string tree)
+    public static AgentRepositoryMark? Read(IFileSystem fileSystem, string tree, Func<string, bool> workWrites)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
 
@@ -53,7 +56,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
 
         try
         {
-            if (GitDirectoryFiles.Read(fileSystem, tree, configuration) is not { } bytes)
+            if (GitDirectoryFiles.Read(fileSystem, tree, configuration, workWrites) is not { } bytes)
             {
                 // No .git directory - nothing, or a linked worktree's file - or no file in it, as it stands now.
                 return null;
@@ -103,9 +106,10 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
     /// <param name="fileSystem">Looks for the main checkout.</param>
     /// <param name="platform">How paths compare.</param>
     /// <param name="tree">The marked repository's root.</param>
+    /// <param name="workWrites">Whether any live launch's work may write a place, whole (<see cref="GitDirectoryPins.WorkWrites"/>): the main checkout's own mark is read by it.</param>
     /// <param name="cancellationToken">Stops git.</param>
     /// <exception cref="HarnessException">git could not be asked (<see cref="HarnessExit.CommandFailed"/>).</exception>
-    public async Task<string?> NotLentAsync(IGitClient gitClient, IFileSystem fileSystem, IHostPlatform platform, string tree, CancellationToken cancellationToken)
+    public async Task<string?> NotLentAsync(IGitClient gitClient, IFileSystem fileSystem, IHostPlatform platform, string tree, Func<string, bool> workWrites, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
         ArgumentNullException.ThrowIfNull(fileSystem);
@@ -142,7 +146,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
                 return $"is no main checkout: git answers for it with '{ReportText.Printable(main.Path)}'";
             }
 
-            if (Read(fileSystem, MainCheckout) is not null)
+            if (Read(fileSystem, MainCheckout, workWrites) is not null)
             {
                 return "is itself an agent's repository";
             }

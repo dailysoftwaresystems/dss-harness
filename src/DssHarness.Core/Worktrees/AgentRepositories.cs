@@ -162,8 +162,9 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             return Names(kept, mainCheckoutRoot, address);
         }
 
-        // Read by the tool itself through the directory's .git held: one taken away meanwhile holds no mark.
-        if (AgentRepositoryMark.Read(_fileSystem, path) is not { } mark || !Names(mark, mainCheckoutRoot, address))
+        // Read by the tool itself through the directory's .git held: one taken away meanwhile holds no mark. An agent's tree is
+        // the work's, so a .git that is a link there is refused, never followed.
+        if (AgentRepositoryMark.Read(_fileSystem, path, workWrites: _ => true) is not { } mark || !Names(mark, mainCheckoutRoot, address))
         {
             return false;
         }

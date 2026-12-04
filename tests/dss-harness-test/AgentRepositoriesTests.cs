@@ -325,6 +325,50 @@ public sealed class AgentRepositoriesTests
     }
 
     /// <summary>
+    /// A main checkout whose <c>.git</c> is a link to a git directory kept elsewhere, as git allows, is located as git locates
+    /// it - its own configuration read through the link, the git directory held where it leads - where no live launch's work
+    /// writes it; where one's does, which could have put the link there, the link is refused, never followed.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMainCheckoutWhoseGitIsALink_IsLocated_ButRefusedWhereTheWorkWritesIt(bool written)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var checkout = temp.Combine("main");
+        var store = temp.Combine("store.git");
+        Directory.CreateDirectory(checkout);
+        await harness.InitializeGitRepositoryAsync(checkout, Token);
+        Directory.Move(Path.Combine(checkout, ".git"), store);
+        TestLinks.DirectoryLink(Path.Combine(checkout, ".git"), store);
+        var root = (await harness.GitClient.GetRepositoryRootAsync(checkout, Token))!;
+        var pins = new GitDirectoryPins();
+
+        if (written)
+        {
+            pins.Pin(root, store, store, written: [root]);
+        }
+
+        var locator = new Core.Repository.RepositoryLocator(harness.GitClient, harness.FileSystem, harness.Platform, pins);
+
+        if (!written)
+        {
+            Assert.Equal(new Core.Repository.HarnessLayout(root, root), await locator.LocateAsync(checkout, Token));
+            return;
+        }
+
+        var link = Path.Combine(root, ".git");
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => locator.LocateAsync(checkout, Token));
+
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(
+            $"The configuration of the repository at '{root}' could not be read: '{link}' is reached through the link '{link}', which the tool "
+            + "never follows in a place an isolated process writes.",
+            refused.Message);
+    }
+
+    /// <summary>
     /// A repository whose mark names a main checkout that does not lend it its objects is refused, with why: never taken for
     /// a main checkout of its own, which would put every piece of the harness's state inside the agent's tree.
     /// </summary>

@@ -1144,7 +1144,11 @@ An agent's worktree is a repository of its own (`AgentRepositories`): one that g
 nowhere, so the main checkout's `git worktree list` holds the main checkout alone, whose own `.git/config` carries the mark naming this main checkout and the agent's address
 (`harness.mainCheckout`, `harness.agent`, read by `AgentRepositoryMark` itself from that file alone, never
 through the main checkout's configuration it includes: through the `.git` directory held, a `.git` that is
-a link refused, never followed, and the file opened only where it is a regular file, so a pipe the work put
+a link refused, never followed, where a live launch's work writes the tree (`GitDirectoryPins.WorkWrites`),
+which could have put the link there, and followed as git follows it where none does - the person's own
+repository with its git directory kept elsewhere, the git directory it leads to held as an anchor of its
+own and every name below it by handles (`GitDirectoryFiles`), so such a repository is located and run in
+as before - and the file opened only where it is a regular file, so a pipe the work put
 there is refused, never waited on; parsed as git parses it only where it holds a header that may open the
 `harness` section - every location of a main checkout looks, and a file whose values merely spell the word,
 a user's address or a remote's name, is not parsed - and no git started for it, so none is handed the
@@ -4808,7 +4812,8 @@ that directory's mirror (`GitMet.Index`), carried back as every file of it - git
 directory - and an index the tool puts in place itself is built beside it and put in place by git's own lock protocol
 through its directory held (`GitClient.IndexExactlyAsync`), below. A file of a git directory the tool reads or copies itself by a name git
 answered - `MERGE_HEAD`, `shallow`, an index it copies - is reached through its directory held by its handle from the
-repository's top, a link on the way refused, and opened only as a regular file, a pipe refused unopened
+repository's top, a link on the way refused - its `.git` a link followed only where no live launch's work writes the
+tree, held where it leads as git reads it - and opened only as a regular file, a pipe refused unopened
 (`GitDirectoryFiles`), never by the path alone. A question in a directory below the tree is asked in that directory of the
 mirror, unless a `.git` stands on the way to it (`GitDirectoryPins.Above`, which holds each directory on the way by its
 handle and reads each `.git` met as git does, judged against the pin in force there): one in a submodule's directory -
