@@ -490,7 +490,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         // reaches by its remotes are git's own answer (RemotesAsked, GitRemotes), asked of git here, as this git would be
         // met, only where its command line asks any and the tree is not refused: so a fetch of origin meets the git
         // directories alone where origin's address is not the tree's.
-        var reached = apart || pinned is not { Refused: null, Pin: { } reachedIn } || RemotesAsked(arguments) is not { } asked
+        var reached = apart || pinned.Pin is not { } reachedIn || RemotesAsked(arguments) is not { } asked
             ? null
             : await reach(asked, LegacyOf(reachedIn)).ConfigureAwait(false);
         var naming = apart || pinned.Pin is not { } namedIn ? default : Naming(arguments, directory, namedIn.Tree, pins.WorkWrites, reached);
