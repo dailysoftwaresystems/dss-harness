@@ -44,9 +44,11 @@ internal static class TestHost
     internal static string UserStateDirectory { get; } = Path.Combine(TemporaryRoot, $"u{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}");
 
     /// <summary>
-    /// The account's home the test doubles of the machine give (<see cref="Core.Platform.IHostPlatform.AccountHome"/>), of this
-    /// test process's own, in its state: what the place locks and the records of what each launch's work writes are kept
-    /// below, which the real machine places by the account the system keeps whatever variable a process is given.
+    /// The account's home the test doubles of the machine give (<see cref="Core.Platform.IHostPlatform.AccountHome"/>), and the
+    /// registrations a test builds in process with them (<see cref="TestRegistrations"/>), of this test process's own, in its
+    /// state: what the place locks and the records of what each launch's work writes are kept below, which the real machine
+    /// places by the account the system keeps whatever variable a process is given - and so for a CLI a test starts, which a
+    /// test whose subject is not isolation launches no isolated work through.
     /// </summary>
     internal static string AccountHome => Path.Combine(UserStateDirectory, "account");
 

@@ -10348,9 +10348,10 @@ An empty value counts as unset on every system, as the XDG variables' empty valu
 is not a fully qualified path names no directory: it is refused (`VariableNamesNoDirectoryException`),
 never read as the default the variable was set to leave - the settings file is refused as one that
 cannot be read, a heavy leg's slot has nowhere to be kept, and an isolation has nowhere for its caches,
-each said naming the variable. The test suite gives its own process a directory below
-its temporary root through it, which every child it starts inherits, so no test reads or writes what
-the machine's user keeps, and every reader of `~` still reads the machine's home.
+each said naming the variable. A test leaves what the machine's user keeps alone: the suite gives its
+own process a directory below its temporary root through the variable, which every child it starts
+inherits, and every reader of `~` still reads the machine's home; what the account keeps, which no
+variable moves, follows the same rule below.
 
 What every process of the account must share is the account's, never a variable's: the lock of every
 mirror's place and the record of what each launch's work writes (`GitWorkRecords`) are kept in
@@ -10368,9 +10369,16 @@ one that is not there (`HostPlatform.Standing`) - launches no isolated work (`Ag
 keeps no records, and the tool makes no home: nothing is made above an account's home that is there. A launch
 makes the account's isolation directory below it as it records what its work writes, before it pins any tree,
 and a lock's take makes only the directory of locks in it, refused and said where that is not there
-(`MirrorLock.MadeHeld`). The test suite's machines give an account's home
-of the test process's own (`TestHost.AccountHome`); a CLI a test starts reads the real account's, where a
-record of its launches is read no more once it ends and a lock of a place gone is swept at the next launch.
+(`MirrorLock.MadeHeld`). The same rule holds for a test here: every machine a test builds in process - its
+doubles, and the tool's own registrations as a test builds them (`TestRegistrations.Of`) - gives an
+account's home of the test process's own (`TestHost.AccountHome`). A CLI a test starts has the real
+account's, so a test whose subject is not isolation launches no isolated work through one: no
+configuration asks a leg step for no isolation (`AgentIsolationMode.Modes`), so such a test runs its
+flow in process and asks its legs none (`LegStepRunnerTests`). A test that must launch the real tool
+with isolation is a real launch of the account: it shares the account's locks by design, leaves nothing
+that is read once it ends - its record is read no more, and a lock of a place gone is swept at the next
+launch - and never runs work without the isolation, which records that the work writes every place,
+unless that is its subject.
 
 A waiting leg says where it stands as it starts each wait - who holds the slots, the memory in use, or
 the room and who claims it - again whenever the holders or the claimants change, and again, as it reads
