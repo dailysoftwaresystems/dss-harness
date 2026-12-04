@@ -1352,9 +1352,12 @@ public sealed class CypressShards : ITestShardStrategy
         /// pattern it reads leaves out, a link to a directory followed; or why the search fails where it walks, to end a
         /// sentence. fast-glob reads a directory it walks into whole, so one that cannot be read fails the search there,
         /// only a path not there passing its error filter, and one it does not walk into is never read. What an entry is, or
-        /// where a link leads (<see cref="Met"/>), is asked of one the walk would list or walk into alone, and on a Windows
-        /// leg, which keeps a link a file's or a directory's, of one it would list or walk into as either
-        /// (<see cref="Crossed"/>).
+        /// where a link leads (<see cref="Met"/>), is asked of one the walk would list or walk into alone - an entry among
+        /// the files where it would walk into it too, as a link this machine cannot follow is listed as a file - and on a
+        /// Windows leg, which keeps a link a file's or a directory's, of one it would list or walk into as either
+        /// (<see cref="Crossed"/>). An entry this machine hides, or a link that leads into what it hides, is in no list
+        /// (<see cref="IFileSystem.EnumerateFiles(string, bool, Action{string})"/>): where the walk would list it or walk into
+        /// it, its kind not told, the search is not read (<see cref="Unseen"/>).
         /// </summary>
         /// <param name="tests">The leg's tests.</param>
         /// <param name="walk">The walk.</param>
@@ -1378,10 +1381,11 @@ public sealed class CypressShards : ITestShardStrategy
             {
                 List<string> files;
                 List<string> directories;
+                var hidden = new List<string>();
 
                 try
                 {
-                    files = [.. tests.Files.EnumerateFiles(at.Directory, recursive: false)];
+                    files = [.. tests.Files.EnumerateFiles(at.Directory, recursive: false, hidden.Add)];
                     directories = [.. tests.Files.EnumerateDirectories(at.Directory)];
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -1389,14 +1393,28 @@ public sealed class CypressShards : ITestShardStrategy
                     return $"its search cannot read the directory {(at.Path.Length == 0 ? "where the tests start" : $"'{at.Path}'")}, and fails there";
                 }
 
+                // What this machine hides, or a link that leads into it, is in neither list, and what it is is not told: where
+                // the walk would list it as a file or walk into it as a directory, the leg's system meets there what cannot be
+                // looked at here, the first by name refused. A hidden place the walk never looks at refuses nothing.
+                foreach (var entry in hidden.Order(StringComparer.Ordinal))
+                {
+                    var path = Below(at.Path, at.Directory, entry);
+
+                    if (Lists(path) || Enters(path))
+                    {
+                        return Unseen(path);
+                    }
+                }
+
                 foreach (var file in files)
                 {
                     var path = Below(at.Path, at.Directory, file);
                     var lists = Lists(path);
 
-                    // On a Windows leg an entry among the files may be a file's link to a directory, which is asked about
-                    // where the walk would walk into it as one.
-                    if (!lists && !(windows && Enters(path)))
+                    // An entry among the files may be a link this machine lists as a file and the leg's system follows into a
+                    // directory - on a Windows leg a file's link to a directory, on any a link this machine cannot follow -
+                    // which is asked about where the walk would walk into it as one.
+                    if (!lists && !Enters(path))
                     {
                         continue;
                     }
@@ -1547,11 +1565,22 @@ public sealed class CypressShards : ITestShardStrategy
 
         /// <summary>
         /// What the end <paramref name="end"/> of a link the walk followed is taken for: what is there, as a stat that follows
-        /// links says - a file, a directory, or nothing where neither is. The one reading of where a followed link leads, for
-        /// what is met (<see cref="Met"/>) and for each link on the way to it (<see cref="Crossed"/>).
+        /// links says - a file, a directory, or nothing where neither is, but where this machine hides it (<see cref="Unhidden"/>).
+        /// The one reading of where a followed link leads, for what is met (<see cref="Met"/>) and for each link on the way to
+        /// it (<see cref="Crossed"/>).
         /// </summary>
+        /// <exception cref="IOException">It is hidden here.</exception>
         private static PathKind Led(SplitTests tests, string end)
-            => tests.Files.FileExists(end) ? PathKind.File : tests.Files.DirectoryExists(end) ? PathKind.Directory : PathKind.None;
+            => Unhidden(tests, end, tests.Files.FileExists(end) ? PathKind.File : tests.Files.DirectoryExists(end) ? PathKind.Directory : PathKind.None);
+
+        /// <summary>
+        /// <paramref name="kind"/>, what is at <paramref name="at"/> was taken for, but raised where that is nothing and this
+        /// machine hides it (<see cref="IFileSystem.IsHidden"/>): the leg's system meets there what cannot be looked at here
+        /// - a denial on macOS and Windows - never nothing, so the leg is refused (<see cref="Unseen"/>), never passed over.
+        /// </summary>
+        /// <exception cref="IOException">It is hidden here.</exception>
+        private static PathKind Unhidden(SplitTests tests, string at, PathKind kind)
+            => kind == PathKind.None && tests.Files.IsHidden(at) ? throw new IOException("What is there is hidden here, and nothing of it is told.") : kind;
 
         /// <summary>
         /// <paramref name="link"/> with every link along it followed, no separator at its end, and each link the one walk of
@@ -1679,7 +1708,8 @@ public sealed class CypressShards : ITestShardStrategy
         /// link there leads, cannot be looked at or followed here (<see cref="Unseen"/>), or on a Windows leg a link there, or
         /// one it leads through, is of another kind than what it leads to (<see cref="Crossed"/>). Nothing is there only where
         /// the one ask of what is there (<see cref="IFileSystem.KindOf(string)"/>) says so: a path this process may not look at is no
-        /// path not there, as fast-glob's error filter lets a path not there alone pass.
+        /// path not there, as fast-glob's error filter lets a path not there alone pass, and nor is one this machine hides, or
+        /// one a link there leads to that it hides (<see cref="Unhidden"/>).
         /// </summary>
         private static (PathKind Kind, string? Fails) Followed(SplitTests tests, string path, bool onTheWay, bool windows)
         {
@@ -1696,7 +1726,7 @@ public sealed class CypressShards : ITestShardStrategy
 
             try
             {
-                var kind = tests.Files.KindOf(at);
+                var kind = Unhidden(tests, at, tests.Files.KindOf(at));
 
                 if (kind != PathKind.Link)
                 {
@@ -1705,7 +1735,7 @@ public sealed class CypressShards : ITestShardStrategy
 
                 var (target, followed) = Through(tests, at);
 
-                led = (tests.Files.KindOf(target), target);
+                led = (Unhidden(tests, target, tests.Files.KindOf(target)), target);
                 crossed = Crossed(tests, path, followed);
             }
             catch (LinkCycleException)

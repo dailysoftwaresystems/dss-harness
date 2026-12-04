@@ -407,7 +407,8 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     /// or a directory is, as this machine answers for a path this process may not look at, an entry its directory read gives
     /// that is not there to look at again, a link it looks for, through - on its way too - or past that cannot be followed
     /// here, and, on a Windows leg, a link whose own kind, asked once the walk of links followed it, is gone since: where
-    /// what the leg's system answers it cannot be told.
+    /// what the leg's system answers it cannot be told. An entry that is not there to look at again is refused the same
+    /// under a held isolation, as a leg's work runs.
     /// </summary>
     [Theory]
     [InlineData(false, "'cypress/e2e/*/*.cy.js'", "directory", "cypress/e2e/sub", false, "its search cannot read the directory 'cypress/e2e/sub', and fails there")]
@@ -422,9 +423,11 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     [InlineData(false, "'cypress/e2e/linked/c.cy.js'", "link", "cypress/e2e/linked", true, "what is at 'cypress/e2e/linked' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
     [InlineData(false, "'cypress/e2e/*.cy.js'", "gone", "cypress/e2e/a.cy.js", false, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
     [InlineData(false, "'cypress/e2e/*.cy.js'", "gone", "cypress/e2e/a.cy.js", true, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
+    [InlineData(false, "'cypress/e2e/*.cy.js'", "gone", "cypress/e2e/a.cy.js", false, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told", null, true)]
+    [InlineData(false, "'cypress/e2e/*.cy.js'", "gone", "cypress/e2e/a.cy.js", true, "what is at 'cypress/e2e/a.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told", null, true)]
     [InlineData(false, "'cypress/e2e/*.cy.js'", "name", "cypress/e2e/sub", false, "what is at 'cypress/e2e/sub' cannot be looked at or followed here, so what Cypress's own search does there cannot be told", "'cypress/e2e/sub'")]
     [InlineData(true, "'cypress/e2e/*.cy.js'", "own", "cypress/e2e/b.cy.js", true, "what is at 'cypress/e2e/b.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told")]
-    public async Task What_cannot_be_read_here_is_refused_naming_it(bool files, string specPattern, string what, string place, bool windows, string why, string? excludeSpecPattern = null)
+    public async Task What_cannot_be_read_here_is_refused_naming_it(bool files, string specPattern, string what, string place, bool windows, string why, string? excludeSpecPattern = null, bool held = false)
     {
         if (files)
         {
@@ -435,7 +438,11 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
             Linked(specPattern, excludeSpecPattern);
         }
 
-        var tests = Tests("cypress|run") with { Files = new Unreadable(what, _temp.Combine(place)), Platform = windows ? PlatformNames.Windows : PlatformNames.Linux };
+        var isolated = held ? new IsolatedFiles(new PhysicalFileSystem(FilePermissionsFactory.Create())) : null;
+        var tests = Tests("cypress|run") with { Files = new Unreadable(what, _temp.Combine(place), isolated), Platform = windows ? PlatformNames.Windows : PlatformNames.Linux };
+
+        using var isolation = held ? TestIsolation.Hiding(_temp.Combine("hidden")) : null;
+
         var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(tests, TestContext.Current.CancellationToken));
 
         Assert.Equal($"Cypress's spec files could not be found: {why}. No test was run.", listed.Message);
@@ -444,14 +451,18 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     /// <summary>
     /// A link Cypress's search walks past whose bytes of where it leads are no UTF-8, which Linux follows as they are and this
     /// machine's walk of links cannot spell, is refused naming it, a link to a directory and one to a file alike: never passed
-    /// over as one whose stat fails, which would leave out what the whole run finds through it. Linux alone keeps such a
-    /// name: macOS's file system keeps none, where the test is skipped, and on Windows every name is text.
+    /// over as one whose stat fails, which would leave out what the whole run finds through it. The same under a held
+    /// isolation, as a leg's work runs, whose listing takes such a link for a file - it cannot follow it - and which is
+    /// asked about where the search would walk into it: never read as a hidden place. Linux alone keeps such a name:
+    /// macOS's file system keeps none, where the test is skipped, and on Windows every name is text.
     /// </summary>
     [Theory]
-    [InlineData(true, "cypress/e2e/shared")]
-    [InlineData(false, "cypress/e2e/x.cy.js")]
+    [InlineData(true, "cypress/e2e/shared", false)]
+    [InlineData(false, "cypress/e2e/x.cy.js", false)]
+    [InlineData(true, "cypress/e2e/shared", true)]
+    [InlineData(false, "cypress/e2e/x.cy.js", true)]
     [UnsupportedOSPlatform("windows")]
-    public async Task A_link_walked_past_that_this_machine_cannot_spell_is_refused_naming_it(bool directory, string link)
+    public async Task A_link_walked_past_that_this_machine_cannot_spell_is_refused_naming_it(bool directory, string link, bool held)
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux keeps a name that is no UTF-8, as macOS's keeps none; on Windows every name is text.");
 
@@ -469,7 +480,11 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
             Assert.True(!directory || TestLinks.FileByBytes(inside));
             Assert.True(TestLinks.ByBytes([.. "../../"u8.ToArray(), .. name], Encoding.UTF8.GetBytes(_temp.Combine(link))));
 
-            var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("cypress|run"), TestContext.Current.CancellationToken));
+            var tests = Tests("cypress|run") with { Files = new IsolatedFiles(new PhysicalFileSystem(FilePermissionsFactory.Create())) };
+
+            using var isolation = held ? TestIsolation.Hiding(_temp.Combine("hidden")) : null;
+
+            var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(tests, TestContext.Current.CancellationToken));
 
             Assert.Equal($"Cypress's spec files could not be found: what is at '{link}' cannot be looked at or followed here, so what Cypress's own search does there cannot be told. No test was run.", listed.Message);
         }
@@ -491,12 +506,16 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     /// <summary>
     /// A spec file Cypress's search lists whose name is no UTF-8, which Linux keeps and this machine reads with each such byte
     /// as U+FFFD - a name it cannot look at again - is refused naming it as read: never passed over as nothing there, which
-    /// would leave out of every shard a spec file the whole run lists. Linux alone keeps such a name: macOS's file system
-    /// keeps none, where the test is skipped, and on Windows every name is text.
+    /// would leave out of every shard a spec file the whole run lists. The same under a held isolation, as a leg's work
+    /// runs, whose listing says such a name by its bytes escaped (<c>m\xE9.cy.js</c>), which is no name to look at either.
+    /// Linux alone keeps such a name: macOS's file system keeps none, where the test is skipped, and on Windows every name
+    /// is text.
     /// </summary>
-    [Fact]
+    [Theory]
+    [InlineData(false, "cypress/e2e/m\uFFFD.cy.js")]
+    [InlineData(true, "cypress/e2e/m\\xE9.cy.js")]
     [UnsupportedOSPlatform("windows")]
-    public async Task A_spec_file_whose_name_this_machine_cannot_spell_is_refused_naming_it()
+    public async Task A_spec_file_whose_name_this_machine_cannot_spell_is_refused_naming_it(bool held, string named)
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux keeps a name that is no UTF-8, as macOS's keeps none; on Windows every name is text.");
 
@@ -509,15 +528,53 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
 
         try
         {
-            var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("cypress|run"), TestContext.Current.CancellationToken));
+            var tests = Tests("cypress|run") with { Files = new IsolatedFiles(new PhysicalFileSystem(FilePermissionsFactory.Create())) };
 
-            Assert.Equal("Cypress's spec files could not be found: what is at 'cypress/e2e/m\uFFFD.cy.js' cannot be looked at or followed here, so what Cypress's own search does there cannot be told. No test was run.", listed.Message);
+            using var isolation = held ? TestIsolation.Hiding(_temp.Combine("hidden")) : null;
+
+            var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(tests, TestContext.Current.CancellationToken));
+
+            Assert.Equal($"Cypress's spec files could not be found: what is at '{named}' cannot be looked at or followed here, so what Cypress's own search does there cannot be told. No test was run.", listed.Message);
         }
         finally
         {
             // By its bytes: the runtime's own removal of the tree cannot name it.
             TestLinks.RemoveByBytes(odd);
         }
+    }
+
+    /// <summary>
+    /// Under a held isolation, as a leg's work runs, what Cypress's search would look at that this machine hides - a hidden
+    /// place among the spec files it walks into, a link among them that leads into one, a path it looks for below one - is
+    /// refused naming it, never passed over as nothing there: the leg's system meets a denial there on macOS and Windows,
+    /// where this machine is told nothing. A hidden place the search never looks at refuses nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("'cypress/e2e/**/*.cy.js'", "cypress/e2e/private")]
+    [InlineData("'cypress/e2e/w*/*.cy.js'", "cypress/e2e/way")]
+    [InlineData("'cypress/e2e/private/p.cy.js'", "cypress/e2e/private")]
+    [InlineData("'cypress/e2e/a*.cy.js'", null)]
+    public async Task What_this_machine_hides_where_cypresss_search_looks_is_refused_naming_it(string specPattern, string? place)
+    {
+        _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
+        _temp.WriteFile("cypress/e2e/private/p.cy.js", string.Empty);
+        _temp.WriteFile("secrets/s.cy.js", string.Empty);
+        TestLinks.DirectoryLink(_temp.Combine("cypress/e2e/way"), _temp.Combine("secrets"));
+        _temp.WriteFile("cypress.config.ts", $"module.exports = {{ e2e: {{ specPattern: {specPattern} }} }};\n");
+
+        var tests = Tests("cypress|run") with { Files = new IsolatedFiles(new PhysicalFileSystem(FilePermissionsFactory.Create())) };
+
+        using var isolation = TestIsolation.Hiding(_temp.Combine("cypress/e2e/private"), _temp.Combine("secrets"));
+
+        if (place is null)
+        {
+            Assert.Equal(["cypress/e2e/a.cy.js"], (await _strategy.ListAsync(tests, TestContext.Current.CancellationToken)).Units.Select(unit => unit.Source));
+            return;
+        }
+
+        var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(tests, TestContext.Current.CancellationToken));
+
+        Assert.Equal($"Cypress's spec files could not be found: what is at '{place}' cannot be looked at or followed here, so what Cypress's own search does there cannot be told. No test was run.", listed.Message);
     }
 
     /// <summary>
@@ -1060,15 +1117,16 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     /// says: a directory's entries, what a name is - no file and no directory to the asks of whether one is there, as this
     /// machine answers them for a path this process may not look at - where a link leads, or, as <c>gone</c>, what an entry
     /// its directory read gives is, which the one ask finds nothing at, as at a name this machine cannot look at again, or,
-    /// as <c>own</c>, the kind a link is of itself, which the one look finds nothing at, as at a link gone since.
+    /// as <c>own</c>, the kind a link is of itself, which the one look finds nothing at, as at a link gone since. Every other
+    /// ask is passed on to <paramref name="inner"/>, this machine's file system where none is given.
     /// </summary>
-    private sealed class Unreadable(string what, string place) : PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create()))
+    private sealed class Unreadable(string what, string place, IFileSystem? inner = null) : PassThroughFileSystem(inner ?? new PhysicalFileSystem(FilePermissionsFactory.Create()))
     {
         public override bool FileExists(string path) => !Is("name", path) && base.FileExists(path);
 
         public override bool DirectoryExists(string path) => !Is("name", path) && base.DirectoryExists(path);
 
-        public override IEnumerable<string> EnumerateFiles(string path, bool recursive) => Is("directory", path) ? throw Denied(path) : base.EnumerateFiles(path, recursive);
+        public override IEnumerable<string> EnumerateFiles(string path, bool recursive, Action<string> hidden) => Is("directory", path) ? throw Denied(path) : base.EnumerateFiles(path, recursive, hidden);
 
         public override IEnumerable<string> EnumerateDirectories(string path) => Is("directory", path) ? throw Denied(path) : base.EnumerateDirectories(path);
 

@@ -63,6 +63,8 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 
     public virtual IEnumerable<string> EnumerateFiles(string path, bool recursive) => inner.EnumerateFiles(path, recursive);
 
+    public virtual IEnumerable<string> EnumerateFiles(string path, bool recursive, Action<string> hidden) => inner.EnumerateFiles(path, recursive, hidden);
+
     public virtual IEnumerable<string> EnumerateReachableFiles(string path, Action<string, Exception> unread) => inner.EnumerateReachableFiles(path, unread);
 
     public virtual IEnumerable<WrittenFile> EnumerateWrittenFiles(string path) => inner.EnumerateWrittenFiles(path);
@@ -181,6 +183,8 @@ internal sealed class LooksThrough(IFileSystem inner, string link) : PassThrough
     public override string? SymbolicLinkTarget(string path) => base.SymbolicLinkTarget(Seen(path));
 
     public override IEnumerable<string> EnumerateFiles(string path, bool recursive) => base.EnumerateFiles(Seen(path), recursive);
+
+    public override IEnumerable<string> EnumerateFiles(string path, bool recursive, Action<string> hidden) => base.EnumerateFiles(Seen(path), recursive, hidden);
 
     public override IEnumerable<string> EnumerateDirectories(string path) => base.EnumerateDirectories(Seen(path));
 
