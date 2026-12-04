@@ -10357,9 +10357,10 @@ What every process of the account must share is the account's, never a variable'
 mirror's place and the record of what each launch's work writes (`GitWorkRecords`) are kept in
 `UserState.AccountIsolationDirectory` - `dssharness-isolation` in the cache directory each system keeps
 below a home by default, of the account's home as the system keeps it (`IHostPlatform.AccountHome`: the
-passwd entry's on Linux and macOS, read through `getpwuid_r` of the effective user, and the profile folder
-`SHGetKnownFolderPath` names by `FOLDERID_Profile` on Windows). No variable moves it - `DSSHARNESS_USER_STATE`,
-`XDG_CACHE_HOME`, `LOCALAPPDATA` and `HOME` among them - so two processes of the account given different
+passwd entry's on Linux and macOS, read through `getpwuid_r` of the effective user, so a process given another
+`HOME` still finds it; and the profile folder `SHGetKnownFolderPath` names by `FOLDERID_Profile` on Windows,
+by the very call `IHostPlatform.HomeDirectory` makes there, so on Windows the two are one home). No variable
+moves it - `DSSHARNESS_USER_STATE`, `XDG_CACHE_HOME`, `LOCALAPPDATA` and `HOME` among them - so two processes of the account given different
 state, a service's and the user's shell's, hold one lock for a place and read each other's records, and every
 launch hides that one directory of locks, whichever process launched it. `DSSHARNESS_USER_STATE` still moves
 everything else: the settings file, the heavy legs' records, the set-ups' holds and the isolation's caches,

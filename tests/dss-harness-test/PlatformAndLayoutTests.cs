@@ -88,6 +88,51 @@ public sealed class HostPlatformTests
     }
 
     /// <summary>
+    /// No variable of a process moves its account's home: a child started with <c>HOME</c>, <c>XDG_CACHE_HOME</c> and the
+    /// tool's state variable naming another directory - whose own home is that one - finds the home the passwd database
+    /// keeps for the account, as the system's own reader prints it, and the account's isolation directory below it as
+    /// this process finds it. A child, never this process's own environment, which every other test shares. On Windows the
+    /// account's home is the very call the process's home makes (<see cref="IHostPlatform.AccountHome"/>), so there is
+    /// nothing apart to ask.
+    /// </summary>
+    [Fact]
+    public async Task AChildGivenAnotherHome_FindsTheAccountsHomeTheSystemKeeps()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows' account home is the process's home, by one call.");
+
+        using var moved = new TempDirectory();
+        var start = TestHost.StartOf(TestHost.ChildRequest(AccountHomeChild));
+        start.RedirectStandardOutput = true;
+        start.Environment["HOME"] = moved.Path;
+        start.Environment["XDG_CACHE_HOME"] = moved.Combine("cache");
+        start.Environment[UserState.Variable] = moved.Combine("state");
+
+        using var child = System.Diagnostics.Process.Start(start)!;
+        var said = await child.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+        await child.WaitForExitAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            (0, $"{await KeptHomeAsync((await OutputOfAsync("id", "-u")).Trim())}\n{UserState.AccountIsolationDirectory(new HostPlatform())}\n{moved.Path}\n"),
+            (child.ExitCode, said));
+    }
+
+    /// <summary>The mode of the child <see cref="AccountHomeFromInside"/> runs as.</summary>
+    internal const string AccountHomeChild = "account-home";
+
+    /// <summary>
+    /// Run as a child: prints the account's home, the account's isolation directory and the process's own home, a line
+    /// each, as the machine names them in this process's environment.
+    /// </summary>
+    /// <param name="output">Where the lines are written.</param>
+    internal static int AccountHomeFromInside(TextWriter output)
+    {
+        var platform = new HostPlatform();
+        output.Write($"{platform.AccountHome}\n{UserState.AccountIsolationDirectory(platform)}\n{platform.HomeDirectory}\n");
+
+        return 0;
+    }
+
+    /// <summary>
     /// A home the system names is the account's only where it stands: one that is not there - an account made with no home,
     /// or one whose home was removed - or a file in its place, is no home, so nothing is kept below it nor the home made by
     /// the tool; and none named is none.

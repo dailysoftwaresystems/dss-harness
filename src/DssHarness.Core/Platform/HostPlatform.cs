@@ -115,9 +115,10 @@ public sealed class HostPlatform : IHostPlatform
 
     /// <summary>
     /// The home the system keeps for the account this process runs as: on Windows the profile folder, which .NET asks
-    /// <c>SHGetKnownFolderPath</c> for by <c>FOLDERID_Profile</c> - the account's, whatever <c>USERPROFILE</c> the process
-    /// was given; elsewhere the passwd entry's of the process's effective user (<see cref="PasswdHomeOf"/>), where .NET's
-    /// own home reads <c>HOME</c> first - and only where it stands (<see cref="Standing"/>).
+    /// <c>SHGetKnownFolderPath</c> for by <c>FOLDERID_Profile</c> - the very call <see cref="HomeDirectory"/> makes, so on
+    /// Windows the account's home and the process's are one; elsewhere the passwd entry's of the process's effective user
+    /// (<see cref="PasswdHomeOf"/>), where .NET's own home reads <c>HOME</c> first - and only where it stands
+    /// (<see cref="Standing"/>).
     /// </summary>
     private static string? ReadAccountHome()
     {
