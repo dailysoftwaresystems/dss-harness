@@ -1939,6 +1939,7 @@ public sealed class FlowResumeTests
             StringComparison.Ordinal);
         Assert.Contains($"(`{nameof(FlowResume)}.{nameof(FlowResume.RefuseAChangedDefinition)}` over `{nameof(FlowRunContext)}.{nameof(FlowRunContext.DigestOf)}`)", architecture, StringComparison.Ordinal);
         Assert.Contains($"(`{nameof(FrozenDefinition)}.{nameof(FrozenDefinition.Retired)}`: the advisor's `kinds`, the codebase graph's `maxFileBytes`)", architecture, StringComparison.Ordinal);
+        Assert.Contains($"(`{nameof(FrozenDefinition)}.{nameof(FrozenDefinition.RetiredValues)}`: a step's `Run(...)` rule)", architecture, StringComparison.Ordinal);
         Assert.Contains($"(`{nameof(FrozenDefinition)}.{nameof(FrozenDefinition.Reshaped)}`: a sweep's `arms`, a test step's `filter`)", architecture, StringComparison.Ordinal);
         Assert.Contains($"compared there (`{nameof(FlowResume)}.{nameof(FlowResume.Said)}`)", architecture, StringComparison.Ordinal);
     }

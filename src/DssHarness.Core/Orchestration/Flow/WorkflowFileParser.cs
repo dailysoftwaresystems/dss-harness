@@ -1356,7 +1356,7 @@ public static class WorkflowFileParser
                     OnPreExisting = ScalarIn(keys, $"{where}.onPreExisting", problems),
                     Raised = EnumIn(keys, $"{where}.raised", problems, [WorkflowStep.RaisedByPreExisting]),
                     OnAddress = EnumIn(keys, $"{where}.onAddress", problems, [WorkflowStep.Recover]),
-                    Restrictions = StringListIn(keys, $"{where}.restrictions", problems) ?? [],
+                    Restrictions = StringListIn(keys, $"{where}.restrictions", problems, Agents.Policy.AgentRule.Problem),
                     Search = NodeIn(keys, "search") is { } search ? RequireStringList(search, $"{where}.search", problems) : null,
                     Writes = FlowListIn(keys, $"{where}.writes", problems),
                     Ask = BooleanIn(keys, $"{where}.ask", problems),
@@ -1861,7 +1861,11 @@ public static class WorkflowFileParser
         return null;
     }
 
-    private static IReadOnlyList<string> RequireStringList(YamlNode node, string what, List<string> problems)
+    /// <summary>
+    /// A list of strings, each one <paramref name="refused"/> says nothing against where it is given - a step's restriction
+    /// (<see cref="Agents.Policy.AgentRule.Problem(string?)"/>), read where the file is - and each one it refuses said where it stands.
+    /// </summary>
+    private static IReadOnlyList<string> RequireStringList(YamlNode node, string what, List<string> problems, Func<string, string?>? refused = null)
     {
         if (node is not YamlSequenceNode sequence)
         {
@@ -1873,17 +1877,25 @@ public static class WorkflowFileParser
 
         foreach (var child in sequence.Children)
         {
-            if (YamlReading.RequireScalar(child, $"one entry of '{what}'", problems) is { } value)
+            if (YamlReading.RequireScalar(child, $"one entry of '{what}'", problems) is not { } value)
             {
-                values.Add(value);
+                continue;
             }
+
+            if (refused?.Invoke(value) is { } problem)
+            {
+                problems.Add(YamlReading.At(child, $"one entry of '{what}': {problem}"));
+                continue;
+            }
+
+            values.Add(value);
         }
 
         return values;
     }
 
-    private static IReadOnlyList<string> StringListIn(IReadOnlyList<(string Key, YamlNode Value)> keys, string what, List<string> problems)
-        => keys.Where(entry => string.Equals(entry.Key, KeyNameOf(what), StringComparison.Ordinal)).SelectMany(entry => RequireStringList(entry.Value, what, problems)).ToList();
+    private static IReadOnlyList<string> StringListIn(IReadOnlyList<(string Key, YamlNode Value)> keys, string what, List<string> problems, Func<string, string?>? refused = null)
+        => keys.Where(entry => string.Equals(entry.Key, KeyNameOf(what), StringComparison.Ordinal)).SelectMany(entry => RequireStringList(entry.Value, what, problems, refused)).ToList();
 
     private static IReadOnlyList<int> RequireIntList(YamlNode node, string what, List<string> problems)
     {

@@ -3069,7 +3069,8 @@ step's `prompt` and `resumePrompt`, a pull request's `body` - are read as the st
 its line, the iteration before only in a `resumePrompt`. A skill a prompt names is looked for by
 the skills' own lookup (`AgentSkills`): the first of the three
 places that has the folder decides, a `SKILL.md` that is there and cannot be used is refused
-without falling to the next, its `allowed-tools` held to the one table of Claude Code's tools and
+without falling to the next - one whose `allowed-tools` names a tool that runs a command among them, wherever it
+is read (`AgentSkillFileParser.NoCommandTool`) - its `allowed-tools` held to the one table of Claude Code's tools and
 the step's agent's capabilities - the capabilities of the definition the step works by, its own or
 the one the work it goes on with began with - a name that is not a folder's name alone is refused by
 the one rule the step's start holds it to too (`AgentSkills.NameIn`), a skill named twice in one
@@ -4353,7 +4354,7 @@ reaches from the worktree - and git's own files beneath both, `AgentPolicyGround
 looked up
 again where the step starts (`AgentSkills.Find`, its name by `AgentSkills.NameIn`'s one rule), the folder copied
 whole into the step's own `handed/skills/<name>/` (`OrchestratorLayout.HandedDirectory`, a root the agent reads and the
-tool alone writes, through no link - never the work directory, where the agent's commands write and could plant one)
+tool alone writes, through no link - never the work directory, which the agent writes and where it could plant one)
 and the block put where the placeholder stood, its `${CLAUDE_SESSION_ID}` the
 id the run's first session begins as (`AgentStepRequest.SessionId`), each skill handed recorded on the request, in
 the stream's `sessionStarted` and on the step's record (`FlowStepResult.Skills`, kept once each over the visit's
@@ -6274,7 +6275,9 @@ over `FlowRunContext.DigestOf`): the entry the definition's check makes now, and
 build reads a frozen one (`FrozenDefinition`), whichever build froze it - each member that may be null and that an
 earlier release left out, as it left out every null and had none of the members added since, read as null, and each
 member a new definition is refused for naming, which an earlier release's may hold (`FrozenDefinition.Retired`: the
-advisor's `kinds`, the codebase graph's `maxFileBytes`), read in its shape and ignored, and each member written in a
+advisor's `kinds`, the codebase graph's `maxFileBytes`), read in its shape and ignored, each value of a list a new
+definition is refused for naming (`FrozenDefinition.RetiredValues`: a step's `Run(...)` rule) dropped from the list as
+it is read, the rest kept as written, and each member written in a
 shape this build changed (`FrozenDefinition.Reshaped`: a sweep's `arms`, a test step's `filter`) held to the shape that
 release wrote it in and read as what this build's parser makes of the same words - a sweep's list of arm ids, written
 empty on every step that named none, read as no arms, every arm swept, and the ids it listed as the list they are; a

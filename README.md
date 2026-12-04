@@ -2104,9 +2104,10 @@ and asked to answer, one that does not making none, said with how it ended. MXC 
 program of Git Bash's with `0xC0000142`, a library that would not start, so where Git Bash is
 installed Windows has none yet; from WSL 2, bubblewrap isolates. `agentPolicy.isolation` says what
 happens where this machine has none: `required`, where nothing is said, starts no agent that may run
-a command - its step ends failed (14), the advisor gives no advice, `run-side-task` exits 14, each
-saying why and the remedy (on Ubuntu, where `kernel.apparmor_restrict_unprivileged_userns` is 1, the
-`bwrap-userns-restrict` AppArmor profile; on Windows the builds MXC needs, or WSL 2); `preferred`
+a command - its step ends failed (14), an advisor given `run` gives no advice - a repository's own,
+as the shipped one only reads - `run-side-task` exits 14, each saying why and the remedy (on Ubuntu,
+where `kernel.apparmor_restrict_unprivileged_userns` is 1, the `bwrap-userns-restrict` AppArmor
+profile; on Windows the builds MXC needs, or WSL 2); `preferred`
 runs it on the words policy alone, said at every launch. An agent that may run no command - the
 reporter - needs none, and none is probed. Each launch's records say what it ran under - `isolation`
 in `result.json` and in each turn of a side-task's `task.json`: the mode, with the mechanism and its
@@ -2523,7 +2524,7 @@ cut. It is kept whole among the results of the conversation it begins and laid i
 long answer is: the step's first message holds its first page, an index of the pages each part of
 it is on, and how `read_result` with id `continuation-record` gives every page of it; what it reads
 is copied to the step's own `handed/continuation/`, which the tool alone writes and the agent
-reads, never where its commands write. The keys of `agentContext.continuation` that once bounded
+reads, never where it writes. The keys of `agentContext.continuation` that once bounded
 it - `recordChars`, `stepChars`, `paths`, `lastIterations` and `iterationChars` - are retired and
 refused, naming what replaces them - and the first user message holds the parts in their order: the run
 context, the plan updates, the continuation record and the step's prompt as the task. The record is
@@ -2596,14 +2597,16 @@ step reads them as it starts: a run does not freeze its skills. What is put into
 body, not the frontmatter, inside one block that names the skill, its place and the folder handed
 to the step; the folder is copied whole into what the step's agent is handed, the step's own
 `handed/skills/<name>/` - which the tool alone writes, through no link, and the agent reads as a root
-of its own, never its work directory, where its commands write - in place of any earlier copy, and
+of its own, never its work directory, which it writes - in place of any earlier copy, and
 that path is what `${CLAUDE_SKILL_DIR}` becomes. A folder that holds a link, more than 500 files or more than 16 MB
 is refused. The step's record names every skill it was given, each once over its attempts - its
 `step.json` `skills[]`, and its stream's `sessionStarted` event - with each one's place, its
 `SKILL.md`, the folder handed over, and the SHA-256 of the file and of the folder. The frontmatter's keys are each honoured, recorded or refused: `allowed-tools` is
 honoured as what the skill needs, each tool it names held to the one table of Claude Code's tools
-for each capability and the step's agent's - and it grants nothing; `model`, `effort`, `context`,
-`agent`, `background`, `hooks` and `disallowed-tools` are refused, for text put into a prompt runs
+for each capability and the step's agent's - and it grants nothing; `Bash`, bare or narrowed, is
+refused wherever the skill is read, for no agent runs a command - the leg tools, `measure`,
+`build_leg` and `run_runner`, build, test and run what `config.json` declares; `model`, `effort`,
+`context`, `agent`, `background`, `hooks` and `disallowed-tools` are refused, for text put into a prompt runs
 in the step's own agent, on its model, under its policy; any other key is refused naming the keys
 this tool knows. In the body `${CLAUDE_SKILL_DIR}`, `${CLAUDE_PROJECT_DIR}`,
 `${CLAUDE_SESSION_ID}` (the id the step's run begins its first session as), `${CLAUDE_EFFORT}` and `\$` are replaced, a read of an argument, a command

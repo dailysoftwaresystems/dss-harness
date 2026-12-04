@@ -17,7 +17,9 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// written back, so nothing read of the run's definition - its steps, its advisor, the digest a resume compares
 /// (<see cref="FlowResume.RefuseAChangedDefinition"/>) - carries it. A new definition naming a retired key is refused by
 /// its reader, naming what replaced it (<see cref="WorkflowFileParser.RetiredAdvisorKey"/>,
-/// <see cref="WorkflowFileParser.RetiredGraphKey"/>). And a member this build reshaped (<see cref="Reshaped"/>) is read in
+/// <see cref="WorkflowFileParser.RetiredGraphKey"/>). A value this build retired from a list a member holds
+/// (<see cref="RetiredValues"/>) is dropped from it as it is read, as a retired member is, the rest of the list kept; a new
+/// definition naming one is refused by its reader too. And a member this build reshaped (<see cref="Reshaped"/>) is read in
 /// the shape that release wrote it in, as what this build's parser makes of the same words - so the definition says what
 /// the unchanged entry does, digest for digest, and is written back in this build's shape alone.
 /// </summary>
@@ -35,6 +37,18 @@ public static class FrozenDefinition
 
         // codebaseGraph.maxFileBytes: every file the graph claims is read whole now, whatever its size.
         (typeof(FlowCodebaseGraph), "maxFileBytes", typeof(int?)),
+    ];
+
+    /// <summary>
+    /// Every list a member of a definition an earlier release froze holds whose values this build retired some of: the record
+    /// that holds it, its name as the file spells it, and which of its values are retired. Each such value is read and
+    /// dropped - never applied, never written back - and every other value of the list kept as it was written.
+    /// </summary>
+    public static IReadOnlyList<(Type Record, string Member, Func<string, bool> IsRetired)> RetiredValues { get; } =
+    [
+        // A step's Run(...) rule: no agent runs a command, so no rule of one is left to apply. A new definition naming one
+        // is refused by its reader (Agents.Policy.AgentRule.Problem).
+        (typeof(WorkflowStep), "restrictions", Agents.Policy.AgentRule.IsRetired),
     ];
 
     /// <summary>
@@ -74,7 +88,8 @@ public static class FrozenDefinition
 
     /// <summary>
     /// A record of the definition as an earlier release's frozen definition is read: each member that may be null no
-    /// longer needed, each member retired from it read and ignored, and each member reshaped read in either shape.
+    /// longer needed, each member retired from it read and ignored, each list's retired values dropped, and each member
+    /// reshaped read in either shape.
     /// </summary>
     /// <param name="record">What the serializer knows of one record.</param>
     private static void AsAnEarlierReleaseFroze(JsonTypeInfo record)
@@ -99,10 +114,33 @@ public static class FrozenDefinition
             record.Properties.Add(read);
         }
 
+        foreach (var (_, name, isRetired) in RetiredValues.Where(retired => retired.Record == record.Type))
+        {
+            record.Properties.Single(member => string.Equals(member.Name, name, StringComparison.Ordinal)).CustomConverter = new Without(isRetired);
+        }
+
         foreach (var (_, name, _, reader) in Reshaped.Where(reshaped => reshaped.Record == record.Type))
         {
             record.Properties.Single(member => string.Equals(member.Name, name, StringComparison.Ordinal)).CustomConverter = reader;
         }
+    }
+
+    /// <summary>
+    /// A list of strings read as the options read one, with each value <paramref name="isRetired"/> says this build retired
+    /// dropped; written as this build writes the list, though <see cref="ReadOptions"/> never write.
+    /// </summary>
+    /// <param name="isRetired">Whether a value of the list is one this build retired.</param>
+    private sealed class Without(Func<string, bool> isRetired) : JsonConverter<IReadOnlyList<string>>
+    {
+        /// <inheritdoc/>
+        public override IReadOnlyList<string>? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+            => ((JsonConverter<IReadOnlyList<string>>)options.GetConverter(typeof(IReadOnlyList<string>))).Read(ref reader, typeToConvert, options) is { } values
+                ? [.. values.Where(value => !isRetired(value))]
+                : null;
+
+        /// <inheritdoc/>
+        public override void Write(Utf8JsonWriter writer, IReadOnlyList<string> value, JsonSerializerOptions options)
+            => JsonSerializer.Serialize(writer, value, options);
     }
 
     /// <summary>One entry of <see cref="Reshaped"/>: the member, the shape an earlier release wrote it in, and its reader.</summary>
