@@ -264,6 +264,16 @@ internal sealed partial class TreeMirror : IDisposable
     /// <summary>What the syncs know of the mirror of the common directory, from its root down (<see cref="SyncGit"/>).</summary>
     private Known _knownGit = new();
 
+    /// <summary>
+    /// What the last listing of the mirror's work tree found in each directory of it, by the directory's key
+    /// (<see cref="Listed"/>): what the next listing takes again, unread, for a directory that stands at the times it stood at
+    /// then, settled before it was read; null where none is kept.
+    /// </summary>
+    private IReadOnlyDictionary<string, ListedDirectory>? _listedTree;
+
+    /// <summary>What the last listing of the mirror of the common directory found in each directory of it, as <see cref="_listedTree"/> is kept.</summary>
+    private IReadOnlyDictionary<string, ListedDirectory>? _listedGit;
+
     /// <summary>How the tree's index stood, and which inode it was, when the copy was made or last found the same; null while none is.</summary>
     private (byte[] Identity, long Length, DateTime Written, DateTime Changed)? _taken;
 
@@ -2086,10 +2096,11 @@ internal sealed partial class TreeMirror : IDisposable
                 return;
             }
 
-            // Held as a copy, and the tree's file stands as it stood when it was copied: the copy stands.
+            // Held as a copy, the tree's file stands as it stood when it was copied, and the copy as it stood once made - what a
+            // git over the mirror wrote in it is carried and then copied anew: the copy stands, whatever a sync back did elsewhere.
             if (level.Was is { } was && was.Copies.TryGetValue(newName, out var copied) && copied.Identity.AsSpan().SequenceEqual(identity)
                 && copied.Length == standing.Length && copied.Written == standing.Written && copied.Changed == standing.Changed
-                && mirror.StandingOf(newName) is { Regular: true })
+                && mirror.StandingOf(newName) is { Regular: true } held && copied.Held.Stands(mirror.IdentityOf(newName), held))
             {
                 level.Now.Copies[newName] = copied;
                 level.Unstandable = true;
@@ -2152,20 +2163,23 @@ internal sealed partial class TreeMirror : IDisposable
         /// Copies the regular file <paramref name="name"/> of the tree's directory into the mirror's directory of
         /// <paramref name="level"/> as <paramref name="newName"/> - the system having refused a hard link of it
         /// (<paramref name="refused"/>), or a file of a git directory git writes in place, where that is null
-        /// (<see cref="WrittenInPlace"/>): its bytes, its mode kept, what the copy holds (<see cref="Copy.Digest"/>), and the
-        /// record of how the file stood (<paramref name="identity"/>, <paramref name="standing"/>) so it is copied again only
-        /// once it changed; the reason first given is kept (<see cref="Copies"/>). The directory is listed again at each sync, as
-        /// the file can change with nothing of the directory's times. Where the copy fails, the entry is left out and said with
-        /// every reason; false then.
+        /// (<see cref="WrittenInPlace"/>): its bytes, read once, its mode kept and its time of last write the file's, what the
+        /// copy holds (<see cref="Copy.Digest"/>), the record of how the file stood (<paramref name="identity"/>,
+        /// <paramref name="standing"/>) and of how the copy stands once made (<see cref="HeldCopy"/>), so it is copied again
+        /// only once either changed; the reason first given is kept (<see cref="Copies"/>). The directory is listed again at
+        /// each sync, as the file can change with nothing of the directory's times. Where the copy fails, the entry is left out
+        /// and said with every reason; false then.
         /// </summary>
         private bool Copied(Level level, HeldDirectory real, string name, string newName, byte[] identity, HeldStanding standing, Exception? refused)
         {
             byte[] digest;
+            HeldCopy held;
 
             try
             {
-                real.CopyInto(name, level.Mirror, newName);
-                digest = Digest(level.Mirror, newName);
+                digest = real.CopyInto(name, level.Mirror, newName, written: standing.Written);
+                var made = level.Mirror.StandingOf(newName) ?? throw new IOException($"the copy of '{name}' is gone as it was made");
+                held = new HeldCopy(level.Mirror.IdentityOf(newName), made.Length, made.Written, made.Changed, made.Written < now - Settled);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -2183,7 +2197,7 @@ internal sealed partial class TreeMirror : IDisposable
                     ? first
                     : $"copied by its bytes, and again whenever it changes, for the system refused a hard link of it: {Why(refused)}";
 
-            level.Now.Copies[newName] = new Copy(identity, standing.Length, standing.Written, standing.Changed, why, digest);
+            level.Now.Copies[newName] = new Copy(identity, standing.Length, standing.Written, standing.Changed, why, digest, held);
             level.Unstandable = true;
             return true;
         }
@@ -2506,17 +2520,46 @@ internal sealed partial class TreeMirror : IDisposable
         public Dictionary<string, string> Narrowed { get; } = new(Names);
     }
 
-    /// <summary>A file the mirror holds as a copy: how the tree's file stood when it was copied, why it was, and what the copy held.</summary>
+    /// <summary>
+    /// A file the mirror holds as a copy: how the tree's file stood when it was copied, why it was, what the copy held, and
+    /// how the copy stood once made - so it stands at a sync only where both sides stand (<see cref="Walking.Filed"/>), and
+    /// its bytes are read again at a sync back only where the copy's own standing moved (<see cref="TreeMirror.Rewritten"/>).
+    /// </summary>
     /// <param name="Identity">What told the tree's file from every other.</param>
     /// <param name="Length">How many bytes it held.</param>
     /// <param name="Written">When it was last written.</param>
     /// <param name="Changed">When its inode last changed.</param>
     /// <param name="Why">Why it is a copy, as the system first refused the link; null for a file of a git directory git writes in place (<see cref="WrittenInPlace"/>).</param>
     /// <param name="Digest">
-    /// What the copy held as made (<see cref="TreeMirror.Digest"/>): a copy git wrote in place since, the very inode, is told
-    /// by it alone, and made a file of its own before the way back weighs the mirror (<see cref="TreeMirror.Rewritten"/>).
+    /// What the copy held as made (<see cref="TreeMirror.Digest"/>), the real file's bytes then: a copy git wrote in place
+    /// since, the very inode, is told by it where its standing cannot tell, and made a file of its own before the way back
+    /// weighs the mirror (<see cref="TreeMirror.Rewritten"/>); and the real file is weighed by it at the way back
+    /// (<see cref="TreeMirror.CopiedFrom"/>), so one rewritten to the same length within one tick of its clock is told.
     /// </param>
-    private readonly record struct Copy(byte[] Identity, long Length, DateTime Written, DateTime Changed, string? Why, byte[] Digest);
+    /// <param name="Held">How the copy itself stood in the mirror once made.</param>
+    private readonly record struct Copy(byte[] Identity, long Length, DateTime Written, DateTime Changed, string? Why, byte[] Digest, HeldCopy Held);
+
+    /// <summary>
+    /// How the mirror's copy of a file stood once made, or once last found to hold what it was made with: given the time the
+    /// file it copies was last written (<see cref="HeldDirectory.Write"/>'s <c>written</c>), so a write in place since -
+    /// which the system gives the time it is made at - moves it.
+    /// </summary>
+    /// <param name="Identity">What told the copy from every other file.</param>
+    /// <param name="Length">How many bytes it held.</param>
+    /// <param name="Written">When it was last written, as the system says.</param>
+    /// <param name="Changed">When its inode last changed.</param>
+    /// <param name="Settled">
+    /// Whether <paramref name="Written"/> was older than <see cref="TreeMirror.Settled"/> when it was found, so a write since cannot
+    /// have been given it again: else the copy's bytes are read at each sync back until one, that long after, finds them as
+    /// they were made.
+    /// </param>
+    private readonly record struct HeldCopy(byte[]? Identity, long Length, DateTime Written, DateTime Changed, bool Settled)
+    {
+        /// <summary>Whether the copy stands as <paramref name="standing"/> and <paramref name="identity"/> say it stands now: the very file, at the same length and times.</summary>
+        public bool Stands(byte[]? identity, HeldStanding standing)
+            => identity is not null && Identity is not null && identity.AsSpan().SequenceEqual(Identity)
+                && standing.Length == Length && standing.Written == Written && standing.Changed == Changed;
+    }
 
     /// <summary>A link or a <c>.git</c> file the mirror holds, with what it says, weighed at the sync's end (<see cref="Walking.Weighed"/>).</summary>
     /// <param name="Known">The record of the directory it is in.</param>

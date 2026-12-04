@@ -4598,7 +4598,8 @@ walk the work tree is mirrored by: each regular file hard-linked by its handle f
 no git over the mirror, whenever it runs - while another sync goes on among them - meets anything else in it, a pipe, a
 socket or a device removed there and said, a link left out and said (git writes none, and the tool
 follows none there), the hooks and a mirror's place passed in silence - but a file git may write in place, every one
-but the object store's and those git writes only through its lock and a rename, is a copy (below). The mirror's own
+but the object store's, the large-file store's and those git writes only through its lock and a rename, is a copy
+(below). The mirror's own
 `.git` is a link to the mirror of the tree's own git directory - the common one, or a linked worktree's record in it (`TreeMirror.GitDirectoryPath`) - and
 every git over the mirror is given the mirror's git directories by name. A question - a verb that reads the work tree and
 writes neither it nor the index: a status, a listing, a diff, a search, a hash of its files, a `log` whose rename
@@ -4849,17 +4850,24 @@ directory's file changed since it is not carried, its lock taken away, said; the
 removed is removed through its lock the same way; an object, a pack or a reftable's table, written once and named by
 what it holds, is linked in where nothing is there under its name, and never removed; a directory is made, and never
 removed; a lock git left and a temporary of its object store are carried never, nor a link git made, which is said; and
-a file the tool made (`TreeMirror.Known.Made`, listed apart in `MirrorListing.GitMade`) is never carried, its rewrite or
-removal by git said. A file of a git directory git writes in place - a reflog it appends to, `FETCH_HEAD`, `ORIG_HEAD`,
-a message or a state file it rewrites: every one but those of the object store and those git writes only through its
-lock and a rename, a ref, `HEAD`, `packed-refs`, the index, `shallow` and a configuration (`TreeMirror.WrittenInPlace`)
-- is held in the mirror as a copy, never the git directory's inode, which git over the mirror would write past every
-weighing, what the copy held kept (`TreeMirror.Copy.Digest`); one git wrote in place is made a file of its own before
-the mirror is listed again (`TreeMirror.Rewritten`), so it is carried as every other write is. The git directory's file
-is weighed against the baseline by its identity and by its length and the time it was last written
-(`TreeMirror.Weighed`), so one the work appended to meanwhile, the very inode, is changed, left as the work wrote it and
-said; and every reflog's step comes after every ref's, none carried where a ref's was not (`TreeMirror.AppliedAll`), as
-it would record a move the git directory never made. A lock of the tool's a crash left is told by the inode it is a link of and finished. The plan is
+a file the tool made (`TreeMirror.Known.Made`) is never carried, its rewrite or removal by git said. A file of a git
+directory git writes in place - a reflog it appends to, `FETCH_HEAD`, `ORIG_HEAD`, a message or a state file it
+rewrites: every one but those of the object store, those of the large-file store (`lfs/objects/`, written once and
+named by what it holds, linked and carried as an object is, and its temporaries in `lfs/tmp/`, carried never) and those
+git writes only through its lock and a rename, a ref, `HEAD`, `packed-refs`, the index, `shallow` and a configuration
+(`TreeMirror.WrittenInPlace`) - is held in the mirror as a copy, never the git directory's inode, which git over the
+mirror would write past every weighing: its bytes read once, what they hold taken as they are copied
+(`TreeMirror.Copy.Digest`), the copy given the file's time of last write, and how both stood kept
+(`TreeMirror.HeldCopy`), so it is copied again only once either side moved. One git wrote in place is made a file of its
+own before the mirror is listed again (`TreeMirror.Rewritten`) - its bytes read only where the copy's own standing
+moved, or where it was made too lately for that to tell - so it is carried as every other write is. The git directory's
+file is weighed against the baseline by its identity, its length and the time it was last written
+(`TreeMirror.Weighed`), and a copied one by what it held when copied as well (`TreeMirror.WeighedAs`), so one the work
+appended to or rewrote meanwhile, the very inode - to the same length within one tick of its clock among them - is
+changed, left as the work wrote it and said; and every reflog's step comes after every ref's, a reflog's not carried
+where its own ref's was not - for `HEAD`'s, the branch the mirror's `HEAD` names; for every one, the packed refs'
+(`TreeMirror.Withheld`) - as it would record a move the git directory never made, and every other reflog's carried. A
+lock of the tool's a crash left is told by the inode it is a link of and finished. The plan is
 journaled whole in the mirror's place before the
 first write, made durable first - its bytes before it is put in place, the place's entries after (`HeldDirectory.Write`'s
 `durable`, `IHeldNative.Synced`: `fsync` on Linux; on macOS `fcntl(F_FULLFSYNC)`, which Apple documents as what writes
@@ -4867,10 +4875,16 @@ past the drive's own cache, `fsync` where the file system takes none - unproved 
 so a machine that stops part way leaves it, not a process
 alone; a sync back a crash stopped part way is finished from its journal when the mirror is next held, before
 what the crash left is removed, each step done again only where it is not done, and what it could not carry is said
-(`TreeMirror.Finished`); a sync back that could not be made at all is git's refusal (128). A writer so costs its sync
-and two listings of the mirror's work tree, before and after it, each reading every directory's entries once - linear in
-the tree's entries, as git's own status of the tree is - and the journal, linear in what git changed; one that opens no
-name of the work tree lists the git directories alone (`TreeMirror.Listed(tree: false)`). Whether a path a writer names
+(`TreeMirror.Finished`); a sync back that could not be made at all is git's refusal (128). A writer so costs its sync,
+two listings of the mirror, before and after it, and the journal, linear in what git changed: a listing reads the
+entries of a directory only where its times moved since the last listing read it, or were too new then to tell
+(`ListedDirectory.Stands`) - else it takes what that one found, entering only the directories in it and looking at each
+file in it git locks to write that the mirror links (`TreeMirror.StillWeighed`) - and the way back weighs only the
+directories whose entries differ (`TreeMirror.Changes`). What the syncs knew of every directory git did not change, and
+of every copy that stands on both sides, outlives the writer (`TreeMirror.Unstood`), so a fold of k writers reads and
+copies the bytes of the git directory once, each writer after looking at each directory and each copy alone, as a sync
+that stands every directory does. One that opens no name of the work tree lists the git directories alone
+(`TreeMirror.Listed(tree: false)`) and leaves all the syncs knew of the work tree. Whether a path a writer names
 meets what the mirror leaves out is a lookup of the path and each directory above it in two sets made once for the command
 (`GitMirrors.Meets`), linear in the paths named, whatever is left out; `update-index` reading its paths from its input
 runs where it sets or clears a flag alone (`--[no-]skip-worktree`, `--[no-]assume-unchanged`), which stages nothing. The

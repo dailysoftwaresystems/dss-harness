@@ -284,7 +284,7 @@ public sealed class HeldDirectory : IDisposable
     /// read, a pipe never waited on.
     /// </summary>
     /// <param name="name">One name.</param>
-    /// <returns>The file, opened to read; a <see cref="FileStream"/>, whose handle tells its mode (<see cref="CopyInto(string, HeldDirectory, string)"/>).</returns>
+    /// <returns>The file, opened to read; a <see cref="FileStream"/>, whose handle tells its mode (<see cref="CopyInto(string, HeldDirectory, string, DateTime?)"/>).</returns>
     /// <exception cref="LinkOnTheWayException">It is a link.</exception>
     /// <exception cref="FileNotFoundException">Nothing is there.</exception>
     /// <exception cref="IOException">It is no regular file, or could not be opened.</exception>
@@ -317,7 +317,11 @@ public sealed class HeldDirectory : IDisposable
     /// Whether the file is to outlive a machine that stops once this returns: its bytes made durable before it is put in
     /// place, and this directory's entries after (<see cref="IHeldNative.Synced"/>) - as a journal is, before what it plans.
     /// </param>
-    public void Write(string name, Action<Stream> write, Func<UnixFileMode, UnixFileMode>? mode = null, Action<Stream>? check = null, bool durable = false)
+    /// <param name="written">
+    /// The time the file is given as its last write once written, in UTC - a copy's source's, so a write in place since,
+    /// which the system gives the time it is made at, moves it; null for the time the system gives it.
+    /// </param>
+    public void Write(string name, Action<Stream> write, Func<UnixFileMode, UnixFileMode>? mode = null, Action<Stream>? check = null, bool durable = false, DateTime? written = null)
     {
         ArgumentNullException.ThrowIfNull(write);
 
@@ -330,6 +334,11 @@ public sealed class HeldDirectory : IDisposable
         {
             write(stream);
             stream.Flush();
+
+            if (written is { } at)
+            {
+                File.SetLastWriteTimeUtc(stream.SafeFileHandle, at);
+            }
 
             if (durable)
             {
@@ -942,19 +951,37 @@ public sealed class HeldDirectory : IDisposable
     /// <param name="name">One name in this directory, a regular file.</param>
     /// <param name="into">The directory the copy is made in.</param>
     /// <param name="newName">Its name there.</param>
+    /// <param name="written">The time the copy is given as its last write (<see cref="Write"/>); null for the time the system gives it.</param>
+    /// <returns>What the copy holds, by its SHA-256, taken from the bytes as they were copied: read once.</returns>
     /// <exception cref="LinkOnTheWayException">A link stands at <paramref name="name"/>.</exception>
     /// <exception cref="FileNotFoundException">Nothing is there.</exception>
     /// <exception cref="IOException">It is no regular file, or could not be read or copied.</exception>
-    internal void CopyInto(string name, HeldDirectory into, string newName)
+    internal byte[] CopyInto(string name, HeldDirectory into, string newName, DateTime? written = null)
     {
         ArgumentNullException.ThrowIfNull(into);
 
         using var opened = OpenRead(name);
+        using var digest = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
 
         // The mode is read through the handle where the system keeps one; Write asks for it on those systems alone.
         UnixFileMode? mode = OperatingSystem.IsWindows() ? null : File.GetUnixFileMode(opened.SafeFileHandle);
 
-        into.Write(newName, stream => opened.CopyTo(stream), mode: mode is { } kept ? _ => kept : null);
+        into.Write(newName, stream => Copied(opened, stream, digest), mode: mode is { } kept ? _ => kept : null, written: written);
+
+        return digest.GetHashAndReset();
+    }
+
+    /// <summary>Copies <paramref name="from"/> into <paramref name="to"/> to its end, each piece added to <paramref name="digest"/> as it goes.</summary>
+    private static void Copied(Stream from, Stream to, System.Security.Cryptography.IncrementalHash digest)
+    {
+        var buffer = new byte[81920];
+        int read;
+
+        while ((read = from.Read(buffer)) > 0)
+        {
+            digest.AppendData(buffer.AsSpan(0, read));
+            to.Write(buffer.AsSpan(0, read));
+        }
     }
 
     /// <summary>Removes a file begun and not put in place; one that cannot be is left, and never hides why it was not placed.</summary>
@@ -1058,7 +1085,7 @@ public sealed class HeldDirectory : IDisposable
     internal byte[]? LinkSays(HeldName entry)
         => entry.Bytes is { } bytes ? _native.LinkSays(_handle, bytes, Child(entry)) : throw new ArgumentException($"'{entry.Name}' is a told name, whose link is read as it says where it leads.", nameof(entry));
 
-    /// <summary><see cref="CopyInto(string, HeldDirectory, string)"/> of a regular file by the name a listing gave it: its bytes where those are no UTF-8.</summary>
+    /// <summary><see cref="CopyInto(string, HeldDirectory, string, DateTime?)"/> of a regular file by the name a listing gave it: its bytes where those are no UTF-8.</summary>
     /// <param name="entry">The file, in this directory.</param>
     /// <param name="into">The directory the copy is made in.</param>
     /// <param name="newName">Its name there, told.</param>
