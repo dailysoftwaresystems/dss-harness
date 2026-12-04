@@ -1496,6 +1496,34 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
+    /// An execution of the tool's over the agents' work whose record cannot be kept for every process starts nothing either:
+    /// it is refused whole, naming the file, the file left as it was, nothing pinned, and the temporary directory it made
+    /// under the isolation's own - which a launch never makes - taken away.
+    /// </summary>
+    [Fact]
+    public async Task AnExecutionWhoseRecordCannotBeKept_IsRefused_PinsNothing_AndLeavesNoTemporaryDirectory()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var recordFile = Path.Combine(AccountRoot(home.Path), GitWorkRecords.FileName);
+        Directory.CreateDirectory(Path.GetDirectoryName(recordFile)!);
+        File.WriteAllText(recordFile, "{");
+        var pins = new GitDirectoryPins(new GitWorkRecords(kit.Harness.FileSystem, new ProcessIdentity(new HostPlatform()), recordFile));
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, pins);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var temps = Path.Combine(IsolationRoot(home.Path), IsolationCaches.TempDirectory);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token));
+
+        Assert.Equal((HarnessExit.Refused, GitWorkRecords.Unread(recordFile, refused.InnerException!)), (refused.ExitCode, refused.Message));
+        Assert.Equal("{", File.ReadAllText(recordFile));
+        Assert.Null(pins.Of(kit.Main));
+        Assert.True(Directory.Exists(temps), "the execution made its temporary directory under the isolation's own");
+        Assert.Empty(Directory.GetFileSystemEntries(temps));
+    }
+
+    /// <summary>
     /// With no mechanism on the machine, required refuses the launch - why, then the remedy - and so does any mode but
     /// preferred, the one word that lets it start; preferred runs it with no isolation of the operating system's, its
     /// notice saying the
