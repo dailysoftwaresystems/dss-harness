@@ -499,7 +499,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     /// may write through its alternates (<c>objects/info/alternates</c>, read by its handle, a pipe refused unopened, each
     /// line made whole from the object directory as the system names it, as git resolves one) - along the whole chain git
     /// follows, each store's own alternates read in turn, every store once, as deep as it goes
-    /// (<see cref="GitAlternates.Reached"/>): a store that is a pinned repository's object directory the work may write
+    /// (<see cref="GitAlternatesWalk"/>): a store that is a pinned repository's object directory the work may write
     /// (<see cref="ObjectStores"/>), or another place the work writes (<see cref="WorkWrites"/>) - or alternates that cannot be
     /// read, said as such. Such a tree is met over its mirror on every system, whose alternates name the mirror's objects in
     /// their stead (<see cref="FileSystem.TreeMirror"/>), never the real directory.
@@ -529,16 +529,20 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
             return false;
         }
 
-        var stores = ObjectStores;
+        var stores = GitObjectStore.ByObjects(ObjectStores);
 
         try
         {
-            return GitAlternates.Reached(
-                GitAlternates.Named(bytes, Path.GetDirectoryName(information!)!),
-                whole => stores.FirstOrDefault(store => store.Names(whole)) is { } store ? store.Written : WorkWrites(whole),
+            var named = GitAlternates.Named(bytes, Path.GetDirectoryName(information!)!);
+            var walk = new GitAlternatesWalk(
+                whole => stores.TryGetValue(whole, out var store) ? store.Written : WorkWrites(whole),
                 store => GitDirectoryFiles.Read(() => fileSystem.Hold(store, Path.Join(store, GitAlternates.Information), make: false), GitAlternates.FileName, out var held) is { } read
                     ? (read, Path.GetDirectoryName(held!)!)
-                    : null).Count > 0;
+                    : null);
+
+            walk.Walk(named);
+
+            return named.Any(store => walk.ReachOf(store) is not null);
         }
         catch (ArgumentException)
         {
@@ -590,8 +594,25 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
 /// <param name="Written">Whether any live launch's work may write it: an alternate naming it then names the mirror's own of it.</param>
 internal sealed record GitObjectStore(string Objects, string Anchor, bool Written)
 {
-    /// <summary>Whether <paramref name="whole"/>, a directory whole with no separator at its end, is this store, as the system compares names.</summary>
-    public bool Names(string whole) => string.Equals(Path.TrimEndingDirectorySeparator(Objects), whole, HeldDirectory.NamesCompared);
+    /// <summary>
+    /// <paramref name="stores"/>, each by its object directory whole with no separator at its end, by the one rule of whether
+    /// two paths are one place (<see cref="HeldDirectory.NamesComparer"/>): what a directory a line of alternates names is
+    /// looked up in at one step, never by a scan of them - the first of the stores where two spell one place.
+    /// </summary>
+    /// <param name="stores">The stores.</param>
+    public static IReadOnlyDictionary<string, GitObjectStore> ByObjects(IEnumerable<GitObjectStore> stores)
+    {
+        ArgumentNullException.ThrowIfNull(stores);
+
+        var byObjects = new Dictionary<string, GitObjectStore>(HeldDirectory.NamesComparer);
+
+        foreach (var store in stores)
+        {
+            byObjects.TryAdd(Path.TrimEndingDirectorySeparator(store.Objects), store);
+        }
+
+        return byObjects;
+    }
 }
 
 /// <summary>What a git of the tool's in a directory meets of the pinned trees (<see cref="GitDirectoryPins.Above"/>).</summary>

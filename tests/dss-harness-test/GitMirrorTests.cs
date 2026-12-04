@@ -2927,7 +2927,7 @@ public sealed class GitMirrorTests
 
     /// <summary>
     /// Whether a pinned tree borrows objects the work may write is judged along the whole chain of alternates git reads
-    /// (<see cref="GitAlternates.Reached"/>), on every system: a store the tree's alternates name, whose own alternates name
+    /// (<see cref="GitAlternatesWalk"/>), on every system: a store the tree's alternates name, whose own alternates name
     /// another, and on, as deep as the chain goes - past the five git itself reads, which errs safe - each store's alternates
     /// held once however many name it, and a chain that comes back to a store ending there; a line git wrote in its C quoting
     /// read back as git reads it (<see cref="GitName.Unquoted"/>), and a line that is not whole made so from where its store

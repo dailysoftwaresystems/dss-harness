@@ -906,7 +906,7 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
-    /// What git over the mirror reads along a chain of alternates is judged whole (<see cref="GitAlternates.Reached"/>), on
+    /// What git over the mirror reads along a chain of alternates is judged whole (<see cref="GitAlternatesWalk"/>), on
     /// every system: a pinned repository's objects no live launch's work writes, whose own alternates lead to a pinned one's
     /// the work may write - by a line made whole from where the lender's objects stand as the system names them, a link on
     /// the way to them followed, as git resolves one - are named by the mirror of them the mirror keeps, as those are - the
@@ -962,6 +962,73 @@ public sealed class TreeMirrorTests
             [(Path.Join(".git", "objects", "info", "alternates"), $"a git directory's alternates the tool keeps no copy of: it names '{lent}', no pinned repository's object directory, whose alternates lead to '{objects}', one the work may write")],
             Sorted(mirror.LeftOut));
         Assert.Empty(mirror.Borrowed);
+    }
+
+    /// <summary>
+    /// A sync judges the chains of alternates by one walk (<see cref="GitAlternatesWalk"/>), which every alternates it makes
+    /// asks - the tree's and each borrowed store's - on every system: along a chain of pinned repositories' objects that leads
+    /// to objects the work may write, each store's alternates are read once in the sync and its copy made from what the walk
+    /// read, so the reads are the tree's and one for each store - never the rest of the chain walked again from each store
+    /// the mirror borrows - and each copy names the mirror of the next store, the last the mirror of the written objects. A
+    /// store first met after the chain was judged - one the written objects' own alternates name, which leads back into the
+    /// chain - reaches what the chain it leads to reaches, and its line names the mirror of it too.
+    /// </summary>
+    [Fact]
+    public void AChainOfPinnedStores_IsReadOnceASync_EachStoresAlternatesOnce_OnEverySystem()
+    {
+        const int Stores = 5;
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var written = Directory.CreateDirectory(temp.Combine("written", "objects")).FullName;
+        string[] chain = [.. Enumerable.Range(1, Stores).Select(at => Directory.CreateDirectory(temp.Combine("stores", $"s{at}", "objects", "info")).Parent!.FullName)];
+        var back = Directory.CreateDirectory(temp.Combine("stores", "x", "objects", "info")).Parent!.FullName;
+        Write(temp, ".git/objects/info/alternates", chain[0] + "\n");
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(written, "info")).FullName, "alternates"), back + "\n");
+        File.WriteAllText(Path.Combine(back, "info", "alternates"), chain[0] + "\n");
+
+        for (var at = 0; at < Stores; at++)
+        {
+            File.WriteAllText(Path.Combine(chain[at], "info", "alternates"), (at + 1 < Stores ? chain[at + 1] : written) + "\n");
+        }
+
+        GitObjectStore[] stores = [.. chain.Append(back).Select(store => new GitObjectStore(store, store, Written: false)), new GitObjectStore(written, written, Written: true)];
+        var reading = new AlternatesRead();
+        var asked = 0;
+
+        using var mirror = TreeMirror.Hold(
+            reading,
+            new HiddenPlaces(new HeldBy(new HarnessFactory().FileSystem, reading), []),
+            tree,
+            Path.Combine(tree, ".git"),
+            place,
+            objects: () =>
+            {
+                asked++;
+                return stores;
+            },
+            workWrites: _ => false);
+
+        mirror.SyncGit(Token);
+
+        // Each file read named by the directory its object directory is in: the tree's git directory, or the store's - the
+        // written objects' own read as the copy of them is made, never by the walk.
+        Assert.Equal(
+            [".git", .. Enumerable.Range(1, Stores).Select(at => $"s{at}"), "written", "x"],
+            reading.Opened.Select(path => Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(path)))!)));
+
+        string Mirrored(string objects) => Path.Combine(place, "borrowed", HeldDirectory.KeyOf(objects));
+
+        Assert.Equal(Mirrored(chain[0]) + "\n", File.ReadAllText(Path.Combine(place, "git", "objects", "info", "alternates")));
+        Assert.Equal(
+            [.. Enumerable.Range(1, Stores).Select(at => Mirrored(at < Stores ? chain[at] : written) + "\n")],
+            chain.Select(store => File.ReadAllText(Path.Combine(Mirrored(store), "info", "alternates"))));
+        Assert.Equal(
+            (Mirrored(back) + "\n", Mirrored(chain[0]) + "\n"),
+            (File.ReadAllText(Path.Combine(Mirrored(written), "info", "alternates")), File.ReadAllText(Path.Combine(Mirrored(back), "info", "alternates"))));
+        Assert.Empty(mirror.LeftOut);
+
+        // The pinned stores asked once in the sync, however many alternates it makes.
+        Assert.Equal(1, asked);
     }
 
     /// <summary>
@@ -3370,6 +3437,40 @@ public sealed class TreeMirrorTests
     {
         public override byte[]? EntryIdentityOf(SafeFileHandle parent, string name, string path)
             => string.Equals(name, untold, StringComparison.Ordinal) ? null : base.EntryIdentityOf(parent, name, path);
+    }
+
+    /// <summary>A way of acting on held directories that keeps the path of each <c>alternates</c> file it opens.</summary>
+    private sealed class AlternatesRead : PassThroughNative
+    {
+        /// <summary>The path of each file named <c>alternates</c> opened, in order.</summary>
+        public List<string> Opened { get; } = [];
+
+        public override SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path)
+        {
+            Kept(path);
+            return base.OpenFile(parent, name, path);
+        }
+
+        public override SafeFileHandle OpenFile(SafeFileHandle parent, byte[] name, string path)
+        {
+            Kept(path);
+            return base.OpenFile(parent, name, path);
+        }
+
+        private void Kept(string path)
+        {
+            if (string.Equals(Path.GetFileName(path), GitAlternates.FileName, StringComparison.Ordinal))
+            {
+                Opened.Add(path);
+            }
+        }
+    }
+
+    /// <summary>A file system whose held directories act through <paramref name="native"/>: the way a walk of hidden places opens what it reads, counted.</summary>
+    private sealed class HeldBy(IFileSystem inner, IHeldNative native) : PassThroughFileSystem(inner)
+    {
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+            => HeldDirectory.Hold(native, anchor, directory, make, asked);
     }
 
     /// <summary>

@@ -4883,10 +4883,13 @@ its `objects/info/alternates` kept as a copy only where each directory it names 
 begins with `#` a comment, a line git wrote in its C quoting read back by the one reader of that quoting,
 `GitName.Unquoted` - which a diff's header and a path `count-objects` prints are read back by too - and a line not
 whole made so from the object directory as the system names it, each link followed, as git resolves one) and judged
-along the whole chain git follows: each store's own alternates read in turn, by handles, a pipe refused unopened,
-every store once however many name it and a chain that comes back to one ending there, in time linear in the stores
-and their lines, as deep as the chain goes - git stops five deep, and weighing more than it reads errs safe - and a
-store the work may write never read, its alternates the work's (`GitAlternates.Reached`). So no line of the copy ever
+along the whole chain git follows: each store's own alternates read in turn, by handles, a pipe refused unopened, by
+one walk a sync that every alternates the sync makes asks (`GitAlternatesWalk`, `Walking.Alternates`) - every store
+read and judged once a sync however many files and lines name it, a borrowed store's copy made from what the walk
+read of it, each line's store looked up by its directory (`GitObjectStore.ByObjects`), and a chain that comes back to
+one ending there - in time linear in the stores and their lines, as deep as the chain goes - git stops five deep, and
+weighing more than it reads errs safe - and a store the work may write never read, its alternates the work's. So no
+line of the copy ever
 names a real object directory from which git would reach one any live launch's work may write: the tree's own is the
 mirror's own objects; another pinned repository's that the work may write (its git directory the work's, or a place
 the work writes holding it, `GitObjectStore.Written`), or whose chain reaches one, a mirror of those objects the
