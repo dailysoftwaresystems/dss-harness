@@ -744,7 +744,7 @@ and their messages reach the person in their language: each command `githooks(5)
 running one (`GitHooks.Runners` - `am`, `commit`, `merge`, `pull`, `rebase`, `cherry-pick`,
 `revert`, `checkout`, `switch`, `clone`, `worktree add`, `push`, `receive-pack`, `send-email`,
 `gc`, `p4 submit`), by its subcommand after git's own options (`GitHooks.MayRun`), read by the one
-grammar of them the agents' policy reads too (`GitGlobalOptions.SubcommandAt`): each option that
+grammar of them the reader of a command reads too (`GitGlobalOptions.SubcommandAt`): each option that
 takes the next word as its value - `-C`, `-c`, `--config-env`, `--git-dir`, `--work-tree`,
 `--namespace` and the other long ones that name a place or a list - is passed over with it, so
 `git --git-dir /r/.git commit` is a commit, never a command named `/r/.git`. The two hooks
@@ -1483,12 +1483,13 @@ build first, but with `--no-build`, where the program is the project's own and j
 `dart pub get` and `dart run`) and, for CMake, its generators' tools, each adapter asking a program's name before it
 reads a word of it (`IBuildAdapter.Reads`). A run that only asks a program its version or its help - every option it is
 given such a question, at least one - is not heavy, whichever program it is (`HeavyCommands.OnlyAsks`).
-A command, a step or a line is read as the policy reads it (`CommandAnalysis.Commands`, each program each command runs
+A command, a step or a line is read by the one reader of a command, `Agents\Policy\CommandAnalysis` - the heavy
+check's, a set-up's confinement's and a runner's start's alike (`CommandAnalysis.Commands`, each program each command runs
 in the end at `CommandAnalysis.ProgramsRun` - every other program of it only runs that one), so `sh -c`, `pwsh -c`,
 `cmd /c`, cmd's `start` (read by cmd's own syntax: its first word, where it stood in double quotes, its window's title,
 then its options, then the program, walked on through it; a word whose quoting is lost read both ways), `env`,
-`cross-env`, `nice`, `timeout`, cmake's `-E env`, `-E time` and `-E chdir` (`CommandAnalysis.CMakeRuns`, which the
-policy's rules read through too) and the runners it reads hide no heavy program. Each wrapper's and runner's own options
+`cross-env`, `nice`, `timeout`, cmake's `-E env`, `-E time` and `-E chdir` (`CommandAnalysis.CMakeRuns`) and the
+runners it reads hide no heavy program. Each wrapper's and runner's own options
 are read by its own whole grammar, from the one table of them (`CommandAnalysis.WrapperReadings`, each read from the
 tool itself where it is at hand - GNU coreutils 8.32's and findutils 4.11.0's as they run on Git for Windows and 9.4's
 and 4.9.0's on Ubuntu 24.04, bash 5.3.15's builtins by its help, util-linux 2.39.3's, procps-ng 4.0.4's watch, GNU
@@ -1497,13 +1498,20 @@ where it is not, BusyBox's among them, as the table's remarks record; an option 
 another from the next word, nsenter's `-W`, is refused given none in its own word), ssh's by its own (`CommandAnalysis.SshCommand`,
 read again past its destination, as OpenSSH reads it), wsl's (`CommandAnalysis.WslCommandAt`) and cmd's start's
 (`CommandAnalysis.StartOptionsEnd`), so `nice -n10`, `nice --adjustment=5`, `exec -a NAME`, `time -f FORMAT` or
-`timeout 1e3` is never read as the program it runs - by the policy's rules no more than by this; an option a grammar
+`timeout 1e3` is never read as the program it runs; an option a grammar
 does not name is refused, as env's is, for another program of that name may take a value with it. cross-env's pairs are
 read by its own pattern (`CommandAnalysis.CrossEnvSetters`), a word it rewrites before it runs it - a quote or a
 backslash it takes away, a variable it puts in place - refused, and cross-env-shell's words are the one command line it
 hands a shell, read as a script. A project's
 script that npm, pnpm or yarn runs (`RunnerStart.ScriptsRun`: `npm run`, `npm test`, `npm start`, pnpm's and yarn's
-scripts by name, with their `pre` and `post` scripts and what the command hands on after a `--`) is read by its text, as
+scripts by name, with their `pre` and `post` scripts and what the command hands on after a `--`; and npm's lifecycle
+commands - `install`, `ci`, `install-test`, `install-ci-test`, `rebuild`, `pack`, `publish`, `version`, each by every
+name npm gives it - with the lifecycle scripts each runs in npm's order, `RunnerStart.NpmLifecycles`, the project's own
+only where it is given no package, an `install` of a project with a `binding.gyp` and no install script of its own
+`node-gyp rebuild`; yarn's installs, `pack`, `publish`, `npm publish` and `version`, yarn 1.22.22's and yarn 4.19.0's at
+once, read from their own code, `RunnerStart.YarnLifecycles`, given no command an install; and pnpm's every command but
+a script's run read as an install running every lifecycle script the project defines, `RunnerStart.PnpmLifecycle`, for
+pnpm's own code, a native program, is not at hand to tell which install) is read by its text, as
 the shell the manager hands it to reads it (cmd's and a POSIX shell's on Windows, a POSIX shell's elsewhere), through the
 same reading - `env` and `cross-env` stripped, a script it runs followed, each script read once - and is heavy where what
 it runs is (`HeavyCommands.Reading`). What the reading cannot tell is heavy by its program's name - a wait at most, the
@@ -1521,11 +1529,41 @@ wrapper's and runner's own words
 read where it stands, by its own grammar in one table (`CommandAnalysis.WrapperReadings`), and the program they run in
 the end asked of the recognitions once; each project script read once - linear in the words and the scripts read,
 however many wrappers stand in them, which the steps it takes pin.
+The reader reads a shell string once, front to back, as the shell's own parser reads it (`CommandAnalysis.Shell.cs`),
+and each shell it goes into by that shell's own grammar: a POSIX shell's options by its own (`CommandAnalysis.ShellGrammars`,
+from each shell's manual and source: bash's long options matched whole with one dash before its letters, zsh's
+`--emulate` and every `--name`, mksh's `-T`, the ksh family's and yash's glued values, each by the names its packages
+install it under; `sh` read as bash, dash and busybox's ash at once), an option it does not hold, a value spelled as an
+option and an interactive shell whose script is a file or its input, which expands `!` from its history, refused
+(`CommandAnalysis.ShellOptions`); a csh's, a tcsh's and a fish's script, whose grammar is no POSIX shell's
+(`ShellGrammar.Posix`), never read as one (`CommandAnalysis.UnreadGrammar`); PowerShell's by a reader of its own
+(`CommandAnalysis.PowerShellReader`), which follows pwsh's tokenizer and grammar. An expansion is read only where the
+shell would make it, for the reader keeps, per word, which of its parts were quoted (`WordQuoting`). A value the
+environment hands a program to run is read as what it runs, from the one table of the names whose values are read
+(`CommandAnalysis.ProgramsNamed`): a program git or another tool runs (`CommandAnalysis.ProgramValued`:
+`GIT_SSH_COMMAND`, `GIT_PAGER`, `EDITOR` and their kind) as that program's command line, a prompt
+(`CommandAnalysis.PromptValued`: `PS0` to `PS4`, zsh's `PROMPT`, `RPROMPT`, `SPROMPT` and their kind, `MAILPATH`) as
+the text an interactive shell expands, an exported function's body (`BASH_FUNC_name%%`, `CommandAnalysis.ExportedFunction`)
+as the script it is; a file a shell runs as it starts (`CommandAnalysis.StartupValued`: `BASH_ENV`, `ENV`), zsh's
+`ZDOTDIR`, the directories `FPATH` has a shell load a function's file from (`CommandAnalysis.FunctionPath`) and a library
+a loader loads (`CommandAnalysis.LibraryValued`: `LD_PRELOAD`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES`) refused where what
+names it is what the shell expands, as a library bash's `enable -f` loads a builtin from is
+(`CommandAnalysis.BuiltinLibraries`), and so is `SHELLOPTS` turning on bash's `keyword`, `histexpand` or `history`
+(`CommandAnalysis.OptionsChangingWhatRuns`, which `set` and `shopt -o` turning one on are refused for alike,
+`CommandAnalysis.TurnsOnWhatRuns`). A program named by a variable, a substitution, a pattern or a brace is refused at
+every program the command runs (`CommandAnalysis.ProgramsAt`, read as the flattening begins): its own, each wrapper's,
+each runner's past its own options, and chrt's priority, which a newer chrt runs as the command, as well
+(`WrapperReading.BeforeMayRun`). A program is known by its name in any case (`CommandAnalysis.Name`): its last segment
+read as Windows reaches a program by it (`WindowsNames.Trimmed`), `.exe`, `.cmd` and `.dll` among the ends folded away,
+and a short name such as `GHCLI~1` read as the long name the machine it runs on gives it (`ProgramFiles.LongName`, the
+one owner of it, which the heavy check and a set-up's confinement read through, by the file system's own answer,
+`IFileSystem.FinalPathAt`; the word as it is off Windows). No agent's command is read, for no agent runs one: an agent
+builds, tests and runs legs through its leg tools alone.
 This tool (`CommandAnalysis.NamesThisTool`: its command or its package's name, in any case, by any path, with a version
 after `@`, run by `dotnet tool run`, `dotnet tool exec` or `dnx`, or as dotnet runs a local tool, `dotnet dssharness`)
 is never held so - it takes its own slots, and under one its legs would be admitted only behind their own command's -
 and a step or a line that runs it beside a heavy program is refused (`CommandsRun.Mixed`; a typed `up`'s by
-`CommandSlots.Rule`), to be run as two; the policy refuses this tool's verbs by the same reading of its name. What
+`CommandSlots.Rule`), to be run as two. What
 the tool runs only to read a build - a runner's listing of its tests, ninja's `-t` tools, ctest's `--show-only` - builds
 nothing and runs no test, and takes none. Nothing that holds a process slot asks for another: a phase's slot is held
 only while its program runs, never while its leg's shards ask for theirs, and a leg's heavy slot, or a sweep's unit, is
@@ -2121,7 +2159,7 @@ tree, through the one loop every hand-over takes - deletions, then files, each a
 deletion's, a refresh's and a rebase's apply, a commit step - takes the main tree's lock (`MainTreeWriteLock`, a
 `MachineWideMutex` named for the tree's path) once, before the measure its write is held to, and keeps that one hold to
 its last write - a commit step from its first read of the main tree's git through its commit's own check - which a
-side-task's writes and commands take for their duration too, the graph tool's edit among them, never its reads, and a
+side-task's writes take for their duration too, the graph tool's edit among them, never its reads, and a
 side-task's leg tool call's legs in their run's order (`LegRunRequest.TreeHold`, handed by the runtime as
 `AgentBuildCall.HoldTree`, taken by `SharedTreeHold` once for the legs that hold it side by side): the reading its
 copies are made of, before any leg waits, and each leg that works in the main tree once it is admitted, for its work -
@@ -2129,7 +2167,7 @@ and what follows a writing runner's writes of the tree, the graph's sync (`LegRu
 runtime as `AgentRunnerCall.TreeWritten` and only where the runner writes the tree, `RunnerLegs`), run by the last leg
 that worked in the tree as it leaves, still inside, so the sync reads the tree before a fold that waited has it -
 never while a leg waits for its slot, so a least-priority wait in the queue never becomes the run's: each
-side waits the other out, for a long command holds the folds back for as long as it runs, so nothing the engine weighed
+side waits the other out, for a long leg holds the folds back for as long as it runs, so nothing the engine weighed
 is changed under it before it writes, and the step's output says how long it waited and for what
 (`MainTreeWriteLock.WaitedFor`). The command's or the step's own stop ends the engine's wait, nothing weighed or
 written. A fold, and a deletion that folds, called by a step of a run, record in the run's ledger of its folds, under
@@ -2148,41 +2186,12 @@ On Claude Code the lock is taken where it is on the API clients: by the tool run
 engine's tool server runs the call (`AgentToolRuntime.ServeAsync`), and for a leg tool by the
 call's leg run, through the hold the runtime hands it (`AgentToolRuntime.LegTreeHold`).
 A lock that cannot be taken denies the call with its refusal on every
-client (`MainTreeWriteLock.Refusal`), recorded as every denial is, the run going on; the
-side-task's policy refuses, on every client, a command that leaves a process running
-after it ends (`MainTreeWriteLock.LeftBehind`), asked of each command where its rules are (`AgentPolicy.RunDecided`), so
-a script a shell runs and one the string wrote and then runs meet it as the string's own commands do: one the command
-reader reads as run in the background (`AnalyzedCommand.Background`) - a lone `&` ends its list, never `&&`, a
-redirect's `&` or a quoted one, nor cmd's, which runs the next command in turn and is read as `;`; a `coproc`'s
-command; a process substitution's body, `<(...)` or `>(...)`, which the shell does not wait for whatever its command
-reads; PowerShell's job `&`; or one run by a program that keeps what it starts apart
-(`CommandAnalysis.Detaching`) wherever a program of the command runs (`CommandAnalysis.RunsAt`) - a program by the
-last segment of any path to it, the shells' and PowerShell's own commands - `start`, `Start-Process`, `Start-Job`,
-`disown` and their kin - by the bare word alone, so `./bin/start` and `scripts\start` are the repository's scripts, and
-where PowerShell reads the command (`CommandAnalysis.ReadBy`, the innermost shell that runs it) its cmdlets by a
-module-qualified name too (`Microsoft.PowerShell.Management\Start-Process`) - or one PowerShell reads given `-AsJob`,
-never another program's `-as` cluster - which a contained phase's end would not reach either where it leaves the
-session. A terminal session's program given what to run, `systemd-run`, and a `start` or `Start-Process`
-told to wait, which hands its program a command line of its own, are refused to every agent before the lock weighs
-them. The refusal is of what the command names: what a program detaches by itself - a dev server's own daemon mode, an
-interpreter's code - is not read, the OS layer standing behind the words. Holding the lock until the command's process
-group is gone was rejected: the client never sees a detached command's end, only the result it is handed.
-While a run's owner is live
-(`.orchestrators/<run>.owner.json`, asked at each call through `AgentPolicyGround.LiveRun`), a side-task's agent is
-refused, with the run's name, every command that writes the git state the run works over (`AgentPolicy.LiveRunHeld`:
-git's state-writing verbs, the verbs that write its index and gh's that write git's state, each whole, and beside them
-`AgentPolicy.GitStateForms`, a fetch's `--update-head-ok` wherever it stands, an expansion held as one that may be it
-where it may give it - beginning its word, after a start the option may have, or unquoted, which the shell may split -
-and the refusal of one only an unquoted expansion makes so saying that quoting it lets it through,
-`AgentPolicy.QuoteTheExpansion`) - met as the worktree rules meet a command,
-by every reading `CommandAnalysis.ForRules` gives it and with a verb the shell expands held as one that may be any, their
-forms that only read open: those a verb decides as patterns (`AgentPolicy.LiveRunOpen`), and git branch, tag, config,
-symbolic-ref, reflog and notes in a mode that only reads, read as git reads their options wherever they stand
-(`CommandAnalysis.GitReadsOnly`, over the getopt reader and each verb's option table; an option it does not know, a
-word the shell expands among their words and the reading made of a configuration set where the command runs
-(`RuleReading.Configures`) held) - a run that starts while the chat is open is held to
-from its first step, and one that ends releases it - and the run's
-own verbs and the agent verbs are refused it always, as every verb that writes the tool's state is. Both trees and the seed then agree, so the agent's next fold starts from
+client (`MainTreeWriteLock.Refusal`), recorded as every denial is, the run going on. While a run's owner is live
+(`.orchestrators/<run>.owner.json`, asked at each write through `AgentPolicyGround.LiveRun`), a side-task's file tool
+that writes the configuration the run's steps read is told the run's name, for its steps that start after it read it
+(`AfterWrites.ConfigurationNotice`) - a run that starts while the chat is open is told of from its first step, and one
+that ends no more; and the run's own verbs and the agent verbs are no verbs a side-task's agent reads
+(`HarnessReadVerbs`), as no verb that writes the tool's state is. Both trees and the seed then agree, so the agent's next fold starts from
 the reconciliation, and delete-agent's proof that nothing is left to fold holds without being told which paths were
 settled. rebase-agent's `--settled` is another option: there the person reconciled the agent's copy, which stays as its
 change on the new base.
@@ -2708,7 +2717,7 @@ entry not whole, one that could not be read is the cache's failure). So `validat
 command any process of this tool's starts for an agent's - a leg's, a check's or a machine step's as
 much as an agent's own - because the process tree is the one fact an agent's child cannot change, and
 no process of the tool's says which of its children are an agent's: a record the engine kept of its
-own processes - a file, or a word of the environment - an agent's command could take away wherever no
+own processes - a file, or a word of the environment - the code a leg runs could take away wherever no
 isolation holds it, as it can the mark, and a list of the verbs that start agents would be a second
 hand-kept rule beside the code that starts them. The refusal says so, naming the process, rather than
 the rule being narrowed.
@@ -3301,396 +3310,68 @@ moved, and a slot that cannot give it is refused, never passed over for npm's; t
 `update` key is read by the service, true where nothing is said. The step runner that asks it
 before a run's first step is the engine's, still to come. What an agent of a run may do is one
 policy, `Agents\Policy\AgentPolicy`, the same on every client: everything is allowed except the
-root actions, the places no agent reaches and the restrictions, which only ever refuse, from every
-source at once - `agentPolicy.restrictions` in config.json, a workflow's definitions and its steps -
-and never remove one another's. A restriction is one string (`Run(git push *)`, a command prefix
-whose trailing `*` is any arguments and the bare command too; `Write(.github/**)` and
-`Read(secrets/**)`, path patterns as `GlobPattern` reads them, gitignore's grammar, matched against
-the path as it stands under each of the agent's roots, as asked and as resolved so no path reaches
-through a link past a rule written for where it lands; and `Web(pastebin.com)`, one domain, the
-domain and every name under it, or `Web(*)` the web whole). Built in, not configurable: the root
-actions (`sudo`, `su`, `doas`, `pkexec`, `run0`, `gsudo`, `sudoedit`, `runas`, `psexec`,
-PowerShell's `-Verb RunAs`, `wsl -u root`, `systemd-run`, `schtasks` with `/ru`, wherever a command
-names one), writes outside an agent's writable roots, every read and write of a credential slot or a
-Claude Code directory of the run's and every search over one (`AgentPolicy.Search`, which a client's own search
-tool is asked by; the tool runtime's `find_files` and `search_files` ask a read of the directory and decide each file
-beneath it as its own read, so a slot beneath is left out, counted, never read), and any command
-naming one - by `~` or `$HOME`, against every directory a `cd` of it reached, by every path a word
-may name to its program, read by one owner for the places no command reaches and the places a
-command writes alike (`CommandAnalysis.PathsNamed`: the word, the value after its `=` or a
-PowerShell parameter's `:`, a value glued to a short option, each with the `@` or `<` that makes
-curl, httpie or gh read a file taken off and a `-F` field's `;` fields cut, a script's words, its
-braces' words, a `file://` address's path), each read as every value a variable the command string
-sets gives it (`AgentPolicy.Readings` over the string's `StringState`, each value kept as a
-`WordPattern` (`CommandAnalysis.Patterned`) however many, the command's readings the ways its
-variables' choices may be made - one value of a variable in every word that reads it - given one
-at a time (`WordPattern.Spellings`); `$PWD` and a leading `~+` as each place the command stands in and
-each value the string gives `PWD` (`StringState.ValuesOf`); a `~-` and the directory stack's `~N`, `~+N` and `~-N`
-as places it does not know where the shell expands them, and as the text they spell where it does not - a value a
-program reads out of its word, a quoted word (`NamedPath.TildeExpands`, `AgentPolicy.HomeExpanded`) - and each of them, `~+` with them, a variable wherever
-`CommandAnalysis.Expansion` is asked - the program, a rule's word, `AgentPolicy.Meets` - for the string may give
-it any word; a `~` as each
-`HOME` the string, the command or a command that runs it sets; a variable the
-string does not set and a substitution read as the text they spell, for their value is the agent's
-environment's or a program's, which no word of the string gives), and a pattern's segment that may
-match `..` read as `..` too (every combination, spelled one at a time
-as the forms of the places it reaches (`AgentPolicy.ReadingForms`)) - or
-naming whole a directory that holds one (`.harness-config`, `..`, `~`, `/`, a pattern that may match
-one) to a program that may read what it holds, for a program handed a directory may walk it
-(`AgentPolicy.Named`); never refused for what it holds are the words `AgentPolicy.HoldsExempt` names -
-every word of a program that only names, tests or lists the paths it is given
-(`CommandAnalysis.NamesOnly`: `echo`, `test`, `ls`, `du`, `df`, `stat`, `realpath`, `mkdir`, a `find`
-that runs, deletes and writes nothing, and their kind), a move's own word (a `cd`'s, and the words
-`git -C`, `tar -C`, `make -C`, `ninja -C`, `patch -d` and `env -C` move by, `CommandAnalysis.MoveWords`
-over `CommandAnalysis.OwnDirectories`), which reads nothing where it goes, and a word that names where
-the program writes, which the write refusals decide - and a directory that is the agent's working
-directory or one above it, which reaches the slots only through it, every command over the tree naming
-it and every program given no path working over it (`AgentPolicy.ThroughWorkingDirectory`); a
-pattern is read as one only where the shell that reads it expands it, a PowerShell cmdlet's quoted
-wildcard among them (`CommandAnalysis.HasOpenPattern`); a command that removes or moves a directory
-whole (`CommandAnalysis.RemovalTargets`: `rm -r`, `Remove-Item -Recurse`, `rd /s`, `mv`,
-`Move-Item`, `rsync --delete`, `git clean -dx`) is refused where it holds a tree's `.git`, the state,
-a slot, a Claude Code directory or a place the user keeps credentials in, with no working-directory exception (`AgentPolicy.RemovalRefusal`),
-a `git clean`'s or stash's pathspecs read as git reads them; a `find` or an `fd` walk is read once
-(`CommandAnalysis.WalkOf`, `FileWalk`: its start points, its depths, `-depth`, and its expression as a
-tree of tests and actions - names, paths and regexes in either case, kinds, emptiness, prunes, fd's
-pattern, extensions, excludes and hidden files - each action's removal: `-delete`, a remover `-exec`,
-`-execdir`, `-ok` or fd's `-x` and `-X` run on what it finds, `CommandAnalysis.RemovalBy`) and walked
-the way to each guarded place it may reach, its tests read three-valued, a guarded directory's
-contents read whole, every entry once and each directory gone into once by where it finally lies
-(`AgentPolicy.HeldRemoved`, `AgentPolicy.WalkRefusal`): a walk that
-may remove or move a guarded place, or what one holds, is refused, and one whose filters or prunes
-reach none runs. A find expression is read in one pass on an operator stack (`CommandAnalysis.FindReader`) and
-asked of each entry on an explicit stack (`AgentPolicy.Asked`), so its length bounds nothing. This tool's verbs and `run-side-task` by a verb the shell expands, the verb the command's first word
-after the tool's name as the CLI takes it, which reads no option before its verb
-(`AgentPolicy.ToolVerbOf`), and a command that sets or takes away
-`AgentChildEnvironment.AgentMarker` - its assignment, an `unset`'s, `env -u`'s, a declaration's (`export -n`, `declare`), a name
-reference's, `set`'s, `setenv`'s or `setx`'s word, the name `read`, `mapfile`, `printf -v`,
-`getopts`, `wait -p`, `vared`, a `for` or a `select` sets (`CommandAnalysis.NamesSet`), one an
-arithmetic assigns (`CommandAnalysis.ArithmeticAssigned`, `let` and `((...))`), a PowerShell item
-cmdlet's `env:` item (an `Environment::` path among them), or a start with no environment (`env -i`,
-`env -`, `exec -c`) - or may (any of those places given a name the shell expands, zsh's `unset -m`
-pattern, an item cmdlet given a path it computes, a wildcard that may match it - a relative one where
-the string names `env:` - or none where the string names `env:`), and then one any other word names
-(`CommandAnalysis.NameSpelled`) but a word of data - a program that runs none of its words, `printf`
-but with its `-v`, a git command that reads only what git tracks, a word holding a blank - read in
-each reading of the command's words and in those of every command that runs it
-(`AnalyzedCommand.Wrappers`, `CommandAnalysis.VariableTouched`, `VariableTouch`,
-`AgentPolicy.MarkerTouched`); a git or gh
-command called by a name none of its own commands is (`AgentPolicy.GitCommands`, git 2.55's
-builtins and main commands, a list of the tool's own because git's listing of them is internal to
-git and the policy starts no program to decide, and `AgentPolicy.GhCommands`) - an alias or an extension, whose command line a
-configuration file or an extension holds, one an agent may have written - on every ground, but a
-program git finds as `git-<name>` on the PATH the agent's commands start with or where git keeps
-its own beside it (`git lfs`, `AgentPolicy.GitProgram`), a word no setting of git's can name, and
-an alias the command gives itself, read as the command it is (`AgentPolicy.CalledByAnotherName`); no agent starts while the tool itself runs elevated
-(`IHostPlatform.IsPrivilegedProcess`, the runtime's own answer): `AgentRunner`, which every client's
-launch passes, records such a step `NotStarted` (`AgentNotStartedBecause.Elevated`, in the words of
-`AgentPolicy.RefusedWhileElevated`) before it takes a client. A path is decided as asked and as
-resolved, its home expanded - and on Windows its device prefix (`\\?\`, `\\.\`, `\??\`, in either
-separator) dropped from the text and from what `Path.GetFullPath` makes of it, one naming no drive
-and no share undecided, and a shell's spelling of a drive (`/c/x`, `/cygdrive/c/x`, `/mnt/c/x`)
-read both as the drive and as the directory it names on the current drive, each decided and the
-action allowed only where both are (`AgentPolicy.Spelled`, `AgentPolicy.Plain`); where a link
-resolves, where a `cd` moves to and the ground's own directories are spelled the same way, a `cd`
-(`AgentPolicy.Movers`: `pushd`, `Set-Location` and `Push-Location` too, each word it may go to; and
-the directory `env -C` or `pwsh -WorkingDirectory` starts its command in, and the one `git -C`,
-`tar -C` or `--directory`, `make -C`, `ninja -C` and `patch -d` work in, each in every spelling the
-program's own option table reads (`CommandAnalysis.Getopt`, `CommandAnalysis.OwnDirectories`), which
-`CommandAnalysis` reads as the `cd` before it, so `AgentPolicy.MovedTo` is the one reader of every
-move; a name `cd` looks up in `CDPATH` - the string's own, the command's, or the one the agent
-inherits - read in each of its directories too, a `cd` given no directory going to the `HOME` the
-command or the string sets, `cd -` going back to the string's `OLDPWD` or a place a move of the
-string's left, and one whose place is not known undecided)
-from every place the command reached before it - a command after `&&` from where the one before it
-held, after `||` from where it failed, after any other separator from both, each command's level and
-joining kept by the reader (`AnalyzedCommand.Level`, `AnalyzedCommand.Joined`, followed by
-`AgentPolicy.Standing`), every place reached standing after a move back or to a place the shell
-expands (`popd`, `cd "$D"`) - every place they reach, however many - and a refusal's places compare in any
-case on every system; on Windows each segment is read as the name Windows reaches by it, by one owner
+places no agent reaches and the restrictions, which only ever refuse, from every source at once -
+`agentPolicy.restrictions` in config.json, a workflow's definitions and its steps - and never
+remove one another's. It decides what a call names - a file tool's path, a search's place, a page's
+address - and nothing else: no agent runs a command, Claude Code's own file and shell tools run in no
+launch (`ClaudeToolDecider.NoLaunchRuns`), and the builds, tests and runners the leg tools run are
+the configuration's, read by the heavy check and a set-up's confinement alone (`CommandAnalysis`,
+above). A restriction is one string (`Write(.github/**)` and `Read(secrets/**)`, path patterns as
+`GlobPattern` reads them, gitignore's grammar, matched against the path as it stands under each of
+the agent's roots, as asked and as resolved so no path reaches through a link past a rule written
+for where it lands; and `Web(pastebin.com)`, one domain, the domain and every name under it, or
+`Web(*)` the web whole); a `Run(...)` rule an earlier release read is refused wherever it is
+written, saying to delete it (`AgentRule.IsRetired`, `AgentRule.RetiredWhy`), and dropped, said,
+where it stands in what nobody edits - a run's frozen definition, the remote workflow a run began
+with or its agents' files. Built in, not configurable: writes outside an agent's writable roots,
+and every read and write of a credential slot, a Claude Code directory of the run's or a place the
+user keeps credentials in (`AgentPolicyGround.CredentialPlaces`), and every search over one - the
+tool runtime's `find_files` and `search_files` ask a read of the directory and decide each file
+beneath it as its own read, so a slot beneath is left out, counted, never read; and no agent starts
+while the tool itself runs elevated (`IHostPlatform.IsPrivilegedProcess`, the runtime's own
+answer): `AgentRunner`, which every client's launch passes, records such a step `NotStarted`
+(`AgentNotStartedBecause.Elevated`, in the words of `AgentPolicy.RefusedWhileElevated`) before it
+takes a client. A path is decided as asked and as resolved, its home expanded - and on Windows its
+device prefix (`\\?\`, `\\.\`, `\??\`, in either separator) dropped from the text and from what
+`Path.GetFullPath` makes of it, one naming no drive and no share undecided, and a shell's spelling
+of a drive (`/c/x`, `/cygdrive/c/x`, `/mnt/c/x`) read both as the drive and as the directory it
+names on the current drive, each decided and the action allowed only where both are
+(`AgentPolicy.Spelled`, `AgentPolicy.Plain`) - and a refusal's places compare in any case on every
+system; on Windows each segment is read as the name Windows reaches by it, by one owner
 (`WindowsNames`) every guard's spelling of a path passes through (`AgentPolicy.Plain` and
-`AgentPolicy.Spelled`, so a command's words, moves, writes and removals and a file tool's path
-alike): its trailing dots and spaces and an NTFS stream's or attribute's suffix dropped
-(`WindowsNames.Trimmed`: `.git.`, `k. .`, `.git::$INDEX_ALLOCATION`, `k::$DATA`), and a short name
-read as its long one where the path is there, as `Path.GetFullPath` gives it - the system's own
-answer, exact whatever short names the volume gives, hashed ones among them - and where it is not,
-for a command may make the place before the word is read, as each guarded name it could shorten
-as well (`WindowsNames.MayShorten`, and `WindowsNames.Lengthenings` read a segment at a time by
-`AgentPolicy.Lengthenings`, one reading kept of each way the readings stand to the decisions -
-`AgentPolicy.Placed`: a place compared by its spelling, past the nearest such directory how many
-names lie beneath it and where its first `.git`, pattern and device stand, and for a file tool
-where each path pattern stands, read by `GlobPattern.Next`): each segment of the places no command reaches and of
-git's own directory of each tree, and each literal segment of a path rule - a restriction, a
-protected path, the worktree rules' own; what a
-refusal allows - a writable root, the step's `writes` - compares as the platform does. A command is
-read whole before it is matched, `Agents\Policy\CommandAnalysis`: a shell string read once, front to
-back, by a recursive-descent reader as the shell's own parser reads it (`CommandAnalysis.Shell.cs`,
-each nesting read deeper through `DeepCalls`) - split on `;`, `&&`, `||`, `|`, `&` and line ends; a comment and a
-here-document's lines never commands, a here-document's or here-string's text kept as the input
-it gives; the bodies of command, backtick and process substitutions, subshells, functions, loops and
-branches read as commands of their own, each substitution's commands before the command it stands
-in, whose word keeps the substitution's text, so the word is the expansion it is; a `for`'s or a
-`select`'s head kept as a command its reserved word leads, so the paths it hands its body are read,
-and a `case`'s patterns never; inside `[[ ]]` its parentheses and operators words of the test; a
-redirect kept apart from the words as its own (`AnalyzedCommand`, `ShellRedirect`: its operator
-normalized and the file it names), wherever it stood, so a quoted word spelled as one is a word, a
-program's rules meet the words it is handed and a redirect is decided by its file; reserved words read only where a command begins, unquoted;
-bash's `time` read with its own `-p` and `--` before what it times, and as the program `time` - its options by its
-grammar below - where a word with a dash follows them, as bash in POSIX mode and a shell with no `time` of its own run
-it; a continued
-line joined and `$'...'` decoded. The `NAME=value` (and `NAME+=value`, `CommandAnalysis.AssignedName`)
-words before a program are kept as its environment and carried to what it runs, and a value that is a
-program git or another tool runs (`CommandAnalysis.ProgramValued`: `GIT_SSH_COMMAND`, `GIT_PAGER`,
-`GIT_PROXY_COMMAND`, `EDITOR`, `PROMPT_COMMAND` and their kind) is read as that program's command
-line, a prompt (`CommandAnalysis.PromptValued`: `PS0`, `PS1`, `PS2`, `PS4`) as a double quote's text
-an interactive shell expands, what a command
-declares too (`CommandAnalysis.Declarations`, the one owner of it: an `export` or a declaration, cmd's
-`set`, fish's `set`, csh's `setenv`, `setx`, PowerShell's `Set-Item` and its kind of an `env:` item), and so is the value of git's own
-setting of a key git runs as a command line (`CommandAnalysis.RunsProgram`: its pager, editors, ssh,
-drivers, filters, helpers, an alias) - a `-c`, a `--config-env`'s variable (refused where the
-command does not set it), `GIT_CONFIG_VALUE_n`, `GIT_CONFIG_PARAMETERS` - an alias's `!` taken off,
-any other alias the git command it names; wrappers (`env`, `nohup`, `time`,
-`timeout`, `nice`, `xargs`, `command`, `builtin`, `exec`, `eval`, `busybox`)
-are stripped with their own options, however deep they nest, what `xargs` reads standing among the words
-it runs as an expansion; and it goes into `sh -c` and every other shell's (the words after its
-script read as scripts too; fish's options read as fish reads them, `CommandAnalysis.FishScripts`,
-its `-C` scripts among what it runs), the here-string, here-document or file a shell reads as the last input
-its descriptor 0 is given (`ShellRedirect.Descriptor`; `/dev/stdin` and PowerShell's `-` among its
-names), `cmd /c` and
-`powershell -Command` and a decoded `-EncodedCommand` - by any prefix PowerShell takes, behind its
-valued options - and the command lines `trap`, `watch`, `script` and `flock` run, the commands
-sed's `e` command and flag run (`CommandAnalysis.SedOf`, sed's own script grammar read, its `-i`
-in either dialect), ssh's and wsl's command and a WSL distribution's own launcher's
-(`CommandAnalysis.DistributionLauncher`: `ubuntu run`, `ubuntu2204.exe -c`), their words joined as
-each hands them on - with none, the script its input gives where the command's input is given
-(`AnalyzedCommand.InputGiven`: a pipe, a redirect of descriptor 0, a group's or a loop's redirect, an
-argument list's command its runtime writes an input), nothing where none is, `ssh -n`, `-f` and `-W`
-among them - the commands ssh's `-o` settings run (`ProxyCommand`, `LocalCommand`,
-`KnownHostsCommand`, `RemoteCommand`, `CommandAnalysis.SshCommandSettings`), a string a program runs
-as a shell's script (`CommandAnalysis.StringRunners`, one table: npx's and `npm exec`'s `-c` and
-`--call`, each of concurrently's, hyperfine's and watchexec's commands, nodemon's `--exec`, entr's
-with `-s`, cargo watch's `-s`), read as `sh -c`'s and as `cmd /c`'s, and the job
-`at` and `batch` take from a here-document or a here-string (`CommandAnalysis.ScriptsItRuns`), and a
-script file the string itself writes before it runs it, read as the text a here-document gave it
-(`AgentPolicy.WrittenScripts`: each file the string writes kept by the full path it reaches from each
-place its command stands, `StringState.Written`, a device it writes to none (`AgentPolicy.WritesNoFile`:
-`/dev/null`, and a Windows device's bare name where cmd or PowerShell writes it on Windows),
-a target the shell expands - a tilde whose variable the string set to a value it computes among them,
-`StringState.Unread` - kept by its literal end, a run word - a program the command runs, its own or the
-one each runner or wrapper runs past its own options (`CommandAnalysis.ProgramsAt` over
-`CommandAnalysis.CommandAt`, the one reading of those options, which strips a wrapper too, each wrapper's
-and runner's grammar in `CommandAnalysis.WrapperReadings`), a shell's, `source`'s or sed's script file, named or the file its
-input is (`CommandAnalysis.ScriptFilesOf` over the command's redirects) - that file only where it reaches
-that path or that end, and any such file where the shell expands the program or the script file itself,
-never another word a runner is given), each by its own
-shell's quoting - PowerShell by a reader of its own (`CommandAnalysis.PowerShellReader`), which
-follows pwsh's tokenizer and grammar and writes each statement on a line and each word whole and
-quoted for the shell reader, so the shell reads no syntax of its own into it: a command's words as
-PowerShell hands them (a quoted string that begins a word ends it, a comma joins what follows it
-unspaced, its blanks, typographic quotes, dashes, escapes and comments its own, a here-string's
-footer where its line begins), a variable an expansion, `$(...)`, `@(...)`, `(...)`, a script
-block and a hashtable a substitution whose statements are read, an expression's strings kept as
-data, an assignment's right side a statement (`$env:NAME = value` the assignment it is), keywords'
-conditions and blocks read, `%` and `?` the cmdlets they are, and `Invoke-Expression`'s one string
-read as a script of its own (`CommandAnalysis.PowerShellReader.InvokeExpression`, however deep, as a
-script gone into is), a command's program read as any word is and then known by its name, so the
-call operator's string, a module's name before it or an escape inside it is `Invoke-Expression` too; a static method, an instance method off `CommandAnalysis.PowerShellMethods`, a member a string,
-a variable or an expression names, a null-conditional one alike, a function's or an alias's text
-(a foreach's variable and every target of an assignment among them), a class or `using`, its
-stop-parsing `--%`, a script `Invoke-Expression` is handed by no one string and what PowerShell
-refuses to read are undecided, as is a command line a program composes (`CommandAnalysis.ComposesCommandLine`:
-`Start-Process`'s arguments, WMI's, the task scheduler's, code `Add-Type` compiles, a method
-`ForEach-Object` calls by name) - however deep they nest, on a work-stack of their own, a script met
-again while it is read ending there (`CommandAnalysis.Flattened`) - and into a shell another program runs with its script among its
-words, find's `-exec` and its kind to their `;` (or the `+` after a `{}`), reading find's input;
-`env -S`'s string is split by env's own rules (`CommandAnalysis.SplitWords`), never the shell's; a
-command `find -exec`, `fd -x`, `rg --pre` or `--hostname-bin`, `parallel` or an option of a git subcommand runs is a
-command of its own (`CommandAnalysis.Executed`, git's dispatched by `CommandAnalysis.GitExecuted` on the subcommand its
-global options are passed over to find) - a pack program a transport runs through the shell (`--upload-pack` of a fetch,
-pull, clone, ls-remote or fetch-pack, `--receive-pack` of a push or send-pack, their `--exec` synonyms, clone's `-u`,
-archive's `--exec` with `--remote`), difftool's `--extcmd`, rebase's `--exec`, grep's `--open-files-in-pager`,
-filter-branch's filters and send-email's commands, each in every form git takes a value; `bisect run`'s words git runs
-as the program and arguments they are, `submodule foreach`'s as one script the shell evaluates - each word it fills in
-`CommandAnalysis.InputWord` and fd's, rg's and parallel's added one too; `$((...))`, `((...))` and `$[...]` are read as arithmetic, their close found
-as bash finds it, their text read as a double quote's and their substitutions read as commands, so a
-`<<` there shifts and opens no here-document, and `((...))` is the command `let` given its expression,
-as bash runs it; a single quote inside a double quote's or a
-here-document's `${...}` is a character; a shell's options are read as it reads them before its
-script - an `o` in a short cluster taking the next word (`-eo pipefail`), a help or a version
-running nothing only where it stands before what would run; a redirect's descriptor is read as bash
-reads it (`{name}>`, `<&3-`, digits past an int a word); env's own words are read once
-(`CommandAnalysis.EnvWords`, GNU env's table `CommandAnalysis.EnvOptions`, a long option by any
-prefix that names it alone through `CommandAnalysis.LongOption`, as every program's table names
-them) for both its command and its `-S`; a git pathspec is read as git reads it
-(`CommandAnalysis.UntrackedPathspecs`, `GitPathspec`: quoted or not, its magic - `:/`, `:(top)` the
-root of the repository the command stands in, `icase`, `glob`, `literal`, an excluding one none) where
-git reaches what it does not track (`add -f`, `grep --no-index` or `--untracked`, `clean`, `stash -u`
-or `-a`, `diff --no-index`), each refused where git's own reading of its pattern may name a slot or
-the state (`AgentPolicy.GitPatternRefusal`), while a directory a git command that reads only what
-git tracks is given (`CommandAnalysis.ReadsTrackedOnly`) and one an `--exclude` or `--exclude-dir`
-gives (`CommandAnalysis.ExcludeWords`) are no read of what they hold; parallel's command is read as the
-script it runs through the shell; a script another program fills in (`find -exec sh -c 'echo {}'`)
-is undecided; and a here-document's or here-string's text is read for root actions and paths with
-no brace expansion, which the shell never makes in it, a name one Windows reads as its device
-(`NUL`, `COM1.txt`) the file of that name another Windows and its shells make, and a bracket the shell
-would not read as one its characters; arithmetic that does not close is read once at each place.
-
-A brace word is kept as its pattern (`WordPattern.Braces`, each character's quoting kept): a root
-action is asked of its automaton (`WordPattern.MayNameProgram`), and where its braces spell plain
-paths (`AgentPolicy.PlainlySpelled`) a path it names is decided by the spellings that decide it
-(`AgentPolicy.SpellingsThatDecide`) - a segment at a time, the next segment of each place that
-matters below the way, each name on the disk there that the segment spells, and one spelling none
-of them is (`WordPattern.WordMatcher.SpellingBesides`, the automaton read beside a tree of the
-names); every other brace word's spellings are each read, one at a time. Each word a brace spells
-is read by `CommandAnalysis.PathsNamed`'s own rules, and a removal's targets are spelled
-(`AgentPolicy.RemovalRefusal`, `AgentPolicy.SpelledAgainst`).
-
-A string's places are forms (`AgentPolicy.PlaceForm`): a place, then steps of names, each of which
-may be passed, so a move after `;` - held where it goes, failed where it stood - is one step more,
-never twice the places. A relative path is stepped on each form as the system walks it, a dot
-pattern that may match `..` a step back up as well, and a command's path is read so with its short
-names (`AgentPolicy.ReadingForms`). A path is decided at one place of each way the forms' places
-stand (`AgentPolicy.Representatives`); what a string wrote and then runs is asked of the forms
-(`AgentPolicy.Meet`, `AgentPolicy.MayEndIn`), and `PWD` holds the pattern of each form's places
-(`PlaceForm.Pattern`).
-
-What it cannot read whole it refuses, and the policy denies as `undecided`: a shell that reads its
-script from an input it is given or from a file
-an expansion or another open descriptor names (`bash <(curl ...)`, `/dev/fd/3`, `<&3`), an env long
-option that names none of env's or more than one, a configuration file `ssh -F` names but none, an `env -S`
-string holding a backslash or a comment a line end follows, an alias it gives, an `xargs` handing a shell its script, a program named by a
-variable, a substitution, a pattern or a brace, a word where
-none can stand, a parenthesis after a command's word, which bash refuses and zsh reads as a
-pattern's group or a glob qualifier (`rm -rf (.git|x)`, `*(D)`), an option of git's, gh's, fish's or Windows PowerShell's own before its command that this does
-not know (`CommandAnalysis.WindowsPowerShellValued` and `WindowsPowerShellSwitches` the parameters it knows, its command
-read once, from its first word that is neither), sed running what it reads or a script the shell
-fills in, `at` given its job by a file or its input, ssh or wsl given no command and an input
-this does not read, a script file the string writes and runs whose text no here-document gave, a
-terminal session's program given what to run or type (`tmux`, `screen`, `zellij`, `byobu`), and
-`crontab`, `launchctl` or `systemctl` installing or starting a job (`CommandAnalysis.ComposesCommandLine`),
-each running what it is given apart from the agent (every reader's nesting goes deeper through
-`DeepCalls`, so no depth is refused); and
-`cd -` or a `CDPATH` or `OLDPWD` whose place is not known is undecided too.
-Every word of a command is tried as the program of the words after it - but a word of a program
-that runs none of its words (`CommandAnalysis.DataPrograms`: grep, rg, echo, cat, which and their
-kind), and a git or gh tried so reads an option it does not know as one word - a program matched by
-its name in any case (`CommandAnalysis.Name`, `.exe`, `.cmd` and `.dll` among the ends folded away,
-a cmd line's `@` dropped, `git-push` read as `git push`), so a command another program runs meets the rules on its own program; a rule matches through
-`AgentRule.Match`, whose `Expanded` - a word the rule reads is one the shell expands - the policy
-denies as what the rule may be; an expansion is read only where the shell would make it, for the
-reader keeps, per word, which of its parts were quoted (`WordQuoting`: single quotes and escapes
-literal, a double quote's `$`, backtick and cmd percents still live, its globs not), so `git 'p*sh'`
-is a word no rule meets, `gh api 'repos/o/r/pulls?state=open'` an endpoint that names no merge and
-a double-quoted `$x` a variable still (`CommandAnalysis.Expansion`, asked by every reader of one);
-a word's quoting is taken by where the word stands, never looked up by its text - `gh api`'s endpoint
-and fields (`CommandAnalysis.GhApiWords`) and a fetcher's addresses each carry their own word's, so an
-option's value spelled alike in quotes lends its quotes to none; PowerShell's reader keeps a quoted
-string's text literal, as pwsh hands it a native program, and a bareword's wildcards open, as pwsh on
-Linux and macOS expands them; a program is never named by a pattern, however its characters are
-quoted (`CommandAnalysis.ProgramPatterns`), for PowerShell's call operator finds
-`& 'C:\Git\cmd\gi?.exe'` by its wildcards; an argument list
-(`Commands(IReadOnlyList<string>, bool, bool)`) crosses no shell, so a variable in it is the text it spells -
-but on Windows a program splits its own command line, and a Cygwin or MSYS program expands the
-patterns and braces in it: told by the runtime library beside it (`cygwin1.dll`, `msys-2.0.dll`),
-the program the list starts and each one a wrapper among its words starts asked, found on the PATH
-the agent's commands start with (`AgentPolicyGround.ProgramPath`), the policy reads those characters
-as open for such a program and for one it cannot find (`AgentPolicy.ExpandsItsOwnWords`,
-`CommandAnalysis.ExpandedByItsProgram`), and as the text they are for gh, git, dotnet and every
-other program, so `gh api repos/o/r/pulls?state=open` is the endpoint it spells - a program linked
-with its C runtime's own wildcard expansion (`setargv`) is not told apart, and its patterns are
-read as text;
-a word another program fills in as it runs (`CommandAnalysis.InputWord`) stands as an expansion
-whatever quotes a reader put around it, and what cmd reads again - a batch argument's `%` among it -
-it expands wherever it stands; git's own options, valued ones with their values, are dropped
-before its subcommand, gh's flags before its command's path (`gh pr -R o/r merge` is
-`gh pr merge`), and a git configured where it runs - a `-c` or `--config-env` of any key but the
-ones that only shape what git prints, `--exec-path`, clone's own `-c` or `--config` and clone's and init's `--template`
-(`CommandAnalysis.ClonesConfigured`, whose keys git runs read through the same owner as a global `-c`'s), the
-`GIT_CONFIG` names, `GIT_EXEC_PATH`,
-`GIT_TEMPLATE_DIR` and the homes git reads its global configuration from (`HOME`, `XDG_CONFIG_HOME`,
-`HOMEDRIVE`, `HOMEPATH`, `USERPROFILE`) its assignments set, never a word of data that spells one - is the `git config` it is, and still the command it runs,
-each reading met by the rules. A word that names a path is read
-as each candidate it may be (`CommandAnalysis.PathsNamed`) - and a pattern the shell expands is
-refused where it may reach a credential slot, a Claude Code directory or a place the user keeps
-credentials in, or match a directory that holds one, a `*`, a `?` or a bracket matching a name that begins with a dot only where its shell
-would (`AgentPolicy.DotNamed`: a segment that begins with a dot; a string any of whose words names
-`dotglob` or `globdots` as bash and zsh read an option's name - split at blanks, `=`, `:` and `,`,
-in any case, its underscores and dashes and its `no` taken off, so `BASHOPTS=dotglob`,
-`setopt GLOB_DOTS` and `unsetopt NO_GLOB_DOTS` are among them - or names `GLOBIGNORE` or `BASHOPTS`
-at all, `AgentPolicy.PatternsMatchDotNames`; a command PowerShell or cmd reads, or one given
-`-Force`, each command by the shell that expands its words, `AgentPolicy.MatchesDotNames`), so
-`rm -rf *` and `build/*` run and `.g*` is git's own; what a command writes (`CommandAnalysis.WriteTargets`) - its output redirects,
-and each path a writer's words name, a copy's destination however an option names it (GNU's `-t`
-and `--target-directory` in every spelling, else the last word, each writer's options that take a
-value known by its own table, `CommandAnalysis.Getopt` over `CpOptions`, `InstallOptions`,
-`LnOptions`, `RsyncOptions`, and an option it does not know making every operand but the first a
-destination; `Copy-Item`'s `-Destination` by any prefix or glued, else its second word), and the
-output a program's option or operand names (`CommandAnalysis.OutputsOf`, one owner per program:
-`curl -o`, `wget -O`, `tar`'s archive and the directory it extracts into (`-C`, `--one-top-level`),
-`unzip -d`, `zip`, `7z -o`, `sort -o`, `patch -o` and the directory `patch -d` writes in, xxd's
-output file, sed's `w`, robocopy's and xcopy's destination, `dotnet -o`, a compiler's
-`-o`, `cmake -B`, `git format-patch -o`, `ssh-keygen -f`, `openssl -out`, `Invoke-WebRequest -OutFile`,
-`Expand-Archive -DestinationPath`, `Export-Csv`, `Tee-Object`, `Start-Transcript`) - meets the refusals every ground keeps on a write, a
-pattern within a root of the agent's own that stands inside the state its own place; and a command that runs a program which fetches from the network
-(`curl`, `wget`, `Invoke-WebRequest` and `Invoke-RestMethod` with `iwr` and `irm`, `http`, `https`,
-`gh api`) is decided as a web request too, by each address it names and each host it reaches (a
-proxy, curl's `--connect-to` and `--resolve` targets, the proxy of its environment), under the
-`Web(...)` rules and `agentPolicy.webDomains` - the list of the pages an agent reads and the
-results a search gives, a search source's own requests held to the `Web(...)` rules alone -
-refused where the step has no web, and refused where
-the web is held to any rule when it reads what it reaches from a file. What it does not see is said
-in help and README - the policy reads words and is no sandbox: the inside of a script file a command
-runs, the code an interpreter is given (`python -c`, `perl -e`, `node -e`, awk's `system`), a build
-file `make`, `ninja` or `cmake` runs, what an archive or a patch holds, a path a command computes
-(`$(printf ...)`), and what a process apart from the agent's tree does. The worktree rules
-(`agentPolicy.worktreeRules`, on unless turned off) refuse git's state-writing verbs and the forms of its other
-commands that write the same (`AgentPolicy.GitStateForms`, each option met wherever it stands, by `AgentPolicy.Meets`: a
-word the shell expands held as one that may be the option where its expansion may give it - a word it begins, quoted
-or not, one after a start the option's own may have, or one the shell may split into words of their own where it stands
-unquoted (`AgentPolicy.MaySplit`: a variable or a substitution in the open, every positional parameter and array
-element by any spelling bash or zsh takes - `$@`, `${@...}`, `${!name@}`, a `[@]`, zsh's `$name[@]` and flag groups -
-read of the expansion's own text, cmd's percent and
-delayed names), the refusal of one only such a split makes so saying that quoting it lets it through
-(`AgentPolicy.QuoteTheExpansion`) - never a quoted one inside a word that begins otherwise, as `--depth="$n"` or a quoted
-refspec a variable names, nor a pattern, whose every match begins with what stands before it, as `refs/heads/*`), the
-`gh` commands that run them
-or write gh's own configuration (`AgentPolicy.GhStateCommands`; gh's own aliases read as the commands they name,
-`CommandAnalysis.GhAliases`, and a place gh reads its configuration from set for a command read as `gh config set`),
-and the merges
-and CI starts of `gh` - each endpoint and GraphQL mutation that merges or starts CI with the `gh`
-commands that reach it, one list (`AgentPolicy.GhCiReaches`) that `AgentPolicy.NeverCiCommands`
-(`gh pr merge`, `gh pr update-branch`, `gh repo sync`, `gh workflow run`, `gh run rerun`, `gh pr create`,
-`gh release create`, `gh release edit`), `AgentPolicy.GhApiEndpoints` (each word's path read to its first `?` or `#`,
-for gh's client sends no fragment), `AgentPolicy.GhApiWriteEndpoints` (a ref, a
-file, a pull request or a release written: refused where `CommandAnalysis.GhApiWrites` says the request writes) and
-`AgentPolicy.GhApiMutations` are read from, and `gh alias set` (a `gh` command named by none of gh's own,
-`gh extension exec` among them, is refused on every ground, above) - keep git's own files unwritten whatever
-`protectedPaths` says (`AgentPolicy.GitsOwnRule`: a `.git` segment at any depth beneath each tree the agent
-touches, `AgentPolicyGround.Trees` - its roots and the main checkout a worktree was made from - in any case, so a
-nested repository's hooks and the hooks every worktree runs are as safe as the root's), and hold the tool's own
-policy and what the next launch loads unwritten by any agent; its own state
-(`HarnessLayout.StatePaths`, the one owner of where that state is, under each tree the agent touches) is held so
-whatever any switch says, a writable root standing inside it - the agent's worktree under the worktrees root,
-its work directory under the run's records, and a pattern within either - the one exception; the
-tool's own verbs (`AgentPolicy.ToolVerbs`, each the command's own name as its service declares it)
-and `run-side-task` are refused, run by any program the policy reads or from a response file, whatever the switch
-says, and so are the `gh` commands that hand the work to another agent or install what the next launch loads
-(`AgentPolicy.GhOutOfStepCommands`) and the commands that print a credential
-(`AgentPolicy.CredentialPrintingCommands`, pinned by a test and printed by `help agent-clients`:
-gh's token by itself, by `gh auth status --show-token`, by gh as git's credential helper and by
-gh's configuration, and git's credential helpers' `get` and `fill`, any helper's by `credential-*` -
-each its program and its command, then the words that make it print met anywhere after its command
-(`AgentPolicy.Meets`), options before or between them, a short option by any cluster
-holding its letter, and any word the shell expands among them held as one that may be them, wherever the expansion stands
-in it, for an unquoted one is split where its value holds a blank and cmd reads a percent's value before a quote - a
-credential leaves its slot only by the key store that holds it, never through
-an agent's words). An alias given a command line is read as that command where it is given -
-`git config`'s setting of a key git runs (`CommandAnalysis.ConfigSetting` beside `-c`'s), and
-`gh alias set`'s expansion - for the command that later calls it does so by a name no rule reads,
-and `gh alias import`, whose aliases are in a file, is undecided; an alias another program writes
-into a file is the inside of that program, unseen as help says. The rule a refusal names is the one
-that decided: a rule the command certainly is before one it may be, and of the may-bes the
-person's own restrictions first, then the worktree rules, then the tool's own refusals. The protected paths (`agentPolicy.protectedPaths`) are Claude Code's own list written out once
+`AgentPolicy.Spelled`, a read's, a write's, a move's and a removal's path alike): its trailing dots
+and spaces and an NTFS stream's or attribute's suffix dropped (`WindowsNames.Trimmed`: `.git.`,
+`k. .`, `.git::$INDEX_ALLOCATION`, `k::$DATA`), and a short name read as its long one where the
+path is there, as `Path.GetFullPath` gives it - the system's own answer, exact whatever short names
+the volume gives, hashed ones among them - and where it is not, for the place may be made after the
+path is read, as each guarded name it could shorten as well (`WindowsNames.MayShorten`, and
+`WindowsNames.Lengthenings` read a segment at a time by `AgentPolicy.Lengthenings`, one reading kept
+of each way the readings stand to the decisions - `AgentPolicy.Placed`: a place compared by its
+spelling, past the nearest such directory how many names lie beneath it and where its first `.git`,
+pattern and device stand, and where each path pattern stands, read by `GlobPattern.Next`): each
+segment of the places no agent reaches and of git's own directory of each tree, and each literal
+segment of a path rule - a restriction, a protected path, the worktree rules' own; what a refusal
+allows - a writable root, the step's `writes` - compares as the platform does. A page's address is
+decided under the `Web(...)` rules and `agentPolicy.webDomains` (`AgentPolicy.Web`) - the list of
+the pages an agent reads and the results a search gives, a search source's own requests held to the
+`Web(...)` rules alone (`AgentPolicy.WebSource`) and the pages a sitemap source's index reads to the
+configuration's (`AgentPolicy.WebFill`) - and refused where the step has no web; an address whose
+slashes after its scheme readers read apart (`AgentPolicy.SlashedSchemes`) or whose host is spelled
+beyond ASCII names no host it can decide, and is denied. The worktree rules
+(`agentPolicy.worktreeRules`, on unless turned off) keep git's own files unwritten by any tool of an
+agent's whatever `protectedPaths` says (`AgentPolicy.GitsOwnRule`: a `.git` segment at any depth
+beneath each tree the agent touches, `AgentPolicyGround.Trees` - its roots and the main checkout a
+worktree was made from - in any case, so a nested repository's hooks and the hooks every worktree
+runs are as safe as the root's), and hold the tool's own policy and what the next launch loads
+unwritten by any agent (`AgentPolicy.WorktreePolicyWrites`); its own state
+(`HarnessLayout.StatePaths`, the one owner of where that state is, under each tree the agent
+touches) is held so whatever any switch says, a writable root standing inside it - the agent's
+worktree under the worktrees root, its work directory under the run's records, and a pattern within
+either - the one exception. A write is decided in one order (`AgentPolicy.WriteDecision`), and the
+rule a refusal names is the one that decided: a place no agent reaches, then the reporter's reads,
+then the tool's own refusals (`AgentPolicy.BuiltinWriteRefusal`: git's own files and the tool's
+state, then the worktree rules' policy writes and the protected paths), then a step's `writes`,
+then the writable roots, then the restrictions. The protected paths (`agentPolicy.protectedPaths`) are Claude Code's own list written out once
 as rules (`AgentPolicy.ProtectedPathRules`), pinned by a test and printed by `help agent-clients`,
 refused on every client; a step's `writes` is the one source that narrows - a write, and a delete
 but of what the step made itself (`AgentPolicy.Delete`): a path of its worktree git does not track
@@ -3703,12 +3384,12 @@ directory held where a path in it is, for it only ever keeps a path from being t
 runtime asks git, as each call is decided, which of the files a call takes away - a file deleted,
 every file of a directory deleted, a move's source - git lists untracked now (neither tracked nor
 ignored), and hands that to the policy, which decides alone; a directory passes where nothing of the
-record lies at or beneath it, each path it holds decided on its own. So what a step's commands made
-anywhere in its worktree - a build's outputs, which a fold under `foldOutside: fail` would otherwise
-stop on - the step may take back on every client, by the one runtime both reach; a path git tracks
+record lies at or beneath it, each path it holds decided on its own. So what a step made itself
+anywhere in its worktree - a build's outputs among it, which a fold under `foldOutside: fail` would
+otherwise stop on - the step may take back on every client, by the one runtime both reach; a path git tracks
 or ignores, one the record holds, and a write over the step's own making stay narrowed, and the
 refusal says what may be taken back (`AgentPolicy.OwnMakingSaid`). The reporter's reads
-are narrowed to the run's directory alone (`AgentPolicyGround.ReporterRoot`: no command, no write,
+are narrowed to the run's directory alone (`AgentPolicyGround.ReporterRoot`: no leg tool, no write,
 no web). For Claude Code the policy is rendered, never re-decided, into the launch's settings
 (`Agents\Policy\ClaudeSettings`): an ask rule for every tool the launch has, a read of each
 credential slot and Claude Code directory, and of each place the user keeps credentials in (all a
@@ -5265,7 +4946,7 @@ phase that names none of its own and is not left running - a set-up's lines, run
 it: under `required` (`SetUpConfinement`) each runs from an empty directory of the execution's own outside every tree
 (`ExecutionIsolation.Outside`, `outside/<id>` under the isolation's own beside `caches/` and `tmp/`, made with the
 held decision and removed with it), so a program that finds its project where it runs or above it finds none of the
-agents', and `LegSetUps` skips the leg before any set-up is held where a line, read by the policy's own reader
+agents', and `LegSetUps` skips the leg before any set-up is held where a line, read by the one reader of a command
 (`CommandAnalysis.Commands`, every command it runs, `CommandAnalysis.PathsNamed` with each part of a `source:target`
 or a search path, a home at a word's start expanded by `AgentPolicy.HomeExpanded`, each against the directory it runs
 from and every whole directory an `AgentPolicy.Movers` command moves to), or a value of the leg's environment, names a
@@ -5828,11 +5509,10 @@ each web-search key it was given, built of `Runners.ActionValues`); and the agen
 `work/<agent>/` (`OrchestratorLayout.WorkDirectory`); the child is started in the tree it works on
 (`ReasonLaunch.Workspace`) - its worktree, a read-only agent's own tree among them, brought to the main checkout's HEAD,
 or to the commit its step names,
-as the step started, so a path relative to where it starts, its tools', its commands' and those its prompt writes from
-the repository's root, names what the repository holds, and a command over that tree names the working directory, which
-the policy never refuses for the slots beneath it (`AgentPolicy.ThroughWorkingDirectory`) - and the reporter, which
+as the step started, so a path relative to where it starts, its tools' and those its prompt writes from the
+repository's root, names what the repository holds - and the reporter, which
 works as no agent of the run's, in its own scratch; the continuation's copies and the
-skills are put in the step's own `handed/` (`OrchestratorLayout.HandedDirectory`), which no command writes.
+skills are put in the step's own `handed/` (`OrchestratorLayout.HandedDirectory`), which no agent writes.
 A reason step holds write on the tree of the agent it works in whatever its access (`FlowClaims.Of`, read through the
 step whose work it goes on with, `FlowCoordinator.WorkingOf`): the start of a step that works as an agent that only
 reads resets that tree and its work writes it, so of two steps that go on with one reading step's work the second
@@ -6901,7 +6581,7 @@ bound of instances the only one that holds it; and a question open at a bound is
 grant more past it. Where the
 workflow's `reporter` names an agent, its words follow the facts, run by the one runner of the
 agents that read a run's records (`RecordsAgentRunner`, the analyst's too), its reads narrowed to the run's directory alone
-(`AgentPolicyGround.ReporterRoot`: no command, no write, no web - the three tools that read and no
+(`AgentPolicyGround.ReporterRoot`: no leg tool, no write, no web - the three tools that read and no
 other), its answer masked, its cost the person's and never the run's. Both commands only read: no
 state file, no step, no agent, no budget, no lock an engine needs, not even the sweep every other
 command over an orchestrator makes first - what a call leaves behind is its own record under the
@@ -6946,26 +6626,17 @@ words (12 the configuration, 13 an update refused, 14 the program missing, 21 th
 Claude Code could not reach the registry, an install waited for to its end) where the entry that would serve first is on that client - one
 `ReasonLaunch.ProgramAsync` decides for every asker, a step, the advisor and the reporter alike, a later entry on it
 passed over when its turn comes with the finder's words as why - and refused, 14, where `agentPolicy.isolation` is
-`required` and the machine cannot isolate its commands (`AgentIsolation`, below). What differs is what it is given: its
+`required` and the machine cannot isolate it (`AgentIsolation`, below). What differs is what it is given: its
 ground (`SideTaskPolicy`) - no restriction list, no allow list of pages, all four capabilities, the
 main checkout the writable root, the worktree rules and the protected paths off, this tool's own
-verbs open to it as the person's own session's are, but those that read a credential slot or write
-its state (`AgentPolicy.SlotOrStateVerbs`) - with the built-in refusals kept (root
-actions, every credential slot of the main checkout, every Claude Code directory its clients
-use and every place the user keeps credentials in (`AgentPolicyGround.CredentialPlaces`), to its file tools and to every path a word of its commands names (`CommandAnalysis.PathsNamed`),
-a directory that holds one given whole to a program that may read it among them but the main tree
-it works in and those above it - a command over that tree whole, `.` or no path, is not told from
-one over its sources and reaches the slots' files: the policy decides what a command names, it is
-not a sandbox - `Write(.git/**)` and a command's write into `.git`, a removal or a move of a
-directory that holds the main tree's `.git`, the state, a slot, a Claude Code directory or a place
-the user keeps credentials in, the main tree itself among them
-(`AgentPolicy.RemovalRefusal`), the tool's own state - each state path under the main tree,
-`HarnessLayout.StatePathsUnder`, never the tree itself - the commands that print a credential, a
-git or gh command called by a name none of its own commands is, and `run-side-task` itself,
-refused to every agent where a word of a command or of a script the policy reads names it or a verb
-the shell expands may, and refusing itself where the agent's mark, `AgentChildEnvironment.AgentMarker`,
-is in its environment, a command that sets it, takes it away, may take it away or names it but as data refused
-(`AgentPolicy.MarkerTouched`), or where a process of this tool's is among the ones that started it
+verbs that read local state alone served to it through `harness_read` (`HarnessReadVerbs`), as to a
+step's agent - with the built-in refusals kept (no agent while the tool runs elevated, every
+credential slot of the main checkout, every Claude Code directory its clients use and every place
+the user keeps credentials in (`AgentPolicyGround.CredentialPlaces`), to its file tools,
+`Write(.git/**)`, the tool's own state - each state path under the main tree,
+`HarnessLayout.StatePathsUnder`, never the tree itself - and `run-side-task` itself, refusing itself
+where the agent's mark, `AgentChildEnvironment.AgentMarker`, is in its environment, or where a
+process of this tool's is among the ones that started it
 (`AgentAncestry`, over the process table's seam: the tree walked parent by parent as the table names each, a process
 that took a freed id never read as a parent (`SampledProcess.ParentId`, below), the tool - its own runtime, as the engine is -
 told by the file the table gives a process: a runtime whose application - the first word past its own options, never
@@ -6978,8 +6649,9 @@ process runs its interpreter, or another program's shim - is none; one detached 
 process, refused saying why, never read as a tree with no agent in it - the mark and the tree read together by
 `AgentAncestry.UnderAnAgentAsync`, the one rule the fetch of a remote workflow reads the cache alone by too, each
 refusal saying which made the command an agent's and that a person starts one from a shell of their own, in the one
-wording the fetch's refusal gives too, `AgentAncestryAnswer.Why` and `AgentAncestryAnswer.APersonsShell`); code an interpreter runs and a process apart from the agent's tree
-are where that reading of words ends); no limits, no output envelope; the web
+wording the fetch's refusal gives too, `AgentAncestryAnswer.Why` and `AgentAncestryAnswer.APersonsShell`); a build,
+test or runner the leg tools run over the main tree is the repository's own code, and reads what it opens, for the
+policy decides what a call names, not what a program reads); no limits, no output envelope; the web
 search of every configured source turned on, with one more asked beside them: `native`, the
 provider's own search - on the Claude API a request of the harness's own whose only tool is the
 provider's web search (`ClaudeApiNativeSearch`, no server tool in any conversation), asked by the

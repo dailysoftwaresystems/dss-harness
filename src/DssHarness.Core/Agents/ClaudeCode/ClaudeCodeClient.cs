@@ -1027,7 +1027,7 @@ public sealed class ClaudeCodeClient(
                 return null;
             }
 
-            // Allowed as asked: what the call does - a side-task's write or command holding the main tree's lock among it -
+            // Allowed as asked: what the call does - a side-task's write holding the main tree's lock among it -
             // is the tool runtime's, as it runs the call.
             Control(Answer(asked.RequestId, new JsonObject { ["behavior"] = "allow", ["updatedInput"] = asked.Input?.DeepClone() ?? new JsonObject() }));
             return null;

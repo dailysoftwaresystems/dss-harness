@@ -713,9 +713,9 @@ public sealed class SideTaskService(
 
     /// <summary>
     /// The name of the run whose owner is live over <paramref name="layout"/>'s main tree, or null where none is: what a
-    /// side-task's agent is held off the git state the run works over by (<see cref="AgentPolicy.LiveRunHeld"/>), asked
-    /// at each call that would write it. An owner on another machine stands until somebody takes it over, as every owner
-    /// does.
+    /// side-task's chat names where a file tool of its agent's wrote the configuration the run's steps read
+    /// (<see cref="Agents.Runtime.AfterWrites.ConfigurationNotice"/>), asked at each such write. An owner on another
+    /// machine stands until somebody takes it over, as every owner does.
     /// </summary>
     /// <param name="layout">The repository's layout.</param>
     private string? LiveRunOf(Repository.HarnessLayout layout)

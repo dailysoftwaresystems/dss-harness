@@ -200,6 +200,125 @@ public sealed class HeavyCommandsTests : IDisposable
     }
 
     /// <summary>
+    /// npm's commands that run the project's lifecycle scripts run them in npm's order (npm 11's using-npm/scripts.md, "Life
+    /// Cycle Operation Order"), each by every name npm gives it: install and ci the install's, given no package - a package
+    /// named runs its own - install-test and install-ci-test the install's and then the test's, the test's whatever they
+    /// are given; rebuild, pack and publish theirs, pack and publish of '.' too; version its own given the version to make.
+    /// An option among the words may be npm's own, naming another project: heavy by npm's name. Red with only npm's run,
+    /// test, start, stop and restart read, where each of these was light.
+    /// </summary>
+    [Theory]
+    [InlineData(new[] { "npm", "ci" }, "dotnet")]
+    [InlineData(new[] { "npm", "clean-install" }, "dotnet")]
+    [InlineData(new[] { "npm", "install" }, "dotnet")]
+    [InlineData(new[] { "npm", "i" }, "dotnet")]
+    [InlineData(new[] { "npm", "isntall" }, "dotnet")]
+    [InlineData(new[] { "npm", "install", "lodash" }, null)]
+    [InlineData(new[] { "npm", "install", "--save-dev", "lodash" }, "npm")]
+    [InlineData(new[] { "npm", "it" }, "dotnet")]
+    [InlineData(new[] { "npm", "install-test", "lodash" }, "jest")]
+    [InlineData(new[] { "npm", "cit" }, "dotnet")]
+    [InlineData(new[] { "npm", "clean-install-test" }, "dotnet")]
+    [InlineData(new[] { "npm", "rebuild" }, "dotnet")]
+    [InlineData(new[] { "npm", "rb", "lodash" }, null)]
+    [InlineData(new[] { "npm", "pack" }, "ctest")]
+    [InlineData(new[] { "npm", "pack", "." }, "ctest")]
+    [InlineData(new[] { "npm", "publish" }, "ctest")]
+    [InlineData(new[] { "npm", "version", "patch" }, "jest")]
+    [InlineData(new[] { "npm", "version" }, null)]
+    public void NpmsLifecycleCommands_RunTheProjectsLifecycleScripts(string[] argv, string? heavy)
+    {
+        _temp.WriteFile("package.json", """
+            {
+              "scripts": {
+                "postinstall": "dotnet build",
+                "prepack": "ctest --test-dir build",
+                "preversion": "cross-env CI=1 jest --ci",
+                "test": "cross-env CI=1 jest --ci"
+              }
+            }
+            """);
+
+        Assert.Equal(new CommandsRun(heavy, null), HeavyCommands.Read(argv, Place(_temp.Path)));
+    }
+
+    /// <summary>
+    /// npm's install of a project with a binding.gyp beside its package.json and no install or preinstall script of its own
+    /// runs node-gyp rebuild as its install, as npm defaults it; one with either runs its own.
+    /// </summary>
+    [Fact]
+    public void NpmsInstall_OfANativeProjectWithNoInstallScript_RunsNodeGypRebuild()
+    {
+        _temp.WriteFile("binding.gyp", "{}");
+        _temp.WriteFile("package.json", """{ "scripts": { "prepare": "tsc" } }""");
+
+        var tree = new RunnerTree(_harness.FileSystem, _temp.Path);
+
+        Assert.Equal(new (string, string)[] { ("install", "node-gyp rebuild"), ("prepare", "tsc") }, RunnerStart.ScriptsRun(tree, "npm", ["ci"])!.Run);
+
+        _temp.WriteFile("package.json", """{ "scripts": { "preinstall": "echo x" } }""");
+
+        Assert.Equal(new (string, string)[] { ("preinstall", "echo x") }, RunnerStart.ScriptsRun(tree, "npm", ["ci"])!.Run);
+    }
+
+    /// <summary>
+    /// yarn's installs run the project's lifecycle scripts, yarn 1's and yarn 4's at once (yarn 1.22.22's lib/cli.js, yarn
+    /// 4.19.0's bin/yarn.js): given no command, install, and each command either runs an install after - add with a package
+    /// named too, as yarn 1 wraps it - and its pack, npm publish and version theirs; another of its commands none. pnpm's
+    /// own code is not at hand: every command of its but a script's run is read as an install running every lifecycle
+    /// script the project defines, pnpm's own pnpm:devPreinstall first, the safe side. An option among the words: heavy by
+    /// the manager's name. Red with npm's lifecycles alone read, where each of these was light.
+    /// </summary>
+    [Theory]
+    [InlineData(new[] { "yarn" }, "dotnet")]
+    [InlineData(new[] { "yarn", "install" }, "dotnet")]
+    [InlineData(new[] { "yarn", "add", "lodash" }, "dotnet")]
+    [InlineData(new[] { "yarn", "remove", "lodash" }, "dotnet")]
+    [InlineData(new[] { "yarn", "workspaces", "focus" }, "dotnet")]
+    [InlineData(new[] { "yarn", "add", "-D", "lodash" }, "yarn")]
+    [InlineData(new[] { "yarn", "pack" }, "ctest")]
+    [InlineData(new[] { "yarn", "npm", "publish" }, "ctest")]
+    [InlineData(new[] { "yarn", "why", "lodash" }, null)]
+    [InlineData(new[] { "pnpm", "install" }, "dotnet")]
+    [InlineData(new[] { "pnpm", "add", "lodash" }, "dotnet")]
+    [InlineData(new[] { "pnpm", "list" }, "dotnet")]
+    [InlineData(new[] { "pnpm", "run", "lint" }, null)]
+    public void YarnsAndPnpmsInstalls_RunTheProjectsLifecycleScripts(string[] argv, string? heavy)
+    {
+        _temp.WriteFile("package.json", """
+            {
+              "scripts": {
+                "lint": "eslint .",
+                "postinstall": "dotnet build",
+                "prepack": "ctest --test-dir build"
+              }
+            }
+            """);
+
+        Assert.Equal(new CommandsRun(heavy, null), HeavyCommands.Read(argv, Place(_temp.Path)));
+
+        _temp.WriteFile("package.json", """{ "scripts": { "pnpm:devPreinstall": "dotnet build" } }""");
+
+        Assert.Equal(new (string, string)[] { ("pnpm:devPreinstall", "dotnet build") }, RunnerStart.ScriptsRun(new RunnerTree(_harness.FileSystem, _temp.Path), "pnpm", ["install"])!.Run);
+    }
+
+    /// <summary>
+    /// A program named by its Windows short name is read as the long name the file system holds for it where the command
+    /// runs, by the one owner of that reading (<see cref="DssHarness.Core.Agents.Policy.ProgramFiles.LongName"/>): DOTNET~1
+    /// that is dotnet.exe builds as dotnet build does. Red with no long name read, where the short name was refused and the
+    /// command heavy by its spelling.
+    /// </summary>
+    [Fact]
+    public void AProgramNamedByItsWindowsShortName_IsReadAsItsLongName()
+    {
+        using var bin = new TempDirectory();
+        var files = new ShortNamedProgram(Path.Join(bin.Path, "DOTNET~1.exe"), Path.Join(bin.Path, "dotnet.exe"));
+        var place = new CommandPlace(_temp.Path, _temp.Path, DssHarness.Core.Platform.PlatformNames.Windows, files, name => name == "PATH" ? bin.Path : null, () => []);
+
+        Assert.Equal(new CommandsRun("dotnet", null), HeavyCommands.Read(["DOTNET~1", "build"], place));
+    }
+
+    /// <summary>
     /// What the reading cannot tell is heavy by its program's name, a wait at most: a word the shell fills in among the words
     /// of a program the recognitions read - dotnet's, npm's, so any of its commands - and a command it cannot read at all,
     /// a program named by such a word among them: a wrapper's, a runner's, ssh's, wsl's or cmd's start's option its grammar

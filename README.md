@@ -86,7 +86,7 @@ detected it seeds no legs, and `legs` fails until some are declared.
 | `ask-orchestrator <run> "<question>" [--json]` | A person's question about a run, answered from its records by the workflow's `reporter` over the engine's facts; reads only, as `ask-orchestrator-status` does. Refused where no model can answer: 12 where the workflow names no reporter or the reporter's own files do not read, 13 where the key is not there, 14 where npm or Claude Code is missing or too old, 20 where the model failed, 21 where it could not be reached or its account is at its limit, 130 where an interrupt stopped it - what a reporter that was begun spent said and kept in its `ask.json` however it ended, at the model that served it; neither command installs Claude Code or brings one up to date |
 | `read-orchestrator-report <run> [--steps <instance>...] [--by step\|agent\|model\|provider\|type] [--top <n>] [--markdown] [--json]` | The run's report, built from its records alone - the same bytes for the same records and the same state of its engine, which names each open question's next step, never a model's words: what the run was and how it stands with its sessions, its active time (the union of its steps' runs), its pauses between sessions (each from a session's end - its last record, or where a crash ended it its last event - to the next session's own first event, whatever its kind, by the session each event names; what is written between two sessions ends none, and an older build's events, which name none, are read as that build's were), its waits for a person and its budget; the totals of its tokens and dollars, the dollars grouped by the model that served each part of each attempt (or as `--by` asks, in every form); one row per step in the run's order with its waits by cause, its run, its error, its handler and why it did not run; the critical path a faster run must shorten, read through each `forEach`, `repeat` and visit again; every failed attempt with its cause, its exception, its digest's first error and the question its ending raised, each its own; every question a person answered; what its reviews converged to; the tests each work item affected, entry by entry, with what the graph missed - a unit a check named of which a leg's runner lists a unit no change and no doubt chose - the units named and run nowhere, and the totals; who broke each red test the run's test steps proved - its verdict, what `run.red` says of it, its owner or not known and how it came out in each run of its proof - with each proof's count of each verdict, its runs, the views of a copy it made and whether it ended, and the totals; and the deterministic signals a reader starts from (their thresholds keys of `defaults.report`, which every report of the run reads) - every row of a list with an id of its own, and notes for what the records could not give (a torn events line, a definition, a record of affected tests or a step's `proof.json` that does not read). A run still going is said so at the time of its last record, marked partial; the command only reads, and `report.json` the session's end writes is this same report with the session's line, code, end and handoffs beside it. `--steps` keeps the rows of the instances it names, refusing (10) one the run does not hold; `--markdown` answers for a pull request, a ticket or the clipboard; `--json` answers `exitCode`, `summary` and `report` on every exit, the report null where the read stopped early |
 | `analyze-orchestrator-report <run> [--markdown] [--json]` | Have one agent read a run's report and bring its pain points - run only where a person calls for it, never by a run, a session's end or a view. The analyst is the tool's own (`report-analyst`, shipped beside the reporter and run by the same runner): it only reads, narrowed to the run's records, is tried again where it fails as the run's reasoning steps are, and its answer is held by the structured-output gate in its own conversation, under one count of repairs, to the schema the tool ships and to the report's own values - each citation names a section, the row by its id, the member by its path and the value the report holds there, read for its value where it is a number; each step a point names is a row of the report's steps; and no member of the analysis but its recommendation states a number of its own: its impact - the time and dollars it cost - is a template whose every figure is a placeholder naming one of its citations by its place in the evidence (`{1}` the first), which the tool writes as the cited value with the unit the report holds that member in, as the report writes it (a time in seconds, `412.3 s`; the budget's reasoning in minutes, `90.0 minutes`; a cost in dollars, `0.0200 USD`; a cache share in percent, `28.0%`; tokens, `180000 tokens`; any other count with what it counts, `2 tries`; a number that is no amount after its label, `exit 20`); a placeholder a letter, a number, a currency's sign, `%` or another placeholder touches, or a sign before it (`${1}`, `{1}h`, `{1}%`, `{1}{2}`, `-{1}`), is refused, as are one past its evidence and one whose citation holds no number the report measures; a digit anywhere else - in the impact, the summary, a point's title or cause, or what was noted and why - is refused but inside an id: a word that starts with a letter, holds a digit and the report holds - a name of its rows, sections and members (`c@1`, a step named `build2`), or a word of its texts, whole between white space (`Sizes/ParserTest.ReadsItsForm/1`, `src/3rdparty/zlib/inflate.c`, `C++20`) or a piece of one between the characters no id is written with, a quote, a parenthesis, a colon, a slash, a plus or a comma among them (`CS0246` and `Parser2.cs` of `src/Parser2.cs(12,5): error CS0246`), each read from its first letter or digit to its last - or a path a citation writes (`c@1.exit`), any citation's in the summary and what was noted, its own point's in a title, a cause and an impact; a word of the analysis is read whole first, its ends read off the same way, and where no id is it whole, each id standing whole inside it is read as one; a word that starts with a digit - a time, a date, a version - is never one; the recommendation is not read: it states the values it proposes - a key's exact text - and is never a measurement; an answer the report does not hold is asked again for twice and then refused - so the summary, the titles, the causes, the impacts and what was noted cannot invent a measurement: their only figures are the citations, the report's own, and the impacts', written by the tool. Each point names its steps, evidence, impact, cause and the exact change to make; a run with nothing to change is analysed as such. What a run of the analyst leaves is kept under the run's `analysis/<stamp>/` whatever it answered - `report.json`, the very bytes it read, whose hash it names; `analysis.json`, the analysis - each impact as the tool wrote it, its template beside it as `impactTemplate` - or why it was refused, with what it cost; `analysis.md` where an analysis was given; its stream - and named on every exit with what it cost and the model that served it - refused, failed or interrupted (130) - which is the person's, never the run's. Runs on the tier `reporting` names in tierConfig, which `init` seeds as it seeds every other tier, with the balanced tier's models, the person's to change - refused (12), saying which key to set, where a configuration names none |
-| `run-side-task [--prompt <text> \| --prompt-file <path>] [--resume <task>] [--name <task>] [--model <code> \| --tier <tier>] [--client <client>] [--effort <level> \| --effort <code>=<level>]... [--json]` | An agent outside every workflow: a conversation with a person over the repository's main tree, with no step and no limit of a run's - every action still decided by the engine before it runs and recorded, the built-in refusals kept (root actions, every credential slot, Claude Code directory and place the user keeps credentials in - to its file tools, and to every word of its commands, a directory that holds one but the main tree it works in among them - git's own files, the tool's state, a git or `gh` command called by an alias or an extension, `run-side-task` itself where a word of a command or of a script the policy reads names it or a verb the shell expands may, which also refuses itself started under any agent - told by its mark and by the process tree, a process of this tool's among the ones that started it, parent by parent, a process that took a freed id never read as a parent, the tool's own runtime told by the file it runs where the table gives one (the installed tool, a build's program, the runtime running the tool's assembly) and by its name only where it gives none, so a launcher of the tool's name - a script, another program's shim - is none; one detached from the agent's tree (`at`, a `tmux` server, a double fork) told by the mark alone, and a tree that could not be read refused saying why, each refusal naming what made it an agent's (the mark, the process of this tool's by its name and id - one any process of this tool's starts among them - or why the tree could not be read) and a shell of the person's own, which no process of this tool's started and which carries no mark, as where one starts - and a command that sets the mark, takes it away, or may take it away or names it but as data), the tool's own verbs open to it as the person's are, but those that read a credential slot or write its state - a policy of what a command names, not a sandbox: a command over the whole main tree, `.` or no path, reaches the slots' files beneath it, and code an interpreter runs (`python -c`, `perl -e`, awk's `system`) or a process apart from the agent's tree does what no word the policy reads says, where the operating system's isolation beneath it (below) does not hide every slot from each command and keep it from git's code-running files and the tool's state; its `web_search` asks every configured source turned on and one more - `native`, the provider's own search: a request of the harness's own on the Claude API, asked with the model and key serving the side-task when the agent asks and through that key's gate as every request is, asking for a quarter of the most a reply of that model holds - twice as much, up to the most, where its answer was cut off before the search returned anything - and naming no number of searches, its cost - each search among it - counted then to that model and key and a failure of it - a gate held past the longest wait among them - one failed part saying why, Claude Code's own `WebSearch` kept in its tools, none on Z.AI. A chat in the terminal by default - the agent's text streamed, each action one line as it is decided, Ctrl+C interrupting a turn where it stands - on a client that stores its conversations what was said kept up to its last whole turn and what the cut request used kept as the turn's - and a second ending the chat as `/exit` does - a turn under way cut and its result read within 10 s, the lines the agent had not taken dropped, so what the turn used, cost and spent is kept, and a launch still waiting its turn at the gate, its wait said, never begun - each interrupt saying whether a turn of the agent's was under way to cut, or none was and nothing is cut - a first one while a launch waits at the gate among them, the launch begun once the wait passes - a move to a later model of its tier going on from the conversation so far - a turn moved at its first failure, decline, limit, refused key or model that cannot be started, and a one shot's turn and each message to a client that stores its conversations whose agent failed on every model it moved through tried again - after 30 s, the wait doubled each time up to 5 minutes, each wait said - for as long as it fails in a new way and ended, said, once a try fails as an earlier one did on the same model, no count of tries ending it, a failure of the provider's service past its client's own tries and a refused key never tried again, a chat's launch held open never tried again - and where no turn runs, while it is set up or a model made ready, an interrupt stopping it, a one shot's first and a chat's second - a line ending in `\` going on to the next, `/exit`, `/model`, `/effort` (a level, `<code>=<level>`, or `default`) - a new model keeping only the levels that name it and the one for the rest, a launch at work giving way as the person leaving does and the lines it never took, or took only once the person had left - its turn cut at once - going on to the new one - `/records`, `/help` - or one message with `--prompt`/`--prompt-file`, answered once with the agent's final text (`--json` its one document, and a usage error without a prompt), Ctrl+C there cutting its turn - a Claude Code launch's at that turn's result, an API client's request left where it stands, what the provider had said it used counted and a cost it had said nothing of unknown - what it used kept, and ending it interrupted (130), a launch still waiting its turn at the gate or to be tried again never begun. Named by when it began - with its first words in one shot; a chat, named before its first message is typed, by the time alone - unless `--name` names it, a name another side-task holds refused (13) and that one's records named as its; a derived name others hold from the same second freed by the smallest suffix none of them holds, however many do, and a name of any length taken where the machine's paths hold its records, refused (13) by the machine's own limit on a path's length where they do not. `--resume` opens one again, going on with its stored conversation - or from the conversation so far where its model's client is handed none - on what the person last set it to run on, its tier with the tier's later models or the model named outright, unless `--model` or `--tier` names another; refused (13) where it names no side-task or another process holds it open, and `--name` beside it a usage error; what it spends is counted against its key. Exits 0 ended as asked - a chat 0 however the person leaves it once it has begun, 130 where interrupts stop it before it began, while it is set up or opened again - 10 usage (an effort a model does not take among them), 12 the configuration (in one shot an agent the configuration keeps from starting among it), 13 refused (a name taken, a record of what an earlier process of it left running that holds the command itself, an unignored `.side-tasks`, started under an agent or its starting processes unread, an update of Claude Code refused, and in one shot a key missing or the tool running elevated), 14 a client that cannot start where the entry that would serve first is on it - a later entry on it passed over - or, under `agentPolicy.isolation` `required`, a machine that cannot isolate the agent's commands, 21 the install of Claude Code could not reach the registry - an install waited for to its end, told every 5 minutes; in one shot besides, 20 the model failed past its retries and fallback, 21 cut short by the account's limit, a stall or the clock, 130 interrupted; the records under `.side-tasks/<task>/` are named on every exit - or said to be none where it stopped before any were written - and kept until a person removes them (`help side-tasks`); on Linux and macOS what a leg tool call of a side-task it names - opened again, or begun by `--name` - left running once the process that started it had gone (`.side-tasks/<task>/children/`) is ended before anything of it runs, as every command over an orchestrator ends what its steps left, said in a line and in `--json`'s `ended` |
+| `run-side-task [--prompt <text> \| --prompt-file <path>] [--resume <task>] [--name <task>] [--model <code> \| --tier <tier>] [--client <client>] [--effort <level> \| --effort <code>=<level>]... [--json]` | An agent outside every workflow: a conversation with a person over the repository's main tree, with no step and no limit of a run's - every action still decided by the engine before it runs and recorded, the built-in refusals kept (no agent while the tool runs elevated, no file tool's read or write of a credential slot, a Claude Code directory or a place the user keeps credentials in, git's own files, the tool's state, no verb of this tool's that reads a credential slot or writes its state, and `run-side-task` itself, which refuses itself started under any agent - told by its mark and by the process tree, a process of this tool's among the ones that started it, parent by parent, a process that took a freed id never read as a parent, the tool's own runtime told by the file it runs where the table gives one (the installed tool, a build's program, the runtime running the tool's assembly) and by its name only where it gives none, so a launcher of the tool's name - a script, another program's shim - is none; one detached from the agent's tree (`at`, a `tmux` server, a double fork) told by the mark alone, and a tree that could not be read refused saying why, each refusal naming what made it an agent's (the mark, the process of this tool's by its name and id - one any process of this tool's starts among them - or why the tree could not be read) and a shell of the person's own, which no process of this tool's started and which carries no mark, as where one starts) - a policy of what a call names, not a sandbox: a build, test or runner the leg tools run over the main tree is the repository's own code, and reads what it opens, held beneath the policy by the operating system's isolation alone (below); its `web_search` asks every configured source turned on and one more - `native`, the provider's own search: a request of the harness's own on the Claude API, asked with the model and key serving the side-task when the agent asks and through that key's gate as every request is, asking for a quarter of the most a reply of that model holds - twice as much, up to the most, where its answer was cut off before the search returned anything - and naming no number of searches, its cost - each search among it - counted then to that model and key and a failure of it - a gate held past the longest wait among them - one failed part saying why, Claude Code's own `WebSearch` kept in its tools, none on Z.AI. A chat in the terminal by default - the agent's text streamed, each action one line as it is decided, Ctrl+C interrupting a turn where it stands - on a client that stores its conversations what was said kept up to its last whole turn and what the cut request used kept as the turn's - and a second ending the chat as `/exit` does - a turn under way cut and its result read within 10 s, the lines the agent had not taken dropped, so what the turn used, cost and spent is kept, and a launch still waiting its turn at the gate, its wait said, never begun - each interrupt saying whether a turn of the agent's was under way to cut, or none was and nothing is cut - a first one while a launch waits at the gate among them, the launch begun once the wait passes - a move to a later model of its tier going on from the conversation so far - a turn moved at its first failure, decline, limit, refused key or model that cannot be started, and a one shot's turn and each message to a client that stores its conversations whose agent failed on every model it moved through tried again - after 30 s, the wait doubled each time up to 5 minutes, each wait said - for as long as it fails in a new way and ended, said, once a try fails as an earlier one did on the same model, no count of tries ending it, a failure of the provider's service past its client's own tries and a refused key never tried again, a chat's launch held open never tried again - and where no turn runs, while it is set up or a model made ready, an interrupt stopping it, a one shot's first and a chat's second - a line ending in `\` going on to the next, `/exit`, `/model`, `/effort` (a level, `<code>=<level>`, or `default`) - a new model keeping only the levels that name it and the one for the rest, a launch at work giving way as the person leaving does and the lines it never took, or took only once the person had left - its turn cut at once - going on to the new one - `/records`, `/help` - or one message with `--prompt`/`--prompt-file`, answered once with the agent's final text (`--json` its one document, and a usage error without a prompt), Ctrl+C there cutting its turn - a Claude Code launch's at that turn's result, an API client's request left where it stands, what the provider had said it used counted and a cost it had said nothing of unknown - what it used kept, and ending it interrupted (130), a launch still waiting its turn at the gate or to be tried again never begun. Named by when it began - with its first words in one shot; a chat, named before its first message is typed, by the time alone - unless `--name` names it, a name another side-task holds refused (13) and that one's records named as its; a derived name others hold from the same second freed by the smallest suffix none of them holds, however many do, and a name of any length taken where the machine's paths hold its records, refused (13) by the machine's own limit on a path's length where they do not. `--resume` opens one again, going on with its stored conversation - or from the conversation so far where its model's client is handed none - on what the person last set it to run on, its tier with the tier's later models or the model named outright, unless `--model` or `--tier` names another; refused (13) where it names no side-task or another process holds it open, and `--name` beside it a usage error; what it spends is counted against its key. Exits 0 ended as asked - a chat 0 however the person leaves it once it has begun, 130 where interrupts stop it before it began, while it is set up or opened again - 10 usage (an effort a model does not take among them), 12 the configuration (in one shot an agent the configuration keeps from starting among it), 13 refused (a name taken, a record of what an earlier process of it left running that holds the command itself, an unignored `.side-tasks`, started under an agent or its starting processes unread, an update of Claude Code refused, and in one shot a key missing or the tool running elevated), 14 a client that cannot start where the entry that would serve first is on it - a later entry on it passed over - or, under `agentPolicy.isolation` `required`, a machine that cannot isolate the agent, 21 the install of Claude Code could not reach the registry - an install waited for to its end, told every 5 minutes; in one shot besides, 20 the model failed past its retries and fallback, 21 cut short by the account's limit, a stall or the clock, 130 interrupted; the records under `.side-tasks/<task>/` are named on every exit - or said to be none where it stopped before any were written - and kept until a person removes them (`help side-tasks`); on Linux and macOS what a leg tool call of a side-task it names - opened again, or begun by `--name` - left running once the process that started it had gone (`.side-tasks/<task>/children/`) is ended before anything of it runs, as every command over an orchestrator ends what its steps left, said in a line and in `--json`'s `ended` |
 | `list-side-tasks [--json]` | The repository's side-tasks, newest first: each by its name, when it began and last spoke, its model, its turns and cost, and whether it is open now; on Linux and macOS what a leg tool call of each left running once the process that started it had gone is ended first, said in a line and in `--json`'s `ended` |
 | `validate-workflow [<workflow>] [--json]` | Check the workflows `workflows` in config.json declares: that each yml definition reads, holds and names files that are there, each step's schema one the engine reads (`help workflows`). A remote use is resolved - its ref to a commit, read from the workflow cache where it holds that commit and fetched into it where not - and each resolution printed with its source; under the line saying a workflow holds, one names each `test` step that asks for more `shards` than the `maxParallelProcesses` it counts against; one whose `shards` nothing says how to split, in a workflow with no `shard-form` step to keep a way, does not hold, and the problem gives the step to add; wherever the check went to resolve a remote use, the line it ends on names the workflow cache's directory, whether the workflows hold or not, and `--json` names it as `cache` on every exit. Nothing is run |
 | `export-workflow <workflow> --to <dir> [--shipped] [--json]` | Copy a workflow - its yml, every file it names and each a schema of it takes definitions from, a used workflow's where it sits under the folder - into `<dir>/<workflow>/`: a declared one once it holds (12 where it does not), byte for byte, or with `--shipped` one this tool ships (`implementation`, `shard-tests`), to make a version of your own. Refused (13) where that folder is there, or where the workflow uses one outside its folder or a remote one; a file that cannot be written takes back what was written |
@@ -341,17 +341,24 @@ slots too, for exactly its run - each phase of its build, its tests where they a
 and a set-up's line whose program builds or runs tests, and a mutation sweep's builds and runs; a leg in a WSL
 distribution asks this machine for each. An agent runs no program of its own: its leg tools build, test and run legs
 as these do. A step's or a line's program is read through `sh -c`, `pwsh -c`, `cmd /c` and its `start`, `cmake -E env`, `time` and `chdir`
-and the wrappers the policy strips, each wrapper's and runner's options read by its own grammar (`nice -n10`,
-`time -f`, `exec -a`), and through the scripts of a project's `package.json` that npm, pnpm or yarn runs, read by
-their text. What that reading cannot tell - a script it cannot parse, a wrapper's or a runner's option it does not know, a word
-the shell fills in where a build tool's or a test runner's words decide, scripts that run each other round - is
+and the wrappers it strips, each wrapper's, runner's and shell's options read by its own grammar (`nice -n10`,
+`time -f`, `exec -a`, `zsh --emulate sh`), and through the scripts of a project's `package.json` that npm, pnpm or
+yarn runs, read by their text. What that reading cannot tell - a script it cannot parse, a wrapper's, a runner's or a
+shell's option it does not know, a word the shell fills in where a build tool's or a test runner's words decide, a
+script `csh`, `tcsh` or `fish` runs, a file a shell runs as it starts or a library a loader loads named by what the
+shell fills in, scripts that run each other round - is
 heavy by the program's name, a wait at most; a program only asked its version or its help is not heavy. `dotnet run`
 and `dotnet watch` build first, and are heavy but with `--no-build`. This tool takes its own slots, however it is
 spelt (`dotnet tool run`, `dotnet tool exec`, `dnx`, `dotnet dssharness`), and a step or a line
 running both is refused. `up` holds one too for a set-up's up line whose program is heavy, as a
 leg's line does: given none in `maxWaitMinutes`, it is `not-admitted`, exit 7, and nothing ran. A down line -
 a leg's, or `down`'s - never waits for one, nor is refused one: bringing a set-up down lowers the load, so it
-takes one free at once, or runs without one, saying so.
+takes one free at once, or runs without one, saying so. The project's scripts a package manager runs are its
+lifecycle's too: npm's and yarn's lifecycle commands (`install`, `ci`, `add`, `pack`, `publish`, `version` and their
+kind, yarn 1's and yarn 4's at once) run the lifecycle scripts each runs, in its order, and every pnpm command but a
+script's run is read as an install that runs every lifecycle script the project defines, for pnpm's own code is not at
+hand to tell which install. A program named by a Windows short name is read as its long name where the command runs,
+as a set-up's confinement reads it.
 .NET's listings do not say which tests may not
 run beside each other, so those can overlap across shards. Run `dssharness help shards` for the rules.
 
@@ -1554,8 +1561,8 @@ and `DISABLE_UPDATES` in the tool's own environment turn installing and updating
 that then needs one that is missing or too old is refused with the command to run by hand.
 
 What an agent may do is one policy, the same on every client: everything is allowed except the
-root actions, the places no agent reaches, and the restrictions - which only ever refuse, from
-every source at once, and never remove one another's. A restriction is one string,
+places no agent reaches and the restrictions - which only ever refuse, from every source at once,
+and never remove one another's. A restriction is one string,
 `Write(.github/**)`, `Read(secrets/**)` or `Web(pastebin.com)`: `Write` and `Read` path patterns as
 gitignore reads them, matched against the path as it stands under each of the agent's roots, and
 `Web` one domain, the domain and every name under it, or `Web(*)` the web whole. A `Run(...)` rule an
@@ -1567,248 +1574,34 @@ repository declares them under
 `agentPolicy.restrictions`, and a workflow's definitions and steps add their own to them, all applied
 together - each read where its file is, a rule that does not read refused there; `agentPolicy.webDomains` is the allow list beside them of the
 pages an agent reads and the results a search gives, a search source's own requests held to the
-`Web(...)` rules alone (left out, any address, the machine's own and its network's among them), and
-a command that runs a program which fetches from the network - `curl`, `wget`, `Invoke-WebRequest`,
-`Invoke-RestMethod`, `iwr`, `irm`, `http`, `https`, `gh api` - is decided as a web request too, by
-each address it names, a proxy, a `curl --connect-to`'s or `--resolve`'s target and the proxy its
-environment names among them; one that reads what it reaches from a file (`curl --config`,
-`wget --input-file` or `--execute`) is refused where the web is held to any rule. An address whose
-slashes after its scheme readers read apart - any scheme but its two slashes and a host after them
-(`http:/\host`, `gopher:/host`, `http:///host`), or no slash after an `http`, `https`, `ws`, `wss`
-or `ftp` scheme (`https:host`) - or whose host is spelled beyond ASCII (its `xn--` form is read as
-written), names no host the policy can decide, and is denied. Refused always, not configurable: the
-root actions (`sudo`, `su`, `doas`, `pkexec`, `run0`, `gsudo`, `sudoedit`, `runas`, `psexec`,
-PowerShell's `-Verb RunAs`, `wsl -u root`, `systemd-run`, `schtasks` with `/ru`, wherever a command
-names one), writes outside an agent's writable roots, every read and write of a credential slot or
-a Claude Code directory of the run's and every search over one, any command naming one - by `~` or
-`$HOME`, as a redirect's file, an option's value after an `=` or a `:`, a value glued to a short
-option (`ssh -i./key`), the file an `@` or a `<` makes curl, httpie or gh read (`-d @x`,
-`-F f=@x;type=y`), a word of a script, a variable the command string sets read with each value it
-gives it (`p=../..; cat $p/x`), a pattern's segment that may match `..` (`.?`, `.[.]`, `.*`) read as
-`..` too - or naming a directory that holds one whole (`.harness-config`, `..`, `~`, `/`, a pattern
-that may match one) to a program that may read what it holds: not to one that only names, tests or
-lists the paths it is given (`echo`, `printf`, `test`, `ls`, `du`, `df`, `stat`, `realpath`,
-`mkdir`, `which`, a `find` that runs, deletes and writes nothing, and their kind), not in a word that
-moves a command (a `cd`'s, `git -C`'s, `tar -C`'s, `make -C`'s) or names where it writes, which the
-write rules decide, and not where it is the agent's working directory or one above it, which reaches
-the slots only through that working directory (`.`, and `..` over a side-task's main tree); a
-recursive removal or a move of a directory that holds a tree's `.git`, the tool's state, a slot or a
-Claude Code directory (`rm -rf .`, `Remove-Item -Recurse`, `mv`, `rsync --delete`, `git clean -dx`),
-the working directory among them, and a `find` or `fd` walk that may remove or move one - its
-`-delete`, a remover its `-exec`, `-execdir` or `-ok` runs on what it finds, fd's `-x` and `-X` - read
-as the walk reaches it, its start points, its depth, its prunes and excludes and its name, path,
-regex, kind and emptiness filters read, and what a guarded directory holds read as it stands (so
-`find . -name '*.pyc' -delete` runs, and `find . -name config -exec rm {} +` is refused where `.git`
-holds a `config`); this tool's own verbs and `run-side-task`, run by any program the
-policy reads or from a response file, or by a verb the shell expands (`run-side-$T`,
-`dssharness $V`), its verb the first word after its name, for it takes no option before one; a command that sets
-or takes away `DSSHARNESS_UNDER_AGENT`, the mark of every program an agent starts - its assignment,
-empty or not, `unset`, `env -u`, `export -n` and `declare` and their kind, a name reference to it,
-cmd's `set`, csh's `setenv`, `setx`, the name `read`, `mapfile`, `printf -v`, `getopts`, `wait -p`,
-`vared`, a `for` or a `select` sets, one an arithmetic assigns (`let`, `((...))`), a PowerShell item
-cmdlet's `env:` item, its `Environment::` path among them, or a start with no environment (`env -i`,
-`env -`, `exec -c`) - and one that may: any of those places given a name the shell expands
-(`unset ${v}AGENT`, `env -u "$v"`, `unset $(env | grep ...)`, zsh's `unset -m` pattern), a
-PowerShell item cmdlet given a path it computes, a wildcard that may match it (`Env:DSSHARNESS_*`, a
-relative one where the string names `env:`, as a move into it does) or none where the string names
-`env:`; and any other word that names it, but a word of data - a program that runs none of its words
-(`grep -rn DSSHARNESS_UNDER_AGENT src`, `echo "$DSSHARNESS_UNDER_AGENT"`), a git command that reads only
-what git tracks (`git log -S`), a word holding a blank - which takes nothing away; and a
-`git` or `gh` command called by a name none of its own commands
-is - an alias or an extension (`gh extension exec` too), whose command line a configuration file holds - whatever any switch
-says (a program `git` finds as `git-<name>`, `git lfs`, is its own) - and so are the `gh`
-commands that hand an agent's work to another agent or install what the next launch loads (`gh copilot`,
-`gh agent-task create`, `gh skill install`, `gh skill update`, `gh skill publish`) - and so is any
-command that prints a credential (`gh auth token`, `gh auth status --show-token` or `-t`,
-`gh auth git-credential get`, `gh config get oauth_token`, `git credential fill`, and any helper's
-`git credential-* get` - `credential-store`, `credential-manager`, `credential-osxkeychain` and the
-rest - each met by its words anywhere after its command, options before or between them; an alias
-given one - `git config alias.cf 'credential fill'`, `git -c alias...`, `gh alias set` - is read as
-the command it names where it is given, and `gh alias import` is refused): a
-credential leaves its slot only by the key store that holds it, never through an agent's words. No agent
-starts while this tool itself runs elevated: its step is recorded never started, saying so, before
-any client is taken. A path is decided as asked and as resolved, and a refusal's places compare in
-any case on every system. On Windows each segment of a path is read as the name Windows reaches by
-it before any refusal compares it - in a command's words, its moves, its writes and its removals and
-in a file tool's path alike: its trailing dots and spaces dropped (`.git.`, `k. .`), an NTFS
-stream's or attribute's suffix dropped (`.git::$INDEX_ALLOCATION`, `k::$DATA`), and a short name
-(`GIT~1`, `harnes~1`, in any case) read as its long name where the path is there - the system's own
-answer, whatever short names the volume gives - and, where it is not, as each guarded name it could
-shorten as well, for a command may make the place before the word is read (`git init sub` and then
-`sub/GIT~1/hooks`); `HEAD~1` and their kind, which shorten no guarded name, are the words they are.
-However many short names a path holds, it is decided by how its readings stand to each refusal,
-never one reading at a time: a path of sixty short names, 3^60 readings, is decided as every
-reading would decide it.
-On Windows a device prefix
-(`\\?\`, `\\.\`, `\??\`) is dropped from a path and from what the runtime makes of it - one naming
-no drive and no share, a volume by its id or a pipe, is a place it cannot tell, and denied - and a
-shell's spelling of a drive (`/c/x`, `/cygdrive/c/x`, `/mnt/c/x`) is read both as the drive (`C:\x`)
-and as the directory it names on the current drive, an action allowed only where both are; a `cd`
-is followed the same way - `pushd`, PowerShell's `Set-Location` and `Push-Location`, the directory
-`env -C` or `pwsh -WorkingDirectory` starts its command in, and the one `git -C`, `tar -C` or
-`--directory`, `make -C`, `ninja -C` and `patch -d` work in, in every spelling, glued or apart, each
-word it may go to; a `cd` to a name under a `CDPATH` - the one the agent's commands start with or
-the one the string sets - read in each of its directories too, a `cd` given no directory going to the
-`HOME` the command or the string sets, `cd -` back to the `OLDPWD` the string sets or a place a move
-of the string's left, and one whose place this does not know - `cd -` with neither, a `CDPATH`,
-`OLDPWD` or `HOME` the string computes - denied - from every place the command reached
-before it, a command after `&&` standing only where the one before it held and one after `||` only
-where it failed - a move after `;` one step more of the places, which may be passed - every place
-they reach followed, however many. A
-shell command is read whole before it is matched, as the shell's own parser reads it - split on
-`;`, `&&`, `||`, `|`, `&` and line ends, a comment and a here-document's lines never commands, the
-bodies of `$(...)`, backticks, `<(...)`, subshells, functions, loops and branches read as commands
-of their own, each substitution's word kept as the expansion it is, a `for`'s word list read for
-the paths it hands its body, a redirect kept apart wherever it stands - decided by the file it
-names, never among the words a rule meets, and a quoted word spelled as one a word - the `NAME=value`
-(and `NAME+=value`) words before a program kept as its environment and a variable - so set, or
-declared by `export` and its kind, cmd's `set`, fish's `set`, csh's `setenv`, `setx` or PowerShell's
-`env:` items - naming a program git or another tool runs
-(`GIT_SSH_COMMAND`, `GIT_PAGER`, `EDITOR`, `PROMPT_COMMAND` and their kind) read as that program's
-command line, a prompt (`PS0`, `PS1`, `PS2`, `PS4`) as the text an interactive shell expands, as
-is the value of git's own setting (`-c`, `--config-env`, `GIT_CONFIG_*`) of a key git runs as one,
-wrappers (`env`, `cross-env`, `nohup`, `time`, `timeout`, `nice`, `xargs`, `command`, `builtin`, `exec`,
-`eval`, `busybox`) stripped - env's options read by GNU env's own table, a long one by any prefix
-that names it alone (`--spl`, `--u`, `--chd`), one that names none or more than one denied, every other
-wrapper's and runner's by its own whole grammar, one it does not name, or one whose value its versions take
-differently given none in its own word (nsenter's `-W`), denied, cross-env's pairs by its own pattern, and a word cross-env rewrites before it runs it (a quote or a backslash it takes away, a variable it
-puts in place) denied - and it
-goes into `sh -c` and every other
-shell's (fish's `-C` scripts too, its options read as fish reads them), the here-string, here-document or file a shell reads as the last input its descriptor 0
-is given (`/dev/stdin` and PowerShell's `-` among its names), `cmd /c`, `powershell -Command` and a
-decoded `-EncodedCommand`, and what `trap`, `watch`, `script`, `flock` and `cross-env-shell` run, the command sed's
-`e` command and flag run, `ssh`'s and `wsl`'s command and a WSL distribution's own launcher's
-(`ubuntu run`, `ubuntu2204.exe -c`) - with none, the script its input gives where a pipe, a redirect,
-a group's input or an argument list's written input gives one, read as a shell's is, and nothing where
-none is given (the string's first command), `ssh -n` and `-W` among them - the commands ssh's `-o`
-settings run (`ProxyCommand`, `LocalCommand`, `KnownHostsCommand`, `RemoteCommand`), given before its
-destination or after it, as ssh reads its options in both places, a string a
-program runs as a shell's script (npx's and `npm exec`'s `-c` and `--call`, each of concurrently's,
-hyperfine's and watchexec's commands, nodemon's `--exec`, entr's with `-s`, cargo watch's `-s`), read
-as `sh -c`'s and as `cmd /c`'s, and the job `at` and `batch` take from a here-document or a here-string, a script the
-string writes to a file before it runs it read as the here-document that wrote it, by each shell's
-own quoting - PowerShell by a reader of its own grammar: its commands, pipelines, strings, here-strings,
-variables, `$(...)`, `@(...)`, `(...)`, script blocks, hashtables, assignments and keywords'
-conditions and blocks, each statement a block holds read as one that may run, `Invoke-Expression`'s
-one string - by whatever name it is called, the call operator's string or a module's name before
-it among them - read as a script of its own - however deep they nest, a script met again while it is read ending there - and into a shell another program runs with its script
-(`find -exec sh -c`, find's words read to their `;`), a command `find -exec`, `fd -x`,
-`rg --pre` or `--hostname-bin`, `parallel` or an option of a git subcommand runs - a pack program a transport runs
-(`--upload-pack`, `--receive-pack`, `--exec`, clone's `-u`), difftool's `--extcmd`, rebase's `--exec`, grep's
-`--open-files-in-pager`, `bisect run`, `submodule foreach`, filter-branch's filters and send-email's commands - read as its
-own, each word it fills in an expansion, `env -S`'s
-string split by env's own rules, and `$((...))`, `((...))` and `$[...]` read as arithmetic, their
-substitutions as commands, `((...))` the command `let` given its expression - so `git -C x push` is `git push`, and `env A=1 git push` and
-`A=1 /usr/bin/git push` are too; every word of a command is tried as the program of the words
-after it - but a word of a program that runs none of its words, its data (`grep`, `rg`, `echo`,
-`cat`, `which` and their kind) - a program read by its name in any case, a cmd line's `@` dropped, `git-push` read as `git push`. A word the shell expands where a rule reads a literal one
-makes the command one the rule may be, refused as such (`git $VERB` under `Run(git push *)`) - and the
-expansion is read only where the shell would make it: the reader keeps, for each word, which of its
-parts were quoted, so `git 'p*sh'` is a word no rule meets and `gh api 'repos/o/r/pulls?state=open'`
-an endpoint that names no merge, while a double-quoted `$x` is a variable still and an unquoted `*`
-a glob - each word's quoting taken by where it stands, never lent to it by another word spelled
-alike, and a PowerShell bareword's wildcards open as pwsh on Linux and macOS expands them, a
-cmdlet's quoted ones too, which the cmdlet expands itself; a variable the string sets
-(`p=../..`) read in each later word with every value it may hold, however many, one value of it in
-every word that reads it, `$PWD` and a leading `~+` as each place the command stands in and each value the string
-gives `PWD`, a `~-` and the directory stack's `~N`, `~+N` and `~-N` as places it does not know where
-the shell expands them - a word's start, an assignment's value - and as the text they spell where it
-does not (`git log @~1`, `cat '~1'`) - and
-each, beside `~+`, a variable wherever a word the shell expands is read, the string able to give it
-any word - and a `~` as each `HOME` the string, the
-command or a command that runs it sets, while a variable it does not set and a
-substitution are read as the text they spell, for their value is the agent's environment's or a
-program's, which no word of the string gives; a `*`, a `?` or a bracket matches a name that begins
-with a dot only where its shell would - a segment that begins with a dot; any word of a string that
-names `dotglob` or `globdots` as bash and zsh read an option's name, in any case, with or without
-its underscores and its `no` (`shopt -s dotglob`, `BASHOPTS=dotglob`, `setopt GLOB_DOTS`,
-`unsetopt NO_GLOB_DOTS`), or names `GLOBIGNORE` or `BASHOPTS` at all; a command PowerShell or cmd
-reads, whose wildcards list every name, or one given `-Force` - so `rm -rf *` and `build/*` run,
-`.g*` is git's own, and a segment that may match `..` is read as `..` as well, as a shell whose
-`globskipdots` is off expands it; a parenthesis after a command's word, which bash refuses and zsh
-reads as a pattern's group or a glob qualifier (`rm -rf (.git|x)`, `*(D)`), is denied; an argument
-list crosses no shell, so a variable in one is the text it spells - but on
-Windows, where a program splits its own command line and a Cygwin or MSYS program - told by the
-`cygwin1.dll` or `msys-2.0.dll` beside it - expands a pattern or a brace in it, those are read as the
-expansions they may be for such a program and one that cannot be found, `gh`, `git` and the rest
-taking them as they are - and what cmd reads again - a batch argument's `%`
-among it - it expands wherever it stands; a program is never named by a pattern, however its
-characters are quoted, for PowerShell's call operator finds `& 'C:\Git\cmd\gi?.exe'` by its
-wildcards - and
-a pattern, a brace or a `file://` address that may name a credential slot or a Claude Code
-directory, or a directory holding one, is refused as naming it; a pathspec git expands itself is read
-as git reads it, quoted or not - its wildcards matching a dot-name, `:/` and `:(top)` the
-repository's root, its `icase` and `glob` magic - where git reaches what it does not track (`add -f`,
-`grep --no-index` or `--untracked`, `clean`, `stash -u` or `-a`, `diff --no-index`), while a
-directory a git command that reads only what git tracks (`status`, `diff`, `log`, `ls-files`, `grep`
-and their kind) is given is no read of a slot it holds, a quoted pattern of one the text it spells, and
-a directory an `--exclude` or `--exclude-dir` gives is what a program leaves out, never a read of
-what it holds. A brace is read as every word it spells, however many: a root action asked of the
-brace as a pattern, and a path it names decided by the spellings that decide it - the names of the
-places no command reaches below where it stands, the names on the disk there, and one spelling for
-every other - so `{a,b}` written forty times is decided without 2^40 words; each word it spells is
-read as the word itself is, its value after an `=` too, and a removal's braces are spelled
-(`rm -rf {.git,x}` removes `.git`). What it cannot read whole it denies, said in help, not guessed
-at: a shell that reads its script from an input it is given
-(`curl ... | sh`), a process substitution or another open descriptor (`/dev/fd/3`, `<&3`), an
-`env -S` string holding a backslash, whose escapes are env's own, an alias it gives, a script another
-program fills in (`find -exec sh -c 'echo {}'`), PowerShell's code no word spells (a static
-method, an instance method but a string's, a collection's or a date's, a function's or an alias's
-text, a class, `using`, its stop-parsing `--%`, a script `Invoke-Expression` is handed by no one
-string, and a command line `Start-Process`, WMI, the task
-scheduler or `Add-Type` is handed), a
-program named by a variable, a substitution, a
-pattern or a brace, an option of git's, gh's, fish's or Windows PowerShell's own before its command that it does not know,
-sed running what it reads or a script the shell fills in, `at` given its job by a file or its input,
-a configuration file `ssh -F` names (but none, `/dev/null`), whose settings may run commands, an env
-long option that names none of env's or more than one, a script file the string writes and runs
-whose text no here-document gave - a file the string writes known by the path it reaches from each
-place its command stands, a device it writes to (`/dev/null`, and `NUL` where cmd or PowerShell writes
-it on Windows) none, a run word - the program, the one a runner such as stdbuf or taskset runs past its
-own options, or a script file named or given as a shell's input (`bash < x.sh`) - that file only where it
-reaches that path or where a target the shell expands may be it, its literal end the word's
-(`make > "$LOG"; bash scripts/report.sh` runs), and any such file where the shell expands the program
-or the script file itself, never another word a runner is given (ssh's remote command, an argument) - a tilde whose variable
-the string set to a value it computes an expansion as a target and as a run word (`HOME=$(pwd)`, then
-`~/x.sh`) -
-a terminal session's
-program given what to run or type (`tmux`, `screen`, `zellij`, `byobu`), and `crontab`, `launchctl`
-or `systemctl` installing or starting a job, each running what it is given apart from the agent;
-what it does not see, a policy of words and not a sandbox, is the inside of a script file a command
-runs, the code an interpreter is given (`python -c`, `perl -e`, `node -e`, awk's `system`), a build
-file `make`, `ninja` or `cmake` runs, what an archive or a patch holds, a path a command computes
-(`$(printf ...)`), and what a process apart from the agent's tree does. The worktree rules
-(`agentPolicy.worktreeRules`, on unless turned off) keep an agent's worktree a thing the engine
-can measure: git's state-writing verbs (`AgentPolicy.GitStateVerbs`, listed by
-`help agent-clients`) and the forms of git's other commands that write the same - a fetch's `--update-head-ok`,
-wherever it stands among its words (`AgentPolicy.GitStateForms`), a word the shell expands held as one that may be it
-where its expansion may give it (`git fetch $OPT`, `-f$X`, and an unquoted one the shell may split into a word of its own,
-`--depth=$n`, the refusal saying that quoting it lets it through), never a quoted one inside a word that begins
-otherwise (`--depth="$n"`, `"refs/heads/$b:refs/remotes/o/$b"`) nor a pattern whose every match begins so
-(`refs/heads/*`) - a git configured where it runs, by `-c` or `--config-env` of any key but
-the ones that only shape what git prints, by clone's own `-c` or `--config` and clone's and init's `--template`, or by
-its environment - a home it reads its global
-configuration from (`HOME`, `XDG_CONFIG_HOME`, Windows' `USERPROFILE`) among it - the `git config`
-it is and still the command it runs - the `gh` commands that run them or write gh's own configuration
-(`gh pr checkout`, `gh pr close`, `gh issue develop`, `gh repo set-default`, `gh repo fork`, `gh repo create`,
-`gh repo rename`, `gh auth setup-git`, `gh pr create`, `gh pr merge`, `gh repo sync`, `gh config set`; a command by one of gh's own aliases - `gh pr co` - read as
-the command it names, and `GH_CONFIG_DIR` or another place gh reads its configuration from, set for a command, the
-`gh config set` it is), and the `gh` commands that merge or start CI (`gh pr merge`, `gh pr update-branch`, `gh repo sync`,
-`gh workflow run`, `gh run rerun`, `gh pr create`, `gh release create`, `gh release edit`), the `gh api` endpoints and
-GraphQL mutations that reach the same - a ref, a file, a pull request or a release written through the API among them - and `gh alias set` are refused (reading
-git stays allowed), git's own
-files - a `.git`, file or directory, at any depth beneath a root and in any case, a nested
-repository's and a submodule's too (`Write(**/.git/**)`), beneath the worktree and the main checkout
-it was made from - are not written by a tool or a command (a redirect, a writer's file, a copy's
-destination however an option names it - `cp -t`, `--target-directory`, `Copy-Item -Destination`,
-each writer's options that take a value known to it, so `cp x dst --suffix y` writes `dst`, and an
-option it does not know making every word but its first a destination - and the output a
-program's option or word names: `curl -o`, `wget -O`, `tar`'s archive and the directory it extracts
-into (`-C`, `--one-top-level`), `unzip -d`, `sort -o`, `patch -o` and the directory `patch -d` writes
-in, xxd's output file, sed's `w`, robocopy's and xcopy's destination, `dotnet -o`,
-a compiler's `-o`, `ssh-keygen -f`, `Invoke-WebRequest -OutFile`,
-`Expand-Archive -DestinationPath`, `Tee-Object` and their kind), nor removed or moved whole by a command that
-removes or moves a directory holding them, whatever `protectedPaths` says, and an agent does not edit its own policy
+`Web(...)` rules alone (left out, any address, the machine's own and its network's among them). An
+address whose slashes after its scheme readers read apart - any scheme but its two slashes and a
+host after them (`http:/\host`, `gopher:/host`, `http:///host`), or no slash after an `http`,
+`https`, `ws`, `wss` or `ftp` scheme (`https:host`) - or whose host is spelled beyond ASCII (its
+`xn--` form is read as written), names no host the policy can decide, and is denied. Refused always,
+not configurable: writes outside an agent's writable roots, and every read and write of a credential
+slot or a Claude Code directory of the run's, or of a place the user keeps credentials in (the
+isolation's list, below), and every search over one. No agent starts while this tool itself runs
+elevated: its step is recorded never started, saying so, before any client is taken. A path is
+decided as asked and as resolved, and a refusal's places compare in any case on every system. On
+Windows each segment of a path is read as the name Windows reaches by it before any refusal compares
+it, in every path a file tool is given - a read's, a write's, a move's and a removal's alike: its
+trailing dots and spaces dropped (`.git.`, `k. .`), an NTFS stream's or attribute's suffix dropped
+(`.git::$INDEX_ALLOCATION`, `k::$DATA`), and a short name (`GIT~1`, `harnes~1`, in any case) read
+as its long name where the path is there - the system's own answer, whatever short names the volume
+gives - and, where it is not, as each guarded name it could shorten as well, for the place may be
+made after the path is read, and the short name then reach it. However many short names a path
+holds, it is decided by how its readings stand to each refusal, never one reading at a time: a path
+of sixty short names, 3^60 readings, is decided as every reading would decide it. On Windows a device
+prefix (`\\?\`, `\\.\`, `\??\`) is dropped from a path and from what the runtime makes of it - one
+naming no drive and no share, a volume by its id or a pipe, is a place it cannot tell, and denied -
+and a shell's spelling of a drive (`/c/x`, `/cygdrive/c/x`, `/mnt/c/x`) is read both as the drive
+(`C:\x`) and as the directory it names on the current drive, an action allowed only where both are.
+The worktree rules (`agentPolicy.worktreeRules`, on unless turned off) keep an agent's worktree a
+thing the engine can measure: git's own files - a `.git`, file or directory, at any depth beneath a
+root and in any case, a nested repository's and a submodule's too (`Write(**/.git/**)`), beneath the
+worktree and the main checkout it was made from - are not written by any tool of an agent's,
+whatever `protectedPaths` says, and an agent does not edit its own policy
 or what the next launch loads (`.harness-config/config.json`, `.harness-config/orchestrators/**`,
 `.harness-config/skills/**` - but for a step whose `writes` names one skill's own directory by
 name, `.harness-config/skills/<name>/...`, which opens that skill alone -
@@ -1823,7 +1616,7 @@ step has them, a write under its worktree that matches none of their patterns is
 a delete - but of what the step made itself, a path of its worktree git does not track that was
 not there when the step's run began, as its first start records the worktree's untracked paths
 (`untracked-at-start.jsonl` in its directory, which every later attempt, answer and resume reads):
-what its own commands made anywhere in its worktree - a build's outputs - it may take back, by
+what it made itself anywhere in its worktree - a build's outputs among it - it may take back, by
 `delete_file`, by `delete_directory` where all a directory holds is that, and from a move's
 source, while a path git tracks or ignores, or one that was there, stays narrowed, and so does a
 write over the step's own making, which leaves a path standing outside them; a refusal of such a
@@ -1834,21 +1627,16 @@ reading changed says so where it refuses: a write beneath `docs/generated`, whic
 is told a directory to be made is written `docs/generated/`, and one of `notes/a.md` under
 `*.md`, which names the root's own, that `**/*.md` names any depth - and, where it names a file because the run's
 start tree could not be read, why that tree could not be. The reporter's reads are narrowed to the
-run's directory alone, with no command, no write and no web at all. For Claude Code the same policy is rendered, never re-decided, into the launch's
+run's directory alone, with no leg tool, no write and no web at all. For Claude Code the same policy is rendered, never re-decided, into the launch's
 settings: an ask rule for every tool, and the restrictions as deny rules, absolute once for each
 root in the POSIX form Claude Code matches (`//c/x` for `C:\x`), a `Write` rule as the `Edit` rule
 Claude Code holds its file tools' writes to, a read of each credential slot and Claude Code
 directory beside them; a call those rules refuse before the engine is asked is counted and
-recorded as Claude Code's own denial. This is policy, not
-a sandbox: it decides what a call names, never what a program reads by itself - a program an agent
-runs opens files as the user it runs as, and one that walks its working directory unnamed (an
-archive of `.`, a search given no path) reaches a credential slot's files where that directory holds
-one, as a side-task's main tree does; what it is never given is a key in its environment, and what
-no file tool and no command's word the policy reads names is the slot itself, in any root, or a
-directory that holds one to a program that may read it, but that working directory and those above
-it. The words it does not read - a path a command computes, the code an interpreter is given, a
-script file's inside, what a process apart from the agent's tree does - are where a policy of words
-ends. Where this tool cannot decide a call it denies it, never allows: nothing
+recorded as Claude Code's own denial. This is policy, not a sandbox: it decides what a call names - a file tool's path, a search's
+place, a page's address - never what a program reads by itself: the builds, tests and runners the leg
+tools run are the repository's own code, which opens files as the user it runs as, held beneath this
+by the operating system's isolation alone (below); what no file tool reads or writes is the slot
+itself, in any root. Where this tool cannot decide a call it denies it, never allows: nothing
 runs while the host that would answer is silent or gone. The policy is built and holds every
 action behind it; the `claude-code` client asks it of every call, the tool runtime below decides
 by it each call it runs - every call of the `claude-code` client's tools, served through the
@@ -2285,7 +2073,7 @@ bring up what outlives the leg, which no isolation outlives, so they run outside
 work is held inside it under `required`, each runs from an empty directory outside every tree
 (`outside/` under the isolation's own, `ExecutionIsolation.Outside`), so a program that looks for its
 project where it runs or above it - a compose file, a package's scripts, a makefile, a repository -
-finds none of the agents', and each is read first as the policy reads an agent's command
+finds none of the agents', and each is read first by the one reader of a command
 (`CommandAnalysis`) - its words, every command it runs, every path a word names, a `source:target`'s
 and a search path's parts among them, and every value the leg's environment gives it. One that names
 a place in the tree the leg works in, the run's or the main checkout, or a directory holding one, that

@@ -1427,7 +1427,7 @@ public sealed class AgentService(
         await using (hold.Handles)
         {
             // The tree's lock for the move of the base: what it keeps alive in the main checkout and what it settles there
-            // are the main tree's git's own, taken apart from a side-task's writes and commands as every engine write is.
+            // are the main tree's git's own, taken apart from a side-task's writes and legs as every engine write is.
             using var tree = await TreeAsync(main, met, cancellationToken).ConfigureAwait(false);
 
             (plan, stop) = await MeasuredAsync(cancellationToken).ConfigureAwait(false);

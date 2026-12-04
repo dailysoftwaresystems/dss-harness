@@ -99,10 +99,10 @@ public static class AfterWrites
     }
 
     /// <summary>
-    /// The one sync of a graph after an agent's write or command: the tree of <paramref name="request"/> - the agent's
+    /// The one sync of a graph after an agent's write or a runner of its that writes the tree: the tree of <paramref name="request"/> - the agent's
     /// worktree where the request names one, else the main checkout - synced by the paths <paramref name="write"/> wrote
-    /// beneath it (a directory naming every file beneath it, <see cref="ICodebaseGraphService.SyncPathsAsync"/>), or whole for a
-    /// command; then <paramref name="tool"/>, where one answers from that view, made to answer from the view the sync left.
+    /// beneath it (a directory naming every file beneath it, <see cref="ICodebaseGraphService.SyncPathsAsync"/>), or whole for
+    /// such a runner; then <paramref name="tool"/>, where one answers from that view, made to answer from the view the sync left.
     /// A write outside the tree syncs nothing. A sync that cannot be made - a record that does not read, git that fails, a
     /// disk that refuses - says nothing to the agent, whose write stands as written: the graph's records stand as they were,
     /// and the tool reads a body fresh against its hash either way.

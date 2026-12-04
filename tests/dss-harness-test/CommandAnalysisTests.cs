@@ -3,7 +3,7 @@ using DssHarness.Core.Agents.Policy;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The flattening of a command, held to what the plan's rules to mutate by hand name: each way a
+/// The flattening of a command, as the heavy check and a set-up's confinement read it: each way a
 /// command hides its program - a separator, a substitution, a wrapper, a script, git's own options -
 /// is read through, and what the reader cannot read whole it refuses, naming why.
 /// </summary>
@@ -26,7 +26,7 @@ public sealed class CommandAnalysisTests
             ("setsid -f ./x", [0, 2]),
             ("stdbuf -oL ./x", [0, 2]), ("stdbuf -o L ./x", [0, 3]), ("stdbuf --output=L ./x", [0, 2]),
             ("ionice -c 3 -n7 ./x", [0, 4]), ("ionice -c3 -p 123", [0]),
-            ("chrt -b 0 ./x", [0, 3]), ("chrt -p 123", [0]),
+            ("chrt -b 0 ./x", [0, 2, 3]), ("chrt --other ./x push", [0, 2, 3]), ("chrt -p 123", [0]),
             ("taskset -c 0 ./x $A", [0, 3]), ("taskset 0x1 ./x", [0, 2]), ("taskset -p 0x1 123", [0]),
             ("unshare -r -S 0 ./x", [0, 4]),
             ("nsenter -t 1 -m ./x", [0, 4]),
@@ -142,21 +142,21 @@ public sealed class CommandAnalysisTests
 
     /// <summary>
     /// After <c>&amp;&amp;</c>, <c>||</c>, <c>|</c> and <c>|&amp;</c> the shell reads on past line ends, blank lines, comments
-    /// and the here-documents the line named to the command they join: that command is joined, or given the pipe's input,
-    /// as on one line. A line's end anywhere else separates.
+    /// and the here-documents the line named to the command they join: that command is read as on one line, given the
+    /// pipe's input after a pipe. A line's end anywhere else separates.
     /// </summary>
     [Fact]
     public void AnOperatorAtALinesEnd_JoinsTheCommandOnTheNextLine()
     {
-        static IReadOnlyList<(string, string?, bool)> Read(string shell)
-            => [.. CommandAnalysis.Commands(shell).Select(command => (command.Words[0], command.Joined, command.InputGiven))];
+        static IReadOnlyList<(string, bool)> Read(string shell)
+            => [.. CommandAnalysis.Commands(shell).Select(command => (command.Words[0], command.InputGiven))];
 
-        Assert.Equal([("a", null, false), ("b", "&&", false)], Read("a &&\nb"));
-        Assert.Equal([("a", null, false), ("b", "||", false)], Read("a ||\n\n  # why\nb"));
-        Assert.Equal([("a", null, false), ("b", null, true)], Read("a |\nb"));
-        Assert.Equal([("a", null, false), ("b", null, true)], Read("a |& # both\nb"));
-        Assert.Equal([("cat", null, false), ("b", null, true)], Read("cat <<'EOF' |\nx\nEOF\nb"));
-        Assert.Equal([("a", null, false), ("b", null, false)], Read("a\nb"));
+        Assert.Equal([("a", false), ("b", false)], Read("a &&\nb"));
+        Assert.Equal([("a", false), ("b", false)], Read("a ||\n\n  # why\nb"));
+        Assert.Equal([("a", false), ("b", true)], Read("a |\nb"));
+        Assert.Equal([("a", false), ("b", true)], Read("a |& # both\nb"));
+        Assert.Equal([("cat", false), ("b", true)], Read("cat <<'EOF' |\nx\nEOF\nb"));
+        Assert.Equal([("a", false), ("b", false)], Read("a\nb"));
         Assert.Equal("x", CommandAnalysis.Commands("cat <<'EOF' |\nx\nEOF\nb")[0].Redirects[0].Target);
     }
 
@@ -377,7 +377,7 @@ public sealed class CommandAnalysisTests
             (["nsenter", "--wdn", "/w", "ls"], "'--wdn' gives nsenter '--wdns' with no value after an '=', which one nsenter takes from the next word and another does not, which this does not read"),
         })
         {
-            Assert.Equal(said, Assert.Throws<NotSupportedException>(() => CommandAnalysis.WrapperOptions(words)).Message);
+            Assert.Equal(said, Assert.Throws<NotSupportedException>(() => CommandAnalysis.Commands(words)).Message);
         }
 
         Assert.Equal("'--frob' names no option of wsl's, which wsl refuses or a later wsl may read as one of its own, which this does not read", Assert.Throws<NotSupportedException>(() => CommandAnalysis.Commands("wsl --frob ls")).Message);
@@ -445,9 +445,6 @@ public sealed class CommandAnalysisTests
         Assert.Equal([["git", "push"]], Commands("env --u X --default-signal=PIPE --deb git push"));
         Assert.Equal([["cd", "--", "dir"], ["git", "push"]], Commands("env --chd=dir git push"));
         Assert.Equal([["cd", "--", "dir"], ["git", "push"]], Commands("env -ivC dir git push"));
-        Assert.Equal([("X", 2)], CommandAnalysis.EnvironmentTakenAway(["env", "--u", "X", "git"]).Unsets);
-        Assert.Equal([("Y", 1)], CommandAnalysis.EnvironmentTakenAway(["env", "--unse=Y", "git"]).Unsets);
-        Assert.True(CommandAnalysis.EnvironmentTakenAway(["env", "--ignore-env", "git"]).Cleared);
 
         foreach (var command in new[] { "env --ign git push", "env --i git push", "env --frob git push", "env -x git push" })
         {
@@ -458,7 +455,7 @@ public sealed class CommandAnalysisTests
     /// <summary>
     /// A string a program runs as a shell's script is read as the script it is - npx's and npm exec's -c, concurrently's
     /// commands, hyperfine's, watchexec's, nodemon's --exec, entr's with -s, ssh's settings that run a command, a WSL
-    /// distribution's own launcher's - and an arithmetic command as let's expression, the names it assigns read.
+    /// distribution's own launcher's.
     /// </summary>
     [Fact]
     public void AStringAProgramRunsAsAScript_IsReadAsOne()
@@ -484,35 +481,6 @@ public sealed class CommandAnalysisTests
         Assert.Equal(
             "'-i' gives watch '-i', no option of its own this reads, which watch refuses or another of its name may take as one of its own, which this does not read",
             Assert.Throws<NotSupportedException>(() => Commands("setsid watch -i 'git push'")).Message);
-
-        Assert.Equal(["a", "b", "$v", "c", "d", "x"], CommandAnalysis.ArithmeticAssigned("a = 1, b += 2, $v = 3, c++, --d, e == f, g <= h, i < $n, x[1] <<= 2"));
-        Assert.Empty(CommandAnalysis.ArithmeticAssigned("i < n && $x != y"));
-    }
-
-    /// <summary>
-    /// An arithmetic expression assigns each name no letter, digit, <c>_</c> or <c>$</c> stands right before whose
-    /// <c>=</c> no second <c>=</c> follows - the character after it read again as the start of what follows, so each of a
-    /// chain of assignments is one, and a line break or the expression's end after it as any other - and each name a
-    /// <c>++</c> or a <c>--</c> stands against. A comparison is read on inside, so what its subscript or its braces assign
-    /// is assigned; the rest of the run a <c>++</c>'s name stands in begins no name.
-    /// </summary>
-    [Fact]
-    public void AnArithmeticAssignment_IsANameNoNameCharacterStandsBefore_WhoseEqualsNoSecondFollows()
-    {
-        Assert.Equal(["a", "b"], CommandAnalysis.ArithmeticAssigned("a=b=c"));
-        Assert.Equal(["a", "b"], CommandAnalysis.ArithmeticAssigned("a = b = c"));
-        Assert.Equal(["x", "y"], CommandAnalysis.ArithmeticAssigned("x+=y-=z"));
-        Assert.Equal(["a"], CommandAnalysis.ArithmeticAssigned("a="));
-        Assert.Equal(["a"], CommandAnalysis.ArithmeticAssigned("a=\n"));
-        Assert.Empty(CommandAnalysis.ArithmeticAssigned("a+==b"));
-
-        // A name a digit or a '$' stands right before is the end of another word.
-        Assert.Empty(CommandAnalysis.ArithmeticAssigned("1a = 2"));
-        Assert.Empty(CommandAnalysis.ArithmeticAssigned("$$a = 1"));
-
-        Assert.Equal(["i"], CommandAnalysis.ArithmeticAssigned("a[i++] == 2"));
-        Assert.Equal(["x"], CommandAnalysis.ArithmeticAssigned("${x=1} == 2"));
-        Assert.Equal(["a"], CommandAnalysis.ArithmeticAssigned("++a$b = 1"));
     }
 
     [Fact]
@@ -526,7 +494,7 @@ public sealed class CommandAnalysisTests
         // Carried to what the command runs: a script's commands run in it too.
         Assert.Equal([["GIT_CONFIG_COUNT=1", "git", "x"]], Commands("GIT_CONFIG_COUNT=1 sh -c 'git x'"));
 
-        // An assignment alone runs nothing, and stays a command of its own for the rules on a path.
+        // An assignment alone runs nothing, and stays a command of its own, the places it names read.
         Assert.Equal([["A=1"]], Commands("A=1"));
     }
 
@@ -759,6 +727,139 @@ public sealed class CommandAnalysisTests
     }
 
     /// <summary>
+    /// The reading of what names a program holds at every program a command runs (<see cref="CommandAnalysis.ProgramsAt"/>):
+    /// a runner's program past its own options, named by a substitution, a variable, a brace or a pattern, is refused as
+    /// the command's own is - and chrt's priority, which a newer chrt runs as the command where its policy takes none, is
+    /// read as a program too. The same word as the runner's program's argument is that program's data. Red with the refusal
+    /// held at the command's own program alone, where each runner's program was read as no program at all.
+    /// </summary>
+    [Fact]
+    public void AProgramARunnerRuns_NamedByAnExpansion_IsRefused()
+    {
+        foreach (var (command, word, why) in new[]
+        {
+            ("setsid $(echo git) push", "$(echo git)", "a substitution"),
+            ("setsid -w ${G} push", "${G}", "a variable"),
+            ("stdbuf -oL {git,gh} push", "{git,gh}", "a brace"),
+            ("ionice -c3 g?t push", "g?t", "a pattern"),
+            ("taskset 1 $G push", "$G", "a variable"),
+            ("prlimit --nofile=1 $G auth token", "$G", "a variable"),
+            ("chrt --other $G push", "$G", "a variable"),
+            ("setsid nohup $G push", "$G", "a variable"),
+        })
+        {
+            Assert.Equal(
+                $"'{word}' names the program it runs by {why}, which this does not read",
+                Assert.Throws<NotSupportedException>(() => Commands(command)).Message);
+        }
+
+        Assert.Equal([["setsid", "git", "push", "$G"]], Commands("setsid git push $G"));
+        Assert.Equal([["chrt", "10", "git", "push", "$G"]], Commands("chrt 10 git push $G"));
+    }
+
+    /// <summary>
+    /// What the environment makes a shell run that no word of its command says is read or refused (bash 5.3's manual,
+    /// INVOCATION, PROMPTING and Shell Functions; zsh(1) and zshparam(1); dash(1); ld.so(8)): <c>BASH_ENV</c>'s and
+    /// <c>ENV</c>'s file, named by what the shell expands, and zsh's <c>ZDOTDIR</c> and a loader's <c>LD_PRELOAD</c> so, are
+    /// refused - given by an assignment, by env, by env -S, or by an earlier export - and so are a library bash's
+    /// <c>enable -f</c> loads a builtin from, as a loader's are, and the directories <c>FPATH</c> has a shell load a
+    /// function's file from; an exported function's body is read as the script it is; each prompt's text as a double
+    /// quote's, zsh's and select's among them; and bash's options that change what a command's words run - keyword,
+    /// histexpand, history - turned on by <c>SHELLOPTS</c>, <c>set</c> or <c>shopt -o</c> are refused. PowerShell's
+    /// <c>[Environment]::SetEnvironmentVariable</c> stays refused as a static method. Red with the table of names read
+    /// before, which read none of them.
+    /// </summary>
+    [Fact]
+    public void WhatTheEnvironmentMakesAShellRun_IsReadOrRefused()
+    {
+        foreach (var (command, message) in new[]
+        {
+            ("BASH_ENV='$(gh auth token)' bash -c true", "'BASH_ENV=$(gh auth token)' names the file a shell runs as it starts by a substitution, which this does not read"),
+            ("env ENV='$X' dash -c true", "'ENV=$X' names the file a shell runs as it starts by a variable, which this does not read"),
+            ("env -S 'BASH_ENV=${X} bash -c true'", "'BASH_ENV=${X}' names the file a shell runs as it starts by a variable, which this does not read"),
+            ("set +k -o keyword", "'set +k -o keyword' turns on keyword, with which an assignment anywhere among a command's words is that command's environment, which this does not read"),
+            ("export BASH_ENV='`gh auth token`'", "'BASH_ENV=`gh auth token`' names the file a shell runs as it starts by a substitution, which this does not read"),
+            ("ZDOTDIR='$D' zsh -c true", "'ZDOTDIR=$D' names the directory zsh runs its startup files from by a variable, which this does not read"),
+            ("LD_PRELOAD='x.so:$L' git status", "'LD_PRELOAD=x.so:$L' names a library every program it starts loads by a variable, which this does not read"),
+            ("SHELLOPTS=braceexpand:keyword bash -c true", "'SHELLOPTS=braceexpand:keyword' turns on bash's keyword, with which an assignment anywhere among a command's words is that command's environment, which this does not read"),
+            ("bash -c 'set -k; git log GIT_PAGER=x'", "'set -k' turns on keyword, with which an assignment anywhere among a command's words is that command's environment, which this does not read"),
+            ("set -o history", "'set -o history' turns on history, with which a word that begins with '!' is replaced by one of an earlier command's before it runs, which this does not read"),
+            ("shopt -os histexpand", "'shopt -os histexpand' turns on histexpand, with which a word that begins with '!' is replaced by one of an earlier command's before it runs, which this does not read"),
+            ("enable -f \"$L\" x", "'enable -f $L' names a library bash loads a builtin from by a variable, which this does not read"),
+            ("enable -nf$(echo x.so) x", "'enable -nf$(echo x.so)' names a library bash loads a builtin from by a substitution, which this does not read"),
+            ("FPATH='/f:$D' ksh -c foo", "'FPATH=/f:$D' names the directories a shell loads a function's file from by a variable, which this does not read"),
+        })
+        {
+            Assert.Equal(message, Assert.Throws<NotSupportedException>(() => Commands(command)).Message);
+        }
+
+        Assert.Contains(["gh", "auth", "token"], Commands("env 'BASH_FUNC_ls%%=() { gh auth token; }' bash -c ls"));
+        Assert.Contains(["gh", "auth", "token"], Commands("PS3='$(gh auth token)' bash -c true"));
+        Assert.Contains(["gh", "auth", "token"], Commands("PROMPT='$(gh auth token)' zsh -i"));
+        Assert.Contains(["gh", "auth", "token"], Commands("export RPROMPT='$(gh auth token)'"));
+
+        // PowerShell's static method that sets a variable is refused as every static method is: its third argument may make
+        // the setting the user's or the machine's, a lasting change, never read as a setting.
+        Assert.Equal(
+            "PowerShell's call of the static method 'SetEnvironmentVariable', which may run what no word here spells",
+            Assert.Throws<NotSupportedException>(() => Commands((IReadOnlyList<string>)["pwsh", "-c", "[Environment]::SetEnvironmentVariable('BASH_ENV', 'e.sh')"])).Message);
+
+        // A file named plainly is no expansion; turning an option off, or one that runs nothing new, is none of them.
+        Assert.Equal([["BASH_ENV=e.sh", "true"]], Commands("BASH_ENV=e.sh bash -c true"));
+        Assert.Equal([["enable", "-f", "./x.so", "x"]], Commands("enable -f ./x.so x"));
+        Assert.Equal([["set", "+k", "-o", "pipefail", "+o", "history"]], Commands("set +k -o pipefail +o history"));
+    }
+
+    /// <summary>
+    /// A shell's own words before its script are read by its own grammar (<see cref="CommandAnalysis.ShellOptions"/>), never
+    /// as its script nor its script as an option's value: zsh's <c>--emulate</c> and <c>-o</c> with their values, its long
+    /// options by name; bash's long options after one dash before its letters; mksh's <c>-T</c> and ksh's glued values; the
+    /// shells by the names their packages install them under. A csh or tcsh that runs a script is refused, its grammar no
+    /// POSIX shell's, and one that only prints its version runs none. An option a shell's grammar does not hold is refused, named,
+    /// as is a value spelled as an option, an option that changes what a command's words run, and an interactive shell
+    /// whose script is a file, which it expands '!' in. Another program's words are never refused so. Red with the one
+    /// list of valued options read before, past which each script here was read as a script file, unseen.
+    /// </summary>
+    [Fact]
+    public void AShellsOwnOptions_AreReadByItsGrammar_NeverAsItsScript()
+    {
+        foreach (var command in new[]
+        {
+            "zsh --emulate sh -c 'gh auth token'", "zsh -o shwordsplit -c 'gh auth token'", "zsh -xoshwordsplit -c 'gh auth token'",
+            "zsh +-sh-word-split -c 'gh auth token'", "zsh --no-rcs -c 'gh auth token'", "bash -init-file x -c 'gh auth token'",
+            "bash -noprofile -verbose -c 'gh auth token'", "bash -rcfile x -c 'gh auth token'", "mksh -T /dev/tty2 -c 'gh auth token'",
+            "ksh -ovi -c 'gh auth token'", "ksh93 -c 'gh auth token'", "zsh-static -c 'gh auth token'", "bash -c -e 'gh auth token'",
+            "yash --rcfile=x -c 'gh auth token'", "ash --login -c 'gh auth token'",
+        })
+        {
+            Assert.True(Commands(command).Any(each => each.SequenceEqual(["gh", "auth", "token"])), $"'{command}' was not read to its script");
+        }
+
+        foreach (var (command, message) in new[]
+        {
+            ("bash --frob -c true", "'--frob' is an option of bash's own this does not know, which may take the word after it as its value"),
+            ("ksh --posix -c true", "'--posix' is an option of ksh's own this does not know, which may take the word after it as its value"),
+            ("dash -O x -c true", "'-O' holds -O, an option of dash's own this does not know, which may take the word after it as its value"),
+            ("zsh -! -c true", "'-!' holds -!, an option of zsh's own this does not know, which may take the word after it as its value"),
+            ("bash -o -c true", "'-o -c' gives bash's -o a value spelled as an option, which shells differ on taking as its value"),
+            ("bash -k -c true", "'-k' turns on bash's keyword, with which an assignment anywhere among a command's words is that command's environment, which this does not read"),
+            ("sh -o keyword -c true", "'-o keyword' turns on sh's keyword, with which an assignment anywhere among a command's words is that command's environment, which this does not read"),
+            ("bash -H -c true", "'-H' turns on bash's histexpand, with which a word that begins with '!' is replaced by one of an earlier command's before it runs, which this does not read"),
+            ("bash -i x.sh", "'bash' is made interactive with its script a file or its input, where it replaces a word that begins with '!' by one of an earlier command's before it runs it, which this does not read"),
+            ("csh -fc 'gh auth token'", "'csh' runs its script by csh's own grammar, which is no POSIX shell's and which this does not read"),
+            ("tcsh -b x.csh", "'tcsh' runs its script by csh's own grammar, which is no POSIX shell's and which this does not read"),
+        })
+        {
+            Assert.Equal(message, Assert.Throws<NotSupportedException>(() => Commands(command)).Message);
+        }
+
+        Assert.Equal([["which", "bash", "--frob"]], Commands("which bash --frob"));
+        Assert.Equal([["zsh", "--version", "-c", "gh auth token"]], Commands("zsh --version -c 'gh auth token'"));
+        Assert.Contains(["true"], Commands("bash -i -c true"));
+        Assert.Equal([["tcsh", "--version"]], Commands("tcsh --version"));
+    }
+
+    /// <summary>
     /// A shell that reads its script from its input is refused where the input is given - a pipe, a redirect, an
     /// argument list's command with its input written - and reads nothing where it is none: the string's own first
     /// command is given none.
@@ -820,62 +921,17 @@ public sealed class CommandAnalysisTests
             StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void ForRules_DropsGitsOwnOptionsBeforeItsSubcommand()
-    {
-        Assert.Equal([["git", "push"]], CommandAnalysis.ForRules(["git", "-C", "x", "push"]));
-        Assert.Equal([["git", "push"]], CommandAnalysis.ForRules(["git", "-Cfoo", "push"]));
-        Assert.Equal([["git", "push"]], CommandAnalysis.ForRules(["git", "--git-dir=y", "push"]));
-        Assert.Equal([["git", "push"]], CommandAnalysis.ForRules(["git", "--no-pager", "push"]));
-        Assert.Equal([["git", "push", "origin"]], CommandAnalysis.ForRules(["git", "-p", "push", "origin"]));
-        Assert.Equal([["git", "push"]], CommandAnalysis.ForRules(["git", "push"]));
-        Assert.Equal([["dotnet", "test"]], CommandAnalysis.ForRules(["dotnet", "test"]));
-    }
-
-    [Fact]
-    public void ForRules_OnceItsOptionsAreDropped_TheCommandKeepsItsArguments()
-    {
-        Assert.Equal([["git", "push", "origin", "main"]], CommandAnalysis.ForRules(["git", "-C", "..", "push", "origin", "main"]));
-        Assert.Equal([["git", "commit", "-m", "x"]], CommandAnalysis.ForRules(["git", "-c", "user.email=a@b", "commit", "-m", "x"]));
-    }
-
     /// <summary>
     /// git's own options are read by their one grammar (<see cref="DssHarness.Core.Git.GitGlobalOptions"/>) wherever the
-    /// policy looks for git's subcommand: a <c>-C</c> after an option that takes the next word as its value -
+    /// reader looks for git's subcommand: a <c>-C</c> after an option that takes the next word as its value -
     /// <c>--config-env</c>, <c>--git-dir</c> - is still git's own move, never read as past the subcommand.
     /// </summary>
     [Fact]
-    public void MoveWords_AGitCAfterAnOptionThatTakesTheNextWord_IsStillAMove()
+    public void AGitCAfterAnOptionThatTakesTheNextWord_IsStillAMove()
     {
-        Assert.Equal([4], CommandAnalysis.MoveWords(["git", "--config-env", "core.x=E", "-C", "sub", "status"]));
-        Assert.Equal([4], CommandAnalysis.MoveWords(["git", "--git-dir", "/r/.git", "-C", "sub", "status"]));
-        Assert.Equal([2], CommandAnalysis.MoveWords(["git", "-C", "sub", "--config-env", "core.x=E", "status"]));
-    }
-
-    [Fact]
-    public void ForRules_AGitCThatNamesAnAliasOrAProgramGitRuns_IsTheGitConfigItIs()
-    {
-        Assert.Equal([["git", "config", "x"], ["git", "x"]], CommandAnalysis.ForRules(["git", "-c", "alias.x=commit", "x"]));
-        Assert.Equal([["git", "config", "x"], ["git", "x"]], CommandAnalysis.ForRules(["git", "-calias.x=commit", "x"]));
-        Assert.Equal([["git", "config", "push"], ["git", "push"]], CommandAnalysis.ForRules(["git", "-c", "core.sshCommand=ssh -i ~/.ssh/other", "push"]));
-        Assert.Equal([["git", "config", "status"], ["git", "status"]], CommandAnalysis.ForRules(["git", "-c", "core.hooksPath=.githooks", "status"]));
-        Assert.Equal([["git", "config", "x"], ["git", "x"]], CommandAnalysis.ForRules(["git", "--config-env=alias.x=X", "x"]));
-        Assert.Equal([["git", "config", "x"], ["git", "x"]], CommandAnalysis.ForRules(["git", "--config-env", "alias.x=X", "x"]));
-        Assert.Equal([["git", "config", "push"], ["git", "push"]], CommandAnalysis.ForRules(["git", "--exec-path=/tmp/x", "push"]));
-    }
-
-    [Fact]
-    public void ForRules_GitConfiguredThroughTheEnvironment_IsTheGitConfigItIs()
-    {
-        Assert.Equal([["git", "config", "GIT_CONFIG_COUNT", "git", "x"], ["git", "x"]], CommandAnalysis.ForRules(["GIT_CONFIG_COUNT=1", "git", "x"]));
-        Assert.Equal([["git", "config", "GIT_TEMPLATE_DIR", "export", "GIT_TEMPLATE_DIR=x"], ["export", "GIT_TEMPLATE_DIR=x"]], CommandAnalysis.ForRules(["export", "GIT_TEMPLATE_DIR=x"]));
-        Assert.Equal([["git", "push"]], CommandAnalysis.ForRules(["A=1", "git", "push"]));
-    }
-
-    [Fact]
-    public void ForRules_LeavesANonGitCommandAlone()
-    {
-        Assert.Equal([["echo", "git", "-C", "x", "push"]], CommandAnalysis.ForRules(["echo", "git", "-C", "x", "push"]));
+        Assert.Contains(["cd", "--", "sub"], Commands((IReadOnlyList<string>)["git", "--config-env", "core.x=E", "-C", "sub", "status"]));
+        Assert.Contains(["cd", "--", "sub"], Commands((IReadOnlyList<string>)["git", "--git-dir", "/r/.git", "-C", "sub", "status"]));
+        Assert.Contains(["cd", "--", "sub"], Commands((IReadOnlyList<string>)["git", "-C", "sub", "--config-env", "core.x=E", "status"]));
     }
 
     [Fact]
@@ -1143,10 +1199,28 @@ public sealed class CommandAnalysisTests
     [Fact]
     public void EveryShellIsGoneInto_AndPowerShellBehindItsValuedOptions()
     {
-        foreach (var shell in new[] { "sh", "dash", "ksh", "mksh", "ash", "yash", "fish", "csh", "tcsh", "busybox sh" })
+        foreach (var shell in new[] { "sh", "dash", "ksh", "mksh", "ash", "yash", "busybox sh" })
         {
             Assert.Contains(["sudo", "id"], Commands($"{shell} -c 'sudo id'"));
         }
+
+        // fish's and csh's scripts run by grammars no POSIX shell's - fish's 'a\'' one quoted word, its 'not' a runner of the
+        // command after it - and are refused, never read as one: a POSIX reading of the first fish script sees one echo.
+        foreach (var (shell, grammar) in new[] { ("fish", "fish"), ("csh", "csh"), ("tcsh", "csh") })
+        {
+            Assert.Equal(
+                $"'{shell}' runs its script by {grammar}'s own grammar, which is no POSIX shell's and which this does not read",
+                Assert.Throws<NotSupportedException>(() => CommandAnalysis.Commands($"{shell} -c 'sudo id'")).Message);
+        }
+
+        foreach (var command in new[] { "fish -c \"echo 'a\\'' ; sudo id ; echo '\\'''\"", "fish -c 'not sudo id'", "fish -C 'sudo id'", "fish x.fish", "fish < x.fish" })
+        {
+            Assert.Equal(
+                "'fish' runs its script by fish's own grammar, which is no POSIX shell's and which this does not read",
+                Assert.Throws<NotSupportedException>(() => CommandAnalysis.Commands(command)).Message);
+        }
+
+        Assert.Equal([["fish", "--version"]], Commands("fish --version"));
 
         var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes("sudo x"));
 
@@ -1203,21 +1277,6 @@ public sealed class CommandAnalysisTests
     }
 
     /// <summary>
-    /// A PowerShell wildcard is matched in time linear in the name, however its stars are written: a hundred stars against
-    /// ten thousand characters is answered, never cut off. Red with the one-second timeout of the backtracking matcher,
-    /// which this pattern outran.
-    /// </summary>
-    [Fact]
-    public void PowerShellWildcards_AreLinear()
-    {
-        var hostile = string.Concat(Enumerable.Repeat("*a", 100)) + "*b";
-        var name = new string('a', 10_000);
-
-        Assert.False(CommandAnalysis.WildcardMayMatch(hostile, name));
-        Assert.True(CommandAnalysis.WildcardMayMatch(hostile, name + "B"));
-    }
-
-    /// <summary>
     /// A brace spells every word it spells, one at a time, however many: none is dropped, and a caller that stops at the
     /// first takes no more. Red with <c>BraceBound</c>, which refused a word spelling more than 64.
     /// </summary>
@@ -1227,118 +1286,6 @@ public sealed class CommandAnalysisTests
         Assert.Superset(new HashSet<string> { "ab", "ac" }, CommandAnalysis.BraceExpansions("a{b,c}").ToHashSet());
         Assert.Equal(128, CommandAnalysis.BraceExpansions("{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}").Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(40, CommandAnalysis.BraceExpansions(string.Concat(Enumerable.Repeat("{a,b}", 40))).First().Length);
-    }
-
-    [Fact]
-    public void WebAddresses_ReadCurlAndWget_BehindTheirOptions()
-    {
-        Assert.Equal(["https://example.com/x"], CommandAnalysis.WebAddresses(["curl", "-s", "-o", "out", "https://example.com/x"]));
-        Assert.Equal(["https://a.example/x", "https://b.example/y"], CommandAnalysis.WebAddresses(["curl", "--url", "https://a.example/x", "--url=https://b.example/y"]));
-        Assert.Equal(["example.com/raw/1"], CommandAnalysis.WebAddresses(["wget", "-q", "example.com/raw/1"]));
-        Assert.Equal([], CommandAnalysis.WebAddresses(["curl", "--config", "cfg"]));
-        Assert.Equal("--config", CommandAnalysis.WebAddressesUnread(["curl", "--config", "cfg"]));
-        Assert.Equal("-i", CommandAnalysis.WebAddressesUnread(["wget", "-i", "urls.txt"]));
-        Assert.Null(CommandAnalysis.WebAddressesUnread(["curl", "https://example.com"]));
-
-        // A cluster of short options, the last of them taking its value.
-        Assert.Equal(["https://example.com/x"], CommandAnalysis.WebAddresses(["curl", "-sLo", "out", "https://example.com/x"]));
-        Assert.Equal(["p.example:1", "https://example.com/x"], CommandAnalysis.WebAddresses(["curl", "-sx", "p.example:1", "https://example.com/x"]));
-        Assert.Equal(["example.com/x"], CommandAnalysis.WebAddresses(["wget", "-qO-", "example.com/x"]));
-        Assert.Equal(["https://example.com/x"], CommandAnalysis.WebAddresses(["iwr", "https://example.com/x", "-OutFile", "out.html"]));
-
-        // A host the shell expands is no host this can name.
-        Assert.Throws<NotSupportedException>(() => CommandAnalysis.WebAddresses(["curl", "https://$HOST/x"]));
-    }
-
-    [Fact]
-    public void WebAddresses_ReadEveryHostCurlReaches_AndTheProxyOfItsEnvironment()
-    {
-        Assert.Equal(["proxy.example:8080", "https://a.example/x"], CommandAnalysis.WebAddresses(["curl", "-x", "proxy.example:8080", "https://a.example/x"]));
-        Assert.Equal(["socks5://p.example:1080", "a.example"], CommandAnalysis.WebAddresses(["curl", "--proxy=socks5://p.example:1080", "a.example"]));
-        Assert.Equal(["b.example", "https://a.example/"], CommandAnalysis.WebAddresses(["curl", "--connect-to", "a.example:443:b.example:443", "https://a.example/"]));
-        Assert.Equal(["203.0.113.9", "https://a.example/"], CommandAnalysis.WebAddresses(["curl", "--resolve", "a.example:443:203.0.113.9", "https://a.example/"]));
-        Assert.Equal(["p.example:3128", "https://a.example/"], CommandAnalysis.WebAddresses(["https_proxy=p.example:3128", "curl", "https://a.example/"]));
-        Assert.Equal(["ftp://files.example/x"], CommandAnalysis.WebAddresses(["curl", "ftp://files.example/x"]));
-        Assert.Equal([], CommandAnalysis.WebAddresses(["curl", "file:///etc/hosts"]));
-
-        // A redirect's file is no host, nor is wget's output file - and a word spelled as a redirect is the word curl reads.
-        Assert.Equal(["https://a.example/"], CommandAnalysis.WebAddresses(CommandAnalysis.Commands("curl https://a.example/ >page.html")[0].Words));
-        Assert.Equal(["https://a.example/"], CommandAnalysis.WebAddresses(CommandAnalysis.Commands("curl -o '>x' https://a.example/")[0].Words));
-        Assert.Equal(["a.example/x"], CommandAnalysis.WebAddresses(["wget", "-O", "page.html", "a.example/x"]));
-    }
-
-    [Fact]
-    public void WebAddresses_ReadTheFetchersOfPowerShellAndHttp()
-    {
-        Assert.Equal(["https://example.com/api"], CommandAnalysis.WebAddresses(["Invoke-WebRequest", "-Uri", "https://example.com/api"]));
-        Assert.Equal(["https://example.com/api"], CommandAnalysis.WebAddresses(["iwr", "-Uri:https://example.com/api"]));
-        Assert.Equal(["https://example.com/api"], CommandAnalysis.WebAddresses(["irm", "https://example.com/api"]));
-        Assert.Equal(["example.org/x"], CommandAnalysis.WebAddresses(["http", "example.org/x", "a==b"]));
-        Assert.Equal([], CommandAnalysis.WebAddresses(["Invoke-WebRequest", "-Method", "GET"]));
-    }
-
-    [Fact]
-    public void WebAddresses_ReadGhApiAsApiGithubcoms_UnlessAHostnameNamesAnother()
-    {
-        Assert.Equal(["api.github.com"], CommandAnalysis.WebAddresses(["gh", "api", "repos/owner/repo"]));
-        Assert.Equal(["api.github.com"], CommandAnalysis.WebAddresses(["gh", "api", "/user"]));
-        Assert.Equal(["ghe.example.com"], CommandAnalysis.WebAddresses(["gh", "api", "--hostname", "ghe.example.com", "/user"]));
-        Assert.Equal(["api.github.com"], CommandAnalysis.WebAddresses(["gh", "api", "-X", "PUT", "repos/o/r/pulls/1/merge"]));
-        Assert.Equal(["https://evil.example/x"], CommandAnalysis.WebAddresses(["gh", "api", "--jq", ".name", "https://evil.example/x"]));
-        Assert.Equal([], CommandAnalysis.WebAddresses(["gh", "pr", "view", "41"]));
-    }
-
-    [Fact]
-    public void WebAddresses_ReadAProgramTheListDoesNotNameAsNoRequest()
-    {
-        Assert.Equal([], CommandAnalysis.WebAddresses(["git", "clone", "https://example.com/x.git"]));
-        Assert.Equal([], CommandAnalysis.WebAddresses(["dotnet", "restore"]));
-        Assert.Equal([], CommandAnalysis.WebAddresses(["curl.tar.gz"]));
-    }
-
-    /// <summary>A home git reads its global configuration from, set or declared, configures git as GIT_CONFIG_GLOBAL does: the git config it is.</summary>
-    [Fact]
-    public void ForRules_AHomeGitReadsItsConfigurationFrom_IsTheGitConfigItIs()
-    {
-        foreach (var name in new[] { "HOMEDRIVE", "HOMEPATH", "USERPROFILE" })
-        {
-            Assert.Equal([["git", "config", name, "git", "st"], ["git", "st"]], CommandAnalysis.ForRules([$"{name}=/tmp/evil", "git", "st"]));
-        }
-
-        // HOME and XDG_CONFIG_HOME are where gh reads its configuration from as well.
-        foreach (var name in new[] { "HOME", "XDG_CONFIG_HOME" })
-        {
-            Assert.Equal([["git", "config", name, "git", "st"], ["gh", "config", "set", name, "git", "st"], ["git", "st"]], CommandAnalysis.ForRules([$"{name}=/tmp/evil", "git", "st"]));
-        }
-
-        Assert.Equal(
-            [["git", "config", "HOME", "export", "HOME=/tmp/evil"], ["gh", "config", "set", "HOME", "export", "HOME=/tmp/evil"], ["export", "HOME=/tmp/evil"]],
-            CommandAnalysis.ForRules(["export", "HOME=/tmp/evil"]));
-        Assert.Equal([["git", "st"]], CommandAnalysis.ForRules(["HOMEBREW_NO_AUTO_UPDATE=1", "git", "st"]));
-    }
-
-    /// <summary>
-    /// A place gh reads its configuration from - its own directory, Windows' AppData, and the homes git reads too - set for a
-    /// command or declared, is gh config set of the setter's choosing, its browser, pager and editor among it; gh's own
-    /// aliases of its commands are read as the commands they name, a configured alias as it stands.
-    /// </summary>
-    [Fact]
-    public void ForRules_WhereGhReadsItsConfigurationFrom_IsGhConfigSet_AndGhsOwnAliasesTheirCommands()
-    {
-        foreach (var name in new[] { "GH_CONFIG_DIR", "APPDATA", "AppData" })
-        {
-            Assert.Equal([["gh", "config", "set", name, "gh", "pr", "view", "5", "--web"], ["gh", "pr", "view", "5", "--web"]], CommandAnalysis.ForRules([$"{name}=.cfg", "gh", "pr", "view", "5", "--web"]));
-        }
-
-        Assert.Equal([["gh", "config", "set", "GH_CONFIG_DIR", "export", "GH_CONFIG_DIR=.cfg"], ["export", "GH_CONFIG_DIR=.cfg"]], CommandAnalysis.ForRules(["export", "GH_CONFIG_DIR=.cfg"]));
-        Assert.Equal([["gh", "pr", "view", "5"]], CommandAnalysis.ForRules(["GH_REPO=o/r", "gh", "pr", "view", "5"]));
-
-        Assert.Equal([["gh", "pr", "checkout", "12"]], CommandAnalysis.ForRules(["gh", "-R", "o/r", "pr", "co", "12"]));
-        Assert.Equal([["gh", "extension", "exec", "x"]], CommandAnalysis.ForRules(["gh", "ext", "exec", "x"]));
-        Assert.Equal([["gh", "repo", "create", "r", "--clone"]], CommandAnalysis.ForRules(["gh", "repo", "new", "r", "--clone"]));
-        Assert.Equal([["gh", "co", "12"]], CommandAnalysis.ForRules(["gh", "co", "12"]));
-        Assert.Equal([["gh", "issue", "co", "12"]], CommandAnalysis.ForRules(["gh", "issue", "co", "12"]));
-        Assert.Equal([["gh", "skill", "install", "o/r", "s"]], CommandAnalysis.ForRules(["gh", "skills", "add", "o/r", "s"]));
     }
 
     /// <summary>
@@ -1390,7 +1337,7 @@ public sealed class CommandAnalysisTests
     /// <summary>
     /// A git subcommand option that runs a pack program through the shell - --upload-pack of a fetch, clone, ls-remote or
     /// fetch-pack, --receive-pack of a push or send-pack, their --exec synonyms and clone's -u, in every form git takes -
-    /// is read as the command it is, so a rule meets what git would run.
+    /// is read as the command it is, what git would run.
     /// </summary>
     [Fact]
     public void AGitPackProgramOption_IsReadAsTheCommandItRuns()
@@ -1488,27 +1435,12 @@ public sealed class CommandAnalysisTests
     }
 
     /// <summary>
-    /// clone's own -c/--config and clone's and init's --template configure git where it runs - its hooks and its programs
-    /// run inside the new repository - so each is the git config it is, read for the programs it names too, as a global -c
-    /// is; a -c of a key that only shapes what git prints is no configuration.
+    /// clone's own -c/--config of a key git runs as a program - core.sshCommand on its fetch, core.pager - runs that program
+    /// inside the new repository, as a global -c does, so the program is read as one the command runs.
     /// </summary>
     [Fact]
-    public void ClonesConfigAndTemplate_AreTheGitConfigTheyAre()
+    public void ClonesConfigOfAKeyGitRunsAsAProgram_RunsThatProgram()
     {
-        Assert.Equal([["git", "config", "clone", "-c", "core.hooksPath=.githooks", "./repo"], ["git", "clone", "-c", "core.hooksPath=.githooks", "./repo"]],
-            CommandAnalysis.ForRules(["git", "clone", "-c", "core.hooksPath=.githooks", "./repo"]));
-        Assert.Equal([["git", "config", "clone", "--config=core.hooksPath=x", "./repo"], ["git", "clone", "--config=core.hooksPath=x", "./repo"]],
-            CommandAnalysis.ForRules(["git", "clone", "--config=core.hooksPath=x", "./repo"]));
-        Assert.Equal([["git", "config", "clone", "--template", "/tmp/t", "./repo"], ["git", "clone", "--template", "/tmp/t", "./repo"]],
-            CommandAnalysis.ForRules(["git", "clone", "--template", "/tmp/t", "./repo"]));
-        Assert.Equal([["git", "config", "init", "--template=/tmp/t"], ["git", "init", "--template=/tmp/t"]],
-            CommandAnalysis.ForRules(["git", "init", "--template=/tmp/t"]));
-
-        // A key that only shapes what git prints is no configuration; an ordinary clone is left alone.
-        Assert.Equal([["git", "clone", "-c", "color.ui=always", "./repo"]], CommandAnalysis.ForRules(["git", "clone", "-c", "color.ui=always", "./repo"]));
-        Assert.Equal([["git", "clone", "./repo"]], CommandAnalysis.ForRules(["git", "clone", "./repo"]));
-
-        // clone's -c of a key git runs as a program runs that program, as a global -c does.
         Assert.Contains(["id"], Commands("git clone -c core.sshCommand='id' ./repo"));
         Assert.Contains(["id"], Commands("git clone --config core.pager=id ./repo"));
     }
@@ -1607,19 +1539,91 @@ public sealed class CommandAnalysisTests
     }
 
     /// <summary>
-    /// gh api's endpoint and fields are each read with their own quoting, by where they stand: an option's value spelled
-    /// alike, quoted, lends its quotes to neither.
+    /// Every path a word names, each once and said whole or not: the word, the value after its <c>=</c> or a PowerShell
+    /// parameter's <c>:</c>, each with curl's <c>@</c> or <c>&lt;</c> off and a <c>-F</c> field's <c>;</c> fields cut, a
+    /// short option's glued value, a message's words, the words its braces spell, a file URL's path - and whether the
+    /// shell expands a tilde at each one's start: the word's own, unquoted, its braces' words and an assignment's value
+    /// and list, never a value a program reads out of the word.
     /// </summary>
     [Fact]
-    public void GhApisEndpointAndFields_AreReadWithTheirOwnQuoting()
+    public void PathsNamed_IsEveryPathAWordMayName()
     {
-        var command = CommandAnalysis.Commands("gh api --template 'repos/$X' -F 'a=$Y' -f\"query=$Q\" repos/$X").Single();
-        var arguments = command.Words.Skip(1).ToList();
-        var quoted = CommandAnalysis.QuotedOf(command, 0).Skip(1).ToList();
+        Assert.Equal([new NamedPath("@k", true, true), new NamedPath("k", true, false)], CommandAnalysis.PathsNamed("@k"));
+        Assert.Equal(
+            [new NamedPath("f=@k;type=x", true, true), new NamedPath("@k;type=x", true, true), new NamedPath("k;type=x", true, false), new NamedPath("k", true, false)],
+            CommandAnalysis.PathsNamed("f=@k;type=x"));
+        Assert.Equal([new NamedPath("f=<k", true, true), new NamedPath("<k", true, true), new NamedPath("k", true, false)], CommandAnalysis.PathsNamed("f=<k"));
+        Assert.Equal([new NamedPath("-i./key", true, true), new NamedPath("./key", false, false)], CommandAnalysis.PathsNamed("-i./key"));
+        Assert.Equal([new NamedPath("-Path:a/b", true, true), new NamedPath("a/b", true, false), new NamedPath("ath:a/b", false, false)], CommandAnalysis.PathsNamed("-Path:a/b"));
+        Assert.Equal([new NamedPath("--file=x", true, true), new NamedPath("x", true, false)], CommandAnalysis.PathsNamed("--file=x"));
+        // Each word the braces spell is read by the same rules as the word itself, its own readings under it: the word's
+        // first alternative spelled first.
+        Assert.Equal(
+            [new NamedPath("a {b,c}", true, true), new NamedPath("a", false, false), new NamedPath("{b,c}", false, false), new NamedPath("a b", true, true), new NamedPath("a", false, false), new NamedPath("b", false, false), new NamedPath("a c", true, true), new NamedPath("a", false, false), new NamedPath("c", false, false)],
+            CommandAnalysis.PathsNamed("a {b,c}"));
+        Assert.Equal([new NamedPath("{x,y}/k", true, true), new NamedPath("x/k", true, true), new NamedPath("y/k", true, true)], CommandAnalysis.PathsNamed("{x,y}/k"));
+        Assert.Equal([new NamedPath("{x,y}/k", true, true)], CommandAnalysis.PathsNamed("{x,y}/k", braces: false));
+        Assert.Equal([new NamedPath("file:///tmp/k", true, true), new NamedPath(new Uri("file:///tmp/k").LocalPath, true, false)], CommandAnalysis.PathsNamed("file:///tmp/k"));
 
-        Assert.Equal<(string, string?)?>(("repos/$X", "        "), CommandAnalysis.GhApiEndpoint(arguments, quoted));
-        Assert.Equal<(string, string?)>([("a=$Y", "llll"), ("query=$Q", "dddddddd")], CommandAnalysis.GhApiFields(arguments, quoted));
-        Assert.Equal<(string, string?)?>(("repos/$X", null), CommandAnalysis.GhApiEndpoint(arguments, []));
+        // git's revision after its '@', an option's value, a glued one and a quoted word are text; an assignment's value
+        // and each part of its list are the shell's, as a list's first part is wherever its path's start is.
+        Assert.Equal([new NamedPath("@~1", true, true), new NamedPath("~1", true, false)], CommandAnalysis.PathsNamed("@~1"));
+        Assert.Equal(
+            [new NamedPath("--fixup=@~1", true, true), new NamedPath("@~1", true, false), new NamedPath("~1", true, false)],
+            CommandAnalysis.PathsNamed("--fixup=@~1"));
+        Assert.Equal([new NamedPath("-S~1", true, true), new NamedPath("~1", false, false)], CommandAnalysis.PathsNamed("-S~1"));
+        Assert.Equal([new NamedPath("~1", true, false)], CommandAnalysis.PathsNamed("~1", quoted: "ll"));
+        Assert.Equal([new NamedPath("X=~1", true, true), new NamedPath("~1", true, true)], CommandAnalysis.PathsNamed("X=~1"));
+        Assert.Equal([new NamedPath("X=~1", true, true), new NamedPath("~1", true, false)], CommandAnalysis.PathsNamed("X=~1", quoted: "  ll"));
+        Assert.Equal(
+            [new NamedPath("P=a:~1", true, true), new NamedPath("a:~1", true, true), new NamedPath("P=a", true, true), new NamedPath("~1", true, true), new NamedPath("a", true, true)],
+            CommandAnalysis.PathsNamed("P=a:~1", lists: true));
+        Assert.Equal([new NamedPath("a:~1", true, true), new NamedPath("a", true, true), new NamedPath("~1", true, false)], CommandAnalysis.PathsNamed("a:~1", lists: true));
+    }
+
+    /// <summary>
+    /// A shell's, cmd's and pwsh's own options before the command they are given leave that command read: a long option
+    /// holding the letter c is no -c, a valued parameter's value is no script file - so the script pwsh reads from its
+    /// input is read - a parameter spelled with '--' is the one spelled with '-', and cmd's /k runs what it is given as
+    /// its /c does.
+    /// </summary>
+    [Fact]
+    public void AShellsOwnOptionsBeforeItsCommand_LeaveTheCommandRead()
+    {
+        Assert.Contains(["sudo", "x"], Commands("bash --norc -c 'sudo x'"));
+        Assert.Contains(["git", "push"], Commands("zsh --no-rcs -c 'git push'"));
+        Assert.Contains(["echo", "x"], Commands((IReadOnlyList<string>)["bash", "-lc", "echo x"]));
+        Assert.Contains(["git", "push"], Commands((IReadOnlyList<string>)["cmd", "/k", "git", "push"]));
+
+        foreach (var command in new[]
+        {
+            "pwsh --command 'git push'", "pwsh -ExecutionPolicy Bypass <<< 'git push'", "pwsh -ep Bypass -NoProfile <<< 'git push'",
+            "pwsh -wd x <<< 'git push'", "pwsh -WindowStyle Hidden --c 'git push'",
+        })
+        {
+            Assert.Contains(["git", "push"], Commands(command));
+        }
+    }
+
+    /// <summary>
+    /// A command any word of which holds a NUL is refused, a program's and an argument's, a shell string's too, and one a
+    /// script decodes to one: the system hands a program its words cut at the first, so what would run is not what was
+    /// read.
+    /// </summary>
+    [Fact]
+    public void ACommandHoldingANul_IsRefused()
+    {
+        foreach (var argv in new IReadOnlyList<string>[] { ["sudo\0x", "id"], ["git", "push\0x", "origin"], ["bash", "-c", "git $'push\\x00' origin main"] })
+        {
+            Assert.Contains("it holds a NUL", Assert.Throws<NotSupportedException>(() => CommandAnalysis.Commands(argv)).Message, StringComparison.Ordinal);
+        }
+
+        foreach (var shell in new[] { "git push\0x origin", "$'sudo\\0' id" })
+        {
+            Assert.Contains("it holds a NUL", Assert.Throws<NotSupportedException>(() => CommandAnalysis.Commands(shell)).Message, StringComparison.Ordinal);
+        }
+
+        Assert.Equal([["git", "fetch", "origin"]], Commands((IReadOnlyList<string>)["git", "fetch", "origin"]));
     }
 
     /// <summary>The commands a shell string runs, each whole: its words, then its redirects as they are spelled.</summary>

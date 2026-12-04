@@ -57,12 +57,6 @@ public static partial class CommandAnalysis
         /// <summary>Where among the commands read the group, loop or conditional this command closes began, where it closes one.</summary>
         public int? Closes { get; set; }
 
-        /// <summary>How many subshells it stands in (<see cref="AnalyzedCommand.Level"/>).</summary>
-        public int Level { get; set; }
-
-        /// <summary>How it is joined to the command before it (<see cref="AnalyzedCommand.Joined"/>).</summary>
-        public string? Joined { get; set; }
-
         /// <summary>Whether the shell runs it in the background (<see cref="AnalyzedCommand.Background"/>).</summary>
         public bool Background { get; set; }
 
@@ -132,9 +126,6 @@ public static partial class CommandAnalysis
         /// <summary>How deep the reader stands: in parentheses and substitutions, and in groups, loops, conditionals and cases.</summary>
         private int Level => _depth + _open;
 
-        /// <summary>How the next command is joined to the one before it: <c>&amp;&amp;</c>, <c>||</c>, or null after any other separator.</summary>
-        private string? _joined;
-
         /// <summary>
         /// The places an arithmetic's reading began at and did not close as one: what it is depends on its place alone, so
         /// each is read once - nested ones that do not close would each be read again by every one around them.
@@ -146,7 +137,7 @@ public static partial class CommandAnalysis
             ReadList(ListEnd.Script);
             ReadDocuments();
 
-            return [.. _read.Where(command => !command.IsEmpty).Select(command => new AnalyzedCommand([.. command.Words], [.. command.Redirects], [.. command.Quoted]) { InputGiven = command.InputGiven, Level = command.Level, Joined = command.Joined, Background = command.Background })];
+            return [.. _read.Where(command => !command.IsEmpty).Select(command => new AnalyzedCommand([.. command.Words], [.. command.Redirects], [.. command.Quoted]) { InputGiven = command.InputGiven, Background = command.Background })];
         }
 
         /// <summary>Reads commands until <paramref name="end"/>: the script's end, the parenthesis that closes the list, or a case clause's terminator.</summary>
@@ -192,7 +183,7 @@ public static partial class CommandAnalysis
                 if (character is '\n' or '\r')
                 {
                     Separated();
-                    EndPipe(joined: null);
+                    EndPipe();
                     NewLine();
                     list = _read.Count;
                     continue;
@@ -210,7 +201,7 @@ public static partial class CommandAnalysis
                     Separated();
                     var terminator = At(";;&") ? 3 : At(";;") || At(";&") ? 2 : 1;
                     _at += terminator;
-                    EndPipe(joined: null);
+                    EndPipe();
                     list = _read.Count;
 
                     if (terminator > 1 && end is ListEnd.CaseClause)
@@ -228,7 +219,7 @@ public static partial class CommandAnalysis
                     var and = At("&&");
                     Separated();
                     _at += and ? 2 : 1;
-                    EndPipe(and ? "&&" : null);
+                    EndPipe();
 
                     if (and)
                     {
@@ -253,14 +244,13 @@ public static partial class CommandAnalysis
                     if (At("||"))
                     {
                         _at += 2;
-                        EndPipe("||");
+                        EndPipe();
                         SkipBlanksAndLines();
                         continue;
                     }
 
                     _at += At("|&") ? 2 : 1;
                     _piped = Level;
-                    _joined = null;
                     SkipBlanksAndLines();
                     continue;
                 }
@@ -319,7 +309,7 @@ public static partial class CommandAnalysis
                 Deeper(() => ReadList(ListEnd.Parenthesis));
             }
 
-            var after = new Simple { Closes = first, Level = _depth };
+            var after = new Simple { Closes = first };
 
             if (arithmetic)
             {
@@ -356,8 +346,7 @@ public static partial class CommandAnalysis
         /// </summary>
         private void ReadCommand(ListEnd end)
         {
-            var command = new Simple { InputGiven = _piped >= 0, Level = _depth, Joined = _joined };
-            _joined = null;
+            var command = new Simple { InputGiven = _piped >= 0 };
             ReadCommandInto(command, end);
             _read.Add(command);
             GiveInput(command);
@@ -380,11 +369,9 @@ public static partial class CommandAnalysis
             }
         }
 
-        /// <summary>A separator, joining the command after it as <paramref name="joined"/> says: a pipe read at its level or deeper reaches no further.</summary>
-        private void EndPipe(string? joined)
+        /// <summary>A separator: a pipe read at its level or deeper reaches no further.</summary>
+        private void EndPipe()
         {
-            _joined = joined;
-
             if (_piped >= Level)
             {
                 _piped = -1;
@@ -475,7 +462,7 @@ public static partial class CommandAnalysis
                         continue;
                     }
 
-                    // One after a command's word or redirect is no subshell: bash refuses it, and zsh - the shell an agent's
+                    // One after a command's word or redirect is no subshell: bash refuses it, and zsh - the shell a step's
                     // command may run in - reads it as a pattern's group or alternation (rm -rf (.git|x), .gi(t)), which
                     // names what no word here spells.
                     if (command.Words.Count > 0 || command.Redirects.Count > 0)
@@ -1541,7 +1528,7 @@ public static partial class CommandAnalysis
         /// <summary>A command another reader read whole, as this reader keeps one: given the input a pipe gives where it stands.</summary>
         private Simple Built(AnalyzedCommand read)
         {
-            var command = new Simple { InputGiven = read.InputGiven || _piped >= 0, Level = read.Level, Joined = read.Joined, Background = read.Background };
+            var command = new Simple { InputGiven = read.InputGiven || _piped >= 0, Background = read.Background };
             command.Words.AddRange(read.Words);
             command.Quoted.AddRange(read.Quoted ?? []);
             command.Redirects.AddRange(read.Redirects);

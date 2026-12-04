@@ -345,9 +345,8 @@ public static partial class CommandAnalysis
     /// The command wsl has its distribution's shell run: its words after its own options, joined with spaces as wsl joins
     /// them, or after its <c>--</c>; read from its input where it gives none, as a shell started with no script reads one
     /// (<see cref="Input"/>).
-    /// None where its <c>-e</c> runs the words after it as they are - each tried as a program as every word is - where it
-    /// starts the root user, refused as a root action, or where it manages its distributions (<c>--list</c>,
-    /// <c>--shutdown</c> and their kind) and runs no command.
+    /// None where its <c>-e</c> runs the words after it as they are - each tried as a program as every word is - or where
+    /// it manages its distributions (<c>--list</c>, <c>--shutdown</c> and their kind) and runs no command.
     /// </summary>
     private static IReadOnlyList<string> WslCommand(IReadOnlyList<string> words, IReadOnlyList<ShellRedirect> redirects, bool program, bool inputGiven)
         => WslCommandAt(words) switch
@@ -384,7 +383,9 @@ public static partial class CommandAnalysis
     /// <c>-W</c> and <c>--wdns</c> take one glued or after an <c>=</c> alone though its help names one, so a later nsenter
     /// may take the next word; GNU time refuses the <c>-h</c> its help names. None of them is at hand on Windows - Git for
     /// Windows' strace is another tool of that name, and its time is bash's own word. A newer one's option an older one
-    /// refuses - chrt's <c>--ext</c>, unshare's <c>--load-interp</c> - is read as the newer one reads it.</item>
+    /// refuses - chrt's <c>--ext</c>, unshare's <c>--load-interp</c> - is read as the newer one reads it. chrt's priority,
+    /// which 2.39.3 requires and a newer one leaves out for a policy that takes none, is read both ways: the word where it
+    /// stands is a program too (<see cref="WrapperReading.BeforeMayRun"/>).</item>
     /// <item>BusyBox, numactl, cpulimit, firejail, torsocks, proxychains-ng, libfaketime's faketime, ltrace, valgrind, macOS'
     /// caffeinate, dtach, abduco and daemonize, from their manuals and their sources: none of them is at hand on either
     /// machine this was read on. firejail and valgrind read each of their options as one word, a value after an <c>=</c>
@@ -407,7 +408,7 @@ public static partial class CommandAnalysis
         ["setsid"] = new(string.Empty, [], "cfw", ["--ctty", "--fork", "--wait"], Without: "hV", LongWithout: ["--help", "--version"]),
         ["stdbuf"] = new("ioe", ["--input", "--output", "--error"], string.Empty, [], LongWithout: ["--help", "--version"]),
         ["ionice"] = new("cnpPu", ["--class", "--classdata", "--pid", "--pgid", "--uid"], "t", ["--ignore"], Without: "pPuhV", LongWithout: ["--pid", "--pgid", "--uid", "--help", "--version"]),
-        ["chrt"] = new("TPD", ["--sched-runtime", "--sched-period", "--sched-deadline"], "abdefioRrv", ["--all-tasks", "--batch", "--deadline", "--ext", "--fifo", "--idle", "--other", "--reset-on-fork", "--rr", "--verbose"], Before: 1, Without: "pmhV", LongWithout: ["--pid", "--max", "--help", "--version"]),
+        ["chrt"] = new("TPD", ["--sched-runtime", "--sched-period", "--sched-deadline"], "abdefioRrv", ["--all-tasks", "--batch", "--deadline", "--ext", "--fifo", "--idle", "--other", "--reset-on-fork", "--rr", "--verbose"], Before: 1, Without: "pmhV", LongWithout: ["--pid", "--max", "--help", "--version"], BeforeMayRun: true),
         ["taskset"] = new(string.Empty, [], "ac", ["--all-tasks", "--cpu-list"], Before: 1, Without: "phV", LongWithout: ["--pid", "--help", "--version"]),
         ["unshare"] = new("RwSGl", ["--map-user", "--map-users", "--map-group", "--map-groups", "--owner", "--propagation", "--setgroups", "--setuid", "--setgid", "--root", "--wd", "--monotonic", "--boottime", "--load-interp"], "fmuinpCTUrc", ["--fork", "--map-root-user", "--map-current-user", "--map-auto", "--keep-caps"], Without: "hV", LongWithout: ["--help", "--version"], LongOptional: ["--mount", "--uts", "--ipc", "--net", "--pid", "--user", "--cgroup", "--time", "--kill-child", "--mount-proc", "--mount-binfmt"]),
         ["nsenter"] = new("tSG", ["--target", "--setuid", "--setgid"], "aeFZ", ["--all", "--user-parent", "--preserve-credentials", "--keep-caps", "--env", "--no-fork", "--follow-context"], Without: "hV", LongWithout: ["--help", "--version"], Optional: "muinpCUTrw", LongOptional: ["--mount", "--uts", "--ipc", "--net", "--pid", "--cgroup", "--user", "--time", "--root", "--wd"], Either: "W", LongEither: ["--wdns"]),
@@ -477,6 +478,12 @@ public static partial class CommandAnalysis
     /// <c>-W</c>): read with one glued, refused with none, for which of them runs is not known.
     /// </param>
     /// <param name="LongEither">Its long options so: read with a value after an <c>=</c>, refused without one.</param>
+    /// <param name="BeforeMayRun">
+    /// Whether the first word it reads past its options before its command may be that command itself, as a newer version
+    /// reads it - chrt's priority, which util-linux 2.39.3 requires, and a newer one may leave out for a policy that takes
+    /// none - so a word that may be either is read both ways (<see cref="WrapperRead.Also"/>): as what it reads first, and
+    /// as the program it runs.
+    /// </param>
     private sealed record WrapperReading(
         string Valued,
         string[] LongValued,
@@ -495,7 +502,8 @@ public static partial class CommandAnalysis
         bool DoubleDash = true,
         bool Permutes = false,
         string Either = "",
-        string[]? LongEither = null)
+        string[]? LongEither = null,
+        bool BeforeMayRun = false)
     {
         /// <summary>
         /// Where the command begins among <paramref name="words"/>, the program's name first - their count where they end
@@ -508,7 +516,7 @@ public static partial class CommandAnalysis
         /// another of its name may take as one of its own; one that begins with a dash stands where it runs its command past
         /// the words it reads first, or among the command's words of one that reads its options there too.
         /// </exception>
-        public (int? At, IReadOnlyList<(string Option, string? Value)> Given) Read(IReadOnlyList<string> words)
+        public WrapperRead Read(IReadOnlyList<string> words)
         {
             var given = new List<(string Option, string? Value)>();
             var needed = Needs is null;
@@ -546,7 +554,7 @@ public static partial class CommandAnalysis
 
                     if (LongWithout?.Contains(option, StringComparer.Ordinal) == true || (option.Length == 2 && Without.Contains(option[1], StringComparison.Ordinal)))
                     {
-                        return (null, given);
+                        return new WrapperRead(null, given, null);
                     }
 
                     given.Add((option, equals < 0 ? null : word[(equals + 1)..]));
@@ -559,7 +567,7 @@ public static partial class CommandAnalysis
 
                     if (LongWithout?.Contains(word, StringComparer.Ordinal) == true || (letter is { } without && Without.Contains(without, StringComparison.Ordinal)))
                     {
-                        return (null, given);
+                        return new WrapperRead(null, given, null);
                     }
 
                     var valued = letter is { } short1 ? Valued.Contains(short1, StringComparison.Ordinal) : LongValued.Contains(word, StringComparer.Ordinal);
@@ -582,7 +590,7 @@ public static partial class CommandAnalysis
 
                     if (LongWithout?.Contains(option, StringComparer.Ordinal) == true)
                     {
-                        return (null, given);
+                        return new WrapperRead(null, given, null);
                     }
 
                     needed |= option == LongNeeds;
@@ -603,7 +611,7 @@ public static partial class CommandAnalysis
                 {
                     if (Without.Contains(word[letter], StringComparison.Ordinal))
                     {
-                        return (null, given);
+                        return new WrapperRead(null, given, null);
                     }
 
                     needed |= word[letter] == Needs;
@@ -652,6 +660,9 @@ public static partial class CommandAnalysis
                 }
             }
 
+            // The first word it reads before its command, which a newer version may run as the command itself.
+            int? also = BeforeMayRun && Before > 0 && at < words.Count && !(words[at].Length > 1 && words[at][0] == '-') ? at : null;
+
             at = Math.Min(at + Before, words.Count);
 
             if (Before > 0 && at < words.Count && words[at].Length > 1 && words[at][0] == '-' && !RunsNone(words[at]))
@@ -661,7 +672,7 @@ public static partial class CommandAnalysis
 
             // An option after the words it reads first may still take its command line (flock's lock, then -c); where its
             // words end, it runs nothing more than an empty command.
-            return (needed && (at == words.Count || !RunsNone(words[at])) ? at : null, given);
+            return new WrapperRead(needed && (at == words.Count || !RunsNone(words[at])) ? at : null, given, needed ? also : null);
         }
 
         /// <summary>
@@ -712,15 +723,14 @@ public static partial class CommandAnalysis
         }
     }
 
-    /// <summary>
-    /// The options the wrapper or runner <paramref name="words"/> begin with was given before the command it runs, as its
-    /// own grammar reads them (<see cref="WrapperReadings"/>): each its letter, its long name, or nice's number, with the value
-    /// it was given or none; none where it has no grammar there.
-    /// </summary>
-    /// <param name="words">The program and its words.</param>
-    /// <exception cref="NotSupportedException">Its grammar is whole and a word names no option of it alone.</exception>
-    internal static IReadOnlyList<(string Option, string? Value)> WrapperOptions(IReadOnlyList<string> words)
-        => words.Count > 0 && WrapperReadings.TryGetValue(Name(words[0]), out var reading) ? reading.Read(words).Given : [];
+    /// <summary>A wrapper's or a runner's own words, as its grammar reads them (<see cref="WrapperReading.Read"/>).</summary>
+    /// <param name="At">Where its command begins among its words - their count where they end before one - or null where it runs none of them, by an option or without the option it needs.</param>
+    /// <param name="Given">The options it was given, each its letter or its long name with the value it was given, or none.</param>
+    /// <param name="Also">
+    /// Where the first word it reads before its command stands, where a newer version of it may run that word as the command
+    /// (<see cref="WrapperReading.BeforeMayRun"/>); null for every other.
+    /// </param>
+    private sealed record WrapperRead(int? At, IReadOnlyList<(string Option, string? Value)> Given, int? Also);
 
     /// <summary>
     /// What cmake runs of its words, as CMake reads them, where <paramref name="words"/> (its name first) give it one of its
@@ -728,8 +738,7 @@ public static partial class CommandAnalysis
     /// <c>--</c>; <c>-E time</c>; <c>-E chdir</c>, past the directory it starts it in - and null where they give none: any
     /// other of its commands, its builds and configures, a command missing what it runs, and an option <c>-E env</c> does
     /// not know, which CMake refuses, running nothing. The one reading of those words: the program a wrapper runs
-    /// (<see cref="CommandAt"/>), stripped (<see cref="Stripped"/>), with what it takes away of the environment
-    /// (<see cref="EnvironmentTakenAway"/>) and where it moves to (<see cref="MovesOf"/>).
+    /// (<see cref="CommandAt"/>), stripped (<see cref="Stripped"/>), with where it moves to (<see cref="MovesOf"/>).
     /// </summary>
     /// <param name="words">The program and its words.</param>
     /// <exception cref="NotSupportedException">
@@ -746,17 +755,16 @@ public static partial class CommandAnalysis
         switch (words[2])
         {
             case "time":
-                return new CMakeRun(3, [], [], null);
+                return new CMakeRun(3, [], null);
 
             case "chdir":
-                return words.Count > 4 ? new CMakeRun(4, [], [], (words[3], 3)) : null;
+                return words.Count > 4 ? new CMakeRun(4, [], (words[3], 3)) : null;
 
             case not "env":
                 return null;
         }
 
         var pairs = new List<string>();
-        var unsets = new List<(string Name, int Word)>();
 
         for (var at = 3; at < words.Count; at++)
         {
@@ -764,12 +772,12 @@ public static partial class CommandAnalysis
 
             if (word == "--")
             {
-                return at + 1 < words.Count ? new CMakeRun(at + 1, pairs, unsets, null) : null;
+                return at + 1 < words.Count ? new CMakeRun(at + 1, pairs, null) : null;
             }
 
+            // A name --unset= takes away from its command's environment: a word of its own.
             if (word.StartsWith("--unset=", StringComparison.Ordinal))
             {
-                unsets.Add((word["--unset=".Length..], at));
                 continue;
             }
 
@@ -785,7 +793,7 @@ public static partial class CommandAnalysis
 
             if (!word.Contains('=', StringComparison.Ordinal))
             {
-                return new CMakeRun(at, pairs, unsets, null);
+                return new CMakeRun(at, pairs, null);
             }
 
             if (!IsAssignment(word))
@@ -931,9 +939,8 @@ public static partial class CommandAnalysis
     /// <summary>What cmake runs of its words (<see cref="CMakeRuns"/>).</summary>
     /// <param name="At">Where the command it runs begins among its words.</param>
     /// <param name="Pairs">The <c>NAME=VALUE</c> pairs <c>-E env</c> gives that command's environment.</param>
-    /// <param name="Unsets">The names <c>-E env</c>'s <c>--unset=</c> takes away from it, each with the word that names it.</param>
     /// <param name="Moved">The directory <c>-E chdir</c> starts it in, with the word that names it; null for the others.</param>
-    private sealed record CMakeRun(int At, List<string> Pairs, List<(string Name, int Word)> Unsets, (string Directory, int Word)? Moved);
+    private sealed record CMakeRun(int At, List<string> Pairs, (string Directory, int Word)? Moved);
 
     /// <summary>wsl's own options that take a value - the next word, or after an <c>=</c> - as WSL 2.7.14.0's help names them.</summary>
     private static readonly string[] WslValued = ["-d", "--distribution", "-u", "--user", "--cd", "--shell-type", "--distribution-id"];
@@ -950,7 +957,7 @@ public static partial class CommandAnalysis
     /// <summary>
     /// Where the command wsl runs begins among its words, past its own options and each value they take, and whether its
     /// <c>-e</c> runs those words as they are rather than as its distribution's shell's command line; null where it runs no
-    /// command an agent may - the root user started, a distribution managed (<see cref="WslManaging"/>). The one reading of
+    /// command - a distribution managed (<see cref="WslManaging"/>) - whichever user it starts the command as. The one reading of
     /// wsl's own options, each read by its whole spelling as WSL 2.7.14.0's help names it.
     /// </summary>
     /// <exception cref="NotSupportedException">A word with a dash names none of wsl's options, which wsl refuses or a later wsl may read as one of its own.</exception>
@@ -960,17 +967,10 @@ public static partial class CommandAnalysis
         {
             var word = words[at];
 
-            // -e runs its words as they are; and a wsl that starts the root user runs nothing an agent may, refused as a
-            // root action before what it runs is read.
+            // -e runs its words as they are.
             if (word is "-e" or "--exec")
             {
                 return (at + 1, true);
-            }
-
-            if ((word is "-u" or "--user" && at + 1 < words.Count && words[at + 1].Equals("root", StringComparison.OrdinalIgnoreCase))
-                || word.Equals("--user=root", StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
             }
 
             if (word == "--")
@@ -1052,71 +1052,5 @@ public static partial class CommandAnalysis
             _ when program => throw new NotSupportedException($"'{string.Join(' ', words)}' schedules a job it reads from a file or from what an earlier command printed, which this does not read"),
             _ => [],
         };
-    }
-
-    /// <summary>
-    /// The terminal sessions' programs, which run what they are given in a session that lives apart from the agent - its
-    /// own process tree, its own environment - and type into one already running, whose place and state this cannot tell.
-    /// </summary>
-    private static readonly string[] SessionPrograms = ["tmux", "byobu", "byobu-tmux", "byobu-screen", "screen", "zellij"];
-
-    /// <summary>tmux's commands that start, run and type nothing: its listings, its queries, its kills.</summary>
-    private static readonly string[] SessionQueries =
-    [
-        "ls", "list-sessions", "list-windows", "lsw", "list-panes", "lsp", "list-clients", "lsc", "list-buffers", "lsb",
-        "list-commands", "lscm", "list-keys", "lsk", "has-session", "has", "kill-session", "kill-server", "kill-window", "killw",
-        "kill-pane", "killp", "capture-pane", "capturep", "show-options", "show", "show-buffer", "showb", "info", "server-info",
-    ];
-
-    /// <summary>
-    /// Whether a terminal session's program (<see cref="SessionPrograms"/>) is given what starts, runs or types nothing: its
-    /// help or its version, screen's and zellij's listings, tmux's listings, queries and kills (<see cref="SessionQueries"/>)
-    /// - none with a word that holds a format's <c>#(...)</c>, which tmux runs, or a configuration file it reads.
-    /// </summary>
-    private static bool AsksASessionNothing(string program, IReadOnlyList<string> rest)
-    {
-        if (rest.Any(word => word.Contains("#(", StringComparison.Ordinal) || word == ";" || word.EndsWith(';')))
-        {
-            return false;
-        }
-
-        if (rest.Any(word => word is "--help" or "-h" or "-V" or "--version" or "-v" or "-version"))
-        {
-            return true;
-        }
-
-        if (Is(program, "screen", "byobu-screen"))
-        {
-            return rest.Any(word => word is "-ls" or "-list") && !rest.Any(word => word.StartsWith("-X", StringComparison.Ordinal));
-        }
-
-        if (Is(program, "zellij"))
-        {
-            return rest.FirstOrDefault(word => !word.StartsWith('-')) is "list-sessions" or "ls" or "kill-session" or "k" or "kill-all-sessions" or "ka" or "delete-session" or "d" or "delete-all-sessions" or "da";
-        }
-
-        for (var at = 0; at < rest.Count; at++)
-        {
-            if (rest[at] is "-L" or "-S" or "-T")
-            {
-                at++;
-                continue;
-            }
-
-            if (rest[at].StartsWith('-'))
-            {
-                // -f reads a configuration file, which runs what it holds; -c runs a shell command.
-                if (rest[at].IndexOfAny(['f', 'c']) > 0)
-                {
-                    return false;
-                }
-
-                continue;
-            }
-
-            return SessionQueries.Contains(rest[at], StringComparer.Ordinal);
-        }
-
-        return false;
     }
 }

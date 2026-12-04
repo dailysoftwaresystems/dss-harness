@@ -3,8 +3,8 @@ namespace DssHarness.Core.Git;
 /// <summary>
 /// git's own options, which stand before its subcommand: the one grammar of them, read by every reader that has to find
 /// the subcommand a git command line runs - the tool's own git, which says whether a command runs the repository's hooks
-/// and which settings it runs with (<see cref="GitHooks"/>, <see cref="GitOwnSettings"/>), and the agents' policy, which
-/// reads what an agent's git command does.
+/// and which settings it runs with (<see cref="GitHooks"/>, <see cref="GitOwnSettings"/>), and the reading of a command
+/// line's commands, which reads what a git command runs (<see cref="Agents.Policy.CommandAnalysis.Commands(string)"/>).
 /// </summary>
 /// <remarks>
 /// An option that takes its value as the next word takes that word with it, so the word is never read as the subcommand:
@@ -29,14 +29,6 @@ public static class GitGlobalOptions
     /// <param name="name">The option's name, without any <c>=</c> and value.</param>
     public static bool NamesValue(string name)
         => name is "--git-dir" or "--work-tree" or "--namespace" or "--super-prefix" or "--attr-source" or "--shallow-file" or "--list-cmds";
-
-    /// <summary>Whether <paramref name="option"/> is one of git's own options that takes no value.</summary>
-    /// <param name="option">One word before the subcommand.</param>
-    public static bool ValueLess(string option)
-        => option is "--bare" or "--no-optional-locks" or "--literal-pathspecs" or "--glob-pathspecs"
-            or "--noglob-pathspecs" or "--icase-pathspecs" or "--no-replace-objects" or "--no-lazy-fetch" or "--no-advice"
-            or "--html-path" or "--man-path" or "--info-path" or "--exec-path" or "-p" or "--paginate" or "-P" or "--no-pager"
-            or "-v" or "--version" or "-h" or "--help";
 
     /// <summary>
     /// Where among <paramref name="words"/> the subcommand stands: the first word from <paramref name="from"/> past git's own

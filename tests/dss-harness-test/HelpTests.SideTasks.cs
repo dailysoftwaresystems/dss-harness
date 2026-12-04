@@ -38,27 +38,26 @@ public sealed partial class HelpTests
     {
         var prose = Prose.Words(HelpText.Of("side-tasks").StandardOutput);
 
-        // What the main tree's lock refuses a side-task, on every client, its programs read from the command reader's own list.
+        // The agent runs no command of its own, and what the main tree's lock holds it to, on every client.
         Assert.Contains(
-            "and a leg tool's legs hold it in their run's order: each that works in the main tree once its machine admits it, for its "
-                + "work, never while it waits for its slot; the chat says when its command or its legs waited; on every client a command "
-                + "that leaves a process running after it ends is refused - one the shell runs in the "
-                + "background (a lone &, never cmd's, which runs the next command in turn; a coproc; a process substitution's "
-                + "body, <(...) or >(...); PowerShell's job &, or a command PowerShell reads given -AsJob), or one run by "
-                + $"{string.Join(", ", DssHarness.Core.Agents.Policy.CommandAnalysis.Detaching)} (wherever a program of the command "
-                + "runs; a program by any path to it, the shells' and PowerShell's own commands by the bare word alone - where "
-                + "PowerShell reads the command, its cmdlets by a module-qualified name too, "
-                + "Microsoft.PowerShell.Management\\Start-Process - so ./bin/start, scripts\\start or start.cmd is the "
-                + "repository's own script), in every script the command runs, one it wrote and "
-                + "then runs among them; what a program detaches by itself - a dev server's own "
-                + "daemon mode, an interpreter's code - is not read, for the refusal is of what the command names - and a lock "
-                + "that cannot be taken refuses the write or command it was taken for, saying why, the chat going on.",
+            "It runs no command of its own: it reads the history through "
+                + $"{DssHarness.Core.Agents.Runtime.AgentTools.GitHistory} and this tool's own state through "
+                + $"{DssHarness.Core.Agents.Runtime.AgentTools.HarnessRead}, as a step's agent does.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "One write at a time: every write tool of the side-task's agent - the graph tool's edit among them, never its reads - "
+                + "holds the main tree's lock for its duration, as the engine's folds and commits do - each side waits the other "
+                + "out - and a leg tool's legs hold it in their run's order: each that works in the main tree once its machine "
+                + "admits it, for its work, never while it waits for its slot, a long leg holding the folds back for as long as "
+                + "it runs; the chat says when its write or its legs waited; and a lock that cannot be taken refuses the write "
+                + "or the legs it was taken for, saying why, the chat going on.",
             prose,
             StringComparison.Ordinal);
 
         Assert.Contains(
             $"{HarnessExit.ToolMissing} a client that cannot start where the entry that would serve first is on it - no claude, no npm - or, under agentPolicy.isolation \"required\", a "
-                + $"machine that cannot isolate the agent's commands; {HarnessExit.Incomplete} the install of "
+                + $"machine that cannot isolate the agent; {HarnessExit.Incomplete} the install of "
                 + $"Claude Code could not reach the registry - an install is waited for to its end, told every {DssHarness.Core.Waiting.Waits.SaidEvery.TotalMinutes} minutes; and in one shot besides, {HarnessExit.CommandFailed} "
                 + "the model failed past its retries and fallback, "
                 + $"{HarnessExit.Incomplete} cut short by the account's limit, a stall or the clock, {HarnessExit.Cancelled} interrupted.",
