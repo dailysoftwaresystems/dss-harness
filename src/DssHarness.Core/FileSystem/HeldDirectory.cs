@@ -169,7 +169,7 @@ public sealed class HeldDirectory : IDisposable
     /// names (<see cref="Folded"/>), in hexadecimal - one name for every spelling of the place, and never one of another.
     /// </summary>
     /// <param name="place">The place, whole.</param>
-    internal static string NameOf(string place) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Folded(place))));
+    internal static string KeyOf(string place) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Folded(place))));
 
     /// <summary>
     /// The directory <paramref name="name"/> in this one, held: opened as itself, a link refused, made where it is not there

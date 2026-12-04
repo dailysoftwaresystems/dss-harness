@@ -465,8 +465,8 @@ internal sealed partial class TreeMirror
         => entry.Kind != PathKind.Directory && !key.StartsWith('\0') && IsMade(known, key);
 
     /// <summary>
-    /// The steps that carry <paramref name="now"/> to the tree, weighed against <paramref name="baseline"/>: removals first,
-    /// the deepest first - an entry git removed, or one whose kind it changed - then what git made, the shallowest first - a
+    /// The steps that carry each directory that changed (<paramref name="changes"/>) as it is now to the tree, weighed against
+    /// what it held at the baseline: removals first, the deepest first - an entry git removed, or one whose kind it changed - then what git made, the shallowest first - a
     /// directory, a regular file of another inode or none before, a link - so a directory is emptied before it is removed
     /// and made before anything goes into it. A regular file of the same inode is none: git wrote it through its link, or did
     /// not touch it. Each says what the tree held at the baseline, so a step is applied only where the tree still does. What
@@ -592,8 +592,9 @@ internal sealed partial class TreeMirror
     }
 
     /// <summary>
-    /// The steps that carry the mirror of the git directory as it is <paramref name="now"/> to the git directory, weighed
-    /// against <paramref name="baseline"/>, each as git's own lock protocol has it carried (<see cref="Carried"/>): a file of
+    /// The steps that carry each directory of the mirror of the git directory that changed (<paramref name="changes"/>), as
+    /// it is now, to the git directory, weighed against what it held at the baseline, each as git's own lock protocol has it
+    /// carried (<see cref="Carried"/>): a file of
     /// git's it locks to write - a ref, <c>HEAD</c>, <c>packed-refs</c>, the index, a reflog git made, the list of a
     /// reftable's tables - put where the git directory still holds what it held at the baseline, or removed so where git
     /// removed it; an object, a pack or a reftable's table, written once and named by what it holds, linked where nothing is

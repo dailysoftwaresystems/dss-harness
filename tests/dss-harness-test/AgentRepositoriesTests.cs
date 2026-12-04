@@ -747,7 +747,7 @@ public sealed class AgentRepositoriesTests
     /// <summary>The real file system, except that the first hold that makes what it holds runs <paramref name="link"/> first, as a work would meanwhile.</summary>
     private sealed class LinksAtTheFirstMakingHold(IFileSystem inner, Action link) : PassThroughFileSystem(inner)
     {
-        /// <summary>How many times <paramref name="link"/> ran.</summary>
+        /// <summary>How many times the link ran.</summary>
         public int Linked { get; private set; }
 
         public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)

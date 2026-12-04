@@ -61,7 +61,7 @@ internal sealed class MirrorLock : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(locks);
         ArgumentException.ThrowIfNullOrWhiteSpace(place);
 
-        return Path.Join(locks, HeldDirectory.NameOf(Whole(place)));
+        return Path.Join(locks, HeldDirectory.KeyOf(Whole(place)));
     }
 
     /// <summary>The place whole, as its lock is named by it and its file records it.</summary>
@@ -246,7 +246,7 @@ internal sealed class MirrorLock : IDisposable
 
         using (directory)
         {
-            // The names the tool gives its locks alone (HeldDirectory.NameOf): whatever else stands here is not one.
+            // The names the tool gives its locks alone (HeldDirectory.KeyOf): whatever else stands here is not one.
             foreach (var entry in directory.Entries().Where(entry => entry is { Told: true, Kind: PathKind.File } && IsLockName(entry.Name)))
             {
                 try
@@ -261,7 +261,7 @@ internal sealed class MirrorLock : IDisposable
         }
     }
 
-    /// <summary>Whether <paramref name="name"/> is one a lock is given: a place's name as <see cref="HeldDirectory.NameOf"/> makes it.</summary>
+    /// <summary>Whether <paramref name="name"/> is one a lock is given: a place's name as <see cref="HeldDirectory.KeyOf"/> makes it.</summary>
     private static bool IsLockName(string name) => name.Length == SHA256.HashSizeInBytes * 2 && name.All(char.IsAsciiHexDigitUpper);
 
     /// <summary>Removes the lock <paramref name="name"/> where it is held alone at once, and its place's directory is gone or it records none.</summary>

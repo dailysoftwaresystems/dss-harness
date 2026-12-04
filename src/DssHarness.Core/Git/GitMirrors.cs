@@ -580,7 +580,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         var launchPlace = Path.Join(launch.GitDirectory, PlaceName);
         var nestedOwn = pin is { GitMirrored: true, From: not null };
         var place = nestedOwn
-            ? Path.Join(launchPlace, TreeMirror.Below, HeldDirectory.NameOf(pin.Tree))
+            ? Path.Join(launchPlace, TreeMirror.Below, HeldDirectory.KeyOf(pin.Tree))
             : Path.Join(pin.GitDirectory, PlaceName);
         var locked = LockOf(Native, nestedOwn ? launch.GitDirectory : pin.GitDirectory);
         var treeLock = nestedOwn ? LockOf(Native, pin.GitDirectory) : null;

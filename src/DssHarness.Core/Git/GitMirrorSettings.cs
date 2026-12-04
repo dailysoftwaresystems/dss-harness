@@ -178,7 +178,7 @@ internal static class GitMirrorSettings
     /// (<see cref="GitDirectoryMatches"/>): one that matches kept as an include of its own, with no condition, and one that
     /// does not left out, as git there reads nothing of it; each file an include names - <c>include.path</c>, one a
     /// condition lets in, and one on any other condition - found as git finds it, whole from the root, from the home
-    /// directory after <c>~/</c> or else from <paramref name="directory"/>, and named as <paramref name="included"/> answers
+    /// directory after <c>~/</c> or else from the directory of <paramref name="file"/>, and named as <paramref name="included"/> answers
     /// for it - the tool's copy of it, made whole the same way, or the file itself - or left out where that answers none, as
     /// git passes an include of nothing in silence; and every other key as it is, in order, each written as git reads it back
     /// (<see cref="GitConfigText.Entry"/>). A condition on the remotes (<c>hasconfig:remote.*.url:</c>) in a configuration a

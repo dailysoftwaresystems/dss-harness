@@ -3720,7 +3720,7 @@ public sealed class GitMirrorTests
 
     /// <summary>The place of the mirror of a repository of its own at <paramref name="tree"/>, in the place of the mirror of the pinned tree whose git directory is <paramref name="gitDirectory"/>.</summary>
     private static string NestedPlace(string gitDirectory, string tree)
-        => Path.Combine(gitDirectory, GitMirrors.PlaceName, "below", HeldDirectory.NameOf(tree));
+        => Path.Combine(gitDirectory, GitMirrors.PlaceName, "below", HeldDirectory.KeyOf(tree));
 
     /// <summary>A repository of the real git's in <paramref name="temp"/>, its <c>a.txt</c> committed; its tree's root.</summary>
     private static async Task<string> CommittedAsync(HarnessFactory harness, TempDirectory temp, CancellationToken token)

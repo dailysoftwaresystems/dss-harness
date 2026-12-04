@@ -4996,7 +4996,7 @@ configurations once for its whole reading, so the pins a sync answers cost a loo
 include. Each tree has
 one lock (`MirrorLock`: a file named by the place a pin of the tree of its own keeps its mirror in - its git directory
 whole as the system names it, every link on the way followed (`GitMirrors.LockOf`), letter case folded
-where the system folds it (`HeldDirectory.NameOf`), the one rule the pins, the mirrors and their stamps are keyed by too
+where the system folds it (`HeldDirectory.KeyOf`), the one rule the pins, the mirrors and their stamps are keyed by too
 (`HeldDirectory.NamesCompared`), so one place spelt in two cases is one pin, one mirror and one stamp,
 `MirrorLock.PathOf` - in the directory of the mirrors' locks,
 `GitDirectoryPins.Locks`: the account's `mirror-locks`, which every launch hides, or, for pins no records keep, as a
