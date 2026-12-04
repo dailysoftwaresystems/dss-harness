@@ -581,7 +581,9 @@ public static partial class HelpTopics
             + "could not be judged. The run's records hold the proof's own under proof: its graph, kept as a side-task's is, "
             + $"and for each leg and arm both sides of each file, the ask, both runs' records and its {AffectedProof.ArmDocumentName}; "
             + "the command names them as it starts, and each arm's line names its own. A leg another machine runs is refused "
-            + "there, for the proof works in the copy the machine it is typed on keeps.");
+            + "there, for the proof works in the copy the machine it is typed on keeps. Asked for --json, it answers with the "
+            + "leg ledger on every exit, as every leg command does, each leg's line carrying its arms' proofs - and with that "
+            + "ledger holding no leg where it stops before a leg has a line.");
         builder.AppendLine();
         AppendWrapped(
             builder,
