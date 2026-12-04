@@ -210,7 +210,9 @@ public interface IFileSystem
 
     /// <summary>
     /// The files under <paramref name="path"/>, as <see cref="EnumerateFiles(string, bool)"/> lists them, each entry this
-    /// file system leaves out of every list because it hides it - a hidden place, or a link that leads into one - told to
+    /// file system leaves out of every list because it hides it - a hidden place, a link that leads into one, and a link
+    /// its walk will not follow elsewhere: to another machine or a device, on Linux into <c>/proc</c> or <c>/sys</c>, by a
+    /// name Windows takes for another, by a stream of a file, or by a file's number on macOS - told to
     /// <paramref name="hidden"/> by its path as <paramref name="path"/> spells it: never what it is, where it leads, or why
     /// it is hidden. So a caller can tell what it may not see from what is not there. Where nothing is hidden, none is told.
     /// </summary>

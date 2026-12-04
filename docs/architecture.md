@@ -11260,9 +11260,12 @@ it. So:
     hidden place, as the system may still follow it: the walk raises there what the walk by paths
     raises, naming the link alone (`LinkWalk.Nowhere`), so a question through it is answered as one
     through any link that cannot be followed, never as one of a hidden place. A listing that asks is
-    told each entry it leaves out as hidden - a hidden place's own name, and a link its walk finds
-    leads into one - by its own path, never what it is or where it leads, from the one walk of the
-    list (`IsolatedFiles.Below`, `IFileSystem.EnumerateFiles(string, bool, Action<string>)`).
+    told each entry it leaves out as hidden - a hidden place's own name, a link its walk finds leads
+    into one, and a link it will not follow elsewhere: to another machine or a device, on Linux into
+    `/proc` or `/sys`, by a name Windows takes for another, by a stream of a file, or by a file's
+    number on macOS (`HiddenPlaces.Walk.Hides`) - by its own path, never what it is or where it leads,
+    from the one walk of the list (`IsolatedFiles.Below`,
+    `IFileSystem.EnumerateFiles(string, bool, Action<string>)`).
     A name that is no UTF-8, which Linux keeps too, a listing holds as the bytes the system gave it
     (`HeldName.Bytes`), and the name it reads as stands for no name the system takes: a directory so
     named is entered by its bytes, a tree holding one is emptied and removed by them, how such a file
@@ -13315,7 +13318,8 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   looked at - passed over where a walk meets it, as @nodelib/fs.scandir keeps such a link as the link it is, and an
   entry a directory read gives that the one ask of what is there finds nothing at - a name this machine cannot look at
   again, as one whose bytes are no UTF-8 is on Linux, or one gone since - refused naming it, as fast-glob lists a file
-  by what the read said of it (`CypressShards.Glob.Met`), `dot` false - no `*`, `?` or `**` is the first `.` of a name
+  by what the read said of it, but one among the files the walk would not list, asked about only as it would walk into
+  it, passed over, as fast-glob looks at no file it does not list (`CypressShards.Glob.Met`), `dot` false - no `*`, `?` or `**` is the first `.` of a name
   the pattern does not write - `**` with anything else in its part one `*`, an excluding pattern matched as though `dot`
   were true and, where it ends with `/**` or its last part names one name, leaving out each directory it matches below
   where a walk starts, asked of the directory's own path once, as fast-glob's deep filter asks it, in work linear in the

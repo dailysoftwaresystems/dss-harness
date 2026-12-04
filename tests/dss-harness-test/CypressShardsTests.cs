@@ -544,6 +544,74 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     }
 
     /// <summary>
+    /// A file among those Cypress's search walks past and does not list, asked about only as the search would walk into it
+    /// were it a link to a directory, that the one ask of what is there finds nothing at - gone since its directory was
+    /// read, as a name this machine cannot look at again is - is passed over, never refused: fast-glob takes a file's kind
+    /// from its directory read and looks at no file it does not list. On either leg, with nothing held and under a held
+    /// isolation, as a leg's work runs.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task A_file_the_search_does_not_list_that_has_nothing_at_it_is_passed_over(bool windows, bool held)
+    {
+        _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
+        _temp.WriteFile("cypress/e2e/fixtures/data.json", string.Empty);
+        _temp.WriteFile("cypress.config.ts", "module.exports = { e2e: { specPattern: 'cypress/e2e/**/*.cy.js' } };\n");
+
+        var isolated = held ? new IsolatedFiles(new PhysicalFileSystem(FilePermissionsFactory.Create())) : null;
+        var tests = Tests("cypress|run") with
+        {
+            Files = new Unreadable("gone", _temp.Combine("cypress/e2e/fixtures/data.json"), isolated),
+            Platform = windows ? PlatformNames.Windows : PlatformNames.Linux,
+        };
+
+        using var isolation = held ? TestIsolation.Hiding(_temp.Combine("hidden")) : null;
+
+        Assert.Equal(["cypress/e2e/a.cy.js"], (await _strategy.ListAsync(tests, TestContext.Current.CancellationToken)).Units.Select(unit => unit.Source));
+    }
+
+    /// <summary>
+    /// A file among those Cypress's search walks past and does not list whose name is no UTF-8, which Linux keeps and this
+    /// machine cannot look at again, is passed over, never refused as a spec file so named is: fast-glob takes a file's kind
+    /// from its directory read and looks at no file it does not list. The same under a held isolation, as a leg's work runs,
+    /// whose listing says such a name by its bytes escaped. Linux alone keeps such a name: macOS's file system keeps none,
+    /// where the test is skipped, and on Windows every name is text.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [UnsupportedOSPlatform("windows")]
+    public async Task A_file_the_search_does_not_list_whose_name_this_machine_cannot_spell_is_passed_over(bool held)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux keeps a name that is no UTF-8, as macOS's keeps none; on Windows every name is text.");
+
+        _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
+        _temp.WriteFile("cypress.config.ts", "module.exports = { e2e: { specPattern: 'cypress/e2e/**/*.cy.js' } };\n");
+        Directory.CreateDirectory(_temp.Combine("cypress/e2e/fixtures"));
+
+        byte[] odd = [.. Encoding.UTF8.GetBytes(_temp.Combine("cypress/e2e/fixtures")), (byte)'/', .. "caf"u8.ToArray(), 0xE9, .. ".json"u8.ToArray()];
+
+        Assert.SkipUnless(TestLinks.FileByBytes(odd), "This file system keeps no name that is no UTF-8.");
+
+        try
+        {
+            var tests = Tests("cypress|run") with { Files = new IsolatedFiles(new PhysicalFileSystem(FilePermissionsFactory.Create())) };
+
+            using var isolation = held ? TestIsolation.Hiding(_temp.Combine("hidden")) : null;
+
+            Assert.Equal(["cypress/e2e/a.cy.js"], (await _strategy.ListAsync(tests, TestContext.Current.CancellationToken)).Units.Select(unit => unit.Source));
+        }
+        finally
+        {
+            // By its bytes: the runtime's own removal of the tree cannot name it.
+            TestLinks.RemoveByBytes(odd);
+        }
+    }
+
+    /// <summary>
     /// Under a held isolation, as a leg's work runs, what Cypress's search would look at that this machine hides - a hidden
     /// place among the spec files it walks into, a link among them that leads into one, a path it looks for below one - is
     /// refused naming it, never passed over as nothing there: the leg's system meets a denial there on macOS and Windows,

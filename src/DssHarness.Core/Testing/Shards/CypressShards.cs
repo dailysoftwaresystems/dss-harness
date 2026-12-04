@@ -1353,7 +1353,8 @@ public sealed class CypressShards : ITestShardStrategy
         /// sentence. fast-glob reads a directory it walks into whole, so one that cannot be read fails the search there,
         /// only a path not there passing its error filter, and one it does not walk into is never read. What an entry is, or
         /// where a link leads (<see cref="Met"/>), is asked of one the walk would list or walk into alone - an entry among
-        /// the files where it would walk into it too, as a link this machine cannot follow is listed as a file - and on a
+        /// the files where it would walk into it too, as a link this machine cannot follow is listed as a file, passed over
+        /// where it would not list it and nothing is at it - and on a
         /// Windows leg, which keeps a link a file's or a directory's, of one it would list or walk into as either
         /// (<see cref="Crossed"/>). An entry this machine hides, or a link that leads into what it hides, is in no list
         /// (<see cref="IFileSystem.EnumerateFiles(string, bool, Action{string})"/>): where the walk would list it or walk into
@@ -1413,7 +1414,9 @@ public sealed class CypressShards : ITestShardStrategy
 
                     // An entry among the files may be a link this machine lists as a file and the leg's system follows into a
                     // directory - on a Windows leg a file's link to a directory, on any a link this machine cannot follow -
-                    // which is asked about where the walk would walk into it as one.
+                    // which is asked about where the walk would walk into it as one. Asked about for that alone, one that has
+                    // nothing at it is passed over: fast-glob takes a file's kind from the directory read and looks at no file
+                    // it does not list, and a link looked at as itself is there.
                     if (!lists && !Enters(path))
                     {
                         continue;
@@ -1423,7 +1426,7 @@ public sealed class CypressShards : ITestShardStrategy
 
                     try
                     {
-                        met = Met(tests, path, file);
+                        met = Met(tests, path, file, passable: !lists);
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
@@ -1458,7 +1461,7 @@ public sealed class CypressShards : ITestShardStrategy
 
                     try
                     {
-                        met = Met(tests, path, directory);
+                        met = Met(tests, path, directory, passable: false);
                         above = met.Target is null || !enters ? at.Above : [.. at.Above, Resolved(tests, at.Directory)];
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -1522,22 +1525,29 @@ public sealed class CypressShards : ITestShardStrategy
         /// cannot be told (<see cref="Unseen"/>). So is an entry the directory read gave where the one ask of what is there
         /// (<see cref="IFileSystem.KindOf(string)"/>) finds nothing - a name this machine cannot look at again as it was read, as
         /// one whose bytes are no UTF-8 is on Linux, read with each such byte as U+FFFD, or one gone since: fast-glob lists a
-        /// file by what the read said of it, stating no file, and the leg's system may hold one there.
+        /// file by what the read said of it, stating no file, and walks into a directory by it, and the leg's system may hold
+        /// one there. But for one among the files the walk would not list, asked about only as it would walk into it, if it
+        /// were a link that leads to a directory (<paramref name="passable"/>): that is taken for nothing, as fast-glob looks
+        /// at no file it does not list, and a link this machine can look at as itself is there.
         /// </summary>
+        /// <param name="tests">The leg's tests.</param>
+        /// <param name="path">Its path from where the tests start.</param>
+        /// <param name="entry">The entry, as the directory read gave it.</param>
+        /// <param name="passable">Whether it is among the files, and the walk would not list it.</param>
         /// <returns>
         /// What it is taken for; where it leads where it is a link that can be followed; and why the search is not read where a
         /// link followed on the way to it is of another kind than what it leads to (<see cref="Crossed"/>).
         /// </returns>
         /// <exception cref="IOException">
-        /// Nothing is there to look at, what is there cannot be asked, or it is a link that cannot be followed here, but for
-        /// leading round to itself.
+        /// Nothing is there to look at, but where <paramref name="passable"/>; what is there cannot be asked; or it is a link
+        /// that cannot be followed here, but for leading round to itself.
         /// </exception>
         /// <exception cref="UnauthorizedAccessException">This process may not look at it.</exception>
-        private static (PathKind Kind, string? Target, string? Crossed) Met(SplitTests tests, string path, string entry)
+        private static (PathKind Kind, string? Target, string? Crossed) Met(SplitTests tests, string path, string entry, bool passable)
         {
             var kind = tests.Files.KindOf(entry);
 
-            if (kind == PathKind.None)
+            if (kind == PathKind.None && !passable)
             {
                 throw new IOException($"Nothing is at '{entry}', which the directory read gave: its name cannot be looked at again here, or it is gone.");
             }

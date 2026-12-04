@@ -123,7 +123,8 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
         }
         catch (IOException)
         {
-            // Links that lead nowhere on the way to it: nothing is there, and nothing hides that.
+            // A link on the way to it that leads nowhere, or one the walk cannot follow, which is no hidden place, as the
+            // system may still follow it (LinkWalk.Nowhere): this tells nothing hidden there.
             return false;
         }
     }
@@ -200,8 +201,10 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Told by the one walk of the list (<see cref="Below"/>), over what it holds: an entry in a hidden place's name, and a
-    /// link the walk of links finds leads into one - nothing past the entry opened, no path looked at again.
+    /// Told by the one walk of the list (<see cref="Below"/>), over what it holds: an entry in a hidden place's name, a link
+    /// the walk of links finds leads into one, and a link it will not follow elsewhere - to another machine or a device, on
+    /// Linux into <c>/proc</c> or <c>/sys</c>, by a name Windows takes for another, by a stream of a file, or by a file's
+    /// number on macOS - nothing past the entry opened, no path looked at again.
     /// </remarks>
     public IEnumerable<string> EnumerateFiles(string path, bool recursive, Action<string> hidden)
     {
@@ -592,7 +595,8 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
     /// Each step of a walk below the directory <paramref name="reach"/> holds (<see cref="HeldDirectory.Walk"/>), which this
     /// takes over, but for what is hidden, which is neither met nor entered: each entry's path as the caller spelt
     /// <paramref name="path"/>, and, of an entry met, whether it is a directory. Each entry met that is hidden - in a hidden
-    /// place's name, or a link that leads into one, which is in no list - is told to <paramref name="hidden"/> by that path,
+    /// place's name, a link that leads into one, or a link the walk of links will not follow elsewhere, as
+    /// <see cref="HiddenPlaces"/> hides a step, which is in no list - is told to <paramref name="hidden"/> by that path,
     /// where it asks: the one place that decides it, over what this walk holds.
     /// </summary>
     private static IEnumerable<Seen> Below(HiddenPlaces places, HeldReach reach, string path, bool recursive, Action<string>? hidden, CancellationToken cancellationToken)
@@ -633,7 +637,7 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
     /// <summary>
     /// Whether the entry a walk met is a directory, as the whole file system lists it: a link by what its own listing says of
     /// it, as Windows' does, and else by where it leads, walked - and one that leads to a hidden place, which would say what
-    /// is there, is neither, and so in no list. A link that cannot be followed is no directory, as the runtime takes one; so is
+    /// is there, or that the walk will not follow elsewhere, is neither, and so in no list. A link that cannot be followed is no directory, as the runtime takes one; so is
     /// a link whose name is no UTF-8 (<see cref="HeldName.Bytes"/>), by which no walk goes.
     /// </summary>
     private static bool? IsDirectory(HiddenPlaces places, HeldWalkStep step, string named)
