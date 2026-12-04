@@ -2756,7 +2756,7 @@ public sealed partial class LegRunServiceTests
             harness,
             config,
             SshAndLocal(harness),
-            new LegRunRequest(temp.Path, null, Json: true),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
             through: (runs, loader, run, stop) => command switch
             {
                 BuildService.CommandName => new DssHarness.Core.Application.Legs.BuildLegs(builds, runs).RunAsync(

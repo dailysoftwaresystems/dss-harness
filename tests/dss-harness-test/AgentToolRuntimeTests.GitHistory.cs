@@ -55,11 +55,9 @@ public sealed partial class AgentToolRuntimeTests
     public async Task GitHistory_ACommitNamedByARevisionSearchOrRange_IsRefusedBeforeGitIsAsked()
     {
         await _harness.InitializeGitRepositoryAsync(_worktree, Token);
-        Write("a.txt", "one
-");
+        Write("a.txt", "one\n");
         await _harness.CommitAllAsync(_worktree, "first", Token);
-        Write("a.txt", "two
-");
+        Write("a.txt", "two\n");
         await _harness.CommitAllAsync(_worktree, "second", Token);
         var runtime = Open();
         string Refused(string named, string why) => $"from '{named}' is no name of a commit: {why}. Name one by {GitRefName.CommitNamed} - log lists the commits with their messages";

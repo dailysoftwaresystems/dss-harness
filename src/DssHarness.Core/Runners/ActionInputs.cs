@@ -284,7 +284,7 @@ public static class ActionInputs
     /// step's own over them, as <paramref name="resolved"/> gave them their values.
     /// </summary>
     /// <param name="values">What the runner value directories hold.</param>
-    /// <param name="resolved">The inputs, given their values by <see cref="Resolve(ActionFile, IReadOnlyDictionary{string, string}, IReadOnlyDictionary{string, string})"/>.</param>
+    /// <param name="resolved">The inputs, given their values by <see cref="Resolve(ActionFile, IReadOnlyDictionary{string, string}, IReadOnlyDictionary{string, string}, InputsGivenBy, IReadOnlyCollection{string})"/>.</param>
     /// <param name="step">The step.</param>
     public static IReadOnlyDictionary<string, string> SuppliedTo(ActionValues values, ResolvedInputs resolved, ActionStep step)
     {
