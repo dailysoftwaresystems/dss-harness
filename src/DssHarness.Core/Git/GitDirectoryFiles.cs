@@ -25,7 +25,11 @@ internal static class GitDirectoryFiles
         return fileSystem.Hold(PathContainment.IsInsideOrSame(top, parent, HeldDirectory.NamesCompared) ? top : parent, parent, make: false);
     }
 
-    /// <summary>The bytes of the file <paramref name="path"/>, read as <see cref="Held"/> reaches it; null where nothing is there.</summary>
+    /// <summary>
+    /// The bytes of the file <paramref name="path"/>, read as <see cref="Held"/> reaches it; null where nothing is there - the
+    /// file, or a directory on the way to it, missing or a file in the directory's stead, as it stands or gone between the
+    /// look and the read - as git finds no file there: a git directory with no <c>objects/info</c> names no alternates.
+    /// </summary>
     /// <param name="fileSystem">Holds its directory.</param>
     /// <param name="top">The repository's top, as asked.</param>
     /// <param name="path">A file of its git directory, whole, as git named it.</param>
@@ -33,18 +37,25 @@ internal static class GitDirectoryFiles
     /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
     public static byte[]? Read(IFileSystem fileSystem, string top, string path)
     {
-        using var held = Held(fileSystem, top, path);
-        var name = Path.GetFileName(path);
+        try
+        {
+            using var held = Held(fileSystem, top, path);
+            var name = Path.GetFileName(path);
 
-        if (held.KindOf(name) is PathKind.None)
+            if (held.KindOf(name) is PathKind.None)
+            {
+                return null;
+            }
+
+            using var read = held.OpenRead(name);
+            using var bytes = new MemoryStream();
+            read.CopyTo(bytes);
+
+            return bytes.ToArray();
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             return null;
         }
-
-        using var read = held.OpenRead(name);
-        using var bytes = new MemoryStream();
-        read.CopyTo(bytes);
-
-        return bytes.ToArray();
     }
 }

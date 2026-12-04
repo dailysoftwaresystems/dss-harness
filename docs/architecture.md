@@ -4794,7 +4794,9 @@ repository's that the work may write (its git directory the work's, or a place t
 regular, a pipe left out and said, never opened, its own alternates made by the same rule, synced once a sync however
 many alternates name it and removed once none does (`TreeMirror.Borrowed`, named in an answer as the directory it
 mirrors). Where no open waits, a sealed tree whose alternates name such a directory is met over its mirror too, its git
-directories mirrored, the tree itself its work tree (`GitDirectoryPins.BorrowsWritten`); a worktree's own files (`config.worktree`, `commondir`, `gitdir`), each remote
+directories mirrored, the tree itself its work tree (`GitDirectoryPins.BorrowsWritten`) - alternates that could not be
+read met so too, but none there (no `objects/info`, or a file in its stead) borrowing nothing, as git finds none there
+(`GitDirectoryFiles.Read`); a worktree's own files (`config.worktree`, `commondir`, `gitdir`), each remote
 it records the old way (in `remotes/`, `branches/`), its submodules' and linked worktrees' git directories (`modules/`,
 `worktrees/`) and, where it is the tree's own, every `.git` file of its work tree left out and said; a mirror's place in
 it passed in silence. A `.git` file below such a repository is refused (`GitDirectoryPins.Above`), as the tool mirrors

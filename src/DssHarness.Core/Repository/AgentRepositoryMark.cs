@@ -55,15 +55,11 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
         {
             if (GitDirectoryFiles.Read(fileSystem, tree, configuration) is not { } bytes)
             {
+                // No .git directory - nothing, or a linked worktree's file - or no file in it, as it stands now.
                 return null;
             }
 
             text = Encoding.UTF8.GetString(bytes);
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            // No .git directory - nothing, or a linked worktree's file - or no file in it, as it stands now.
-            return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

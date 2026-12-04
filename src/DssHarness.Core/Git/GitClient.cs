@@ -1661,17 +1661,13 @@ public sealed partial class GitClient(
         // One line per commit coming in: an octopus merge brings several.
         var path = await GitPathAsync(directory, "MERGE_HEAD", "find where git records a merge in progress", cancellationToken).ConfigureAwait(false);
 
-        // Read through its directory held, a pipe the work put there refused (GitDirectoryFiles), never waited on.
+        // Read through its directory held, a pipe the work put there refused (GitDirectoryFiles), never waited on; none
+        // there - the merge finished, or given up, between the look and the read - is no merge.
         try
         {
             return GitDirectoryFiles.Read(_fileSystem, directory, path) is { } read
                 ? [.. Encoding.UTF8.GetString(read).Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0)]
                 : [];
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            // The merge was finished, or given up, between the look and the read.
-            return [];
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -2777,6 +2777,27 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// A pinned git directory with no <c>objects/info</c> - none made yet, or a file in its stead - borrows nothing, as git
+    /// finds no alternates there (<see cref="GitDirectoryFiles.Read"/>), on every system: what is not there is never taken
+    /// for what could not be read, which would meet every question over the tree's mirror.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APinnedGitDirectoryWithNoObjectInformation_BorrowsNothing_OnEverySystem(bool fileInItsStead)
+    {
+        using var temp = new TempDirectory();
+        var (tree, gitDirectory, pins) = Pinned(temp);
+
+        if (fileInItsStead)
+        {
+            File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(gitDirectory, "objects")).FullName, "info"), "a file");
+        }
+
+        Assert.False(pins.BorrowsWritten(pins.Of(tree)!, new HarnessFactory().FileSystem));
+    }
+
+    /// <summary>
     /// A pin made again for the same tree and git directories keeps what it held and learns more: once a launch says the work
     /// writes the git directory, it is mirrored as one the work writes for the life of the process, whatever a later pin
     /// says - as the work may have written it before - and what the work writes is the union of what each said, none known

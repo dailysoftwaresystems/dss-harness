@@ -460,10 +460,6 @@ public sealed partial class GitClient
                 ? [.. Encoding.ASCII.GetString(read).Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0)]
                 : [];
         }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return [];
-        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             throw new HarnessException(
