@@ -440,9 +440,10 @@ public sealed class GitClientHistoryTests
 
     /// <summary>
     /// A client that runs no filter compares a work tree whose attributes - a file of the tree, planted - name the drivers
-    /// the configuration holds, one cleaning and one serving every file, each required and each failing were it run: its
-    /// status, its comparison with the work tree and its list of the tree's changes all answer, as no driver runs, where
-    /// the same questions of a client that runs them fail on the driver that ran.
+    /// the configuration holds, one cleaning and one serving every file, each required and each failing were it run - the
+    /// serving one leaving a file where it starts, so one started and then let off is seen too: its status, its comparison
+    /// with the work tree and its list of the tree's changes all answer, as no driver runs, where the same questions of a
+    /// client that runs them fail on the driver that ran.
     /// </summary>
     [Fact]
     public async Task AClientThatRunsNoFilter_ComparesATreeWhoseAttributesNameDrivers_RunningNone()
@@ -456,7 +457,7 @@ public sealed class GitClientHistoryTests
         var head = await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", Token);
         File.AppendAllText(
             Path.Combine(temp.Path, ".git", "config"),
-            "[filter \"boom\"]\n\tclean = false\n\trequired = true\n[filter \"a.b=c\"]\n\tprocess = false\n\trequired = true\n");
+            "[filter \"boom\"]\n\tclean = false\n\trequired = true\n[filter \"a.b=c\"]\n\tprocess = echo ran> .git/served\n\trequired = true\n");
         temp.WriteFile(".gitattributes", "a.txt filter=boom\nb.txt filter=a.b=c\n");
 
         // Changed to as many bytes, at another time: git reads each through its filter to tell whether it changed.
@@ -468,6 +469,7 @@ public sealed class GitClientHistoryTests
 
         var running = await Assert.ThrowsAsync<HarnessException>(() => harness.GitClient.ReadStatusAsync(temp.Path, Token));
         Assert.Matches("clean filter '(boom|a.b=c)' failed", running.Message);
+        File.Delete(Path.Combine(temp.Path, ".git", "served"));
 
         var none = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, filtersRun: false);
         var status = await none.ReadStatusAsync(temp.Path, Token);
@@ -477,6 +479,7 @@ public sealed class GitClientHistoryTests
             status.Select(entry => (entry.Index, entry.WorkTree, entry.Path.Text)).OrderBy(entry => entry.Item1).ThenBy(entry => entry.Text, StringComparer.Ordinal));
         Assert.Equal(["-one", "+two", "-one", "+two"], Changed(await DiffAsync(none, temp.Path, head!, null, _ => true)));
         Assert.Equal([('M', "a.txt"), ('M', "b.txt")], (await none.ListChangesAsync(temp.Path, head!, null, [], Token)).Select(change => (change.Kind, change.Path.Text)));
+        Assert.False(File.Exists(Path.Combine(temp.Path, ".git", "served")), "the serving driver was started");
     }
 
     /// <summary>
