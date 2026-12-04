@@ -58,11 +58,11 @@ name tests all the same, and they run.
 
 ## The change
 
-It is what this run changed under the item's paths since commit `{input.orient.startCommit}`, as it now stands in the main
-tree, folded and committed: `git diff {input.orient.startCommit} HEAD -- <paths>` shows it, with the item's paths after
-`--`. In a later round or a repair it can also hold earlier work in the same paths: report on that only where this
-item's instructions or definition of done concern it. Read the code around it in the main tree too; a change is right
-or wrong in its surroundings.
+It is what this run changed under the item's paths since commit `{input.orient.startCommit}`, as it now stands in the
+main tree, folded and committed: `git_history` shows it, its `diff` from `{input.orient.startCommit}` to `HEAD` with the
+item's paths in `paths`. In a later round or a repair it can also hold earlier work in the same paths: report on that
+only where this item's instructions or definition of done concern it. Read the code around it in the main tree too; a
+change is right or wrong in its surroundings.
 
 This is round {iteration} of the review of this item. You are told nothing of earlier rounds but what its builder
 declined, below: review what is there now.

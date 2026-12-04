@@ -30,7 +30,7 @@
     },
     "evidence": {
       "type": "array",
-      "description": "What shows the cause, each read or run in this task and quoted as printed: a line of the output, a file and line, a command you ran and what it printed.",
+      "description": "What shows the cause, each read or run in this task and quoted as given: a line of the output, a file and line, a tool call and what it answered.",
       "items": {
         "type": "string"
       }
@@ -96,7 +96,7 @@
           },
           "evidence": {
             "type": "string",
-            "description": "What you read or ran and saw, quoted: the file and its lines, or the command and what it printed."
+            "description": "What you read or ran and saw, quoted: the file and its lines, or the tool call and what it answered."
           },
           "blocks": {
             "type": "boolean",

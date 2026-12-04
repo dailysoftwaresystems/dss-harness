@@ -3025,6 +3025,125 @@ public sealed class ImplementationFlowTests
 
             Assert.Contains(".drop", drop.Instance, StringComparison.Ordinal);
         }
+
+        /// <summary>
+        /// The steps whose prompts read the history with git_history - the review's scope, a reviewer and the round's
+        /// self-audit - read it from the main tree's repository, wherever the step stands: each in a tree of its own, its
+        /// git_history call - on the step's own ground and workspace, as its client opens the tool runtime - shows the
+        /// item's work folded and committed in the main tree, its diff from the run's start commit to HEAD and its log
+        /// from that commit headed by the main tree's HEAD, with the item's checkpoint among it.
+        /// </summary>
+        [Fact]
+        public async Task TheReviewAndTheSelfAudit_ReadTheHistoryFromTheMainTreesRepository_WhereverTheStepStands()
+        {
+            using var temp = new TempDirectory();
+            using var calls = new TempDirectory();
+            MachineHold itemFold = null!;
+            var kit = await PrepareAsync(
+                temp,
+                commits: true,
+                machine: steps => itemFold = steps.Hold("fold", run => run.Instance == "rounds#1.items[0].fold"));
+            var read = new System.Collections.Concurrent.ConcurrentQueue<(string Definition, string Working, string Head, DssHarness.Core.Agents.Runtime.AgentToolCallResult Diff, DssHarness.Core.Agents.Runtime.AgentToolCallResult Log)>();
+            var opened = 0;
+
+            // Each step that reads the history, as it works: its call answered by the runtime its client opens over its own
+            // ground and workspace, beside the main tree's HEAD as the call is made.
+            kit.Agents.Events = async (step, _) =>
+            {
+                if (step.AgentDefinition is not ("review-scope" or "reviewer-correctness" or "auditor") || step.Ground is not { } ground)
+                {
+                    return;
+                }
+
+                var start = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(instance => instance.Instance == "orient").Output!["startCommit"]!.GetValue<string>();
+                var records = Directory.CreateDirectory(Path.Combine(calls.Path, $"{step.AgentDefinition}-{Interlocked.Increment(ref opened)}")).FullName;
+                var head = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Tree.Path, "HEAD", Token))!;
+                var (diff, log) = await HistoryAsync(kit, step, ground, records, start);
+
+                read.Enqueue((step.AgentDefinition!, ground.WorkingDirectory, head, diff, log));
+            };
+
+            var ledger = new FoldLedger(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System);
+            var running = StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            // The item's fold, held: what it writes is the item's work in the main tree, which the checkpoint after it commits.
+            await WhenAsync(() => kit.Steps.Of("fold").Any(fold => fold.Instance == "rounds#1.items[0].fold"), () => $"the run never reached its item's fold | {Shown(kit)}");
+
+            var entry = await ledger.IntendAsync(
+                kit.RunOf(),
+                kit.Tree.Path,
+                "rounds#1.items[0].fold",
+                attempt: 1,
+                "fold",
+                "a1",
+                new AgentPlanned([], [], [], [], null) { Written = ["src/one/one.cs"] },
+                FlowOwnChanges.None,
+                Token);
+            OrchestrationKit.Write(kit.Tree.Path, Path.Combine("src", "one", "one.cs"), "the item's folded work\n");
+            await OrchestrationKit.WrittenAsync(ledger, kit.RunOf(), kit.Tree.Path, entry);
+            ledger.Settle(kit.RunOf(), entry, 0);
+            itemFold.Open();
+
+            var end = await running;
+
+            Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])} | {Shown(kit)}");
+
+            foreach (var definition in new[] { "review-scope", "reviewer-correctness", "auditor" })
+            {
+                var reads = read.Where(one => one.Definition == definition).ToList();
+
+                Assert.NotEmpty(reads);
+
+                foreach (var (_, working, head, diff, log) in reads)
+                {
+                    // The step stands in a tree of its own, never the main checkout - and its history is the main tree's.
+                    Assert.NotEqual(Path.GetFullPath(kit.Tree.Path), Path.GetFullPath(working));
+                    Assert.True(diff.Ok, $"{definition}: {diff.Text}");
+                    Assert.Contains("+the item's folded work", diff.Text, StringComparison.Ordinal);
+                    Assert.True(log.Ok, $"{definition}: {log.Text}");
+
+                    var commits = log.Text.Split('\n');
+
+                    Assert.StartsWith(head[..12], commits[0], StringComparison.Ordinal);
+                    Assert.Contains(commits, commit => commit.EndsWith("\tThe report", StringComparison.Ordinal));
+                }
+            }
+        }
+
+        /// <summary>
+        /// What <paramref name="step"/>'s git_history answers, opened as its client opens the tool runtime - over the step's
+        /// own <paramref name="ground"/> and workspace, its calls kept in <paramref name="records"/>: the diff of the item's
+        /// file from <paramref name="start"/> to HEAD, and the log from <paramref name="start"/>.
+        /// </summary>
+        private static async Task<(DssHarness.Core.Agents.Runtime.AgentToolCallResult Diff, DssHarness.Core.Agents.Runtime.AgentToolCallResult Log)> HistoryAsync(
+            Kit kit,
+            AgentStepRequest step,
+            DssHarness.Core.Agents.Policy.AgentPolicyGround ground,
+            string records,
+            string start)
+        {
+            using var fetch = new DssHarness.Core.Web.HarnessFetch(new RunningToolDouble("1.2.3"), WebNamesDouble.AllPublic);
+            var host = new DssHarness.Core.Agents.Runtime.AgentToolHost(
+                kit.Harness.FileSystem,
+                kit.Harness.Platform,
+                kit.Harness.GitClient,
+                new DssHarness.Core.Execution.PhaseRunner(kit.Harness.ProcessRunner, kit.Harness.FileSystem, kit.Harness.Output),
+                kit.Harness.ChildSessions,
+                fetch,
+                new RunningToolDouble("1.2.3"),
+                TimeProvider.System);
+            using var runtime = host.Open(AgentRuns.Of(records, ground.WorkingDirectory, ground: ground) with { Workspace = step.Workspace }, new RecordedEvents());
+            const string Tool = DssHarness.Core.Agents.Runtime.AgentTools.GitHistory;
+
+            var diff = await runtime.RunAsync(
+                new DssHarness.Core.Agents.Runtime.AgentToolCallRequest("diff", Tool, new JsonObject { ["op"] = "diff", ["from"] = start, ["to"] = "HEAD", ["paths"] = new JsonArray("src/one/one.cs") }.ToJsonString()),
+                Token);
+            var log = await runtime.RunAsync(
+                new DssHarness.Core.Agents.Runtime.AgentToolCallRequest("log", Tool, new JsonObject { ["op"] = "log", ["from"] = start }.ToJsonString()),
+                Token);
+
+            return (diff, log);
+        }
     }
 
     /// <summary>The recovery and the verify loop: handlers, menders, remedies built as items are, and a red baseline told to each who judges a red test. A class of its own, so the shards spread the flow's batteries: each test runs a whole run for minutes on the slow runners.</summary>

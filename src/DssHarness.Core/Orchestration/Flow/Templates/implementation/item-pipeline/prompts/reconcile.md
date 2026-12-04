@@ -28,15 +28,16 @@ while one of its sites is left.
 
 ## What to do
 
-1. Undo your change to each path outside the ones this item owns; a command you ran may have written it - a generated
-   file, a lock file, a cache. Where the item needs that path, list it as what you cannot do, with why and what would
-   let it be done; working through a review's findings, decline the finding that needs it instead.
+1. Undo your change to each path outside the ones this item owns; a build or a runner you ran may have written it - a
+   generated file, a lock file, a cache. Where the item needs that path, list it as what you cannot do, with why and
+   what would let it be done; working through a review's findings, decline the finding that needs it instead.
 2. For each file whose changes conflict: make your copy carry the main tree's change as well as your own, as the
    fold showed it, so that the next fold's merge of the two is clean. Keep what both changes are for; where they
    cannot both hold, keep the main tree's, and list what of yours cannot stay as what you cannot do, with why: a
    person is asked about it. Working through a review's findings, decline the finding it concerns instead, or, where
    none, say it in your summary.
-3. Build and run your tests again as before. Where you cannot, say why in what you ran.
+3. Build with `build_leg` and run your tests with `measure` again, as before. Where you cannot, say why in what you
+   ran.
 
 ## What to return
 

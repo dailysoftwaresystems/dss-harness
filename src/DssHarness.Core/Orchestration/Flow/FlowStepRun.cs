@@ -21,7 +21,7 @@ public sealed record FlowAnswerGiven(string Question, string Answer, string? Tex
 /// <param name="Title">What it is, in a line.</param>
 /// <param name="Description">What it is, in the words the reporting agent gave.</param>
 /// <param name="Where">The paths or the command it is in, as the repository spells them.</param>
-/// <param name="Evidence">What the agent read or ran and saw: a file and line it quotes, a command and the output.</param>
+/// <param name="Evidence">What the agent read or ran and saw: a file and line it quotes, a tool call and what it answered.</param>
 /// <param name="Blocks">Whether the issue stops the reporting step's own work.</param>
 public sealed record FlowPreExistingReport(string Title, string Description, string Where, string Evidence, bool Blocks)
 {

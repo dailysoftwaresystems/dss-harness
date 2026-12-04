@@ -17,7 +17,8 @@ Where a line says that a step left no output, that thing was not read or did not
 
 ## What to do
 
-1. Read the handoff, and check what it says against the tree and the git log before you rely on it.
+1. Read the handoff, and check what it says against the tree and its history - `git_history`'s `log` - before you
+   rely on it.
 2. Read the backlog and the open rows.
 3. Weigh CI. A red CI leg is the priority, and its repair is the work; with a plan given, it is a stop instead, for a
    person to say whether the plan goes ahead beside it.

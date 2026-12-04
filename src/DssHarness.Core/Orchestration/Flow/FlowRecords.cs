@@ -1385,11 +1385,11 @@ public sealed record PreExistingIssue(
 /// <summary>The proof of a pre-existing issue: what the triage read or ran on the base commit.</summary>
 /// <param name="Kind">What the proof is: <c>read</c> or <c>ran</c>.</param>
 /// <param name="At">The commit it was made on.</param>
-/// <param name="File">The file it read; null where it ran a command.</param>
-/// <param name="Lines">The lines it read, as a range; null where it ran a command.</param>
-/// <param name="Quote">What the lines say, whole, however long; null where it ran a command.</param>
-/// <param name="Command">The command it ran; null where it read.</param>
-/// <param name="Output">What the command said, whole, however long; null where it read.</param>
+/// <param name="File">The file it read; null where it ran.</param>
+/// <param name="Lines">The lines it read, as a range; null where it ran.</param>
+/// <param name="Quote">What the lines say, whole, however long; null where it ran.</param>
+/// <param name="Command">The call it made - its tool and its input, a history read or a leg tool's - or, in a record an older tool wrote, the command it ran; null where it read.</param>
+/// <param name="Output">What the call answered, whole, however long; null where it read.</param>
 public sealed record PreExistingProof(string Kind, string At, string? File = null, string? Lines = null, string? Quote = null, string? Command = null, string? Output = null)
 {
     /// <summary>What is wrong with this proof; null when nothing is. A quote or an output is never wrong for its length: a proof is kept whole.</summary>
@@ -1397,7 +1397,7 @@ public sealed record PreExistingProof(string Kind, string At, string? File = nul
         => Kind is not ("read" or "ran") ? $"'{Kind}' is not what a proof is"
             : string.IsNullOrWhiteSpace(At) ? "it says no commit it was made on"
             : Kind == "read" && (string.IsNullOrWhiteSpace(File) || string.IsNullOrWhiteSpace(Lines) || string.IsNullOrWhiteSpace(Quote)) ? "a proof that reads names the file, the lines and what they say"
-            : Kind == "ran" && (string.IsNullOrWhiteSpace(Command) || string.IsNullOrWhiteSpace(Output)) ? "a proof that runs names the command and what it said"
+            : Kind == "ran" && (string.IsNullOrWhiteSpace(Command) || string.IsNullOrWhiteSpace(Output)) ? "a proof that runs names the call and what it answered"
             : null;
 }
 
