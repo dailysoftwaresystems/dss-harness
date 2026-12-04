@@ -103,7 +103,7 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
             return new HarnessLayout(repositoryRoot, lent.MainCheckout);
         }
 
-        if (await AgentRepositoryMark.ReadAsync(_gitClient, _fileSystem, repositoryRoot, cancellationToken).ConfigureAwait(false) is { } mark)
+        if (AgentRepositoryMark.Read(_fileSystem, repositoryRoot) is { } mark)
         {
             if (await mark.NotLentAsync(_gitClient, _fileSystem, _platform, repositoryRoot, cancellationToken).ConfigureAwait(false) is { } why)
             {

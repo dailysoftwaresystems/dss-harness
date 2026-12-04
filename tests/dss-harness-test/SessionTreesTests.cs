@@ -37,7 +37,7 @@ public sealed class SessionTreesTests
     private static readonly string[] Located = ["git rev-parse", "git worktree", "git rev-parse"];
 
     /// <summary>What locating an agent's tree from its root asks of git, with its main checkout located and its objects known.</summary>
-    private static readonly string[] LocatedAgent = ["git rev-parse", "git worktree", "git rev-parse", "git config", "git count-objects"];
+    private static readonly string[] LocatedAgent = ["git rev-parse", "git worktree", "git rev-parse", "git count-objects"];
 
     /// <summary>
     /// What the making of an agent's tree asks of git: the main checkout's HEAD; the files of its commit - where
@@ -181,7 +181,7 @@ public sealed class SessionTreesTests
 
         Directory.Move(away, dotGit);
 
-        Assert.Equal(["git config", "git count-objects"], await GitsOfAsync(counted, async () => told = await repositories.IsAtAsync(main, address, tree, Token)));
+        Assert.Equal(["git count-objects"], await GitsOfAsync(counted, async () => told = await repositories.IsAtAsync(main, address, tree, Token)));
         Assert.True(told);
         Assert.Empty(await GitsOfAsync(counted, async () => told = await repositories.IsAtAsync(main, address, tree, Token)));
         Assert.True(told);
@@ -212,7 +212,7 @@ public sealed class SessionTreesTests
             // look again before its files go, and its keepalives.
             Assert.Equal(
                 [
-                    "git rev-parse", "git rev-parse", "git config", "git count-objects",
+                    "git rev-parse", "git rev-parse", "git count-objects",
                     "git status", "git ls-files", "git rev-parse", "git rev-list",
                     "git rev-parse", "git worktree", "git rev-parse",
                     "git status", "git rev-parse", "git rev-list",

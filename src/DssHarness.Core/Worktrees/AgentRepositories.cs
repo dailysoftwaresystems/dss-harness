@@ -144,8 +144,9 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     /// <summary>
     /// Whether the directory at <paramref name="path"/> carries the mark naming the main checkout and
     /// <paramref name="address"/>, and borrows the objects <paramref name="objects"/> names - the main checkout's, asked of
-    /// it only once the mark is read - each asked of git in the directory unless it is taken away meanwhile
-    /// (<see cref="UnlessTakenAwayAsync"/>), and asked once in an engine's session, which keeps the mark of a directory
+    /// it only once the mark is read - the mark read by the tool itself (<see cref="AgentRepositoryMark.Read"/>) and the
+    /// borrowing asked of git in the directory unless it is taken away meanwhile (<see cref="UnlessTakenAwayAsync"/>), each
+    /// asked once in an engine's session, which keeps the mark of a directory
     /// that borrows the objects of the main checkout it names (<see cref="SessionTrees.LentMarkOf"/>), as the locator does.
     /// </summary>
     private async Task<bool> IsOneAsync(string mainCheckoutRoot, WorktreeAddress address, string path, Func<Task<string>> objects, CancellationToken cancellationToken)
@@ -161,9 +162,8 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             return Names(kept, mainCheckoutRoot, address);
         }
 
-        AgentRepositoryMark? mark = null;
-
-        if (!await UnlessTakenAwayAsync(path, async () => (mark = await AgentRepositoryMark.ReadAsync(_gitClient, _fileSystem, path, cancellationToken).ConfigureAwait(false)) is { } read && Names(read, mainCheckoutRoot, address)).ConfigureAwait(false))
+        // Read by the tool itself through the directory's .git held: one taken away meanwhile holds no mark.
+        if (AgentRepositoryMark.Read(_fileSystem, path) is not { } mark || !Names(mark, mainCheckoutRoot, address))
         {
             return false;
         }
@@ -177,7 +177,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             return false;
         }
 
-        known?.KeepLentMark(path, mark!);
+        known?.KeepLentMark(path, mark);
         return true;
     }
 

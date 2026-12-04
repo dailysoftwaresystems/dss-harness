@@ -426,7 +426,7 @@ public sealed class AgentRepositoriesTests
     /// <param name="asked">The command the tree is taken away at.</param>
     /// <param name="started">Whether git had started in it when it went.</param>
     [Theory]
-    [InlineData("config", false)]
+    [InlineData("count-objects", false)]
     [InlineData("count-objects", true)]
     public async Task BelowAnOrchestrator_ARepositoryTakenAwayAsItIsAsked_IsNothing(string asked, bool started)
     {
