@@ -192,7 +192,13 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>What names a node and finds declarations as it runs, each as what it does: it may find what it names.</summary>
     private static readonly Way ByFinding = new("finding", Naming, (places, step) => places._index.Finds(step.To) ? places.Does(step.To) : null, step => Step(step.To, Finds, CodeConfidences.Candidates));
 
-    private static readonly IReadOnlyDictionary<string, Way> Ways = new[] { ByNaming, ByRaisingAlike, ByRaising, ByAnswering, ByBases, ByFinding }.ToDictionary(way => way.Name, StringComparer.Ordinal);
+    /// <summary>The projects a solution is built of, each where it is.</summary>
+    private static readonly Way ByBuilt = new("built", Built, (_, step) => Key(Project, step.To), step => step);
+
+    /// <summary>The projects built on a project, each where it is: a solution, which builds no code of its own, left out.</summary>
+    private static readonly Way ByBuilding = new("building", Building, (places, step) => places._index.IsSolution(step.To) ? null : Key(Project, step.To), step => step);
+
+    private static readonly IReadOnlyDictionary<string, Way> Ways = new[] { ByNaming, ByRaisingAlike, ByRaising, ByAnswering, ByBases, ByFinding, ByBuilt, ByBuilding }.ToDictionary(way => way.Name, StringComparer.Ordinal);
 
     /// <summary>Whether <paramref name="place"/> is a set of candidates a walk goes through (<see cref="Through"/>).</summary>
     /// <param name="place">A place, as a walk names it.</param>
@@ -628,8 +634,8 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
     private IEnumerable<GraphStep> OfProject(string id)
         => _index.IsSolution(id)
-            ? Follow(id, Built, to => Key(Project, to.To))
-            : Follow(id, Building, to => _index.IsSolution(to.To) ? null : Key(Project, to.To))
+            ? Follow(id, ByBuilt)
+            : Follow(id, ByBuilding)
                 .Concat(_index.FoldersOf(id).Select(folder => Step(Key(Under, folder), Held)))
                 .Concat(Follow(id, Takes, to => queries.IsSet(to.To) || _index.HasTests(CodeGraphIds.PathOf(to.To)!) ? Key(Runs, to.To) : null).Select(step => Step(step.To, Held)));
 

@@ -7885,8 +7885,11 @@ such function is a member of is such a function's place too (`made`, `CodebaseAf
 files its members' tests run in are those of what calls the set, told once for it and shared by each member - what
 calls it from inside one member counted a caller of all, which may list a file more, never a test less. And what the
 walk asks of a view besides goes through a set once too: whether nothing linked names a type marked found
-(`Unlinked`), the types built on one that is handed on (`AndBuilt`), and whether a type is built on something the tree
-does not hold, the names of a set's members gathered once a set (`HandedOn`). What a change took from one view is kept
+(`Unlinked`), the types built on one that is handed on (`AndBuilt`), whether a type is built on something the tree
+does not hold, the names of a set's members gathered once a set (`HandedOn`), the types that run a type's tests or
+declare those it runs and the members an override's marks come from (`CodebaseAffectedIndex.Narrow`, a set a node it
+goes through and never one it takes), and the projects built on a project or a solution is built of (the `building`
+and `built` ways). What a change took from one view is kept
 by the view before it as it keeps a set of files'. Every node's id is one string in
 a link, made once and named by every edge from or to the node and by the link made from it, which keeps what this one
 found. The graph's records hold each set as a node with no file whose edges name its members; one whose id is not its

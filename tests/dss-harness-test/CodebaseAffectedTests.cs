@@ -1043,6 +1043,45 @@ public sealed class CodebaseAffectedTests
             "as many methods of one name as calls of it");
     }
 
+    /// <summary>
+    /// The walk goes through a set of candidates of projects once too: from each of as many projects of one name as
+    /// projects that reference that name is one step each and the set between, a place by the way it was come to - work
+    /// linear in the two together (each step counted, by <see cref="LinearWork.Holds"/>), never the two multiplied, as a
+    /// step from each project of the name to each that references it would make it.
+    /// </summary>
+    [Fact]
+    public void TheAffectedWalk_GoesThroughASetOfProjectsOnce_NeverFromEachToEachThatReferencesIt()
+    {
+        static (CodebaseGraphQueries Queries, IReadOnlyList<IReadOnlyList<GraphStep>> Sources) Made(int many)
+            => (QueriesOf(
+                [
+                    .. Enumerable.Range(0, many).Select(at => new CodeGraphFile($"lib{at}/lib.proj", "t", new FileExtract([new ExtractNode($"t:lib{at}", CodeNodeKinds.Project, "lib", "lib", 1, 1, "lib")]))),
+                    .. Enumerable.Range(0, many).Select(at => new CodeGraphFile(
+                        $"app{at}/app.proj",
+                        "t",
+                        new FileExtract([new ExtractNode($"t:app{at}", CodeNodeKinds.Project, $"app{at}", $"app{at}", 1, 1, $"app{at}")]) { References = [new ExtractReference($"t:app{at}", CodeEdgeKinds.ProjectReference, "lib", 1)] })),
+                ]),
+                [.. Enumerable.Range(0, many).Select(at => (IReadOnlyList<GraphStep>)[new GraphStep(CodebaseAffectedPlaces.Key(CodebaseAffectedPlaces.Project, $"t:lib{at}"), GraphSide.In, CodeEdgeKinds.Contains, CodeConfidences.Exact)])]);
+
+        static CodebaseAffectedWalk Walked((CodebaseGraphQueries Queries, IReadOnlyList<IReadOnlyList<GraphStep>> Sources) made) => new(new CodebaseAffectedPlaces(made.Queries, []), made.Sources);
+
+        const int Many = 20;
+        var walk = Walked(Made(Many));
+
+        Assert.Equal(
+            [CodebaseAffectedPlaces.Key($"{CodebaseAffectedPlaces.Through}:building", CodeCandidateSet.IdOf(CodeEdgeKinds.ProjectReference, [.. Enumerable.Range(0, Many).Select(at => $"t:lib{at}").Order(StringComparer.Ordinal)]))],
+            walk.Reached.Where(CodebaseAffectedPlaces.IsThrough));
+        Assert.All(Enumerable.Range(0, Many), at => Assert.Contains(CodebaseAffectedPlaces.Key(CodebaseAffectedPlaces.Project, $"t:app{at}"), walk.Reached));
+        LinearWork.Holds(
+            many =>
+            {
+                var made = Made(many);
+                return () => Walked(made);
+            },
+            Many,
+            "as many projects of one name as projects that reference it");
+    }
+
     /// <summary>The queries of a view of <paramref name="files"/> linked in this run, none of them generated.</summary>
     /// <param name="files">The tree's files, each with its extract.</param>
     internal static CodebaseGraphQueries QueriesOf(IReadOnlyList<CodeGraphFile> files) => new(Viewed(files, generated: null, kept: true).Read);

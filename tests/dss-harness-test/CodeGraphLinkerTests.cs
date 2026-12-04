@@ -4449,10 +4449,11 @@ public sealed class CodeGraphLinkerTests
     /// What the walk of what changes affect asks of a view goes through a set of candidates once, a node of its own, however
     /// many of its members it reaches: as many types marked found whose method of one name as many calls on a value name -
     /// none of them naming any one type, so nothing linked makes or names each - and as many types marked found of one
-    /// name as types built on that name - each built on all of them, and each so handed on, as none of the set is - take
-    /// work linear in the two together (each step counted, by <see cref="LinearWork.Holds"/>), never the two multiplied.
-    /// And a type built on a set of candidates is built on what it names, as one built on something the tree does not hold
-    /// is not.
+    /// name as types built on that name - each built on all of them, and each so handed on, as none of the set is, and each
+    /// asked whether it runs a test - take work linear in the two together (each step counted, by
+    /// <see cref="LinearWork.Holds"/>), never the two multiplied. And a type built on a set of candidates is built on what
+    /// it names, as one built on something the tree does not hold is not; and a test one of the set declares is run by it
+    /// and by each type built on the set, never by the set.
     /// </summary>
     [Fact]
     public void WhatTheAffectedWalkAsksOfAView_GoesThroughASetOfCandidatesOnce()
@@ -4490,6 +4491,11 @@ public sealed class CodeGraphLinkerTests
         var (marked, set) = Built(Many, found: true);
         Assert.Equal([true, true, true, false], new[] { "t:b0.Base", "t:D0", "t:E", set }.Select(marked.IsHandedOn));
 
+        // A test the first of the set declares is run by it and by each type built on the set - never by the set.
+        Assert.Equal(
+            [.. Enumerable.Range(0, Many).Select(at => $"t:D{at}").Append("t:E").Append("t:b0.Base").Order(StringComparer.Ordinal)],
+            unmarked.RunnersOf("t:b0.Base", new ExtractTest([])).Order(StringComparer.Ordinal));
+
         LinearWork.Holds(
             many =>
             {
@@ -4506,6 +4512,14 @@ public sealed class CodeGraphLinkerTests
             },
             Many,
             "as many types marked found of one name as types built on it");
+        LinearWork.Holds(
+            many =>
+            {
+                var (index, _) = Built(many, found: false);
+                return () => Assert.All(Enumerable.Range(0, many), at => Assert.False(index.RunsTests($"t:D{at}")));
+            },
+            Many,
+            "as many types of one name as types built on it, each asked whether it runs a test");
     }
 
     /// <summary>

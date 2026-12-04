@@ -96,9 +96,9 @@ internal sealed class CodebaseAffectedIndex
         _queries = queries;
         _projects = new(ProjectsByFolder);
         _tests = new(TestsDeclared);
-        _runners = (new Narrowed(BuiltOn, type => !RunsNone(type)), new Narrowed(BuiltOn, type => !RunsNone(type) && IsTestType(type)));
-        _declaring = (new Narrowed(GivenBy, type => _tests.Value.Of[type].Any(test => !test.ByType)), new Narrowed(GivenBy, type => _tests.Value.Of.Contains(type)));
-        _marking = new Narrowed(OverriddenBy, member => MarkOf(member) is not null);
+        _runners = (Narrow(Derived, type => !RunsNone(type)), Narrow(Derived, type => !RunsNone(type) && IsTestType(type)));
+        _declaring = (Narrow(Given, type => _tests.Value.Of[type].Any(test => !test.ByType)), Narrow(Given, type => _tests.Value.Of.Contains(type)));
+        _marking = Narrow(Overridden, member => MarkOf(member) is not null);
         _withTests = new(WithTests);
         _tested = new(() => new Folders(_withTests.Value));
         _handedOn = new(HandedOn);
@@ -526,7 +526,7 @@ internal sealed class CodebaseAffectedIndex
     /// </summary>
     /// <param name="id">A member's id, the view's.</param>
     public IEnumerable<(string Id, ExtractNode Node)> MarkedAbove(string id)
-        => OverriddenBy(id).SelectMany(_marking.From).Distinct(StringComparer.Ordinal).Select(marked => (marked, MarkOf(marked)!));
+        => Next(id, Overridden).SelectMany(_marking.From).Distinct(StringComparer.Ordinal).Select(marked => (marked, MarkOf(marked)!));
 
     /// <summary>
     /// The files the test <paramref name="id"/> names is run in, where it is made in a function its caller calls - it, or a
@@ -700,11 +700,17 @@ internal sealed class CodebaseAffectedIndex
     /// <summary>The declaration of the member <paramref name="member"/> names that says it is a test or is run with what holds it; null where none does.</summary>
     private ExtractNode? MarkOf(string member) => _queries.PartsOf(member).Select(part => part.Node).FirstOrDefault(node => node.Listed is not null || node.WithHolder);
 
-    private IEnumerable<string> OverriddenBy(string member) => _queries.StepsBySet(member, Overridden).Select(step => step.To);
+    /// <summary>
+    /// The declarations <paramref name="keeps"/> takes of those one edge of <paramref name="edges"/> after another reaches
+    /// (<see cref="Narrowed"/>): a set of candidates among them a node of its own (<see cref="Next"/>), gone through once
+    /// however many of its members lead to it or it leads to, and never one taken - so the types built on a name m types
+    /// share, n of them, are m + n steps from those m, never m x n.
+    /// </summary>
+    private Narrowed Narrow(IReadOnlyList<(GraphSide Side, string Kind)> edges, Func<string, bool> keeps)
+        => new(id => Next(id, edges), id => !_queries.IsCandidates(id) && keeps(id));
 
-    private IEnumerable<string> GivenBy(string type) => _queries.StepsBySet(type, Given).Select(step => step.To);
-
-    private IEnumerable<string> BuiltOn(string type) => _queries.StepsBySet(type, Derived).Select(step => step.To);
+    /// <summary>What one edge of <paramref name="edges"/> reaches from <paramref name="id"/>: a set of candidates a node of its own, which reaches its members.</summary>
+    private IEnumerable<string> Next(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges) => _queries.StepsWalked(id, edges).Select(step => step.To);
 
     private Tests TestsDeclared()
     {
