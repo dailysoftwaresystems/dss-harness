@@ -2736,7 +2736,8 @@ public sealed class MSBuildWitnessTests
 
     /// <summary>
     /// What MSBuild said is never read through a link, though one leads to just what it said: a build that ends with one in
-    /// what it said saves why in place of it, and nothing is proved, in that run or a later one, until a build ends without.
+    /// what it said saves why in place of it, and nothing is proved, in that run or a later one, though what it said is whole
+    /// again, until a build ends without.
     /// </summary>
     [Fact]
     public void WhatMSBuildSaid_IsNeverReadThroughALink()
@@ -2755,6 +2756,10 @@ public sealed class MSBuildWitnessTests
         TestLinks.OrSkip(() => File.CreateSymbolicLink(said, leg.Whole("aside.txt")));
         leg.Witness.EndBuild();
 
+        // What MSBuild wrote is whole again after that build ended: what was saved as it ended says why all the same.
+        File.Delete(said);
+        File.Move(leg.Whole("aside.txt"), said);
+
         foreach (var witness in new[] { leg.Witness, leg.Beside("App.slnx") })
         {
             witness.Reading([], leg.Whole("."), Started());
@@ -2765,8 +2770,6 @@ public sealed class MSBuildWitnessTests
             Assert.EndsWith(", which the tool never follows in a place an isolated process writes", why, StringComparison.Ordinal);
         }
 
-        File.Delete(said);
-        File.Move(leg.Whole("aside.txt"), said);
         leg.Witness.EndBuild();
 
         // A run after that build, whose tests say what they ran over what the later run's readying left.

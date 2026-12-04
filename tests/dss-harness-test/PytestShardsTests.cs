@@ -224,7 +224,8 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     /// test module: each file it is given, the <c>__init__.py</c> of each directory a conftest.py it may load may be in, and
     /// below a directory it is given each <c>__init__.py</c> and each module its <c>python_files</c> name - its configuration
     /// file's, pytest's own where it sets none, and each <c>-o</c> sets - or each module where a pattern of them cannot be
-    /// matched; one that cannot be read, or is not read whole, leaves it unread. A module that may bind a name at its top by
+    /// matched, but in a directory it passes by, though it loads the conftest.py of one; one that cannot be read, or is not
+    /// read whole, leaves it unread. A module that may bind a name at its top by
     /// code no statement of it says - a write through <c>globals()</c>, code <c>exec</c> runs, its own module through
     /// <c>sys.modules</c>, a <c>__getattr__</c> of its own - is not read whole; one a function binds there by a
     /// <c>global</c> statement binds it.
@@ -267,6 +268,7 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     [InlineData("pytest|tests", Ini, "tests/unit/__init__.py", "pytest_plugins = [\"tests.plug\"]\n", "'tests/unit/__init__.py'" + ModulePlugins)]
     [InlineData("pytest|tests", Ini, "tests/unit/helpers.py", "pytest_plugins = [\"tests.plug\"]\n", "")]
     [InlineData("pytest|tests", Ini, "tests/build/test_more.py", "pytest_plugins = [\"tests.plug\"]\n", "")]
+    [InlineData("pytest|tests", "[pytest]\nnorecursedirs = testdata\n", "tests/testdata/test_more.py", "pytest_plugins = [\"tests.plug\"]\n", "")]
     [InlineData("pytest|tests", "[pytest]\npython_files = check_*.py\n", "tests/unit/check_more.py", "pytest_plugins = [\"tests.plug\"]\n", "'tests/unit/check_more.py'" + ModulePlugins)]
     [InlineData("pytest|tests", "[pytest]\npython_files = check_*.py\n", "tests/unit/test_more.py", "pytest_plugins = [\"tests.plug\"]\n", "")]
     [InlineData("pytest|-o|python_files=helpers.py|tests", Ini, "tests/unit/helpers.py", "pytest_plugins = [\"tests.plug\"]\n", "'tests/unit/helpers.py'" + ModulePlugins)]
