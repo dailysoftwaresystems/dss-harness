@@ -80,15 +80,16 @@ public static class CommandLineInputs
     /// </summary>
     /// <param name="runnerName">The runner, as the refusal names it.</param>
     /// <param name="file">The runner's action, or <see langword="null"/> for a runner of phases.</param>
-    /// <param name="given">What <see cref="Parse"/> read.</param>
+    /// <param name="given">What <see cref="Parse"/> read, or an agent's call gave.</param>
+    /// <param name="givenBy">Who gave <paramref name="given"/>, whose words the refusal says it in (<see cref="InputsGiven"/>).</param>
     /// <exception cref="HarnessException">A name is not an input the action declares.</exception>
     /// <remarks>
     /// Declared inputs only, matched exactly as a run line names them. A value for a name the file
     /// never reads changes nothing, so accepting it would let a mistyped name run the action on its
     /// default while the command line said otherwise.
     /// </remarks>
-    public static void RequireDeclared(string runnerName, ActionFile? file, IReadOnlyDictionary<string, string> given)
-        => RequireRead(runnerName, file is null ? null : new SelectedSteps(file, [], []) { Declared = file }, given);
+    public static void RequireDeclared(string runnerName, ActionFile? file, IReadOnlyDictionary<string, string> given, InputsGivenBy givenBy)
+        => RequireRead(runnerName, file is null ? null : new SelectedSteps(file, [], []) { Declared = file }, given, givenBy);
 
     /// <summary>
     /// Refuses a value given to an input no step of <paramref name="selected"/> reads: neither one the
@@ -96,14 +97,15 @@ public static class CommandLineInputs
     /// </summary>
     /// <param name="runnerName">The runner, as the refusal names it.</param>
     /// <param name="selected">The steps the run runs, or <see langword="null"/> for a runner of phases.</param>
-    /// <param name="given">What <see cref="Parse"/> read.</param>
+    /// <param name="given">What <see cref="Parse"/> read, or an agent's call gave.</param>
+    /// <param name="givenBy">Who gave <paramref name="given"/>, whose words the refusal says it in (<see cref="InputsGiven"/>).</param>
     /// <exception cref="HarnessException">A name is not an input a step this run runs reads.</exception>
     /// <remarks>
     /// An input of a step the run leaves out is refused as surely as a mistyped one, and said as that:
     /// given on a plain run, a manual step's input would change nothing while the command line read as
     /// though the step had run with it.
     /// </remarks>
-    public static void RequireRead(string runnerName, SelectedSteps? selected, IReadOnlyDictionary<string, string> given)
+    public static void RequireRead(string runnerName, SelectedSteps? selected, IReadOnlyDictionary<string, string> given, InputsGivenBy givenBy)
     {
         ArgumentNullException.ThrowIfNull(given);
 
@@ -116,7 +118,7 @@ public static class CommandLineInputs
         {
             throw new HarnessException(
                 HarnessExit.UsageError,
-                $"Runner '{runnerName}' runs phases of its own, which declare no inputs, so {Option} has nothing to give a value to.");
+                $"Runner '{runnerName}' runs phases of its own, which declare no inputs, so {givenBy.NothingToGive()}.");
         }
 
         var file = selected.File;
@@ -146,13 +148,13 @@ public static class CommandLineInputs
 
         if (unread.Count > 0)
         {
-            said.Add($"{Option} names {string.Join(", ", unread.Select(name => $"'{name}'"))}, which '{file.Path}' does not "
+            said.Add($"{givenBy.Naming()} {string.Join(", ", unread.Select(name => $"'{name}'"))}, which '{file.Path}' does not "
                 + "declare under inputs");
         }
 
         foreach (var (name, steps) in leftOut)
         {
-            said.Add($"{Option} names '{name}', which only step(s) {string.Join(", ", steps.Select(step => $"'{step}'"))} "
+            said.Add($"{givenBy.Naming()} '{name}', which only step(s) {string.Join(", ", steps.Select(step => $"'{step}'"))} "
                 + $"read{(steps.Count == 1 ? "s" : string.Empty)}, and this run of runner '{runnerName}' does not run "
                 + $"{(steps.Count == 1 ? "it" : "them")}");
         }

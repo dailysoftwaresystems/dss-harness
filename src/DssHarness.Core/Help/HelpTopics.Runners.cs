@@ -274,7 +274,9 @@ public static partial class HelpTopics
             + "its work is sent - and so is a value that begins with -, which the program it reaches would read as an "
             + "option, unless the input's own pattern takes it; each refused naming the input. A host running one of "
             + "the call's legs is told the values are an agent's and holds them so by its own values. A person's own "
-            + $"{CommandLineInputs.Option} is held to neither. What a runner reaches is the same whoever starts it: its "
+            + $"{CommandLineInputs.Option} is held to neither. A refusal of a required input with no value, of one a "
+            + "step names that has none, or of a name no step reads, speaks to an agent's call of its own inputs, never "
+            + $"{CommandLineInputs.Option}. What a runner reaches is the same whoever starts it: its "
             + $"{HarnessLayout.RunnerEnvDirectoryName} values, its secrets and the network, as the isolation leaves it.");
         builder.AppendLine();
         AppendWrapped(

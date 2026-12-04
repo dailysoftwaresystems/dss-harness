@@ -12455,7 +12455,9 @@ sibling directory whose name merely starts the same way is outside, not inside.
   `.env` supplies or one its secrets name, never one beginning with `-` unless the input's own
   pattern takes it - and a host running one of its legs is told so with the hidden
   `--inputs-of-an-agent`, so it holds them by its own values; a person's `--input` is held to
-  neither. A runner that names its `legs` runs on them alone: `RunnerLegs` refuses any other
+  neither. One owner words every refusal that says how a value is given or what named an input
+  (`InputsGiven`), by who gives them - a person `--input`, an agent's call its `run_runner` call's
+  inputs - a runner a run check starts said in the words of the run that started it. A runner that names its `legs` runs on them alone: `RunnerLegs` refuses any other
   before a host is measured, from the command line and an agent's call alike. A required input with no value and a value its
   input refuses are refused at once, every such input named, as a usage error (10); then a step
   naming an input that is not required and has no value, as a configuration error (12), for it is

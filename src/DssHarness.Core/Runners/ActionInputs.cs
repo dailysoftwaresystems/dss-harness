@@ -43,6 +43,52 @@ public enum InputsGivenBy
 }
 
 /// <summary>
+/// How each giver gives an action's inputs their values, as every refusal that says it words it: a person with
+/// <c>--input</c>, an agent's call in its <c>run_runner</c> call's inputs - the one owner of those words, so no refusal
+/// tells an agent's call of an option it never types.
+/// </summary>
+internal static class InputsGiven
+{
+    /// <summary>The tool an agent's call runs a runner with, whose inputs give its values.</summary>
+    private const string Tool = Agents.AgentLegCalls.RunRunnerToolName;
+
+    /// <summary>Where a value <paramref name="by"/> gave came from, as a refusal says it: <c>given with --input</c>, or by an agent's call.</summary>
+    /// <param name="by">Who gave it.</param>
+    public static string Said(this InputsGivenBy by)
+        => by == InputsGivenBy.Agent ? "given by an agent's call" : $"given with {CommandLineInputs.Option}";
+
+    /// <summary>How <paramref name="by"/> gives an input a value, as a refusal says none was given: <c>with --input</c>, or in its call's inputs.</summary>
+    /// <param name="by">Who gives the run its values.</param>
+    public static string Way(this InputsGivenBy by)
+        => by == InputsGivenBy.Agent ? $"in the {Tool} call's inputs" : $"with {CommandLineInputs.Option}";
+
+    /// <summary>How <paramref name="by"/> gives <paramref name="name"/> a value, as a refusal offers it, a clause ready for "or in" to follow.</summary>
+    /// <param name="by">Who gives the run its values.</param>
+    /// <param name="name">The input.</param>
+    public static string Offer(this InputsGivenBy by, string name)
+        => by == InputsGivenBy.Agent ? $"in the {Tool} call's inputs, named '{name}'," : $"with {CommandLineInputs.Option} {name}=<value>";
+
+    /// <summary>Why a runner a run check started is offered none of <paramref name="by"/>'s ways: what it gives reaches only the runner it names.</summary>
+    /// <param name="by">Who gave the run that started the check its values.</param>
+    public static string ReachesOnly(this InputsGivenBy by)
+        => by == InputsGivenBy.Agent
+            ? $"a {Tool} call's inputs reach only the runner it names"
+            : $"{CommandLineInputs.Option} reaches only the runner the command line names";
+
+    /// <summary>What names an input <paramref name="by"/> gave, with its verb, as a refusal of the name says it: <c>--input names</c>, or the call's inputs name.</summary>
+    /// <param name="by">Who gave the values.</param>
+    public static string Naming(this InputsGivenBy by)
+        => by == InputsGivenBy.Agent ? $"the {Tool} call's inputs name" : $"{CommandLineInputs.Option} names";
+
+    /// <summary>That what <paramref name="by"/> gives has nothing to give a value to, as a runner of phases, which declares no inputs, refuses it.</summary>
+    /// <param name="by">Who gave the values.</param>
+    public static string NothingToGive(this InputsGivenBy by)
+        => by == InputsGivenBy.Agent
+            ? $"the {Tool} call's inputs have nothing to give a value to"
+            : $"{CommandLineInputs.Option} has nothing to give a value to";
+}
+
+/// <summary>
 /// The one rule an action's inputs are given their values by - what <c>run --input</c> gave, else what the runner's
 /// <c>.env</c> directory supplies under that name, else the input's own default - and held to what each declares: a
 /// value when it is <c>required</c>, its <c>pattern</c>, and the items its <c>separator</c> parts. What an agent's call
@@ -120,6 +166,10 @@ public static class ActionInputs
     /// <param name="missing">Each required input with no value.</param>
     /// <param name="refused">Each value its input refuses.</param>
     /// <param name="redact">Masks any secret a value quoted in the refusal holds.</param>
+    /// <param name="givenBy">
+    /// Who gives the run its values, which says how a missing one is given: a person with <c>--input</c>, an agent's call
+    /// in its <c>run_runner</c> call's inputs.
+    /// </param>
     /// <exception cref="HarnessException">
     /// An input is missing or refused (<see cref="HarnessExit.UsageError"/>, as every value a run is given that the
     /// action cannot take is): every such input named in one refusal.
@@ -129,7 +179,8 @@ public static class ActionInputs
         string valuesDirectory,
         IReadOnlyList<string> missing,
         IReadOnlyList<string> refused,
-        Func<string, string> redact)
+        Func<string, string> redact,
+        InputsGivenBy givenBy)
     {
         ArgumentNullException.ThrowIfNull(missing);
         ArgumentNullException.ThrowIfNull(refused);
@@ -144,8 +195,8 @@ public static class ActionInputs
 
         if (missing.Count > 0)
         {
-            said.Add($"'{path}' requires input(s) {string.Join(", ", missing)}, and none was given with "
-                + $"{CommandLineInputs.Option}, found in {valuesDirectory} or declared as a default, so its "
+            said.Add($"'{path}' requires input(s) {string.Join(", ", missing)}, and none was given "
+                + $"{givenBy.Way()}, found in {valuesDirectory} or declared as a default, so its "
                 + "steps would run with nothing where a value belongs.");
         }
 
@@ -166,7 +217,11 @@ public static class ActionInputs
     /// <param name="fillable">The names each step's lines can have filled in (<see cref="SuppliedTo"/>).</param>
     /// <param name="values">What the runner value directories hold, for what the refusal says of them.</param>
     /// <param name="valuesDirectory">Where the runner's plain values were read, as the refusal names it.</param>
-    /// <param name="namedOnCommandLine">Whether the command line names the runner, and so reaches it with <c>--input</c>.</param>
+    /// <param name="namedOnCommandLine">
+    /// Whether the run names the runner - the command line, or an agent's <c>run_runner</c> call - and so reaches it with
+    /// the values its giver gives.
+    /// </param>
+    /// <param name="givenBy">Who gives the run its values, which says how one is given: a person with <c>--input</c>, an agent's call in its <c>run_runner</c> call's inputs.</param>
     /// <exception cref="HarnessException">
     /// A step names a declared input this run gave no value (<see cref="HarnessExit.ConfigInvalid"/>: the file names, where
     /// it runs a program, an input it lets go without a value - neither required nor given a default).
@@ -184,7 +239,8 @@ public static class ActionInputs
         Func<ActionStep, IEnumerable<string>> fillable,
         ActionValues values,
         string valuesDirectory,
-        bool namedOnCommandLine)
+        bool namedOnCommandLine,
+        InputsGivenBy givenBy)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(fillable);
@@ -202,7 +258,7 @@ public static class ActionInputs
 
                     throw new HarnessException(
                         HarnessExit.ConfigInvalid,
-                        $"{setting} names '{{{name}}}', {owner}, which has no value: {HowToGive(name, values, valuesDirectory, namedOnCommandLine)}");
+                        $"{setting} names '{{{name}}}', {owner}, which has no value: {HowToGive(name, values, valuesDirectory, namedOnCommandLine, givenBy)}");
                 }
             }
         }
@@ -303,10 +359,11 @@ public static class ActionInputs
     /// Said from what the run read rather than as one sentence for every run, since that sentence was wrong in each of
     /// these: a secret was offered the command line, where it would leak, and the plain values, which refuse a name the
     /// secrets hold; a runner a run check starts was offered <c>--input</c>, which reaches only the runner the command line
-    /// names; a value written under another spelling was asked for where it already was; and "the runner value
-    /// directories" said neither which of the two, nor on which machine.
+    /// names; a value written under another spelling was asked for where it already was; "the runner value directories"
+    /// said neither which of the two, nor on which machine; and an agent's call was offered <c>--input</c>, which it never
+    /// types - its giver says how it gives one (<see cref="InputsGiven.Offer"/>).
     /// </remarks>
-    private static string HowToGive(string name, ActionValues values, string directory, bool namedOnCommandLine)
+    private static string HowToGive(string name, ActionValues values, string directory, bool namedOnCommandLine, InputsGivenBy givenBy)
     {
         if (values.SecretNames.FirstOrDefault(secret => string.Equals(secret, name, StringComparison.OrdinalIgnoreCase)) is { } secret)
         {
@@ -315,9 +372,8 @@ public static class ActionInputs
         }
 
         var ways = namedOnCommandLine
-            ? $"give it one with {CommandLineInputs.Option} {name}=<value> or in {directory}, or declare a default for it."
-            : $"give it one in {directory}, or declare a default for it. A run check started this runner, "
-                + $"and {CommandLineInputs.Option} reaches only the runner the command line names.";
+            ? $"give it one {givenBy.Offer(name)} or in {directory}, or declare a default for it."
+            : $"give it one in {directory}, or declare a default for it. A run check started this runner, and {givenBy.ReachesOnly()}.";
 
         // Matched exactly, as a run line's names are, so a value written under another spelling is there and not read.
         return values.Values.Keys.FirstOrDefault(key => string.Equals(key, name, StringComparison.OrdinalIgnoreCase)) is { } spelled
@@ -379,13 +435,16 @@ public static class ActionInputs
         return resolved;
     }
 
-    /// <summary>Who gave a run's values, and what the giver may not give: the one place an agent's values are held to more than a person's.</summary>
+    /// <summary>
+    /// Who gave a run's values, and what the giver may not give: the one place an agent's values are held to more than a
+    /// person's. How each gives a value is worded by <see cref="InputsGiven"/>.
+    /// </summary>
     /// <param name="By">Who gave them.</param>
     /// <param name="SecretNames">The names the runner's secrets hold on the machine the steps run on; none where its values are another machine's.</param>
     private sealed record Giver(InputsGivenBy By, IReadOnlyCollection<string> SecretNames)
     {
         /// <summary>Where a given value came from, as a refusal says it.</summary>
-        public string Said => By == InputsGivenBy.Agent ? "given by an agent's call" : $"given with {CommandLineInputs.Option}";
+        public string Said => By.Said();
 
         /// <summary>
         /// Why <paramref name="value"/>, given <paramref name="input"/>, is one this giver may not give, as what follows

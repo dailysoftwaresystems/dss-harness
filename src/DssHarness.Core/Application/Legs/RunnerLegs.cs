@@ -362,7 +362,7 @@ public sealed class RunnerLegs(
 
         // And every value given goes to an input a step this run runs reads, asked here for the
         // same reason: once, before any leg's run has begun.
-        CommandLineInputs.RequireRead(runnerName, file, request.Inputs);
+        CommandLineInputs.RequireRead(runnerName, file, request.Inputs, request.InputsGivenBy);
 
         // The runner's own legs when --legs was left out. Resolved here rather than left to the
         // default of every declared leg, because running a benchmark on hosts nobody meant to
@@ -498,7 +498,8 @@ public sealed class RunnerLegs(
             harness.Layout.RunnerEnvDirectory,
             missing,
             refused,
-            values is null ? (Func<string, string>)(said => said) : values.Redact);
+            values is null ? (Func<string, string>)(said => said) : values.Redact,
+            givenBy);
 
         // A step a leg here runs naming an input with no value, refused here as its runner would refuse it, in the same
         // order: once every input is known to have a value it takes, where it needs one.
@@ -509,7 +510,8 @@ public sealed class RunnerLegs(
                 step => ActionInputs.SuppliedTo(values!, resolved, step).Keys,
                 values!,
                 harness.Layout.RunnerEnvDirectory,
-                namedOnCommandLine: true);
+                namedOnCommandLine: true,
+                givenBy);
         }
     }
 
@@ -584,8 +586,13 @@ public sealed class RunnerLegs(
         {
             try
             {
+                // Given none of the run's values, but started by the run its giver started: what it refuses says that
+                // giver's values reach only the runner they name.
                 await runners
-                    .VetAsync(config, RequestFor(work, check, RunnerSelection.Resolve(config, check), built: false, toolchains), cancellationToken)
+                    .VetAsync(
+                        config,
+                        RequestFor(work, check, RunnerSelection.Resolve(config, check), built: false, toolchains) with { InputsGivenBy = givenBy },
+                        cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (HarnessException ex)
@@ -660,7 +667,7 @@ public sealed class RunnerLegs(
 
                     // A check's run is given the same way to run its own checks, to any depth, each knowing the runners
                     // it is confirming for: a chain that led back to one would confirm itself, and is refused.
-                    InvokeRunner = (name, token) => ConfirmAsync(runners, toolchains, config, work, name, building, [runnerName], token),
+                    InvokeRunner = (name, token) => ConfirmAsync(runners, toolchains, config, work, name, building, [runnerName], givenBy, token),
                 },
                 cancellationToken)
             .ConfigureAwait(false);
@@ -691,6 +698,10 @@ public sealed class RunnerLegs(
     /// <param name="runnerName">The runner the check names.</param>
     /// <param name="built">Whether this run built the leg.</param>
     /// <param name="along">The runners whose checks led here, the leg's own runner first.</param>
+    /// <param name="givenBy">
+    /// Who gave the run that started the check its values: none reach the runner the check names, and what it refuses
+    /// says so in that giver's words.
+    /// </param>
     /// <param name="cancellationToken">Stops the run.</param>
     internal static async Task<RunOutcome> ConfirmAsync(
         IRunnerRunService runners,
@@ -700,6 +711,7 @@ public sealed class RunnerLegs(
         string runnerName,
         bool built,
         IReadOnlyList<string> along,
+        InputsGivenBy givenBy,
         CancellationToken cancellationToken)
     {
         if (along.FirstOrDefault(earlier => string.Equals(earlier, runnerName, StringComparison.OrdinalIgnoreCase)) is { } repeated)
@@ -716,7 +728,8 @@ public sealed class RunnerLegs(
                 config,
                 RequestFor(work, runnerName, RunnerSelection.Resolve(config, runnerName), built, toolchains) with
                 {
-                    InvokeRunner = (name, token) => ConfirmAsync(runners, toolchains, config, work, name, built, further, token),
+                    InputsGivenBy = givenBy,
+                    InvokeRunner = (name, token) => ConfirmAsync(runners, toolchains, config, work, name, built, further, givenBy, token),
                 },
                 cancellationToken)
             .ConfigureAwait(false);

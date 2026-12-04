@@ -320,7 +320,8 @@ and every member of its input.
   where it is left out); `inputs` (a list of `name` and `value`, one for each of the runner's action inputs given; the
   rest take what the runner's `.env` supplies, else their defaults). An agent's value never stands in for one the
   runner's `.env` or its secrets supply, and never begins with `-` - which the program it reaches would read as an
-  option - unless the input's declared `pattern` takes it; a person's own `run --input` is held to neither.
+  option - unless the input's declared `pattern` takes it; a person's own `run --input` is held to neither. A
+  refusal of an input with no value, or of a name no step reads, speaks of the call's `inputs`, never `--input`.
 - **Answers:** JSON: `runner`, `legs` and `inputs` said back, then what a run step answers, as `build_leg` gives it; or
   `passed` false and `refused` with why nothing ran.
 - **Reaches:** what a person's `run` of the runner reaches: the runner's own `.env` values and its secrets on the

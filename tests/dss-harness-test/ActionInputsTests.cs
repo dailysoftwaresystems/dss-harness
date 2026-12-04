@@ -175,19 +175,21 @@ public sealed class ActionInputsTests
 
     /// <summary>
     /// Every missing input and every refused value is refused in one usage error, the missing first, with where a value
-    /// could have come from, and a secret a quoted value holds masked; with none, nothing is refused.
+    /// could have come from - as its giver gives one: a person with --input, an agent's call in its run_runner call's
+    /// inputs - and a secret a quoted value holds masked; with none, nothing is refused.
     /// </summary>
     [Fact]
     public void MissingAndRefusedInputs_AreRefusedTogether_AsAUsageError()
     {
-        ActionInputs.Require("compile.yml", "/repo/.harness-config/runner/.env", [], [], text => text);
+        ActionInputs.Require("compile.yml", "/repo/.harness-config/runner/.env", [], [], text => text, InputsGivenBy.Person);
 
         var refusal = Assert.Throws<HarnessException>(() => ActionInputs.Require(
             "compile.yml",
             "/repo/.harness-config/runner/.env",
             ["root", "size (step 'build')"],
             ["input 'token', given with --input, is 'hunter2', which its pattern '[0-9]+' does not match", "input 'sources', given with --input, holds 3 item(s) parted by ' ', and it takes at most 2"],
-            text => text.Replace("hunter2", "***", StringComparison.Ordinal)));
+            text => text.Replace("hunter2", "***", StringComparison.Ordinal),
+            InputsGivenBy.Person));
 
         Assert.Equal(HarnessExit.UsageError, refusal.ExitCode);
         Assert.Equal(
@@ -197,6 +199,21 @@ public sealed class ActionInputsTests
                 + "--input, is '***', which its pattern '[0-9]+' does not match; input 'sources', given with --input, holds 3 "
                 + "item(s) parted by ' ', and it takes at most 2. Nothing was run.",
             refusal.Message);
+
+        // An agent's call never types --input: it is told how it gives one.
+        var agents = Assert.Throws<HarnessException>(() => ActionInputs.Require(
+            "compile.yml",
+            "/repo/.harness-config/runner/.env",
+            ["root"],
+            [],
+            text => text,
+            InputsGivenBy.Agent));
+
+        Assert.Equal(
+            "'compile.yml' requires input(s) root, and none was given in the run_runner call's inputs, found in "
+                + "/repo/.harness-config/runner/.env or declared as a default, so its steps would run with nothing where a value "
+                + "belongs. Nothing was run.",
+            agents.Message);
     }
 
     /// <summary>An action whose inputs are <paramref name="inputs"/>, with one step, 'build', declaring <paramref name="own"/>.</summary>

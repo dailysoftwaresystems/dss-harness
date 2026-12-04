@@ -50,8 +50,9 @@ public sealed record RunnerRunRequest
     public InputsGivenBy InputsGivenBy { get; init; }
 
     /// <summary>
-    /// Whether the command line named this runner, and so reaches it with <c>run --input</c>: false for
-    /// a runner a run check starts, whose refusals then never offer a value that way.
+    /// Whether the run named this runner - the command line, or an agent's <c>run_runner</c> call - and so
+    /// reaches it with the values its giver gives (<see cref="InputsGivenBy"/>): false for a runner a run
+    /// check starts, whose refusals then never offer a value that way.
     /// </summary>
     public bool NamedOnCommandLine { get; init; }
 
@@ -755,7 +756,7 @@ public sealed class RunnerRunService(
 
         if (runner.Action is not { Length: > 0 } action)
         {
-            CommandLineInputs.RequireDeclared(request.RunnerName, file: null, request.Inputs);
+            CommandLineInputs.RequireDeclared(request.RunnerName, file: null, request.Inputs, request.InputsGivenBy);
 
             // Refused as 'run' refuses it before anything starts, and here as well, so no leg runs the
             // runner's phases while the command line said to run a step of an action it does not have.
@@ -782,7 +783,7 @@ public sealed class RunnerRunService(
 
         // 'run' refuses these before anything starts; refused here as well, so a value given for
         // an input no step this run runs reads cannot reach a leg as though it had been used.
-        CommandLineInputs.RequireRead(request.RunnerName, chosen, request.Inputs);
+        CommandLineInputs.RequireRead(request.RunnerName, chosen, request.Inputs, request.InputsGivenBy);
 
         // The steps this leg's operating system runs, taken before anything else reads the file:
         // the policy vets, the names are demanded and the phases are made from what will run, so
@@ -806,7 +807,7 @@ public sealed class RunnerRunService(
         // and refused here as well, as the last line of defence, by the values of the machine this leg runs on.
         var resolved = ActionInputs.Resolve(file, request.Inputs, values.Supplied, request.InputsGivenBy, values.SecretNames);
 
-        ActionInputs.Require(file.Path, request.Layout.RunnerEnvDirectory, resolved.Missing, resolved.Refused, values.Redact);
+        ActionInputs.Require(file.Path, request.Layout.RunnerEnvDirectory, resolved.Missing, resolved.Refused, values.Redact, request.InputsGivenBy);
 
         // What each step's lines can have filled in, and so what every check below judges them
         // by: the one set the expansion fills them from.
@@ -815,7 +816,7 @@ public sealed class RunnerRunService(
         var scratch = ScratchFor(request, file.DirectoryName);
 
         // Before the tool policy and before RefuseUnknownNames, for the reasons it gives.
-        ActionInputs.RefuseUnvalued(file, step => SuppliedTo(step).Keys, values, request.Layout.RunnerEnvDirectory, request.NamedOnCommandLine);
+        ActionInputs.RefuseUnvalued(file, step => SuppliedTo(step).Keys, values, request.Layout.RunnerEnvDirectory, request.NamedOnCommandLine, request.InputsGivenBy);
 
         // Before anything starts, and over the whole file rather than step by step: a file whose
         // last step names an undeclared program is refused with its first step not yet run. Each
