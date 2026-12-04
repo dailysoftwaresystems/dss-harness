@@ -2915,12 +2915,13 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// A launch whose run was given an isolation that starts none inside a layer of its own - macOS's sandbox - starts Claude
-    /// Code's own process outside it, where it reads its login and key, and hands it no command: no shell of Claude Code's
-    /// own and no file tool is given (<c>--tools ""</c>), every command and file of the agent's the runtime's, served by the
-    /// engine's tool server and run under the isolation of the agent's commands. Nothing hands a command over - no shell
-    /// prefix, no isolation file, no receipts, no temporary directory of the launch's - nothing is said of a command run
-    /// outside, and Claude Code's own sandbox is left to the user's settings, for it has no shell to hold.
+    /// A launch whose run was given no isolation for Claude Code's own process - where the mechanism starts none inside a
+    /// layer of its own, macOS's sandbox, it runs outside every layer - starts that process outside, where it reads its
+    /// login and key: no shell of Claude Code's own and no file tool is given (<c>--tools ""</c>), every file the agent
+    /// reads or writes the runtime's, served by the engine's tool server, and no agent runs a command. Nothing hands a
+    /// command over - no shell prefix, no isolation file, no receipts, no temporary directory of the launch's - nothing is
+    /// said of a command run outside, and Claude Code's own sandbox is left to the user's settings, for it has no shell to
+    /// hold.
     /// </summary>
     [Fact]
     public async Task UnderAMechanismThatStartsNoneInside_ClaudeCodeRunsOutside_GivenNoShellOrFileOfItsOwn()
@@ -2928,10 +2929,9 @@ public sealed class ClaudeCodeClientTests : IDisposable
         using var kit = new Kit();
         kit.Script([new JsonObject()]);
         var mechanism = new PassThroughMechanism { Unnested = DssHarness.Core.Processes.SandboxExec.NoSandboxInside };
-        var commands = new DssHarness.Core.Processes.IsolationProfile([new DssHarness.Core.Processes.IsolatedPath("/home/me/.claude", Directory: true)], []) { Temp = "/home/me/.cache/dssharness-isolation/tmp/abc" };
         var sink = new Sink();
 
-        var result = await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, commands, null, null).Processes }, sink, Token);
+        var result = await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, null, null).ForClaudeCode }, sink, Token);
 
         var request = Assert.Single(kit.Runner.Requests);
         var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;
@@ -2969,13 +2969,12 @@ public sealed class ClaudeCodeClientTests : IDisposable
         using var kit = new Kit();
         kit.Script([new JsonObject()]);
         var mechanism = new PassThroughMechanism();
-        var commands = new DssHarness.Core.Processes.IsolationProfile([new DssHarness.Core.Processes.IsolatedPath(kit.ClaudeDirectory, Directory: true)], []);
         var claudeTemp = Path.Combine(kit.Temp.Path, "the-run", DssHarness.Core.Repository.HarnessLayout.OrchestratorTempDirectoryName, "a1b2c3d4e5f6-" + DssHarness.Core.Agents.Isolation.AgentIsolation.ClaudeCodeTempDirectory);
         var outer = new DssHarness.Core.Processes.IsolationProfile([], [new DssHarness.Core.Processes.IsolatedWrite(kit.ClaudeDirectory, Directory: true, Writable: true)]) { Outer = true, Temp = claudeTemp };
         Directory.Delete(kit.ClaudeDirectory);
         var sink = new Sink();
 
-        var result = await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, commands, null, null) { ClaudeCode = outer }.Processes }, sink, Token);
+        var result = await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, null, null) { ClaudeCode = outer }.ForClaudeCode }, sink, Token);
 
         var request = Assert.Single(kit.Runner.Requests);
         var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;
@@ -2993,9 +2992,9 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// Under a mechanism that takes no command handed to it one by one - MXC's on Windows - a launch runs Claude Code's whole
-    /// process inside, with the profile that reads its directories, its own sandbox turned off, and no tool of its own: no
-    /// prefix, no isolation file, its commands and files the runtime's as on every machine.
+    /// Under a mechanism that runs a program whole inside one placement of it - MXC's on Windows - a launch runs Claude
+    /// Code's whole process inside, with the profile that reads its directories, its own sandbox turned off, and no tool of
+    /// its own: no prefix, no isolation file, the files the agent reads and writes the runtime's as on every machine.
     /// </summary>
     [Fact]
     public async Task UnderAMechanismTakingNoHandedCommand_ALaunchRunsWholeInside_HandingNothingOver()
@@ -3003,10 +3002,9 @@ public sealed class ClaudeCodeClientTests : IDisposable
         using var kit = new Kit();
         kit.Script([new JsonObject()]);
         var mechanism = new PassThroughMechanism { TakesHandedCommands = false, OwnTemp = true };
-        var commands = new DssHarness.Core.Processes.IsolationProfile([new DssHarness.Core.Processes.IsolatedPath("/home/me/.claude", Directory: true)], []);
         var whole = new DssHarness.Core.Processes.IsolationProfile([], []);
 
-        await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, commands, null, null) { ClaudeCode = whole }.Processes }, new Sink(), Token);
+        await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, null, null) { ClaudeCode = whole }.ForClaudeCode }, new Sink(), Token);
 
         var request = Assert.Single(kit.Runner.Requests);
         var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;

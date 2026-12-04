@@ -1,22 +1,22 @@
-using System.Text.RegularExpressions;
-using DssHarness.Core.Text;
+using DssHarness.Core.Agents.Policy;
 
 namespace DssHarness.Core.Testing.Shards;
 
 /// <summary>
 /// How a command starts one of Python's modules: by Python's program, with the options Python takes before the module,
 /// then <c>-m</c> and the module's name. The one owner of reading Python's own command line for the strategies of its test
-/// runners (pytest's, unittest's).
+/// runners (pytest's, unittest's), by the one owner of Python's options (<see cref="CommandAnalysis.PythonValued"/>,
+/// <see cref="CommandAnalysis.PythonFlags"/>).
 /// </summary>
 internal static class PythonStart
 {
-    /// <summary>The programs Python is started by, however its version is spelled.</summary>
-    private static readonly Regex Program = LinearRegex.Compile(@"^python(\d+(\.\d+)*)?$");
+    /// <summary>Python's options with which it prints and ends, or stays when its module ends: no module's tests are run past one.</summary>
+    private static readonly string[] Stops = ["-h", "-?", "-i", "-V", "--help", "--help-env", "--help-xoptions", "--help-all", "--version"];
 
     private static readonly RunnerOptions Options = new()
     {
-        Valued = RunnerOptions.Set("-X -W --check-hash-based-pycs"),
-        Flags = RunnerOptions.Set("-B -I -E -O -q -s -u -v -x -P -b"),
+        Valued = CommandAnalysis.PythonValued.ToHashSet(StringComparer.Ordinal),
+        Flags = CommandAnalysis.PythonFlags.Except(Stops, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal),
     };
 
     /// <summary>
@@ -75,17 +75,16 @@ internal static class PythonStart
     }
 
     /// <summary>
-    /// Whether <paramref name="program"/> is Python's, by its name in any case, a Windows program's end folded away: the program
-    /// whose words <see cref="Of"/> reads for a module's tests.
+    /// Whether <paramref name="program"/> is Python's: by its name as a program's is read (<see cref="CommandAnalysis.Name"/>),
+    /// in any case and with its version after it (<see cref="CommandAnalysis.IsVersionOf"/>) - the program whose words
+    /// <see cref="Of"/> reads for a module's tests.
     /// </summary>
     /// <param name="program">The program, by its name or its path.</param>
     public static bool Reads(string program)
     {
         ArgumentNullException.ThrowIfNull(program);
 
-        var name = Path.GetFileName(program.Replace('\\', '/'));
-
-        return Program.IsMatch((name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name).ToLowerInvariant());
+        return CommandAnalysis.IsVersionOf(CommandAnalysis.Name(program), "python");
     }
 
     /// <summary>Python's own options of a start <see cref="Of"/> read: what comes before <c>-m</c> and the module.</summary>

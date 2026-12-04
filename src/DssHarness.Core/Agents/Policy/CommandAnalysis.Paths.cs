@@ -40,7 +40,7 @@ public static partial class CommandAnalysis
     /// <param name="lists">
     /// Whether each part of every path read that a <c>:</c> or a <c>;</c> separates is a path too, as it is to a container
     /// engine's <c>source:target</c> and to a search path's list of directories - a drive's own colon kept with its path
-    /// (<c>C:\x</c>): false for a command an agent runs, whose rules read the word whole.
+    /// (<c>C:\x</c>): false where a word is read whole.
     /// </param>
     /// <param name="quoted">
     /// How each of the word's characters stands to the shell (<see cref="WordQuoting"/>), or null where its spelling was

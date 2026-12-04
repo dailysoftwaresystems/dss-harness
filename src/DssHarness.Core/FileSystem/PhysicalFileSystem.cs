@@ -320,6 +320,15 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     public IEnumerable<string> EnumerateFiles(string path, bool recursive)
         => Walk(path, recursive, (ref FileSystemEntry entry) => !entry.IsDirectory, (ref FileSystemEntry entry) => entry.ToSpecifiedFullPath());
 
+    /// <inheritdoc/>
+    /// <remarks>Nothing is hidden here, so none is told.</remarks>
+    public IEnumerable<string> EnumerateFiles(string path, bool recursive, Action<string> hidden)
+    {
+        ArgumentNullException.ThrowIfNull(hidden);
+
+        return EnumerateFiles(path, recursive);
+    }
+
     public IEnumerable<string> EnumerateReachableFiles(string path, Action<string, Exception> unread)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);

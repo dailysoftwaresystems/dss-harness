@@ -23,7 +23,7 @@ public static class AgentStepGround
     /// older tool wrote with no tree reads the main checkout alone. Every agent reads the run's inputs
     /// (<see cref="OrchestratorLayout.InputsDirectoryOf"/>), the copies of the files the run's own file inputs named as it
     /// started, which its steps read for those inputs, wherever its own tree was cut from. The tool's own state under each
-    /// tree it touches - its worktree, and always the main checkout, whose run records and other worktrees a command reaches
+    /// tree it touches - its worktree, and always the main checkout, whose run records and other worktrees a write reaches
     /// from the worktree - git's own files beneath both under the worktree rules, and every credential slot of the main
     /// checkout (<see cref="HarnessLayout.SecretSlotDirectoriesUnder"/>), every Claude Code directory and every place the
     /// user keeps credentials in, no action of the agent's reaches.
@@ -63,7 +63,7 @@ public static class AgentStepGround
         var policy = config.AgentPolicy ?? new AgentPolicyConfig();
 
         // Every tree the agent touches: its worktree where it has one, and always the main checkout it was made from, whose
-        // state - the run's records among it - and whose git's own files a command's write reaches from the worktree.
+        // state - the run's records among it - and whose git's own files a file tool's write reaches from the worktree.
         IReadOnlyList<string> trees = workspace.Worktree is { Length: > 0 } worktree ? Distinct([worktree, workspace.MainCheckout]) : [workspace.MainCheckout];
 
         // The capabilities its definition names - all four where it names none - less the web where this run is given

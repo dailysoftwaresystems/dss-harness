@@ -244,12 +244,12 @@ public sealed class AgentStepGroundTests
     }
 
     /// <summary>
-    /// From a worktree, a command's write reaches none of the main checkout's own: its git's files - the hooks every
+    /// From a worktree, a file tool's write reaches none of the main checkout's own: its git's files - the hooks every
     /// worktree runs - the run's records, another agent's worktree; the agent's own worktree and its work directory,
     /// under the run's records, it writes.
     /// </summary>
     [Fact]
-    public void AWorktreeStepsCommand_WritesNoneOfTheMainCheckoutsOwn_ItsWorktreeAndWorkDirectoryItWrites()
+    public void AWorktreeStepsWrite_ReachesNoneOfTheMainCheckoutsOwn_ItsWorktreeAndWorkDirectoryItWrites()
     {
         using var main = new TempDirectory();
         var worktree = Path.Combine(main.Path, ".harness-config", "worktrees", "w1");
@@ -272,21 +272,20 @@ public sealed class AgentStepGroundTests
         var policy = new AgentPolicy(new PhysicalFileSystem(FilePermissionsFactory.Create()), HostDoubles.Platform(), ground);
         var whole = Path.GetFullPath(main.Path).Replace('\\', '/');
 
-        foreach (var (command, rule) in new[]
+        foreach (var (path, rule) in new[]
         {
-            ("echo x > ../../../.git/hooks/pre-commit", AgentPolicy.GitsOwnRule),
-            ($"echo x > {whole}/.git/hooks/pre-commit", AgentPolicy.GitsOwnRule),
-            ($"cp -t {whole}/.git/hooks pre-commit", AgentPolicy.GitsOwnRule),
-            ($"echo x > {whole}/.orchestrators/r1/flow.json", "the tool's own state"),
-            ($"echo x > {whole}/.harness-config/worktrees/w2/f", "the tool's own state"),
+            ("../../../.git/hooks/pre-commit", AgentPolicy.GitsOwnRule),
+            ($"{whole}/.git/hooks/pre-commit", AgentPolicy.GitsOwnRule),
+            ($"{whole}/.orchestrators/r1/flow.json", "the tool's own state"),
+            ($"{whole}/.harness-config/worktrees/w2/f", "the tool's own state"),
         })
         {
-            Assert.Equal(rule, Assert.IsType<AgentPolicyAnswer.Denied>(policy.Run(command)).Rule);
+            Assert.Equal(rule, Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(path)).Rule);
         }
 
-        foreach (var command in new[] { "echo x > notes.md", $"echo x > {work.Replace('\\', '/')}/notes.md", "cp a.txt b.txt" })
+        foreach (var path in new[] { "notes.md", $"{work.Replace('\\', '/')}/notes.md" })
         {
-            Assert.Equal(AgentPolicyAnswer.Allow, policy.Run(command));
+            Assert.Equal(AgentPolicyAnswer.Allow, policy.Write(path));
         }
     }
 

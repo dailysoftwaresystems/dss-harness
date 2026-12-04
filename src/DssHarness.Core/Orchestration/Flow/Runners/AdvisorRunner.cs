@@ -114,8 +114,9 @@ public sealed class AdvisorRunner(
         var files = WorkflowNamedFiles.OfRun(fileSystem, platform.PathComparison, layout);
 
         // The advisor's own definition and prompt, read as the definition's check reads them - the file the
-        // orchestrator names, which the check holds to be there.
-        var (definition, problems) = AgentDefinitionParser.Parse(files.ReadText(context.Layout, call.Workflow, $"agents/{call.Advisor.Agent}.md", "an agent definition"), call.Advisor.Agent);
+        // orchestrator names, which the check holds to be there; a remote workflow's from the run's own copy, as an
+        // earlier release may have kept it.
+        var (definition, problems) = AgentDefinitionParser.Parse(files.ReadText(context.Layout, call.Workflow, $"agents/{call.Advisor.Agent}.md", "an agent definition"), call.Advisor.Agent, DefinitionReading.OfRun(call.Workflow));
 
         if (problems.Count > 0 || definition is null)
         {
@@ -170,8 +171,8 @@ public sealed class AdvisorRunner(
             launch.CredentialPlaces(context.Config),
             readsOnly: true);
 
-        // An advisor that may run no command - one that only reads, the shipped one among them - needs no isolation and
-        // advises on any machine. One a repository's own definition gives run is given the leg tools, which build and test:
+        // An advisor not given run - one that only reads, the shipped one among them - needs no isolation and advises on
+        // any machine. One a repository's own definition gives run is given the leg tools, which build and test:
         // where agentPolicy.isolation is required and this machine has no isolation, no advice is obtained, and why is said.
         using var isolated = await launch.IsolationAsync(context.Config, ground, context.Layout, directory, cancellationToken).ConfigureAwait(false);
 

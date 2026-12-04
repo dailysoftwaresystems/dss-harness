@@ -3,8 +3,8 @@ namespace DssHarness.Core.Agents.Policy;
 /// <summary>Where a rule that refused an action comes from, as its denial is said.</summary>
 public enum AgentPolicySource
 {
-    /// <summary>A rule this tool itself holds, no configuration's and no agent's: the root actions, the credential
-    /// slots, an agent's writable roots.</summary>
+    /// <summary>A rule this tool itself holds, no configuration's and no agent's: no agent while it runs elevated, the
+    /// credential slots, an agent's writable roots.</summary>
     Builtin,
 
     /// <summary><c>agentPolicy.restrictions</c> in config.json.</summary>
@@ -81,75 +81,8 @@ public abstract record AgentPolicyAnswer
     public static readonly AgentPolicyAnswer Allow = new Allowed();
 }
 
-/// <summary>One way <c>gh</c> merges or starts CI, refused by the worktree rules (<see cref="AgentPolicy.GhCiReaches"/>).</summary>
-/// <param name="Reached">
-/// The REST endpoint, as it ends a path - <c>&lt;n&gt;</c> standing for any one segment, and a last <c>/**</c> for any path
-/// beneath it - or the GraphQL mutation's name.
-/// </param>
-/// <param name="Mutation">Whether <paramref name="Reached"/> is a GraphQL mutation rather than a REST endpoint.</param>
-/// <param name="Commands">The <c>gh</c> commands that reach it, each by its command's path; none where only <c>gh api</c> does.</param>
-/// <param name="Writes">Whether the REST endpoint merges or starts CI only where the request writes, reading it allowed.</param>
-public sealed record GhCiReach(string Reached, bool Mutation, IReadOnlyList<string> Commands, bool Writes = false);
-
-/// <summary>
-/// How the command line of a verb that opens no name of the work tree of its own names what it opens: a file it reads or
-/// writes, a repository it reaches at a path on this machine (<see cref="AgentPolicy.GitNamingForms"/>).
-/// </summary>
-/// <param name="Options">
-/// The options whose value is such a name, each as git spells it whole: a long one given its value as the next word or after
-/// a <c>=</c>, by its whole name or any start of it, as git takes a start for the option it begins; a short one given its
-/// value as the next word or glued to it, alone or in a cluster of short options.
-/// </param>
-/// <param name="Operands">
-/// Whether each word that is no option names one - a value an option takes as the next word among them, weighed all the
-/// same - and every word after a <c>--</c> or a <c>--end-of-options</c>.
-/// </param>
-/// <param name="Repository">
-/// Where what it names are repositories, which of its words name one, by git's own grammar (<see cref="GitRepositoryWords"/>):
-/// an address git reaches by another transport than a path on this machine names none (<see cref="Git.GitTransport.Of"/>),
-/// and a <c>file://</c> address names the path after it; null where what it names are no repositories.
-/// </param>
-/// <param name="Always">Whether every form of it opens a name of the work tree, or makes a work tree, whatever it names.</param>
-/// <param name="Unweighed">The options that let its input name what it opens, where no name is there to weigh; none where null.</param>
-public sealed record GitNamedForm(IReadOnlyList<string> Options, bool Operands = false, GitRepositoryWords? Repository = null, bool Always = false, IReadOnlyList<string>? Unweighed = null);
-
-/// <summary>
-/// Which words of a verb that reaches repositories name one it reaches, by git's own grammar
-/// (<see cref="GitNamedForm.Repository"/>), besides the options of its form (<see cref="GitNamedForm.Options"/>), and what
-/// it reaches where they name none: the operand at <paramref name="At"/>, or every one from it on, counted past its options
-/// and the values they take, each looked up as <paramref name="Lookup"/> says - as a configured remote or group alone where
-/// an option of <paramref name="Configured"/> is given; every configured remote its skip settings leave where an option of
-/// <paramref name="All"/> is; and where no word names one, what git reaches then (<paramref name="Unnamed"/>). Where it has
-/// subcommands, its first operand names one, whose own grammar reads the words after it, and a subcommand not listed
-/// reaches none. Every other operand - a refspec, a pattern, a subcommand's word, a remote's name a subcommand reads or
-/// writes its configuration by - names no repository. Which addresses each word and default reaches is git's own answer,
-/// asked of git (<see cref="Git.GitRemotes.Chosen"/>).
-/// </summary>
-/// <param name="Valued">
-/// The options that take a value, as the next word where it is neither glued nor after a <c>=</c>, which names nothing it
-/// reaches: each as git spells it whole, a long one by any start of its name, a short one alone or last in a cluster.
-/// </param>
-/// <param name="At">The operand that names the repository, counted from zero.</param>
-/// <param name="Every">Whether every operand from <paramref name="At"/> on names one.</param>
-/// <param name="Lookup">How git looks each such word up: a remote's name first, a group's too, a configured remote or group alone, or an address alone.</param>
-/// <param name="All">The options with which git reaches every configured remote its skip settings leave: each as <paramref name="Valued"/> spells one; none where null.</param>
-/// <param name="Configured">The options with which git takes each operand for a configured remote or group alone, and refuses any other: each as <paramref name="Valued"/> spells one; none where null.</param>
-/// <param name="Unnamed">What git reaches where no word names a repository.</param>
-/// <param name="Push">Whether it reaches the addresses a remote pushes to, weighed beside the one it fetches from.</param>
-/// <param name="Subcommands">The subcommands its first operand names that reach a repository by what they name, each with its grammar; none where null.</param>
-public sealed record GitRepositoryWords(
-    IReadOnlyList<string> Valued,
-    int At = 0,
-    bool Every = false,
-    Git.GitWordLookup Lookup = Git.GitWordLookup.Remote,
-    IReadOnlyList<string>? All = null,
-    IReadOnlyList<string>? Configured = null,
-    Git.GitRemoteDefault Unnamed = Git.GitRemoteDefault.None,
-    bool Push = false,
-    IReadOnlyDictionary<string, GitRepositoryWords>? Subcommands = null);
-
 /// <summary>One restriction, as the policy holds it: the rule's whole string, and where it comes from.</summary>
-/// <param name="Text">The rule, one string: <c>Run(git push *)</c>, <c>Write(.github/**)</c>, <c>Read(secrets/**)</c>.</param>
+/// <param name="Text">The rule, one string: <c>Write(.github/**)</c>, <c>Read(secrets/**)</c>, <c>Web(pastebin.com)</c>.</param>
 /// <param name="Source">Where <paramref name="Text"/> is declared.</param>
 public sealed record AgentRestriction(string Text, AgentPolicySource Source);
 
@@ -159,7 +92,7 @@ public sealed record AgentRestriction(string Text, AgentPolicySource Source);
 /// until then nothing builds one but a test.
 /// </summary>
 /// <param name="WorkingDirectory">
-/// Where the agent's commands and relative paths resolve: its worktree - an agent that only reads
+/// Where the agent's relative paths resolve: its worktree - an agent that only reads
 /// has one of its own too - or its own work directory for the reporter.
 /// </param>
 /// <param name="ReadRoots">
@@ -172,15 +105,15 @@ public sealed record AgentRestriction(string Text, AgentPolicySource Source);
 /// </param>
 /// <param name="SlotDirectories">
 /// The credential slots, as absolute directories of the main checkout: no file tool reads or writes
-/// one, and no command names one. <c>HarnessLayout.SecretSlots</c> names them.
+/// one. <c>HarnessLayout.SecretSlots</c> names them.
 /// </param>
 /// <param name="ClaudeCodeDirectories">
-/// Every Claude Code directory a client of this run uses, and the tool's own process's: no command of
-/// an agent names one.
+/// Every Claude Code directory a client of this run uses, and the tool's own process's: no file tool of
+/// an agent reads or writes one.
 /// </param>
 /// <param name="CredentialPlaces">
 /// Every place the user keeps credentials in on this machine (<c>Isolation.UserCredentials</c>): no file tool of an
-/// agent reads or writes one, no command names one, and no isolated command reads one but the files each leaves read.
+/// agent reads or writes one, and no isolated command reads one but the files each leaves read.
 /// </param>
 /// <param name="Restrictions">
 /// Every restriction that applies to this agent, all applied together: the configuration's, the
@@ -190,7 +123,7 @@ public sealed record AgentRestriction(string Text, AgentPolicySource Source);
 /// What the agent may do: its definition's <c>capabilities</c>, less what its client cannot - the
 /// web where the client has no key of its own for it. The one source both of the tools a launch
 /// offers and of whether the agent has the web at all: without <c>web</c> every web request is
-/// refused, a page and a command that runs a program which fetches alike.
+/// refused.
 /// </param>
 /// <param name="WebDomains">
 /// <c>agentPolicy.webDomains</c>: the allow list the host of every page an agent reads, and of every
@@ -207,13 +140,11 @@ public sealed record AgentRestriction(string Text, AgentPolicySource Source);
 /// </param>
 /// <param name="ReporterRoot">
 /// The one root the run's reporter may read, where this agent is one: reads outside it are denied,
-/// and with it no command, no write and no web runs at all. Null for every other agent.
+/// and with it no write and no web runs at all. Null for every other agent.
 /// </param>
 /// <param name="WorktreeRules">
 /// Whether the worktree rules are on (<c>agentPolicy.worktreeRules</c>, which the configuration
-/// holds on where nothing is said). The tool's own verbs and <c>run-side-task</c> are refused
-/// whatever this says - to a step's agent; a side-task's ground (<see cref="SideTask"/>) holds the
-/// verbs open to it as the person's own session's are, <c>run-side-task</c> excepted.
+/// holds on where nothing is said).
 /// </param>
 /// <param name="ProtectedPaths">
 /// Whether Claude Code's protected paths are refused on every client
@@ -225,10 +156,8 @@ public sealed record AgentRestriction(string Text, AgentPolicySource Source);
 /// agent's own work directory excepted, for it is a writable root.
 /// </param>
 /// <param name="SideTask">
-/// Whether this agent is a side-task's, outside every workflow: the main checkout is its writable root, every limit of
-/// a run's is dropped but the built-in refusals, and this tool's own verbs are open to it as the person's own session's
-/// are - <c>run-side-task</c> alone stays refused, for an agent does not start another agent. False for every step of
-/// every run, whose agent does not move its own run.
+/// Whether this agent is a side-task's, outside every workflow: the main checkout is its writable root, and every limit
+/// of a run's is dropped but the built-in refusals. False for every step of every run.
 /// </param>
 public sealed record AgentPolicyGround(
     string WorkingDirectory,
@@ -248,10 +177,10 @@ public sealed record AgentPolicyGround(
     bool SideTask = false)
 {
     /// <summary>
-    /// The name of the run whose owner is live over the tree a side-task works on, asked where a command of its agent's
-    /// would write the git state the run works over (<see cref="AgentPolicy.LiveRunHeld"/>) - or null where none is; null
-    /// on every step's ground, whose agent does not work beside a run over the main tree. Checked at each call, so a run
-    /// that starts while the chat is open is held to from its first step and one that ends releases it.
+    /// The name of the run whose owner is live over the tree a side-task works on, asked where a file tool of its agent's
+    /// wrote the configuration the run's steps read (<see cref="Runtime.AfterWrites.ConfigurationNotice"/>) - or null where
+    /// none is; null on every step's ground, whose agent does not work beside a run over the main tree. Asked at each
+    /// write, so a run that starts while the chat is open is told of from its first step and one that ends no more.
     /// </summary>
     public Func<string?>? LiveRun { get; init; }
 
@@ -260,13 +189,6 @@ public sealed record AgentPolicyGround(
 
     /// <inheritdoc cref="AgentPolicyGround" path="/param[@name='Writes']"/>
     public IReadOnlyList<string>? Writes { get; init => field = Listed(value, nameof(Writes)); } = Listed(Writes, nameof(Writes));
-
-    /// <summary>
-    /// The PATH the agent's commands find their programs on, which the policy looks a program up on where what it decides
-    /// rests on the program itself - a git command that is a program of git's own rather than an alias, a Windows program
-    /// that expands its own words; null where it is this process's own, which every agent's child inherits.
-    /// </summary>
-    public string? ProgramPath { get; init; }
 
     /// <summary>
     /// Every tree the agent touches - its worktree and the main checkout it was made from, or the main checkout alone -

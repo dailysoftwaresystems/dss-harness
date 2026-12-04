@@ -9,8 +9,8 @@ namespace DssHarness.Core.Agents;
 /// What the process tree says of this process: the nearest ancestor of it - its parent, that one's parent, and on up -
 /// that is a process of this tool's, and so the engine an agent's child was started under; or why the tree could not be
 /// read. The second way a command tells it runs under an agent, beside the mark every agent's child is given
-/// (<see cref="AgentChildEnvironment.AgentMarker"/>), which a child can take away in forms no policy reads: the tree
-/// holds whatever the child's environment says. A process detached from the agent's tree - started by <c>at</c>, a
+/// (<see cref="AgentChildEnvironment.AgentMarker"/>), which a child can take away from what it starts: the tree holds
+/// whatever the child's environment says. A process detached from the agent's tree - started by <c>at</c>, a
 /// <c>tmux</c> server, a double fork - has no such ancestor, and is told by the mark alone.
 /// </summary>
 /// <param name="processes">The machine's process table.</param>

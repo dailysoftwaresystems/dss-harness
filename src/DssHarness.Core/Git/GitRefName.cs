@@ -34,6 +34,13 @@ public static class GitRefName
         };
     }
 
+    /// <summary>
+    /// The help name of a command's option or argument that takes a commit's name it hands git as a revision: so the
+    /// person reads <c>--base &lt;commit&gt;</c>, and a tool that gives the option an agent's word holds the word to
+    /// <see cref="CommitProblem"/>.
+    /// </summary>
+    public const string CommitHelpName = "commit";
+
     /// <summary>What names a commit, as a refusal of any other name says it.</summary>
     public const string CommitNamed = "a hash, a branch, a tag or HEAD, each with ~N or ^N to step to an ancestor (HEAD~2)";
 

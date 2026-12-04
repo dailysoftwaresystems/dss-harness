@@ -85,7 +85,16 @@ internal sealed class TimerClock(IReadOnlyCollection<TimeSpan>? holds = null) : 
         }
     }
 
-    public override void Advance(TimeSpan by)
+    public override void Advance(TimeSpan by) => _ = Move(by);
+
+    /// <summary>
+    /// Moves the clock as <see cref="Advance"/> does, completing once the callback of every timer the move fired has run:
+    /// so what those timers cancel is cancelled before the test goes on.
+    /// </summary>
+    public override Task AdvanceAsync(TimeSpan by) => Move(by);
+
+    /// <summary>Moves the clock by <paramref name="by"/>, firing each timer it passes; completes once each one's callback has run.</summary>
+    private Task Move(TimeSpan by)
     {
         List<Pending> due;
 
@@ -101,10 +110,28 @@ internal sealed class TimerClock(IReadOnlyCollection<TimeSpan>? holds = null) : 
             }
         }
 
+        var ran = new List<Task>(due.Count);
+
         foreach (var timer in due)
         {
-            ThreadPool.QueueUserWorkItem(_ => timer.Callback(timer.State));
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            ran.Add(done.Task);
+
+            // A callback that throws still ends the wait for it, and throws where a timer's would: on the pool.
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    timer.Callback(timer.State);
+                }
+                finally
+                {
+                    done.SetResult();
+                }
+            });
         }
+
+        return Task.WhenAll(ran);
     }
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)

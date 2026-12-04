@@ -70,7 +70,7 @@ public sealed partial class HelpTests
                 + "does, each bounded as a leg step is - its legs' own bounds, the step's stallSeconds, timeoutMinutes and budget; "
                 + "agentPolicy.commandTimeoutSeconds and maxCommandTimeoutSeconds are retired and refused, and so is a Run(...) rule, each saying "
                 + "what to delete. A call of a tool an earlier release gave - run_command, which a conversation that release began still "
-                + "declares - is refused, saying what does its work now. The environment of harness_read's child, and the claude child's before "
+                + "declares - is refused, saying which of the step's own tools do its work now. The environment of harness_read's child, and the claude child's before "
                 + "its own names are set, loses every name the configuration appoints",
             prose,
             StringComparison.Ordinal);
@@ -108,8 +108,9 @@ public sealed partial class HelpTests
                 + "check-anchor-balance, check-anchor-arms, check-anchor-citations, validate-workflow, check-root-litter, list-worktree, list-orchestrator, "
                 + "list-side-tasks, verify-git, help - as a child of the tool in the agent's working directory, run as a phase is, with the environment every "
                 + "child of an agent has, and answers with what the verb answers, its JSON document where it has one; each of the verb's options is a member "
-                + "of its own, a text that begins with '-' or '@' is refused, and so are every other verb and an option that reaches GitHub or a host with the "
-                + "person's own access, each with why; every git the verb runs meets a tree an isolated agent works over through its mirror, by the "
+                + "of its own, a text that begins with '-' or '@' is refused, a commit's name it hands git (check-anchor-balance's base) is held to a ref's "
+                + "name or a hash with steps to an ancestor as git_history's is, and so are every other verb and an option that reaches GitHub or a host "
+                + "with the person's own access refused, each with why; every git the verb runs meets a tree an isolated agent works over through its mirror, by the "
                 + "pins the launch recorded, and runs no filter the configuration names.",
             prose,
             StringComparison.Ordinal);
@@ -139,7 +140,7 @@ public sealed partial class HelpTests
         Assert.Contains("A step whose graph is tools - a graphify-codebase step upstream of it, 'help workflows' - is offered the graph tool among these, under read, with the operations its agent's capabilities give, edit among them where it may write, and map and pack where it has a map or a pack, which serve the run's map and its context pack by page, from page 1 - its first message pushed neither, unless its graphPromptTokens pushes the pack;", prose, StringComparison.Ordinal);
         Assert.Contains("and the reads it makes already answer from the graph, so the step learns the structure in the calls it makes anyway: search_files gives each hit inside a declaration of a file the graph parsed under that declaration's line - handle, kind, signature and path:start-end #hash, as the graph names a node, the innermost that holds the hit - its hits and their context indented beneath it, a page of the answer that begins among them beginning with the declaration's line again, said as going on and counted as no result, a hit outside every declaration as it is, and a range of view_file is headed by the declarations its lines meet, the head held within the page with the lines - a head that passes it with the range's first line kept whole with that line and given a page at a time by read_result, never over a page - each declaration checked against the file as it stands - read again where one moved, every file of a call that moved in one check, one whose lines the file no longer holds left out.", prose, StringComparison.Ordinal);
         Assert.Contains($"Its graphReads narrow (the default) answers a whole view_file - one naming no page and no range - of a file the graph parsed over {DssHarness.Core.Agents.Runtime.CodebaseGraphTool.NarrowLines} lines with the file's outline in its place - a line saying how to read its lines by range or by page, ask a body, or lift the narrowing, then every declaration with its span and its hash as the file stands, paged as every answer is - no view an edit may follow; a range, a page, a search and a write pass, a file the graph is not sure of is let by as an escape lowConfidence, and the graph's wholeFile lifts the narrowing for one file the graph parsed for the rest of the step, an escape stated with the lines the graph read it as, a path it holds no parsed file at refused as a misuse - each call, escape and outlined read a line of the step's graph.jsonl", prose, StringComparison.Ordinal);
-        Assert.Contains("an edit it made is a write, alone in its turn and counted among the files written; a wholeFile is alone in its turn too, for the reads beside it are narrowed by what it lifts, the graph's other reads running with the other reads. The step's view is synced after each write - by the paths it wrote, a directory moved or deleted by every file beneath it - and whole after each runner that writes the tree, on every client, and the graph tool answers from what each sync leaves.", prose, StringComparison.Ordinal);
+        Assert.Contains("an edit it made is a write, alone in its turn and counted among the files written; a wholeFile is alone in its turn too, for the reads beside it are narrowed by what it lifts, the graph's other reads running with the other reads. The step's view is synced after each write - by the paths it wrote, a directory moved or deleted by every file beneath it - and whole after each runner that writes the tree, read as its last leg in the tree ends, still inside what its legs hold of the tree, on every client, and the graph tool answers from what each sync leaves.", prose, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -192,8 +193,8 @@ public sealed partial class HelpTests
                 + "legs - build, test and run only what `config.json` declares, through the harness's own services as a leg step does, each bounded "
                 + "as a leg step is - its legs' own bounds, the step's `stallSeconds`, `timeoutMinutes` and budget; `agentPolicy.commandTimeoutSeconds` "
                 + "and `maxCommandTimeoutSeconds` are retired and refused, and so is a `Run(...)` rule, each saying what to delete. A call of a tool an "
-                + "earlier release gave - `run_command`, which a conversation that release began still declares - is refused, saying what does its "
-                + "work now ([Agent tools](docs/tools.md#retired-tools)). The environment of `harness_read`'s child, and the `claude` child's, loses "
+                + "earlier release gave - `run_command`, which a conversation that release began still declares - is refused, saying which of the "
+                + "step's own tools do its work now ([Agent tools](docs/tools.md#retired-tools)). The environment of `harness_read`'s child, and the `claude` child's, loses "
                 + "every name the configuration appoints",
             readme,
             StringComparison.Ordinal);

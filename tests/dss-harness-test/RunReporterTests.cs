@@ -245,7 +245,6 @@ public sealed class RunReporterTests
 
         Assert.Null(policy.Read(Path.Combine(runDirectory, "flow.json")).Refusal());
         Assert.Equal("the reporter's reads", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Read(Path.Combine(temp.Path, "file.txt"))).Rule);
-        Assert.Equal("the reporter's reads", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Run(["git", "status"])).Rule);
         Assert.Equal("the reporter's reads", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(Path.Combine(runDirectory, "x.md"))).Rule);
         Assert.Equal("the reporter's reads", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Web("https://example.com/x")).Rule);
     }

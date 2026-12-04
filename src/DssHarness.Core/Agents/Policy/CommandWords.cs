@@ -3,12 +3,11 @@ using System.Collections;
 namespace DssHarness.Core.Agents.Policy;
 
 /// <summary>
-/// A command's words from one of them on - after the first few of them kept, where a command's environment is kept before
-/// the words of a program further on: a view over the command's own, nothing copied, each word looked at a step of the
+/// A command's words from one of them on: a view over the command's own, nothing copied, each word looked at a step of the
 /// reading (<see cref="Work.Step"/>). The one type of such a view: what strips a command's wrappers
 /// (<see cref="CommandAnalysis.Commands(IReadOnlyList{string}, bool, bool)"/>) - xargs' among them, the words it fills from
 /// its input read as such through the view (<see cref="Filled"/>) - what walks its programs - each wrapper's and runner's
-/// own words where it stands (<see cref="CommandAnalysis.ProgramsAt"/>) - what reads the masks and the rules of a program
+/// own words where it stands (<see cref="CommandAnalysis.ProgramsAt"/>) - what reads the masks of a program
 /// further on, and what each program a command runs in the end is given (<see cref="Execution.HeavyCommands"/>) all read
 /// through it, so a reading is one pass over the words, linear in them, as the steps it takes say. A view may be watched
 /// (<see cref="Watched"/>): how far into the words anything looked at them is then known, so a reading tells the words it
@@ -17,7 +16,6 @@ namespace DssHarness.Core.Agents.Policy;
 internal sealed class CommandWords : IReadOnlyList<string>
 {
     private readonly IReadOnlyList<string> _words;
-    private readonly int _kept;
     private readonly int _start;
     private readonly int _end;
     private readonly Reach? _reach;
@@ -25,10 +23,9 @@ internal sealed class CommandWords : IReadOnlyList<string>
     private readonly string? _replace;
     private readonly bool _blank;
 
-    private CommandWords(IReadOnlyList<string> words, int kept, int start, int end, Reach? reach, int origin, string? replace, bool blank)
+    private CommandWords(IReadOnlyList<string> words, int start, int end, Reach? reach, int origin, string? replace, bool blank)
     {
         _words = words;
-        _kept = kept;
         _start = start;
         _end = end;
         _reach = reach;
@@ -39,8 +36,7 @@ internal sealed class CommandWords : IReadOnlyList<string>
 
     /// <summary>
     /// <paramref name="words"/> from <paramref name="start"/> on - none where it is past them - over the words themselves where
-    /// they are a view that keeps none before them - so a view of a view looks at each word once - and watched and filled as
-    /// that view is.
+    /// they are a view - so a view of a view looks at each word once - and watched and filled as that view is.
     /// </summary>
     /// <param name="words">The words.</param>
     /// <param name="start">The first of them the view holds.</param>
@@ -51,26 +47,9 @@ internal sealed class CommandWords : IReadOnlyList<string>
 
         start = Math.Min(start, words.Count);
 
-        return words is CommandWords { _kept: 0 } view
-            ? new(view._words, 0, view._start + start, view._end, view._reach, view._origin, view._replace, view._blank)
-            : new(words, 0, start, words.Count, null, 0, null, false);
-    }
-
-    /// <summary>
-    /// The first <paramref name="kept"/> of <paramref name="words"/>, then those from <paramref name="start"/> on: a command's
-    /// environment before the words of a program further on in it, as one list.
-    /// </summary>
-    /// <param name="words">The words.</param>
-    /// <param name="kept">How many of the first are kept: at most their count.</param>
-    /// <param name="start">The first of the rest the view holds; none of them where it is past them.</param>
-    public static CommandWords Joined(IReadOnlyList<string> words, int kept, int start)
-    {
-        ArgumentNullException.ThrowIfNull(words);
-        ArgumentOutOfRangeException.ThrowIfNegative(kept);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(kept, words.Count);
-        ArgumentOutOfRangeException.ThrowIfNegative(start);
-
-        return kept == 0 ? From(words, start) : new(words, kept, Math.Min(start, words.Count), words.Count, null, 0, null, false);
+        return words is CommandWords view
+            ? new(view._words, view._start + start, view._end, view._reach, view._origin, view._replace, view._blank)
+            : new(words, start, words.Count, null, 0, null, false);
     }
 
     /// <summary>
@@ -86,7 +65,7 @@ internal sealed class CommandWords : IReadOnlyList<string>
 
         var view = From(words, start);
 
-        return new(view._words, 0, view._start, view._end, reach, view._start, view._replace, view._blank);
+        return new(view._words, view._start, view._end, reach, view._start, view._replace, view._blank);
     }
 
     /// <summary>
@@ -109,12 +88,12 @@ internal sealed class CommandWords : IReadOnlyList<string>
 
         if (replace is not { Length: > 0 })
         {
-            return new(view._words, 0, view._start, view._end + 1, view._reach, view._origin, view._replace, view._blank);
+            return new(view._words, view._start, view._end + 1, view._reach, view._origin, view._replace, view._blank);
         }
 
         return view._replace is { } other && other != replace
             ? throw new NotSupportedException($"xargs fills its command at '{replace}' within an xargs that fills it at '{other}', which this does not read")
-            : new(view._words, 0, view._start, view._end, view._reach, view._origin, replace, view._blank);
+            : new(view._words, view._start, view._end, view._reach, view._origin, replace, view._blank);
     }
 
     /// <summary>
@@ -126,11 +105,11 @@ internal sealed class CommandWords : IReadOnlyList<string>
     {
         ArgumentNullException.ThrowIfNull(words);
 
-        return new(words, 0, 0, words.Count, null, 0, null, true);
+        return new(words, 0, words.Count, null, 0, null, true);
     }
 
     /// <inheritdoc/>
-    public int Count => _kept + _end - _start;
+    public int Count => _end - _start;
 
     /// <inheritdoc/>
     public string this[int index]
@@ -168,12 +147,7 @@ internal sealed class CommandWords : IReadOnlyList<string>
             return string.Empty;
         }
 
-        if (index < _kept)
-        {
-            return _words[index];
-        }
-
-        var at = _start + index - _kept;
+        var at = _start + index;
 
         if (at >= _words.Count)
         {

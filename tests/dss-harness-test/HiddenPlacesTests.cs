@@ -121,13 +121,13 @@ public sealed class HiddenPlacesTests
     }
 
     /// <summary>
-    /// A link whose target this process may not read leads where nothing can be told, though the system can still follow it:
-    /// what is through it is hidden, from the link on as it is spelt, and the link itself is there as itself. The system's
-    /// refusal is stood in for by the double, as no link on disk can be made that this process may not read where it may read
-    /// all beside it.
+    /// A link whose target this process may not read cannot be followed by the walk, though the system can still follow it:
+    /// what is through it raises as a link that leads to no place this walk can follow does, naming the link alone - never a
+    /// hidden place, which the system does not hide - and the link itself is there as itself. The system's refusal is stood
+    /// in for by the double, as no link on disk can be made that this process may not read where it may read all beside it.
     /// </summary>
     [Fact]
-    public void ALinkThatCannotBeRead_LeadsWhereNothingIsTold()
+    public void ALinkThatCannotBeRead_CannotBeFollowed_AndIsThereItself()
     {
         using var temp = new TempDirectory();
         var way = temp.Combine("way");
@@ -137,7 +137,9 @@ public sealed class HiddenPlacesTests
 
         var places = new HiddenPlaces(new Named(path => path, unreadable: way), [new IsolatedPath(temp.Combine("secrets"), Directory: true)]);
 
-        Assert.Equal((temp.Combine("way", "key.env"), true), Led(places, temp.Combine("way", "key.env")));
+        Assert.Equal(
+            $"The link at '{way}' leads to no place that can be followed.",
+            Assert.Throws<IOException>(() => Led(places, temp.Combine("way", "key.env"))).Message);
         Assert.Equal((way, false), Led(places, way, itself: true));
     }
 
@@ -429,11 +431,12 @@ public sealed class HiddenPlacesTests
     }
 
     /// <summary>
-    /// A link that says what no path does, as a stream of a file, leads to a place that cannot be told, so what it leads to
-    /// is hidden. The link itself is there.
+    /// A link that says what no path does, as a stream of a file, leads to no place the walk can follow: what is through it
+    /// raises, naming the link alone, as the walk by paths raises - never a hidden place, which the system, following it,
+    /// does not hide. The link itself is there.
     /// </summary>
     [Fact]
-    public void ALinkToNoPlace_IsHidden_AndIsThereItself()
+    public void ALinkToNoPlace_CannotBeFollowed_AndIsThereItself()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only a link on Windows leads to a stream.");
 
@@ -442,8 +445,10 @@ public sealed class HiddenPlacesTests
 
         TestLinks.OrSkip(() => File.CreateSymbolicLink(temp.Combine("odd"), "note.txt:stream"));
 
-        Assert.Equal((temp.Combine("odd"), true), Led(places, temp.Combine("odd")));
-        Assert.Equal((temp.Combine("odd", "x"), true), Led(places, temp.Combine("odd", "x")));
+        var nowhere = $"The link at '{temp.Combine("odd")}' leads to no place that can be followed.";
+
+        Assert.Equal(nowhere, Assert.Throws<IOException>(() => Led(places, temp.Combine("odd"))).Message);
+        Assert.Equal(nowhere, Assert.Throws<IOException>(() => Led(places, temp.Combine("odd", "x"))).Message);
         Assert.Equal((temp.Combine("odd"), false), Led(places, temp.Combine("odd"), itself: true));
     }
 

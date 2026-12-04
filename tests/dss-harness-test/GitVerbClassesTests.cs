@@ -1,47 +1,88 @@
-using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Git;
 
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The classing of every verb a git of the tool's runs by what it opens, by one owner (<see cref="AgentPolicy"/>): the
+/// The classing of every verb a git of the tool's runs by what it opens, by one owner (<see cref="GitVerbClasses"/>): the
 /// questions, asked over a pinned tree's mirror with a copy of its index; the verbs that read the git directory alone,
 /// asked over the mirror of it; the verbs that open no name of the work tree of their own and may write the git directory,
 /// run over the mirror as a writer is; and the writers of the tree or its index - four lists that share no verb, that hold
-/// every verb the policy's own lists of git's state and index writers hold, each in the class of what it opens, and of
-/// git's own commands alone - and the forms of a question that read no name of the work tree. Each list is held whole, so a
-/// verb that moves from one class to another, or comes or goes, is a decision a test sees.
+/// every verb git's state and index writers are, each in the class of what it opens, and of git's own commands alone -
+/// and the forms of a question that read no name of the work tree. Each list is held whole, so a verb that moves from one
+/// class to another, or comes or goes, is a decision a test sees.
 /// </summary>
 public sealed class GitVerbClassesTests
 {
+    /// <summary>
+    /// Git's state-writing verbs: the verbs that move a worktree's HEAD or write what the repository holds beside it - its
+    /// refs and the store that holds them, objects, configuration, remotes and worktrees, its experimental history
+    /// rewriters (<c>history</c>, <c>replay</c>) among them - which the classes hold each in the class of what it opens.
+    /// </summary>
+    private static readonly string[] GitsStateVerbs =
+    [
+        "commit", "stash", "reset", "clean", "checkout", "switch", "restore", "rebase", "merge", "cherry-pick", "revert", "pull", "push", "am", "worktree", "branch", "tag", "update-ref", "config", "gc",
+        "bisect", "symbolic-ref", "filter-branch", "fast-import", "replace", "notes", "reflog", "remote", "submodule", "sparse-checkout", "read-tree", "prune", "repack", "pack-refs", "maintenance",
+        "history", "replay", "refs",
+    ];
+
+    /// <summary>
+    /// git's own commands, as git 2.55 lists its builtins and its main commands (<c>git --list-cmds=builtins,main</c>) -
+    /// its porcelain, its ancillary and interacting commands, its plumbing, its internal helpers and its experimental
+    /// commands - with the helpers git runs under its own name: every verb of the classes is one of them. The list is the
+    /// test's own rather than asked of a git: git's listing of its commands is internal to git and no stable interface.
+    /// </summary>
+    private static readonly string[] GitsCommands =
+    [
+        "add", "am", "annotate", "apply", "archimport", "archive", "backfill", "bisect", "blame", "branch", "bugreport", "bundle",
+        "cat-file", "check-attr", "check-ignore", "check-mailmap", "check-ref-format", "checkout", "checkout--worker", "checkout-index",
+        "cherry", "cherry-pick", "citool", "clean", "clone", "column", "commit", "commit-graph", "commit-tree", "config",
+        "count-objects", "credential", "credential-cache", "credential-cache--daemon", "credential-store", "cvsexportcommit",
+        "credential-wincred", "cvsimport", "cvsserver", "daemon", "describe", "diagnose", "diff", "diff-files", "diff-index", "diff-pairs", "diff-tree",
+        "difftool", "difftool--helper", "fast-export", "fast-import", "fetch", "fetch-pack", "filter-branch", "fmt-merge-msg",
+        "for-each-ref", "for-each-repo", "format-patch", "format-rev", "fsck", "fsck-objects", "fsmonitor--daemon", "gc", "get-tar-commit-id",
+        "gitk", "gitweb", "grep", "gui", "gui--askpass", "gui--askyesno", "hash-object", "help", "history", "hook", "http-backend", "http-fetch", "http-push",
+        "imap-send", "index-pack", "init", "init-db", "instaweb", "interpret-trailers", "last-modified", "log", "ls-files",
+        "ls-remote", "ls-tree", "mailinfo", "mailsplit", "maintenance", "merge", "merge-base", "merge-file", "merge-index",
+        "merge-octopus", "merge-one-file", "merge-ours", "merge-recursive", "merge-recursive-ours", "merge-recursive-theirs",
+        "merge-resolve", "merge-subtree", "merge-tree", "mergetool", "mergetool--lib", "mktag", "mktree", "multi-pack-index", "mv",
+        "name-rev", "notes", "p4", "pack-objects", "pack-redundant", "pack-refs", "patch-id", "pickaxe", "prune", "prune-packed", "pull",
+        "push", "quiltimport", "range-diff", "read-tree", "rebase", "receive-pack", "reflog", "refs", "remote", "remote-ext",
+        "remote-fd", "remote-ftp", "remote-ftps", "remote-http", "remote-https", "repack", "replace", "replay", "repo",
+        "request-pull", "rerere", "reset", "restore", "rev-list", "rev-parse", "revert", "rm", "scalar", "send-email", "send-pack",
+        "sh-i18n", "sh-i18n--envsubst", "sh-setup", "shell", "shortlog", "show", "show-branch", "show-index", "show-ref",
+        "sparse-checkout", "stage", "stash", "status", "stripspace", "submodule", "submodule--helper", "subtree", "survey", "svn",
+        "switch", "symbolic-ref", "tag", "unpack-file", "unpack-objects", "update-index", "update-ref", "update-server-info",
+        "upload-archive", "upload-archive--writer", "upload-pack", "url-parse", "var", "verify-commit", "verify-pack", "verify-tag", "version",
+        "web--browse", "whatchanged", "worktree", "write-tree",
+    ];
+
     /// <summary>The four classes share no verb, and each verb is one of git's own commands; a question's reading forms are a question's.</summary>
     [Fact]
     public void TheFourClasses_ShareNoVerb_AndEachIsOneOfGitsOwnCommands()
     {
-        string[] all = [.. AgentPolicy.GitTreeQuestions, .. AgentPolicy.GitTreelessReaders, .. AgentPolicy.GitTreelessVerbs, .. AgentPolicy.GitTreeWriters];
+        string[] all = [.. GitVerbClasses.TreeQuestions, .. GitVerbClasses.TreelessReaders, .. GitVerbClasses.TreelessVerbs, .. GitVerbClasses.TreeWriters];
 
         Assert.Equal(all.Length, all.Distinct(StringComparer.Ordinal).Count());
-        Assert.Empty(all.Except(AgentPolicy.GitCommands, StringComparer.Ordinal));
-        Assert.Empty(AgentPolicy.GitReadingForms.Keys.Except(AgentPolicy.GitTreeQuestions, StringComparer.Ordinal));
-        Assert.Empty(AgentPolicy.GitWritingForms.Keys.Except(AgentPolicy.GitTreeQuestions, StringComparer.Ordinal));
+        Assert.Empty(all.Except(GitsCommands, StringComparer.Ordinal));
+        Assert.Empty(GitVerbClasses.ReadingForms.Keys.Except(GitVerbClasses.TreeQuestions, StringComparer.Ordinal));
+        Assert.Empty(GitVerbClasses.WritingForms.Keys.Except(GitVerbClasses.TreeQuestions, StringComparer.Ordinal));
     }
 
     /// <summary>The forms of a question that write objects into the repository's store, whole: each verb's option.</summary>
     [Fact]
     public void TheWritingForms_AreTheseOptions()
-        => Assert.Equal(new[] { KeyValuePair.Create("hash-object", 'w') }, AgentPolicy.GitWritingForms.ToArray());
+        => Assert.Equal(new[] { KeyValuePair.Create("hash-object", 'w') }, GitVerbClasses.WritingForms.ToArray());
 
     /// <summary>
-    /// Every verb that writes the index is a writer, and every state-writing verb is a writer or one that opens no name of
-    /// the work tree and may write the git directory - never one that writes nothing: the policy's own lists are classed,
-    /// never a second list beside them.
+    /// Every verb that writes the index is a writer, and every state-writing verb of git's is a writer or one that opens no
+    /// name of the work tree and may write the git directory - never one that writes nothing.
     /// </summary>
     [Fact]
-    public void ThePolicysOwnVerbs_AreEachClassed_AsWhatTheyOpen()
+    public void GitsWritingVerbs_AreEachClassed_AsWhatTheyOpen()
     {
-        Assert.Empty(AgentPolicy.GitIndexVerbs.Except(AgentPolicy.GitTreeWriters, StringComparer.Ordinal));
-        Assert.Empty(AgentPolicy.GitStateVerbs.Except([.. AgentPolicy.GitTreeWriters, .. AgentPolicy.GitTreelessVerbs], StringComparer.Ordinal));
-        Assert.Equal(AgentPolicy.GitIndexVerbs, AgentPolicy.GitTreeWriters.Take(AgentPolicy.GitIndexVerbs.Count));
+        Assert.Empty(GitVerbClasses.IndexVerbs.Except(GitVerbClasses.TreeWriters, StringComparer.Ordinal));
+        Assert.Empty(GitsStateVerbs.Except([.. GitVerbClasses.TreeWriters, .. GitVerbClasses.TreelessVerbs], StringComparer.Ordinal));
+        Assert.Equal(GitVerbClasses.IndexVerbs, GitVerbClasses.TreeWriters.Take(GitVerbClasses.IndexVerbs.Count));
     }
 
     /// <summary>The questions, whole.</summary>
@@ -49,14 +90,14 @@ public sealed class GitVerbClassesTests
     public void TheQuestions_AreTheseVerbs()
         => Assert.Equal(
             ["status", "ls-files", "diff", "diff-files", "diff-index", "blame", "annotate", "grep", "check-ignore", "check-attr", "hash-object", "cat-file", "log"],
-            AgentPolicy.GitTreeQuestions);
+            GitVerbClasses.TreeQuestions);
 
     /// <summary>The verbs that read the git directory alone, whole.</summary>
     [Fact]
     public void TheTreelessReaders_AreTheseVerbs()
         => Assert.Equal(
             ["version", "rev-parse", "ls-tree", "merge-base", "rev-list", "for-each-ref", "count-objects", "ls-remote"],
-            AgentPolicy.GitTreelessReaders);
+            GitVerbClasses.TreelessReaders);
 
     /// <summary>The verbs that open no name of the work tree of their own and may write the git directory, whole.</summary>
     [Fact]
@@ -67,7 +108,7 @@ public sealed class GitVerbClassesTests
                 "init", "worktree", "merge-file", "unpack-file", "branch", "tag", "gc", "maintenance", "prune", "repack", "pack-refs",
                 "reflog", "refs", "replace", "notes", "fast-import", "replay",
             ],
-            AgentPolicy.GitTreelessVerbs);
+            GitVerbClasses.TreelessVerbs);
 
     /// <summary>
     /// What the command line of each verb that opens no name of the work tree of its own names for it to open, whole: each
@@ -80,7 +121,7 @@ public sealed class GitVerbClassesTests
     [Fact]
     public void TheNamingForms_AreTheseForms()
     {
-        Assert.Empty(AgentPolicy.GitNamingForms.Keys.Except([.. AgentPolicy.GitTreelessReaders, .. AgentPolicy.GitTreelessVerbs], StringComparer.Ordinal));
+        Assert.Empty(GitVerbClasses.NamingForms.Keys.Except([.. GitVerbClasses.TreelessReaders, .. GitVerbClasses.TreelessVerbs], StringComparer.Ordinal));
         Assert.Equal(
             [
                 "config: --file -f",
@@ -103,7 +144,7 @@ public sealed class GitVerbClassesTests
                 "unpack-file: always",
                 "worktree: always",
             ],
-            AgentPolicy.GitNamingForms.OrderBy(form => form.Key, StringComparer.Ordinal).Select(form => Said(form.Key, form.Value)));
+            GitVerbClasses.NamingForms.OrderBy(form => form.Key, StringComparer.Ordinal).Select(form => Said(form.Key, form.Value)));
 
         static string Said(string verb, GitNamedForm form)
         {
@@ -189,13 +230,13 @@ public sealed class GitVerbClassesTests
     [Fact]
     public void TheReadingForms_AreTheseOptions()
     {
-        Assert.Equal(["cat-file", "ls-files"], AgentPolicy.GitReadingForms.Keys.Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(["cat-file", "ls-files"], GitVerbClasses.ReadingForms.Keys.Order(StringComparer.Ordinal).ToArray());
         Assert.Equal(
             ["-t", "-s", "-e", "-p", "--batch", "--batch=", "--batch-check", "--batch-check=", "--batch-command", "--batch-command=", "--batch-all-objects", "--buffer", "--unordered", "-z", "-Z", "--allow-unknown-type"],
-            AgentPolicy.GitReadingForms["cat-file"]);
+            GitVerbClasses.ReadingForms["cat-file"]);
         Assert.Equal(
             ["-s", "--stage", "-c", "--cached", "-z", "-t", "--full-name", "--abbrev", "--abbrev=", "--deduplicate", "--sparse", "--error-unmatch"],
-            AgentPolicy.GitReadingForms["ls-files"]);
+            GitVerbClasses.ReadingForms["ls-files"]);
     }
 
     /// <summary>The writers of the tree or its index, whole.</summary>
@@ -207,7 +248,7 @@ public sealed class GitVerbClassesTests
                 "clean", "stash", "merge", "rebase", "cherry-pick", "revert", "pull", "am", "bisect", "submodule", "sparse-checkout",
                 "read-tree", "filter-branch", "history",
             ],
-            AgentPolicy.GitTreeWriters);
+            GitVerbClasses.TreeWriters);
 
     /// <summary>
     /// A command's class is its verb's, read past git's own options - a setting given with <c>-c</c>, a pathspec's magic

@@ -138,8 +138,8 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
 
                 await pump.PostOwnAsync(new RunStarted(step.Attempt)).ConfigureAwait(false);
 
-                // A launch that runs on the words policy alone, or inside a mechanism that leaves something reached, says so at
-                // its start, every time, in its own stream.
+                // A launch that runs with no isolation of the operating system's, or inside a mechanism that leaves something
+                // reached, says so at its start, every time, in its own stream.
                 if (step.Isolation?.Notice is { } unisolated)
                 {
                     await pump.PostOwnAsync(new Notice(unisolated)).ConfigureAwait(false);
@@ -154,8 +154,8 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
 
                 (var worked, thrown) = await WorkAsync(step, directory, mask, pump, cancellationToken).ConfigureAwait(false);
 
-                // What the agent's commands left in the trees' git directories that no git may go on over fails the run - looked
-                // at however the run ended, a stop among the ways, within the look's own bound.
+                // What the launch left in the trees' git directories that no git may go on over fails the run - looked at
+                // however the run ended, a stop among the ways, within the look's own bound.
                 if (step.Isolation is { } isolation && await isolation.AfterwardAsync(CancellationToken.None).ConfigureAwait(false) is { } made)
                 {
                     worked = worked.FailedFor(made);
@@ -1422,7 +1422,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             Codebase = step.Codebase,
             Map = step.Map,
             CodebaseChanges = step.CodebaseChanges,
-            Isolation = step.Isolation?.Processes,
+            Isolation = step.Isolation?.ForClaudeCode,
             Credential = step.Credential,
             Program = step.Program,
             ProgramVersion = step.ProgramVersion,
@@ -1482,7 +1482,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             step.Compaction is { BeforeItsTask: false } whole ? whole.Record : null)
         {
             Ground = step.Ground,
-            Isolation = step.Isolation?.Processes,
+            Isolation = step.Isolation?.ForClaudeCode,
             Credential = credential,
             Program = step.Program,
             ProgramVersion = step.ProgramVersion,

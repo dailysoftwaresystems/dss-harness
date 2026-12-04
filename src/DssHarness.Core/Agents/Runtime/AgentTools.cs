@@ -43,15 +43,39 @@ public sealed record AgentToolDefinition(string Name, AgentCapability Needs, boo
 /// </summary>
 /// <param name="Name">The name it was given by.</param>
 /// <param name="Needs">The capability that gave it, as a stream an earlier release stored says what a call of it did.</param>
-/// <param name="Instead">Why it is gone and what does its work now.</param>
+/// <param name="Gone">Why it is gone.</param>
+/// <param name="DoneBy">Each part of its work and the tool that does it now, in the order a refusal says them.</param>
 /// <param name="SaidBy">
 /// The members of its input a line of an account says a call of it by, in order, each a string or a list of strings: never
 /// its input whole.
 /// </param>
-public sealed record AgentRetiredTool(string Name, AgentCapability Needs, string Instead, IReadOnlyList<string> SaidBy)
+public sealed record AgentRetiredTool(string Name, AgentCapability Needs, string Gone, IReadOnlyList<AgentRetiredJob> DoneBy, IReadOnlyList<string> SaidBy)
 {
-    /// <summary>What a call of it is answered, and what <see cref="AgentTools.DocumentPath"/> says of it.</summary>
-    public string Refusal => $"{Name} is retired: {Instead}";
+    /// <summary>
+    /// What a call of it is answered on a step given <paramref name="given"/>: why it is gone, then each part of its work
+    /// whose tool the step is given - never a tool it is not given, which a call would only meet refused again - and where
+    /// it is given none of them, what it is given (<see cref="AgentTools.GivenSaid"/>).
+    /// </summary>
+    /// <param name="given">The tools the step is given, by the runtime's names.</param>
+    public string Refusal(IReadOnlyCollection<string> given)
+    {
+        ArgumentNullException.ThrowIfNull(given);
+
+        var doing = DoneBy.Where(job => given.Contains(job.Tool, StringComparer.Ordinal)).Select(job => job.Said).ToList();
+
+        return doing.Count == 0
+            ? $"{Name} is retired: {Gone}; this step is given none of the tools that do its work now: {AgentTools.GivenSaid(given)}"
+            : $"{Name} is retired: {Gone}; {(doing.Count == 1 ? doing[0] : $"{string.Join(", ", doing[..^1])} and {doing[^1]}")}";
+    }
+}
+
+/// <summary>A part of a retired tool's work and the tool that does it now.</summary>
+/// <param name="Job">The part, as a refusal says it before the tool: "build".</param>
+/// <param name="Tool">The tool that does it now, by the runtime's name.</param>
+public sealed record AgentRetiredJob(string Job, string Tool)
+{
+    /// <summary>The part said with its tool: "build with build_leg".</summary>
+    public string Said => $"{Job} with {Tool}";
 }
 
 /// <summary>
@@ -179,9 +203,30 @@ public static class AgentTools
         new(
             "run_command",
             AgentCapability.Run,
-            $"no agent runs a command; build with {AgentLegCalls.BuildToolName}, test with {AgentMeasureSupport.ToolName}, run a runner config.json declares with {AgentLegCalls.RunRunnerToolName}, read history with {GitHistory} and this tool's own reads with {HarnessRead}",
+            "no agent runs a command",
+            [
+                new("build", AgentLegCalls.BuildToolName),
+                new("test", AgentMeasureSupport.ToolName),
+                new("run a runner config.json declares", AgentLegCalls.RunRunnerToolName),
+                new("read history", GitHistory),
+                new("read this tool's own state", HarnessRead),
+            ],
             ["program", "args"]),
     ];
+
+    /// <summary>
+    /// What a refusal says a step is given, after naming what it was not: every refusal of a tool's call that names the
+    /// step's tools says them so.
+    /// </summary>
+    /// <param name="given">The tools the step is given, by the runtime's names.</param>
+    public static string GivenSaid(IEnumerable<string> given)
+    {
+        ArgumentNullException.ThrowIfNull(given);
+
+        var names = given.ToList();
+
+        return names.Count == 0 ? "it is given none" : $"it is given {string.Join(", ", names)}";
+    }
 
     /// <summary>The retired tool <paramref name="name"/> names (<see cref="RetiredTools"/>); null where it names none.</summary>
     /// <param name="name">The tool, by the runtime's name.</param>

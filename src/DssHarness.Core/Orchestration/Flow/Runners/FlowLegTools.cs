@@ -229,7 +229,9 @@ public sealed class FlowLegTools(IFileSystem fileSystem, IHarnessOutput output, 
             return AgentLegRun.Refused(refused.Message);
         }
 
-        // A runner that writes the tree ran in it, however it ended: the run's graph follows it as every write.
+        // What follows a runner's writes of the tree is the call's - the run's graph synced - run inside what the legs hold
+        // of the tree as the last that worked in it leaves, where the runner writes it as the declaration the legs run with
+        // says (RunnerLegsRequest.TreeWritten).
         return await LegsAsync(
             RequestOf(at, call.Records, $"the {AgentLegCalls.RunRunnerToolName} call '{call.Id}' of {at.Who}"),
             call.Reads,
@@ -246,6 +248,7 @@ public sealed class FlowLegTools(IFileSystem fileSystem, IHarnessOutput output, 
                     Watch = kept,
                     Isolation = legIsolation,
                     TreeHold = call.HoldTree,
+                    TreeWritten = call.TreeWritten,
                     Priority = at.Priority,
                 },
                 RunId.New(),
@@ -272,8 +275,7 @@ public sealed class FlowLegTools(IFileSystem fileSystem, IHarnessOutput output, 
     /// A <c>build_leg</c> or <c>run_runner</c> call's legs run by <paramref name="legs"/>, as every step of the engine runs
     /// them, and answered with what a leg step of the same work answers (<see cref="LegStepRunner.Output"/>) - each red
     /// leg's log named only where <paramref name="reads"/> says the agent may read it - with the isolation they were
-    /// decided under, the run's own summary and whether it wrote the tree, as its use case says; or why nothing ran: the
-    /// isolation's refusal, or the use case's.
+    /// decided under and the run's own summary; or why nothing ran: the isolation's refusal, or the use case's.
     /// </summary>
     private async Task<AgentLegRun> LegsAsync(FlowStepLegsRequest request, Func<string, bool> reads, Func<ILegIsolation, ILegRunWatch, Task<LegRunResult>> legs, CancellationToken cancellationToken)
     {
@@ -297,7 +299,7 @@ public sealed class FlowLegTools(IFileSystem fileSystem, IHarnessOutput output, 
         output["summary"] = result.Message;
         output["isolation"] = ran.Isolation;
 
-        return new AgentLegRun(output, Refusal: null) { Wrote = result.WritesTheTree };
+        return new AgentLegRun(output, Refusal: null);
     }
 
     /// <summary>What a call asks of the one way the engine runs legs: the agent's tree, the call's records, and how a refusal names it.</summary>

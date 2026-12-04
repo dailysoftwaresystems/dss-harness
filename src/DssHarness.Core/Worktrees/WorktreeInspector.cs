@@ -1162,7 +1162,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// <summary>
     /// The text of one of git's records of a worktree in <paramref name="administrativeDirectory"/>, or null where none is
     /// there: read relative to that directory, held from git's directory of every worktree's records with no link on the
-    /// way (<see cref="UnfollowedFiles"/>) - a worktree's own records are a place its agent's commands write, and a link
+    /// way (<see cref="UnfollowedFiles"/>) - a worktree's own records are a place its agent's work writes, and a link
     /// put there would have this read, outside every isolation, print what a hidden place holds.
     /// </summary>
     private string? RecordText(string administrativeDirectory, string file)

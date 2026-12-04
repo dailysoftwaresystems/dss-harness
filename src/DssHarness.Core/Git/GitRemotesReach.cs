@@ -3,7 +3,7 @@ using System.Text;
 
 namespace DssHarness.Core.Git;
 
-/// <summary>How git looks up a word of a command line that names a repository (<see cref="Agents.Policy.GitRepositoryWords.Lookup"/>).</summary>
+/// <summary>How git looks up a word of a command line that names a repository (<see cref="GitRepositoryWords.Lookup"/>).</summary>
 public enum GitWordLookup
 {
     /// <summary>
@@ -31,7 +31,7 @@ public enum GitWordLookup
     Address,
 }
 
-/// <summary>What git reaches where no word of a command line names a repository (<see cref="Agents.Policy.GitRepositoryWords.Unnamed"/>).</summary>
+/// <summary>What git reaches where no word of a command line names a repository (<see cref="GitRepositoryWords.Unnamed"/>).</summary>
 public enum GitRemoteDefault
 {
     /// <summary>Nothing.</summary>

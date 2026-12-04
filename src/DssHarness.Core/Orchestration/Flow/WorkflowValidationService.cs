@@ -91,6 +91,15 @@ public sealed record WorkflowCheck(string Name, IReadOnlyList<string> Lines)
 
     /// <summary>Whether the check went to resolve a remote use, reading the workflow cache and fetching into it, whether or not the workflow holds.</summary>
     public bool ResolvedRemote { get; init; }
+
+    /// <summary>
+    /// What the agents' files of the remote workflows the run began with held that this build retired, each dropped as it
+    /// was read (<see cref="DefinitionReading.Kept"/>) and said in the one sentence (<see cref="FrozenDefinition.Dropped"/>),
+    /// each once: what the session that goes on with the run says, beside what its frozen definition dropped. Empty where
+    /// the check goes on with no run, or the definition does not hold. The workflows' own files drop the same steps the
+    /// frozen definition holds, and are said there.
+    /// </summary>
+    public IReadOnlyList<string> Dropped { get; init; } = [];
 }
 
 /// <summary>What checking a repository's workflows found, workflow by workflow.</summary>
@@ -284,6 +293,13 @@ public sealed class WorkflowValidationService(
         // agent's models and levels where it holds.
         var resolved = DssHarness.Core.Agents.AgentProviders.Resolve(context.Config);
 
+        // An agent's file of a remote workflow the run began with is one an earlier release may have kept: what this build
+        // retired since is dropped as it is read, never refused, and kept here for the session to say. Every other file is
+        // one a person edits, each retired setting refused.
+        var kept = DefinitionReading.Kept();
+        DefinitionReading Reading(string? owner)
+            => owner is not null && WorkflowRemote.Is(owner) && WorkflowRemoteResolution.Holding(fetched, owner) is { BegunWith: true } ? kept : DefinitionReading.Edited;
+
         var problems = new List<string>(WorkflowValidator.Validate(
             definition,
             context.Config.Commit.Template is not null,
@@ -292,7 +308,8 @@ public sealed class WorkflowValidationService(
             _extractors.Languages,
             Web.Search.WebSearchSources.Of(context.Config, Web.Search.WebSearchKinds.OfThisBuild),
             new AgentSkills(_fileSystem, _platform, context.Layout.RepositoryRoot),
-            new ConfiguredRunnerFacts(context.Config)));
+            new ConfiguredRunnerFacts(context.Config),
+            Reading));
         problems.AddRange(Files(definition, directory, name, context, context.Config, fetched));
         problems.AddRange(FlowShards.Problems(definition, context.Config, context.Layout.RepositoryRoot, _fileSystem));
 
@@ -319,8 +336,8 @@ public sealed class WorkflowValidationService(
         var recovery = definition.Recover is null ? string.Empty : $", {recovering} recovering";
         IReadOnlyList<string> agents = resolved.Providers is { } providers
             ? [
-                .. WorkflowValidator.ModelLevels(definition, providers, (named, owner) => TextOf(named, owner, name, directory, context, fetched)),
-                .. Prices(definition, providers, (named, owner) => TextOf(named, owner, name, directory, context, fetched)),
+                .. WorkflowValidator.ModelLevels(definition, providers, (named, owner) => TextOf(named, owner, name, directory, context, fetched), Reading),
+                .. Prices(definition, providers, (named, owner) => TextOf(named, owner, name, directory, context, fetched), Reading),
                 .. MissingKeys(definition, providers, slot),
             ]
             : [];
@@ -337,6 +354,7 @@ public sealed class WorkflowValidationService(
             Directory = directory,
             Remotes = remoteResolutions,
             ResolvedRemote = asked,
+            Dropped = kept.Dropped,
         };
     }
 
@@ -425,9 +443,9 @@ public sealed class WorkflowValidationService(
     /// One line for each provider whose models a step of the definition may run on: whether each of those models has a
     /// price, and when the provider's numbers were read - by the one line the listing says it in.
     /// </summary>
-    private static IEnumerable<string> Prices(WorkflowDefinition definition, DssHarness.Core.Agents.AgentProviders providers, Func<string, string?, string?>? files)
+    private static IEnumerable<string> Prices(WorkflowDefinition definition, DssHarness.Core.Agents.AgentProviders providers, Func<string, string?, string?>? files, Func<string?, DefinitionReading> reading)
     {
-        var models = WorkflowValidator.ModelsRunOn(definition, providers, files);
+        var models = WorkflowValidator.ModelsRunOn(definition, providers, files, reading);
 
         foreach (var provider in providers.Providers)
         {

@@ -75,6 +75,15 @@ public sealed record RunnerLegsRequest : LegWorkWithSetUpsRequest
     public Func<string, string?>? WritesTheTree { get; init; }
 
     /// <summary>
+    /// What the caller says follows a writer's writes of the tree - an agent's codebase graph synced by what the tree holds
+    /// now - handed to the run's legs where the runner, or a run check of it, writes the tree as the declaration the legs
+    /// run with says (<see cref="WritesTheTree"/>), and run inside what the run holds of the tree as its last leg that
+    /// worked in it leaves (<see cref="LegRunRequest.TreeWritten"/>); never handed for a runner that writes nothing. Null
+    /// where nothing follows, as for a typed <c>run</c>.
+    /// </summary>
+    public Func<Task>? TreeWritten { get; init; }
+
+    /// <summary>
     /// Only these manual steps of the runner's action, each after the steps it needs; empty for every step that is not
     /// manual, or the steps the runner names.
     /// </summary>
@@ -121,17 +130,15 @@ public sealed class RunnerLegs(
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(run);
 
-        var (_, legRun, workload, writes) = await PlanAsync(request, cancellationToken).ConfigureAwait(false);
+        var (_, legRun, workload) = await PlanAsync(request, cancellationToken).ConfigureAwait(false);
         var runnerName = request.Runner;
 
-        var result = await _runs.ExecuteAsync(
+        return await _runs.ExecuteAsync(
             RunnerRunService.CommandName,
             run,
             legRun,
             (work, token) => RunLegAsync(_runners, _builds, _toolchains, runnerName, request.Inputs, request.InputsGivenBy, request.ManualSteps, workload, work, token),
             cancellationToken).ConfigureAwait(false);
-
-        return result with { WritesTheTree = writes };
     }
 
     /// <inheritdoc/>
@@ -139,7 +146,7 @@ public sealed class RunnerLegs(
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var (harness, legRun, _, _) = await PlanAsync(request, cancellationToken).ConfigureAwait(false);
+        var (harness, legRun, _) = await PlanAsync(request, cancellationToken).ConfigureAwait(false);
         var legs = await _runs.CheckBeforeAdmissionAsync(legRun, cancellationToken).ConfigureAwait(false);
         var checkedLegs = legs.Count == 0 ? "no leg this machine runs" : $"leg(s) {string.Join(", ", legs)}";
 
@@ -159,11 +166,11 @@ public sealed class RunnerLegs(
 
     /// <summary>
     /// The run of the legs <paramref name="request"/> asks for, with everything refused that can be before any leg is
-    /// placed, and the check each leg is held to before it waits for its slot; and what the legs' work is, and whether it
-    /// writes the tree: the one plan a run and a check before admission share, so the check refuses exactly what the run
-    /// would.
+    /// placed, and the check each leg is held to before it waits for its slot - and, where the run writes the tree, what
+    /// follows its writes; and what the legs' work is: the one plan a run and a check before admission share, so the check
+    /// refuses exactly what the run would.
     /// </summary>
-    private async Task<(HarnessContext Harness, LegRunRequest Run, LegWorkload Workload, bool Writes)> PlanAsync(RunnerLegsRequest request, CancellationToken cancellationToken)
+    private async Task<(HarnessContext Harness, LegRunRequest Run, LegWorkload Workload)> PlanAsync(RunnerLegsRequest request, CancellationToken cancellationToken)
     {
         var (harness, runner, file, legs, selected) = await PrepareAsync(request, cancellationToken).ConfigureAwait(false);
         var runnerName = request.Runner;
@@ -321,6 +328,7 @@ public sealed class RunnerLegs(
             Watch = request.Watch,
             Isolation = request.Isolation,
             TreeHold = request.TreeHold,
+            TreeWritten = writing.Count > 0 ? request.TreeWritten : null,
             KeepGoing = request.KeepGoing,
             Priority = request.Priority,
 
@@ -332,7 +340,7 @@ public sealed class RunnerLegs(
                 [CheckBeforeAdmissionOption]),
         };
 
-        return (harness, legRun, workload, writing.Count > 0);
+        return (harness, legRun, workload);
     }
 
     /// <summary>

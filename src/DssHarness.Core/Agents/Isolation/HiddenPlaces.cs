@@ -91,7 +91,7 @@ public sealed class HiddenPlaces(IFileSystem fileSystem, IReadOnlyList<IsolatedP
     /// <param name="path">A path.</param>
     /// <param name="itself">Whether what is at it is asked about, a link as itself, and not what that leads to.</param>
     /// <param name="telling">Told each link the walk follows, and where it leads (<see cref="HeldLinkWalk.To"/>); none where nobody asks.</param>
-    /// <exception cref="IOException">A link on the way could not be read, or they lead round to each other.</exception>
+    /// <exception cref="IOException">A link on the way could not be read or followed, or they lead round to each other.</exception>
     internal HeldReach Reach(string path, bool itself, Action<string, string>? telling = null) => new Walk(this, fileSystem).To(path, itself, telling);
 
     /// <summary>
@@ -102,13 +102,13 @@ public sealed class HiddenPlaces(IFileSystem fileSystem, IReadOnlyList<IsolatedP
     /// <param name="path">Its path, as it was reached.</param>
     /// <param name="named">Its path, as the system names it.</param>
     /// <param name="name">One name in it.</param>
-    /// <exception cref="IOException">A link on the way could not be read, or they lead round to each other.</exception>
+    /// <exception cref="IOException">A link on the way could not be read or followed, or they lead round to each other.</exception>
     internal HeldReach ReachFrom(HeldDirectory directory, string path, string named, string name) => new Walk(this, fileSystem).From(directory, path, named, name);
 
     /// <summary>Where <paramref name="path"/> leads, and whether that is hidden (<see cref="Reach"/>), nothing of it held.</summary>
     /// <param name="path">A path.</param>
     /// <param name="itself">Whether what is at it is asked about, a link as itself, and not what that leads to.</param>
-    /// <exception cref="IOException">A link on the way could not be read, or they lead round to each other.</exception>
+    /// <exception cref="IOException">A link on the way could not be read or followed, or they lead round to each other.</exception>
     internal (string Path, bool Hidden) Of(string path, bool itself)
     {
         using var reach = Reach(path, itself);
@@ -146,15 +146,16 @@ public sealed class HiddenPlaces(IFileSystem fileSystem, IReadOnlyList<IsolatedP
 
         /// <remarks>
         /// So is one whose name the system takes for another where it is the last of a path it is asked for, as Windows takes a
-        /// dot or a space off the end of one, and a device's name for that device, though it keeps them on a name before
-        /// another: the step would be judged by one entry and asked of by another, which can be a link that nothing judged -
-        /// to another machine, or a device. Told by making it whole, which says each name as the system takes it. And so is a
-        /// step on another machine or a device by its own whole path (<see cref="IsElsewhere"/>): on Linux a link that leads by
-        /// <c>..</c> or by a whole path into <c>/proc</c> - another process's environment, this tool's own - is followed
-        /// nowhere, step by step.
+        /// space or every dot off the end of one, and a device's name for that device where it does so, though it keeps a space
+        /// and more than one dot on a name before another, as a whole path has them: the step would be judged by one entry and
+        /// asked of by another, which can be a link that nothing judged - to another machine, or a device. Told by the one rule
+        /// of such a name (<see cref="SpeltPath.TakesForAnother"/>), which makes it whole and keeps each name as it is spelt. And
+        /// so is a step on another machine or a device by its own whole path (<see cref="IsElsewhere"/>): on Linux a link that
+        /// leads by <c>..</c> or by a whole path into <c>/proc</c> - another process's environment, this tool's own - is
+        /// followed nowhere, step by step.
         /// </remarks>
         protected override bool Hides(string step, string named)
-            => !string.Equals(Whole(step, Path.GetPathRoot(step)), step, StringComparison.Ordinal) || IsByNoPlace(step) || places.IsElsewhere(step) || places.Holding(named) is not null;
+            => SpeltPath.TakesForAnother(step) || IsByNoPlace(step) || places.IsElsewhere(step) || places.Holding(named) is not null;
 
         protected override bool Holds(string named) => places.Holding(named) is not null;
 

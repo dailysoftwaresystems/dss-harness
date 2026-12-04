@@ -124,7 +124,7 @@ public static class WindowsNames
     /// then, where it is spelled as a short name, each of <paramref name="names"/> it may shorten (<see cref="MayShorten"/>),
     /// each once in any case. The pattern of the readings, held at the size of the path and its names: a reader that
     /// decides the readings one segment at a time, keeping one of each way they may stand, reads them all without
-    /// spelling them out (the agents' policy, <c>AgentPolicy.Readings</c>).
+    /// spelling them out (the agents' policy, <c>AgentPolicy.Lengthenings</c>).
     /// </summary>
     /// <param name="path">A whole path, after the system has given each short name it knows as its long one.</param>
     /// <param name="names">The names a short name is read as where it may shorten one.</param>

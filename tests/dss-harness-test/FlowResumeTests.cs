@@ -1934,6 +1934,12 @@ public sealed class FlowResumeTests
             help,
             StringComparison.Ordinal);
         Assert.Contains(
+            "What an earlier release kept that this build retired since - a key of the frozen definition that held a value, a Run(...) rule of the frozen definition, "
+                + "and one of a remote workflow the run began with, read at the commit it recorded, or of its agents' files - is dropped, never refused, and said as a "
+                + "warning by each session that goes on with the run.",
+            help,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "refused (13) too where what the repository's entry for it says changed since - the entry and the run's frozen definition compared each as this build reads it, so a run an earlier release began is no change -",
             readme,
             StringComparison.Ordinal);
@@ -1941,6 +1947,8 @@ public sealed class FlowResumeTests
         Assert.Contains($"(`{nameof(FrozenDefinition)}.{nameof(FrozenDefinition.Retired)}`: the advisor's `kinds`, the codebase graph's `maxFileBytes`)", architecture, StringComparison.Ordinal);
         Assert.Contains($"(`{nameof(FrozenDefinition)}.{nameof(FrozenDefinition.RetiredValues)}`: a step's `Run(...)` rule)", architecture, StringComparison.Ordinal);
         Assert.Contains($"(`{nameof(FrozenDefinition)}.{nameof(FrozenDefinition.Reshaped)}`: a sweep's `arms`, a test step's `filter`)", architecture, StringComparison.Ordinal);
+        Assert.Contains($"each said by the session that reads it to go on (`{nameof(FrozenDefinition)}.{nameof(FrozenDefinition.Dropped)}`)", architecture, StringComparison.Ordinal);
+        Assert.Contains($"(`{nameof(WorkflowRemoteResolution)}.{nameof(WorkflowRemoteResolution.BegunWith)}`, `{nameof(DefinitionReading)}.{nameof(DefinitionReading.Kept)}`)", architecture, StringComparison.Ordinal);
         Assert.Contains($"compared there (`{nameof(FlowResume)}.{nameof(FlowResume.Said)}`)", architecture, StringComparison.Ordinal);
     }
 
