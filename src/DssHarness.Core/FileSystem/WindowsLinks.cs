@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Platform;
 using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Core.FileSystem;
@@ -109,15 +110,23 @@ internal static class WindowsLinks
     /// form of it - <c>\??\C:\</c>, <c>\??\UNC\machine\share</c>, <c>\??\Volume{...}</c>. Anything else a whole one says -
     /// a device, <c>\??\GLOBALROOT</c> or any other form, whichever way it is spelt - is no place. What a symbolic link says
     /// from where it is is names alone or no place: one Windows reads as a whole path wherever it is said
-    /// (<see cref="IsWhole"/>) - a share, a device, any form of the object manager's names - is never opened from where the
-    /// link is, and nor is a drive or a stream of a file. So is a name the system takes for another where a path is asked
-    /// for (<see cref="SpeltPath.TakesForAnother(string, string)"/>, the one rule of such a name) - a dot or a space at its
-    /// end, a device's name where it does so - as the walks here ask for what a link says by a path, and the system follows
-    /// the link by what it says. It is told where the walks make that whole: what a link says from where it is from the
-    /// link's own directory, a drive's or a share's path from its root - never from where this process is.
+    /// (<see cref="PlatformPaths.IsWindowsAbsolute"/>, the one reading of that from a path's text, on every system, as what
+    /// a link keeps is Windows' wherever it is read) - a drive, a share, a device, any form of the object manager's names -
+    /// is never opened from where the link is, and nor is a drive's place by its own directory or a stream of a file, by
+    /// their colon. So is a name the system takes for another where a path is asked for
+    /// (<see cref="SpeltPath.TakesForAnother(string, string)"/>, the one rule of such a name) - a dot or a space at its end,
+    /// a device's name where it does so - as the walks here ask for what a link says by a path, and the system follows the
+    /// link by what it says. It is told where the walks make that whole: what a link says from
+    /// where it is from the directory of <paramref name="path"/>, which each walk gives as it spells the link, the directory
+    /// it makes what the link says whole from - below a volume reached by its number, the name the system gives that volume,
+    /// never the number the walk by handles holds it by, by which Windows takes nothing off a name - and a drive's or a
+    /// share's path from its root; never from where this process is.
     /// </remarks>
     /// <param name="data">What is kept on the entry.</param>
-    /// <param name="path">The entry, whole, as a refusal says it: what it says from where it is is told from its directory.</param>
+    /// <param name="path">
+    /// The entry, whole, as a refusal says it and as the caller spells it: what it says from where it is is told from its
+    /// directory.
+    /// </param>
     /// <exception cref="IOException">It is cut short, or says what can be no path.</exception>
     /// <exception cref="ArgumentException">On Windows, the entry's directory is no whole path.</exception>
     internal static LinkTarget? Parse(ReadOnlySpan<byte> data, string path) => Parse(data, path, SpeltPath.TakesForAnother);
@@ -168,19 +177,11 @@ internal static class WindowsLinks
 
         // A junction says a whole path too, as a symbolic link with a whole target does: the tag alone tells them apart, and is read here alone.
         return tag == SymbolicLinkTag && (BinaryPrimitives.ReadUInt32LittleEndian(data[16..]) & RelativeFlag) != 0
-            ? new LinkTarget(said, said.Length > 0 && !IsWhole(said) && Path.GetDirectoryName(path) is { } directory && AreNames(said, directory, takenForAnother)
+            ? new LinkTarget(said, said.Length > 0 && !PlatformPaths.IsWindowsAbsolute(said) && Path.GetDirectoryName(path) is { } directory && AreNames(said, directory, takenForAnother)
                 ? LinkTargetKind.Relative
                 : LinkTargetKind.NoPlace)
             : Whole(said, takenForAnother) with { Junction = tag == MountPointTag };
     }
-
-    /// <summary>
-    /// Whether Windows reads <paramref name="said"/> as a whole path wherever it is said: two separators first - a share's,
-    /// or a device's by <c>\\?\</c> or <c>\\.\</c> - or one and a <c>?</c>, the object manager's own names
-    /// (<c>\??\</c>), as .NET reads a fully qualified path there (<see cref="Path.IsPathFullyQualified(string)"/>). Read so on
-    /// every system, as what a link keeps is Windows' wherever it is read; a drive's has a colon, which no names have.
-    /// </summary>
-    private static bool IsWhole(string said) => said is ['\\' or '/', '\\' or '/' or '?', ..];
 
     /// <summary>
     /// What is at <paramref name="path"/>, whose data could not be read: null where that is no link, or nothing is there.

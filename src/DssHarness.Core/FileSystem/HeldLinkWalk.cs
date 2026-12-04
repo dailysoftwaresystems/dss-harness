@@ -273,8 +273,10 @@ internal abstract class HeldLinkWalk
 
             try
             {
-                // One no longer there, or no longer a link, was put there since it was opened: where it leads cannot be told.
-                target = parent.LinkOf(name) ?? new LinkTarget(step, LinkTargetKind.NoPlace);
+                // Read as the walk spells it, as what it says from where it is is made whole from there: below a volume reached
+                // by its number the directory held is spelt by that number, by which Windows takes nothing off a name. One no
+                // longer there, or no longer a link, was put there since it was opened: where it leads cannot be told.
+                target = parent.LinkOf(name, step) ?? new LinkTarget(step, LinkTargetKind.NoPlace);
             }
             catch (UnauthorizedAccessException)
             {

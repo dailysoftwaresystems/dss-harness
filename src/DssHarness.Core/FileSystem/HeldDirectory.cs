@@ -264,7 +264,19 @@ public sealed class HeldDirectory : IDisposable
     /// <param name="name">One name.</param>
     /// <exception cref="UnauthorizedAccessException">This process may not read it, so where it leads cannot be told.</exception>
     /// <exception cref="IOException">It could not be read.</exception>
-    internal LinkTarget? LinkOf(string name) => _native.LinkAt(_handle, Checked(name), Child(name));
+    internal LinkTarget? LinkOf(string name) => LinkOf(name, Child(name));
+
+    /// <summary>
+    /// <see cref="LinkOf(string)"/>, the link spelt <paramref name="path"/>: what it says from where it is is told from the
+    /// directory that path is in (<see cref="WindowsLinks.Parse(ReadOnlySpan{byte}, string)"/>). So a walk that spells a
+    /// directory otherwise than it holds it - below a volume it reached by its number, held by that number and spelt by the
+    /// name the system gives the volume - has what a link there says told where it makes that whole.
+    /// </summary>
+    /// <param name="name">One name.</param>
+    /// <param name="path">The link, whole, as the caller spells it.</param>
+    /// <exception cref="UnauthorizedAccessException">This process may not read it, so where it leads cannot be told.</exception>
+    /// <exception cref="IOException">It could not be read.</exception>
+    internal LinkTarget? LinkOf(string name, string path) => _native.LinkAt(_handle, Checked(name), path);
 
     /// <summary>How the entry <paramref name="name"/> of this directory stands itself, a link as the link; null where nothing is there.</summary>
     /// <param name="name">One name.</param>
@@ -1107,7 +1119,7 @@ public sealed class HeldDirectory : IDisposable
         CopyLink(entry.Name, into, newName);
     }
 
-    /// <summary>What the link named by bytes that are no UTF-8 says, byte for byte; null where no link is there. A told name's link is read by <see cref="LinkOf"/>.</summary>
+    /// <summary>What the link named by bytes that are no UTF-8 says, byte for byte; null where no link is there. A told name's link is read by <see cref="LinkOf(string)"/>.</summary>
     /// <param name="entry">The entry, in this directory, named by bytes that are no UTF-8.</param>
     /// <exception cref="ArgumentException">Its name is told.</exception>
     internal byte[]? LinkSays(HeldName entry)

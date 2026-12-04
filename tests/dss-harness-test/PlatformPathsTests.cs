@@ -10,6 +10,11 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class PlatformPathsTests
 {
+    /// <summary>
+    /// A path is absolute only where its platform reads it so: on Windows a drive, a share or a device by two separators,
+    /// and the object manager's own names by a separator and a <c>?</c> (<c>\??\</c>), as .NET reads a fully qualified path
+    /// there - never a root with no drive before it.
+    /// </summary>
     [Theory]
     [InlineData("/opt/homebrew/bin/cmake", "macos", true)]
     [InlineData("/usr/bin/gcc-13", "linux", true)]
@@ -17,6 +22,11 @@ public sealed class PlatformPathsTests
     [InlineData("C:/tools/cmake.exe", "windows", true)]
     [InlineData(@"\\server\share\cmake.exe", "windows", true)]
     [InlineData("//server/share/cmake.exe", "windows", true)]
+    [InlineData(@"\\?\C:\tools\cmake.exe", "windows", true)]
+    [InlineData(@"\??\C:\tools\cmake.exe", "windows", true)]
+    [InlineData("/??/C:/tools/cmake.exe", "windows", true)]
+    [InlineData(@"\??\C:\tools\cmake.exe", "linux", false)]
+    [InlineData(@"\tools\cmake.exe", "windows", false)]
     [InlineData(@"C:\tools\cmake.exe", "linux", false)]
     [InlineData("/opt/tools/cmake", "windows", false)]
     [InlineData("C:tools", "windows", false)]
