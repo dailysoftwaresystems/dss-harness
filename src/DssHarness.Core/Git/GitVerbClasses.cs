@@ -142,8 +142,9 @@ public static class GitVerbClasses
     /// names is weighed as theirs is, its tree met as a writer's ever is. A form that names nothing opens no name of the work tree, and meets the mirror of
     /// the git directories alone; one that names
     /// anything meets the sync its names need (<see cref="GitMirrors"/>) - a name of the work tree met over the mirror's
-    /// work tree, synced and listed as a writer's is, and one that leads out of the tree from where it is asked, or names
-    /// whole a place the work writes, refused - and a verb whose every form opens a name of the work tree or makes a work tree
+    /// work tree, synced and listed as a writer's is, and one that leads out of the tree - a file's name from where it is
+    /// asked, a repository's path from the tree's top (<see cref="GitLocalPlace"/>) - or names whole a place the work
+    /// writes, refused - and a verb whose every form opens a name of the work tree or makes a work tree
     /// meets it whatever it names. Each with what it names.
     /// </summary>
     public static IReadOnlyDictionary<string, GitNamedForm> NamingForms { get; } = new Dictionary<string, GitNamedForm>(StringComparer.Ordinal)
@@ -283,8 +284,15 @@ public sealed record GitNamedForm(IReadOnlyList<string> Options, bool Operands =
 /// <param name="At">The operand that names the repository, counted from zero.</param>
 /// <param name="Every">Whether every operand from <paramref name="At"/> on names one.</param>
 /// <param name="Lookup">How git looks each such word up: a remote's name first, a group's too, a configured remote or group alone, or an address alone.</param>
-/// <param name="All">The options with which git reaches every configured remote its skip settings leave: each as <paramref name="Valued"/> spells one; none where null.</param>
-/// <param name="Configured">The options with which git takes each operand for a configured remote or group alone, and refuses any other: each as <paramref name="Valued"/> spells one; none where null.</param>
+/// <param name="All">
+/// The options with which git reaches every configured remote its skip settings leave: each as <paramref name="Valued"/>
+/// spells one, a long one's negation (<c>--no-</c> and its name, or any start of it) read as git's parse-options reads it,
+/// the last given winning; none where null.
+/// </param>
+/// <param name="Configured">
+/// The options with which git takes each operand for a configured remote or group alone, and refuses any other: each as
+/// <paramref name="Valued"/> spells one, a long one's negation read so, the last given winning; none where null.
+/// </param>
 /// <param name="Unnamed">What git reaches where no word names a repository.</param>
 /// <param name="Push">Whether it reaches the addresses a remote pushes to, weighed beside the one it fetches from.</param>
 /// <param name="Unsure">

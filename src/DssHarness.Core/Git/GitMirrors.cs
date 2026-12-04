@@ -91,8 +91,15 @@ namespace DssHarness.Core.Git;
 /// </para>
 /// </remarks>
 /// <param name="fileSystem">Names where a link leads, for the mirror's links, and reads a <c>.git</c> on the way to a question; the whole file system.</param>
-public sealed class GitMirrors(IFileSystem fileSystem)
+/// <param name="environment">
+/// Reads the environment a git of the tool's inherits, for the home it reads a <c>~</c> as (<see cref="Platform.GitHome"/>);
+/// this process's own where none is given.
+/// </param>
+public sealed class GitMirrors(IFileSystem fileSystem, Func<string, string?>? environment = null)
 {
+    /// <summary>Reads the environment a git of the tool's inherits.</summary>
+    private readonly Func<string, string?> _environment = environment ?? Environment.GetEnvironmentVariable;
+
     /// <summary>What a tree's mirror is called, in the tree's git directory.</summary>
     public const string PlaceName = "dssharness-mirror";
 
@@ -102,15 +109,15 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// <summary>
     /// The mirrors made, each by its place - in the git directory of the tree it mirrors - with that tree: a git directory
     /// is one tree's, and a second tree naming the same is asked nothing over the first one's mirror. Keyed as the system
-    /// compares names (<see cref="HeldDirectory.NamesComparer"/>), as the place's lock is named: one place, one mirror.
+    /// compares names (<see cref="PathCase.Comparer"/>), as the place's lock is named: one place, one mirror.
     /// </summary>
-    private readonly ConcurrentDictionary<string, Held> _mirrors = new(HeldDirectory.NamesComparer);
+    private readonly ConcurrentDictionary<string, Held> _mirrors = new(PathCase.Comparer);
 
     /// <summary>
     /// The stamp each locked place (<see cref="MirrorLock"/>) was last given by this process, by the place: where its lock
     /// holds another, another holder wrote the place since. Keyed as the system compares names, as the lock is named.
     /// </summary>
-    private readonly ConcurrentDictionary<string, Stamped> _stamps = new(HeldDirectory.NamesComparer);
+    private readonly ConcurrentDictionary<string, Stamped> _stamps = new(PathCase.Comparer);
 
     /// <summary>
     /// Told the tree each time a git arrives at the mirror of it while another git holds it, after the wait is said and before
@@ -130,7 +137,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// so a test tells a mirror never let go at once, by a count and never by a wait.
     /// </summary>
     /// <param name="tree">The tree's root, as pinned.</param>
-    internal int LetGo(string tree) => _mirrors.Values.Where(held => string.Equals(held.Tree, tree, HeldDirectory.NamesCompared)).Sum(held => held.Released);
+    internal int LetGo(string tree) => _mirrors.Values.Where(held => string.Equals(held.Tree, tree, PathCase.Compared)).Sum(held => held.Released);
 
     /// <summary>
     /// Whether the command <paramref name="arguments"/> ask for is a question: one that reads the work tree and writes
@@ -493,7 +500,9 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         var remotesReached = apart || pinned.Pin is not { } reachIn || RemotesAsked(arguments) is not { } remotesAsked
             ? null
             : await reach(remotesAsked, LegacyOf(reachIn)).ConfigureAwait(false);
-        var naming = apart || pinned.Pin is not { } namedIn ? default : Naming(arguments, directory, namedIn.Tree, pins.WorkWrites, remotesReached);
+        var naming = apart || pinned.Pin is not { } namedIn
+            ? default
+            : Naming(arguments, directory, namedIn.Tree, pins.WorkWrites, remotesReached, new GitPlacing(Platform.GitHome.Of(_environment, fileSystem.DirectoryExists), FollowedOn(fileSystem)));
 
         // A verb that opens no name of the work tree - a treeless one whose command line names nothing of the tree, and a hash
         // of files of the caller's own outside the tree, read unfiltered - meets the mirror of the git directories alone: the
@@ -595,7 +604,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         var treeLock = nestedOwn ? LockOf(Native, pin.GitDirectory) : null;
         var held = HeldFor(pin, place, locked, pins);
 
-        if (!string.Equals(held.Tree, pin.Tree, HeldDirectory.NamesCompared))
+        if (!string.Equals(held.Tree, pin.Tree, PathCase.Compared))
         {
             return new GitMet(
                 null,
@@ -651,7 +660,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
                 if (dropped)
                 {
-                    foreach (var one in _mirrors.Values.Where(one => string.Equals(one.Locked, locked, HeldDirectory.NamesCompared)))
+                    foreach (var one in _mirrors.Values.Where(one => string.Equals(one.Locked, locked, PathCase.Compared)))
                     {
                         one.Drop();
                     }
@@ -896,7 +905,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         // Why an init may not make its repository at 'at' where no work tree is mirrored: a repository stands there, which the
         // mirror does not hold - the init would make one anew, and the way back carry it over that one's files.
         string? Standing(string at)
-            => pins.Above(at, fileSystem).Pin is { } there && string.Equals(there.Tree, at, HeldDirectory.NamesCompared)
+            => pins.Above(at, fileSystem).Pin is { } there && string.Equals(there.Tree, at, PathCase.Compared)
                 ? $"'{at}' holds a repository already, which no mirror holds where no open waits, so none is made there again"
                 : null;
 
@@ -983,7 +992,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         var whole = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         var root = Path.TrimEndingDirectorySeparator(directory);
 
-        return PathContainment.IsInsideOrSame(root, whole, HeldDirectory.NamesCompared)
+        return PathContainment.IsInsideOrSame(root, whole, PathCase.Compared)
             ? Path.Join(mirror, Path.GetRelativePath(root, whole) is "." ? string.Empty : Path.GetRelativePath(root, whole))
             : null;
     }
@@ -1060,7 +1069,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 stdin |= word == "--stdin";
             }
             else if (!Path.IsPathFullyQualified(word)
-                || PathContainment.IsInsideOrSame(Path.TrimEndingDirectorySeparator(tree), Path.GetFullPath(word, directory), HeldDirectory.NamesCompared))
+                || PathContainment.IsInsideOrSame(Path.TrimEndingDirectorySeparator(tree), Path.GetFullPath(word, directory), PathCase.Compared))
             {
                 return false;
             }
@@ -1134,17 +1143,20 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// own to open (<see cref="GitVerbClasses.NamingForms"/>) need of a git of the tool's asked in <paramref name="directory"/>
     /// in the tree <paramref name="tree"/>: whether one is a name of the tree - git, run over the tree's mirror, then opens
     /// the mirror's, synced first and carried back - or the verb opens one whatever it names; why one cannot be met over the
-    /// mirror, null where each can: a name that leads out of the tree from where it is asked, which git over the mirror would
-    /// find elsewhere; a file named whole in a place the work writes (<paramref name="workWrites"/>), which git would open as
-    /// it stands; a repository it reaches given whole in such a place, which git opens as it stands under that repository's
-    /// configuration and, for a push, its hooks; a form that lets its input name what it opens; and repositories it reaches
-    /// that are not known; and why one cannot be met as it stands, where git meets the tree so: a repository it reaches in a
-    /// place the work writes, from where it is asked or whole - the tree among them - said as over a mirror, or repositories
+    /// mirror, null where each can: a file's name that leads out of the tree from where it is asked, or a repository's path
+    /// out of it from its top, where git reads one, which git over the mirror would find elsewhere; a file named whole in a
+    /// place the work writes (<paramref name="workWrites"/>), which git would open as it stands; a repository it reaches given
+    /// whole in such a place - any place git may open for it (<see cref="GitLocalPlace"/>) - which git opens as it stands
+    /// under that repository's configuration and, for a push, its hooks; a form that lets its input name what it opens; a
+    /// repository at a place the tool cannot work out; and repositories it reaches that are not known; and why one cannot be
+    /// met as it stands, where git meets the tree so: a repository it reaches in a place the work writes, from the tree's
+    /// top or whole - the tree among them - said as over a mirror, one at a place the tool cannot work out, or repositories
     /// it reaches that are not known. A name given whole of a place no work writes is git's to open as it stands. The input
-    /// (<c>-</c>) and a word git's grammar reads as no repository - a refspec, a pattern, a subcommand's word
-    /// (<see cref="GitRepositoryWords"/>) - name nothing; the repositories it reaches are the addresses git itself gives its
-    /// remotes (<paramref name="reached"/>, <see cref="GitRemotes"/>), one git reaches by another transport than a path on
-    /// this machine (<see cref="GitTransport.Of"/>) naming none.
+    /// (<c>-</c>) a file option names - a repository named so is a path, as git reads it - and a word git's grammar reads
+    /// as no repository - a refspec, a pattern, a subcommand's word (<see cref="GitRepositoryWords"/>) - name nothing; the
+    /// repositories it reaches are the addresses git itself gives its remotes (<paramref name="reached"/>,
+    /// <see cref="GitRemotes"/>), one git reaches by another transport than a path on this machine
+    /// (<see cref="GitTransport.Of"/>) naming none.
     /// </summary>
     /// <param name="arguments">The command's arguments, as git takes them.</param>
     /// <param name="directory">The directory git is asked in, in the tree.</param>
@@ -1154,10 +1166,15 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// What git reaches by the command line's remotes (<see cref="RemotesAsked"/>, <see cref="GitRemotes.Reached"/>); null
     /// where git was not asked, which leaves them unknown where the command line asks any.
     /// </param>
-    internal static (bool Tree, string? Refused, string? Standing) Naming(IReadOnlyList<string> arguments, string directory, string tree, Func<string, bool> workWrites, GitRemoteReach? reached)
+    /// <param name="placing">
+    /// How the places git opens for a repository it reaches as a path are worked out (<see cref="GitLocalPlace"/>): each is
+    /// weighed - read from the tree's top, where git reads a relative one - and one the tool cannot place is refused both ways.
+    /// </param>
+    internal static (bool Tree, string? Refused, string? Standing) Naming(IReadOnlyList<string> arguments, string directory, string tree, Func<string, bool> workWrites, GitRemoteReach? reached, GitPlacing placing)
     {
         ArgumentNullException.ThrowIfNull(arguments);
         ArgumentNullException.ThrowIfNull(workWrites);
+        ArgumentNullException.ThrowIfNull(placing);
 
         var at = GitHooks.SubcommandAt(arguments);
 
@@ -1204,24 +1221,53 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
         foreach (var (address, said) in reached.Addresses)
         {
-            var name = address.StartsWith(FileScheme, StringComparison.Ordinal) ? address[FileScheme.Length..] : address;
-
-            if (name.Length == 0 || name == "-" || GitTransport.Of(address) != "file")
+            if (address.Length == 0 || GitTransport.Of(address) != "file")
             {
                 continue;
             }
 
-            var opened = workWrites(Path.GetFullPath(name, directory))
+            // Every place git may open for it, worked out as git works it out (GitLocalPlace): one it cannot place refused.
+            var placed = GitLocalPlace.Of(address, Path.TrimEndingDirectorySeparator(tree), placing);
+
+            if (placed.Unplaced is { } why)
+            {
+                var unplaced = $"{said}, which git opens at a place the tool cannot work out: {why}";
+                standing ??= unplaced;
+                mirrored ??= unplaced;
+
+                continue;
+            }
+
+            var opened = placed.Places.Any(workWrites)
                 ? $"{said}, a place an isolated agent's work writes, which git would open as it stands, under that repository's configuration and, for a push, its hooks"
                 : null;
             standing ??= opened;
 
-            // Given whole, git opens it where it stands over a mirror too; from where it is asked, the mirror's name of it.
-            var weighed = Path.IsPathFullyQualified(name) ? opened : Weighed(name, said);
+            // Given whole, git opens it where it stands over a mirror too; read from the tree's top, the mirror's of it -
+            // weighed whatever an earlier one said, for one that stays in the tree is met in its mirror.
+            var weighed = placed.Relative ? Mirrored(placed, said) : opened;
             mirrored ??= weighed;
         }
 
         return (inTree, mirrored, standing);
+
+        // A path git reads from the tree's top, which git over the mirror reads from the mirror's: every place it may open
+        // there the mirror's of one in the tree, or refused.
+        string? Mirrored(GitPlaced placed, string said)
+        {
+            var root = Path.TrimEndingDirectorySeparator(tree);
+            var outOf = new[] { placed.Whole! }.Concat(placed.Places).FirstOrDefault(place => !PathContainment.IsInsideOrSame(root, place, PathCase.Compared));
+
+            if (outOf is not null)
+            {
+                return $"{said}, which leads to '{outOf}', out of the tree from its top, where git reads a path it reaches, and git runs over "
+                    + "the tree's mirror, where that path leads elsewhere - a path out of the tree is given whole";
+            }
+
+            inTree = true;
+
+            return null;
+        }
 
         // A name the tree's mirror meets, from where git is asked, or a place git opens as it stands, given whole.
         string? Weighed(string name, string named)
@@ -1235,7 +1281,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
             if (!Path.IsPathFullyQualified(name))
             {
-                if (!PathContainment.IsInsideOrSame(Path.TrimEndingDirectorySeparator(tree), whole, HeldDirectory.NamesCompared))
+                if (!PathContainment.IsInsideOrSame(Path.TrimEndingDirectorySeparator(tree), whole, PathCase.Compared))
                 {
                     return $"{named}, which leads to '{whole}', out of the tree from where it is asked, and git runs over the tree's "
                         + "mirror, where that name leads elsewhere - a name out of the tree is given whole";
@@ -1253,8 +1299,36 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         }
     }
 
-    /// <summary>The start of an address of a repository at a path on this machine, which git reads as the path after it.</summary>
-    private const string FileScheme = "file://";
+    /// <summary>
+    /// The directory a <c>.git</c> file at a path names, as git's <c>read_gitfile</c> follows one (<see cref="GitFile.Named"/>),
+    /// read through <paramref name="files"/> as git opens it, a link on the way followed; null where no file is there, or one
+    /// git takes for no path.
+    /// </summary>
+    /// <param name="files">Reads it.</param>
+    /// <exception cref="IOException">It could not be read, or it names a path that is no UTF-8.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
+    internal static Func<string, string?> FollowedOn(IFileSystem files)
+        => path =>
+        {
+            if (!files.FileExists(path))
+            {
+                return null;
+            }
+
+            using var opened = files.OpenRead(path);
+
+            // One byte past what git reads tells a file git refuses from one it reads whole.
+            var buffer = new byte[GitFile.Largest + 1];
+            var length = 0;
+            int got;
+
+            while (length < buffer.Length && (got = opened.Read(buffer.AsSpan(length))) > 0)
+            {
+                length += got;
+            }
+
+            return GitFile.Named(buffer.AsSpan(0, length), Path.GetDirectoryName(path) ?? path);
+        };
 
     /// <summary>The characters the system names no file by (<see cref="LegacyOf"/>).</summary>
     private static readonly SearchValues<char> NoFileName = SearchValues.Create(Path.GetInvalidFileNameChars());
@@ -1267,7 +1341,9 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// the operands its grammar reads as one (<see cref="GitRepositoryWords"/>) - counted past the values its options take,
     /// its subcommand read first where it has them - after every option, as git reads its options wherever they stand; and
     /// where one of them, before its operands or after, makes each a configured remote or group alone, every operand, so
-    /// looked up; with the grammar its words were read by and the option given that reaches every remote. Where a word starts the name of an option that takes a value without being it, which
+    /// looked up; with the grammar its words were read by and the option given that reaches every remote - of such an
+    /// option and its negation (<c>--no-</c> and its name, or any start of it, as git's parse-options reads one), the last
+    /// given winning. Where a word starts the name of an option that takes a value without being it, which
     /// git takes for that option only where no other option it knows starts so, the operands' count from there is not known,
     /// and every operand from there on is weighed as one, whatever its options say. Linear in the words.
     /// </summary>
@@ -1337,11 +1413,20 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 }
                 else if (grammar?.All?.FirstOrDefault(one => one.Length > 2 && one.StartsWith(name, StringComparison.Ordinal)) is { } every)
                 {
-                    all ??= every;
+                    all = every;
                 }
                 else if (grammar?.Configured?.Any(one => one.Length > 2 && one.StartsWith(name, StringComparison.Ordinal)) is true)
                 {
                     configured = true;
+                }
+                else if (Negated(name) is { } negated && grammar?.All?.Any(one => one.Length > 2 && one.StartsWith(negated, StringComparison.Ordinal)) is true)
+                {
+                    // Its negation, as git's parse-options reads one of a whole name or any start of it: the last given wins.
+                    all = null;
+                }
+                else if (Negated(name) is { } unset && grammar?.Configured?.Any(one => one.Length > 2 && one.StartsWith(unset, StringComparison.Ordinal)) is true)
+                {
+                    configured = false;
                 }
                 else if (word.Length == name.Length && grammar?.Unsure?.Any(one => one.Length > 2 && one.StartsWith(name, StringComparison.Ordinal)) is true)
                 {
@@ -1379,7 +1464,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                         break;
                     }
 
-                    all ??= grammar?.All?.FirstOrDefault(one => one.Length == 2 && one[1] == word[letter]);
+                    all = grammar?.All?.FirstOrDefault(one => one.Length == 2 && one[1] == word[letter]) ?? all;
                     configured |= grammar?.Configured?.Any(one => one.Length == 2 && one[1] == word[letter]) is true;
 
                     if (grammar?.Unsure?.Any(one => one.Length == 2 && one[1] == word[letter]) is true)
@@ -1409,7 +1494,15 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             : repositories.Where(one => one.Counted).Select(one => one.Named));
 
         return new GitNames(names, grammar, all, configured);
+
+        // The option a long option's negation names, as git's parse-options reads --no-<name>: "--<name>", or a start of it;
+        // null where it negates none.
+        static string? Negated(string name)
+            => name.Length > NoPrefix.Length && name.StartsWith(NoPrefix, StringComparison.Ordinal) ? "--" + name[NoPrefix.Length..] : null;
     }
+
+    /// <summary>The start of a long option's negation, as git's parse-options reads it.</summary>
+    private const string NoPrefix = "--no-";
 
     /// <summary>What a command line names past its verb (<see cref="NamesOf"/>).</summary>
     /// <param name="Names">Each name, in order: the options' and the files', then the repositories'.</param>
@@ -1509,12 +1602,12 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(named ?? ".", directory));
         var root = Path.TrimEndingDirectorySeparator(tree);
 
-        if (string.Equals(target, root, HeldDirectory.NamesCompared))
+        if (string.Equals(target, root, PathCase.Compared))
         {
             return $"'{target}' is the tree's root, whose git directory it would make again";
         }
 
-        if (!PathContainment.IsStrictlyInside(root, target, HeldDirectory.NamesCompared))
+        if (!PathContainment.IsStrictlyInside(root, target, PathCase.Compared))
         {
             return $"'{target}' is outside the tree";
         }
@@ -1526,7 +1619,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
         for (var at = 0; at < names.Length; at++)
         {
-            if (string.Equals(names[at], GitFile.Name, HeldDirectory.NamesCompared))
+            if (string.Equals(names[at], GitFile.Name, PathCase.Compared))
             {
                 return $"'{target}' is inside the git directory '{Path.Join([root, .. names[..(at + 1)]])}', which it would make a repository in";
             }
@@ -2073,7 +2166,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
         public LeftOutIndex(IReadOnlyList<LeftOutOf> leftOut)
         {
-            var comparer = StringComparer.FromComparison(HeldDirectory.NamesCompared);
+            var comparer = StringComparer.FromComparison(PathCase.Compared);
 
             _entries = new HashSet<string>(comparer);
             _above = new HashSet<string>(comparer);

@@ -63,7 +63,8 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "a refusal's places compare in any case on every system. On Windows each segment of a path is read as the name Windows reaches by it "
+            "a refusal's places compare in any case on every system, and a writable root lets a path through as its own volume compares names, "
+                + "exactly where it cannot say. On Windows each segment of a path is read as the name Windows reaches by it "
                 + "before any refusal compares it, in every path a file tool is given - a read's, a write's, a move's and a removal's alike: its "
                 + "trailing dots and spaces dropped (.git., k. .), an NTFS stream's or attribute's suffix dropped (.git::$INDEX_ALLOCATION, k::$DATA), "
                 + "and a short name (GIT~1, harnes~1, in any case) read as its long name where the path is there - the system's own answer, whatever "
@@ -371,15 +372,21 @@ public sealed partial class HelpTests
                 + "and said; nothing it stages is an entry left out, and a stash, which names none, is refused; no housekeeping "
                 + "starts over a mirror. A file or a repository at a path a git's command line names - a tag's message, the packs "
                 + "a pack-objects writes - is met in the mirror's tree, synced first and carried back, and one that leads out of "
-                + "the tree from where it is asked, or names whole a place the work writes, is refused. Which words name a "
+                + "the tree - a file's name from where it is asked, a repository's path from the tree's top, where git reads one - "
+                + "or names whole a place the work writes, is refused. Which words name a "
                 + "repository is git's own grammar: a refspec, a pattern, a remote subcommand's word and the remote's name get-url "
                 + "or set-url reads name none. Which repositories a command reaches is git's own answer, asked of git where the "
                 + "command runs: its configuration listed whole - every level, each include it follows, the command line's own "
                 + "settings - and its remotes, each address as git reaches it, its insteadOf and pushInsteadOf rewrites made. A "
                 + "word reaches the addresses of the remote or the group git has by it - any configured name, team/up too, or a "
-                + "legacy file's - and the path it spells only where git has none; no word, the remote git defaults to; --all, "
-                + "every remote its skip settings leave - three questions of git at most, however many remotes. One it reaches in "
-                + "a place the work writes is refused, said, as is a command whose repositories git cannot say - an include it "
+                + "legacy file's - and the path it spells only where git has none; no word, the remote git defaults to - the "
+                + "branch's, else the one remote it has where it has one alone, else origin, each a git may pick weighed; --all, "
+                + "every remote its skip settings leave, and --multiple, --all and their --no- forms read as git reads them, the "
+                + "last winning - three questions of git at most, however many remotes. A path it reaches is placed as git places "
+                + "it: a file:// URL's %-escapes decoded and its host passed over - on Windows a share on a host, which the tool "
+                + "cannot place - a leading ~ read as git's home, and each place git's opening of a repository tries (<p>/.git, "
+                + "<p>, <p>.git/.git, <p>.git), where a .git file at one leads among them. One it reaches in "
+                + "a place the work writes, or at one the tool cannot place - a user's home by name among them - is refused, said, as is a command whose repositories git cannot say - an include it "
                 + "cannot read - so a fetch origin, a remote get-url origin or an ls-remote origin meets the git directories alone "
                 + "where origin's address is not the tree's, however often it is asked. Each tree's mirror is held "
                 + "by one lock, within a process as across processes, the same "
@@ -493,12 +500,16 @@ public sealed partial class HelpTests
                 + "claude-code launch on a machine with none runs Claude Code's process with none, said as it starts - under "
                 + "required, that nothing it writes is built, tested or run here - and in its records; a launch on an API client "
                 + "starts no process of the agent's - it reaches the model from the tool's own - so it needs none, and none is "
-                + "probed: it starts on any machine.",
+                + "probed: it starts on any machine. Where a launch's models are on both, each attempt is what it starts: one on "
+                + "claude-code says the isolation as it starts and runs inside it, one an API client serves says none and runs "
+                + "under none. Each launch's records say what a process of the agent's ran under - isolation in result.json and "
+                + "in each turn of a side-task's task.json: the mode, with the mechanism and its version",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
             "the mechanism and its version - macOS's own for its sandbox, MXC's library's for its container - what it leaves reached "
-                + "and what its anchors cost, or why there was none. Where it ends: the machine stays readable as the user reads it but "
+                + "and what its anchors cost, or why there was none - and, where no attempt started one, that none was needed. "
+                + "Where it ends: the machine stays readable as the user reads it but "
                 + "the hidden places - a credential kept anywhere else among it - and the system's own credential stores are services, "
                 + "not places: on macOS the login keychain is reached through the system's security service, which the sandbox lets "
                 + "through for the trust of certificates; on Windows MXC's container shows the Credential Manager empty; on Linux the "
@@ -601,7 +612,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "agentPolicy.isolation decides each as it decides a launch: where this machine has none, "
+            "agentPolicy.isolation decides each as it decides every run of the agents' work: where this machine has none, "
                 + $"{DssHarness.Core.Agents.Isolation.AgentIsolationMode.Required} fails the step ({HarnessExit.ToolMissing}) with nothing run - a leg whose own cannot "
                 + $"be had, its tree one git does not answer for, is skipped-unavailable - and {DssHarness.Core.Agents.Isolation.AgentIsolationMode.Preferred} runs it "
                 + "outside, each leg's line saying so. The step answers isolation: the mode, with the mechanism and its version, what "

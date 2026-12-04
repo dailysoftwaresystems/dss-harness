@@ -138,7 +138,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
                 return "is a bare repository, which has no checkout";
             }
 
-            if (!PathContainment.AreSame(main.Path, MainCheckout, HeldDirectory.NamesCompared))
+            if (!PathContainment.AreSame(main.Path, MainCheckout, PathCase.Compared))
             {
                 return $"is no main checkout: git answers for it with '{ReportText.Printable(main.Path)}'";
             }
@@ -230,7 +230,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
         return counted.OutputLines
             .Where(line => line.StartsWith(Alternate, StringComparison.Ordinal))
             .Select(line => Unquoted(line[Alternate.Length..]))
-            .Any(borrowed => PathContainment.AreSame(Path.GetFullPath(borrowed), Path.GetFullPath(objects), HeldDirectory.NamesCompared));
+            .Any(borrowed => PathContainment.AreSame(Path.GetFullPath(borrowed), Path.GetFullPath(objects), PathCase.Compared));
     }
 
     /// <summary>The last value <paramref name="entries"/> give the key <paramref name="name"/>; empty where they give none.</summary>

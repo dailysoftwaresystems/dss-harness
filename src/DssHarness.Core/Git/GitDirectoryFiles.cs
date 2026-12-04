@@ -30,7 +30,7 @@ internal static class GitDirectoryFiles
 
         var parent = Path.GetDirectoryName(path)!;
 
-        if (!PathContainment.IsInsideOrSame(top, parent, HeldDirectory.NamesCompared))
+        if (!PathContainment.IsInsideOrSame(top, parent, PathCase.Compared))
         {
             return fileSystem.Hold(parent, parent, make: false);
         }
@@ -38,7 +38,7 @@ internal static class GitDirectoryFiles
         var git = Path.Join(top, ".git");
 
         // Its .git a link no work could have put there: held where it leads, as git reads it, and below that by handles.
-        var followed = PathContainment.IsInsideOrSame(git, parent, HeldDirectory.NamesCompared) && fileSystem.IsLink(git) && !workWrites(top);
+        var followed = PathContainment.IsInsideOrSame(git, parent, PathCase.Compared) && fileSystem.IsLink(git) && !workWrites(top);
 
         return fileSystem.Hold(followed ? git : top, parent, make: false);
     }

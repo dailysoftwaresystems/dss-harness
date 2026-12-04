@@ -100,7 +100,7 @@ internal sealed class GitAlternatesWalk(Func<string, bool> written, Func<string,
     private readonly List<string> _stores = [];
 
     /// <summary>Where each store met stands among them, by the one rule of whether two paths are one place.</summary>
-    private readonly Dictionary<string, int> _index = new(HeldDirectory.NamesComparer);
+    private readonly Dictionary<string, int> _index = new(PathCase.Comparer);
 
     /// <summary>For each store met, the stores whose own alternates name it.</summary>
     private readonly List<List<int>> _namedBy = [];
@@ -109,7 +109,7 @@ internal sealed class GitAlternatesWalk(Func<string, bool> written, Func<string,
     private readonly List<GitAlternatesReach?> _reach = [];
 
     /// <summary>Each store's own alternates as they were read, by the object directory as the system names it.</summary>
-    private readonly Dictionary<string, (byte[] Bytes, string Objects)> _read = new(HeldDirectory.NamesComparer);
+    private readonly Dictionary<string, (byte[] Bytes, string Objects)> _read = new(PathCase.Comparer);
 
     /// <summary>
     /// Walks the chain from the object directories <paramref name="named"/>: each store no ask of this walk met before read
@@ -238,7 +238,7 @@ internal sealed record GitAlternatesReach(string Store, string? Unread)
     /// <summary>What it is, said of the store <paramref name="named"/>, a line of an alternates names, to end a clause.</summary>
     /// <param name="named">The store the line names, whole.</param>
     public string SaidOf(string named)
-        => (string.Equals(named, Store, HeldDirectory.NamesCompared), Unread) switch
+        => (string.Equals(named, Store, PathCase.Compared), Unread) switch
         {
             (true, null) => "and one the work may write",
             (true, { } why) => $"whose alternates could not be read: {why}",

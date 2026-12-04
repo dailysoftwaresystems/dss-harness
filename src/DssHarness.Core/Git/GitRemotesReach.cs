@@ -38,15 +38,17 @@ public enum GitRemoteDefault
     None,
 
     /// <summary>
-    /// The remote the branch HEAD names tracks (<c>branch.&lt;name&gt;.remote</c>), else <c>origin</c> where git has a
-    /// remote by it - git's <c>remote_get</c> of none - and, for a verb that reaches every remote by an option, every remote
-    /// where <c>fetch.all</c> is set.
+    /// The remote the branch HEAD names tracks (<c>branch.&lt;name&gt;.remote</c>), else the sole remote where git's
+    /// configuration gives exactly one, as a newer git picks it, and <c>origin</c> where git has a remote by it, as an older
+    /// git picks it, both weighed - git's <c>remote_get</c> of none - and, for a verb that reaches every remote by an option,
+    /// every remote where <c>fetch.all</c> is set.
     /// </summary>
     Fetch,
 
     /// <summary>
     /// The remote the branch HEAD names pushes to (<c>branch.&lt;name&gt;.pushRemote</c>), else <c>remote.pushDefault</c>,
-    /// else the one it tracks, else <c>origin</c> where git has a remote by it - git's <c>pushremote_get</c> of none.
+    /// else the one it tracks, else the sole remote and <c>origin</c>, as <see cref="Fetch"/> weighs them - git's
+    /// <c>pushremote_get</c> of none.
     /// </summary>
     Push,
 
@@ -336,7 +338,8 @@ internal sealed class GitRemoteSettings
 /// <c>pushInsteadOf</c> rewrites made (<see cref="AddressesAsked"/>, <see cref="Reached"/>): three questions of git at
 /// most, however many words, remotes and groups, each asked where and as the command runs - over a mirror, of the
 /// configuration git there reads. Where git's versions part - an empty address that clears those before it, the newer
-/// <c>skipFetchAll</c>, <c>fetch.all</c> and a push to a group - what any reaches is weighed.
+    /// <c>skipFetchAll</c>, <c>fetch.all</c>, a push to a group and the remote no word names where git's configuration gives
+/// one alone - what any reaches is weighed.
 /// </summary>
 public static partial class GitRemotes
 {
@@ -474,7 +477,7 @@ public static partial class GitRemotes
                 }
                 else
                 {
-                    Remote($"it names no repository, and git reaches '{ConventionalRemote}'", ConventionalRemote, given: false);
+                    Defaulted("reaches");
                 }
 
                 if (asked.ByDefault && settings.FetchAll)
@@ -492,7 +495,7 @@ public static partial class GitRemotes
                 }
                 else
                 {
-                    Remote($"it names no repository, and git pushes to '{ConventionalRemote}'", ConventionalRemote, given: false);
+                    Defaulted("pushes to");
                 }
 
                 break;
@@ -513,6 +516,18 @@ public static partial class GitRemotes
         var longest = settings.Names.Where(name => name.StartsWith(Ours, StringComparison.Ordinal)).Select(name => name.Length - Ours.Length + 1).DefaultIfEmpty(0).Max();
 
         return new GitRemoteChoice(sources, raws, Ours + new string('-', longest), unknown);
+
+        // No remote the branch names: git's remote.c (remotes_remote_for_branch) takes the sole remote its configuration
+        // gives where it gives exactly one, a git before that rule (2.30 among them) origin - each weighed.
+        void Defaulted(string goes)
+        {
+            if (settings.Names is [var sole] && sole != ConventionalRemote)
+            {
+                Remote($"it names no repository, and git {goes} '{sole}', its one remote", sole, given: false);
+            }
+
+            Remote($"it names no repository, and git {goes} '{ConventionalRemote}'", ConventionalRemote, given: false);
+        }
 
         void Word(string lead, string word, GitWordLookup lookup)
         {

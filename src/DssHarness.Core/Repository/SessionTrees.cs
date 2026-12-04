@@ -43,7 +43,7 @@ public sealed class SessionTrees
 
     private SessionTrees()
     {
-        var byRoot = HeldDirectory.NamesComparer;
+        var byRoot = PathCase.Comparer;
         _layouts = new ConcurrentDictionary<string, HarnessLayout>(byRoot);
         _locations = new ConcurrentDictionary<string, GitLocation>(byRoot);
         _objects = new ConcurrentDictionary<string, string>(byRoot);
@@ -52,7 +52,7 @@ public sealed class SessionTrees
 
     /// <summary>
     /// The session's own, the calling work's (<see cref="EngineSession.Of{T}"/>); null outside a session. Its trees are kept
-    /// by the one rule of whether two paths are one place (<see cref="HeldDirectory.NamesComparer"/>), as every place the
+    /// by the one rule of whether two paths are one place (<see cref="PathCase.Comparer"/>), as every place the
     /// tool tells apart is.
     /// </summary>
     public static SessionTrees? OfSession()
@@ -190,7 +190,7 @@ public sealed class SessionTrees
     /// <param name="directory">The directory.</param>
     /// <param name="fileSystem">Looks for the directory's <c>.git</c>.</param>
     public bool IsMainCheckout(string directory, IFileSystem fileSystem)
-        => Find(directory, fileSystem) is { } layout && PathContainment.AreSame(layout.RepositoryRoot, layout.MainCheckoutRoot, HeldDirectory.NamesCompared);
+        => Find(directory, fileSystem) is { } layout && PathContainment.AreSame(layout.RepositoryRoot, layout.MainCheckoutRoot, PathCase.Compared);
 
     /// <summary>Keeps <paramref name="layout"/>, found from <paramref name="directory"/>, where that directory is the tree's own root.</summary>
     /// <param name="directory">The directory the location started from.</param>
@@ -199,7 +199,7 @@ public sealed class SessionTrees
     {
         ArgumentNullException.ThrowIfNull(layout);
 
-        if (PathContainment.AreSame(directory, layout.RepositoryRoot, HeldDirectory.NamesCompared))
+        if (PathContainment.AreSame(directory, layout.RepositoryRoot, PathCase.Compared))
         {
             _layouts[Whole(directory)] = layout;
         }
@@ -235,7 +235,7 @@ public sealed class SessionTrees
     {
         foreach (var root in facts.Keys)
         {
-            if (PathContainment.IsInsideOrSame(path, root, HeldDirectory.NamesCompared))
+            if (PathContainment.IsInsideOrSame(path, root, PathCase.Compared))
             {
                 _ = facts.TryRemove(root, out _);
             }

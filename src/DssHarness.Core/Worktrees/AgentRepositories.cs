@@ -207,7 +207,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     private bool Names(AgentRepositoryMark mark, string mainCheckoutRoot, WorktreeAddress address)
         => string.Equals(mark.Agent, address.Name, StringComparison.Ordinal)
             && mark.MainCheckout.Length > 0
-            && PathContainment.AreSame(mark.MainCheckout, mainCheckoutRoot, HeldDirectory.NamesCompared);
+            && PathContainment.AreSame(mark.MainCheckout, mainCheckoutRoot, PathCase.Compared);
 
     /// <summary>
     /// Makes the repository the agent at <paramref name="address"/> works in at <paramref name="path"/>, checked out at the main
@@ -505,11 +505,11 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
     /// <summary>
     /// Whether <paramref name="path"/> is strictly inside the main checkout at <paramref name="mainCheckoutRoot"/>, by the one
-    /// rule of whether two paths are one place (<see cref="HeldDirectory.NamesCompared"/>): a path spelt in another letter case
+    /// rule of whether two paths are one place (<see cref="PathCase.Compared"/>): a path spelt in another letter case
     /// where the system takes one for another is inside, so the way to it is walked and made by handles all the same.
     /// </summary>
     private static bool Inside(string mainCheckoutRoot, string path)
-        => PathContainment.IsStrictlyInside(Path.GetFullPath(mainCheckoutRoot), Path.GetFullPath(path), HeldDirectory.NamesCompared);
+        => PathContainment.IsStrictlyInside(Path.GetFullPath(mainCheckoutRoot), Path.GetFullPath(path), PathCase.Compared);
 
     private static AgentRepositoryMade Failed(WorktreeAddress address, string path, string message)
         => new(null, CommandOutcome.Failed(HarnessExit.CommandFailed, $"The repository '{address.Name}' works in could not be made at '{ReportText.Printable(path)}': {message}"));

@@ -133,6 +133,35 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
+    /// A launch's settings leave a deny rule out for a root only as names compare beneath that root on its own volume,
+    /// whatever the machine's rule: a rule spelt in another case than the work directory it would cover is left out for
+    /// the root above it where that root's volume finds a name in any case, and written where it tells cases apart, for
+    /// there it names another place.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALaunchsDenyRules_AreLeftOutAsEachRootsVolumeComparesNames(bool folds)
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject()]);
+        kit.FileSystem = new CaseOf(kit.Harness.FileSystem, kit.Temp.Path, folds);
+        var run = kit.Run(new AgentOutput("o", Schema)) with { Ground = kit.Ground() with { Restrictions = [new("Write(WORK)", AgentPolicySource.Config)] } };
+
+        var result = await kit.Client().RunAsync(run, new Sink(), Token);
+
+        Assert.Equal(AgentRunStatus.Completed, result.Status);
+        var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;
+        Assert.Equal(
+            new[] { kit.Worktree, kit.WorkDirectory }.Concat(folds ? [] : new[] { kit.Temp.Path }).Select(root => $"Edit({ClaudeForm(root)}/WORK)"),
+            settings["permissions"]!["deny"]!.AsArray().Select(rule => rule!.GetValue<string>()));
+    }
+
+    /// <summary>A directory as Claude Code spells it in a rule: a Windows drive a lowercase segment of its own, its colon gone.</summary>
+    private static string ClaudeForm(string directory)
+        => directory.Length > 1 && directory[1] == ':' ? $"//{char.ToLowerInvariant(directory[0])}{directory[2..].Replace('\\', '/')}" : "/" + directory;
+
+    /// <summary>
     /// How long a launch's requests are cached is its client's entry's <c>cacheTtl</c>, in the launch's settings' env and
     /// in its environment alike, and five minutes where the entry says none or the configuration declares no entry; a
     /// person's <c>ENABLE_PROMPT_CACHING_1H</c>, which the lifetimes outrank, changes nothing.

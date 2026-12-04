@@ -251,31 +251,31 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
     /// </summary>
     private static GitWorkRecord United(GitWorkRecord was, GitWorkRecord now)
     {
-        var pins = new Dictionary<string, GitWorkPin>(HeldDirectory.NamesComparer);
+        var pins = new Dictionary<string, GitWorkPin>(PathCase.Comparer);
 
         foreach (var pin in (was.Pins ?? []).Concat(now.Pins ?? []))
         {
             pins[pin.Tree] = pins.TryGetValue(pin.Tree, out var pinnedBefore)
-                && string.Equals(pinnedBefore.GitDirectory, pin.GitDirectory, HeldDirectory.NamesCompared) && string.Equals(pinnedBefore.CommonDirectory, pin.CommonDirectory, HeldDirectory.NamesCompared)
+                && string.Equals(pinnedBefore.GitDirectory, pin.GitDirectory, PathCase.Compared) && string.Equals(pinnedBefore.CommonDirectory, pin.CommonDirectory, PathCase.Compared)
                     ? pin with
                     {
                         WritesGit = pin.WritesGit || pinnedBefore.WritesGit,
-                        Written = pinnedBefore.Written is { } earlier && pin.Written is { } later ? [.. earlier.Union(later, HeldDirectory.NamesComparer)] : null,
+                        Written = pinnedBefore.Written is { } earlier && pin.Written is { } later ? [.. earlier.Union(later, PathCase.Comparer)] : null,
                     }
                     : pin;
         }
 
         return now with
         {
-            Sealed = [.. was.Sealed.Union(now.Sealed, HeldDirectory.NamesComparer)],
-            Writes = was.Writes is { } before && now.Writes is { } after ? [.. before.Union(after, HeldDirectory.NamesComparer)] : null,
+            Sealed = [.. was.Sealed.Union(now.Sealed, PathCase.Comparer)],
+            Writes = was.Writes is { } before && now.Writes is { } after ? [.. before.Union(after, PathCase.Comparer)] : null,
             Pins = was.Pins is null && now.Pins is null ? null : [.. pins.Values],
         };
     }
 
     /// <summary>Whether <paramref name="directory"/> is <paramref name="root"/> or below it, as the system compares names.</summary>
     private static bool Within(string root, string directory)
-        => PathContainment.IsInsideOrSame(Path.TrimEndingDirectorySeparator(root), directory, HeldDirectory.NamesCompared);
+        => PathContainment.IsInsideOrSame(Path.TrimEndingDirectorySeparator(root), directory, PathCase.Compared);
 
     /// <summary>
     /// <paramref name="directory"/> whole, as the system names it - every link on the way followed, as each launch names the

@@ -175,7 +175,7 @@ public sealed class ReasonLaunch(IFileSystem fileSystem, IHostPlatform platform,
     }
 
     /// <summary>Whether <paramref name="entry"/> is on the client that starts a program of its own (<c>claude-code</c>).</summary>
-    private static bool StartsTheProgram(AgentRunEntry entry) => string.Equals(entry.Client, ClaudeCodeClient.ClientName, StringComparison.Ordinal);
+    private static bool StartsTheProgram(AgentRunEntry entry) => LaunchIsolation.StartsAProcess(entry.Client);
 
     /// <summary>
     /// The program the run's client starts, where its order holds the client that starts one (<c>claude-code</c>): made

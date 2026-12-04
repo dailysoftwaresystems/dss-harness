@@ -215,10 +215,10 @@ internal sealed partial class TreeMirror : IDisposable
     private static readonly TimeSpan Settled = TimeSpan.FromSeconds(4);
 
     /// <summary>
-    /// How the names of one directory are told apart: as the system takes one for another (<see cref="HeldDirectory.NamesCompared"/>),
+    /// How the names of one directory are told apart: as the system takes one for another (<see cref="PathCase.Compared"/>),
     /// so an entry the tree's listing spells in another letter case than the mirror holds it in is the same entry.
     /// </summary>
-    private static readonly StringComparer Names = StringComparer.FromComparison(HeldDirectory.NamesCompared);
+    private static readonly StringComparer Names = StringComparer.FromComparison(PathCase.Compared);
 
     /// <summary>How a file of a git directory's is read as text: UTF-8, a byte that is none refused, never replaced.</summary>
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -503,12 +503,12 @@ internal sealed partial class TreeMirror : IDisposable
         var from = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(common));
         var to = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(gitDirectory));
 
-        if (string.Equals(from, to, HeldDirectory.NamesCompared))
+        if (string.Equals(from, to, PathCase.Compared))
         {
             return string.Empty;
         }
 
-        return string.Equals(System.IO.Path.GetDirectoryName(to), System.IO.Path.Join(from, Worktrees), HeldDirectory.NamesCompared)
+        return string.Equals(System.IO.Path.GetDirectoryName(to), System.IO.Path.Join(from, Worktrees), PathCase.Compared)
             && System.IO.Path.GetFileName(to) is { Length: > 0 } name && name is not ("." or "..")
             ? $"{Worktrees}/{name}"
             : null;
@@ -529,7 +529,7 @@ internal sealed partial class TreeMirror : IDisposable
 
         return HeldDirectory.Hold(
             native,
-            string.Equals(from, whole, HeldDirectory.NamesCompared) || PathContainment.IsBelow(from, whole, HeldDirectory.NamesCompared) ? from : whole,
+            string.Equals(from, whole, PathCase.Compared) || PathContainment.IsBelow(from, whole, PathCase.Compared) ? from : whole,
             whole,
             make: false);
     }
@@ -577,7 +577,7 @@ internal sealed partial class TreeMirror : IDisposable
                     }
 
                     var (named, common) = OfRead(held);
-                    var from = SpeltPath.Relative(tree, named, HeldDirectory.NamesCompared).Replace(System.IO.Path.DirectorySeparatorChar, '/');
+                    var from = SpeltPath.Relative(tree, named, PathCase.Compared).Replace(System.IO.Path.DirectorySeparatorChar, '/');
                     var roots = new BackRoots(named, System.IO.Path.Join(nested, Work), common, System.IO.Path.Join(nested, GitRoot)) { Anchor = tree };
                     left.AddRange(FinishPending(native, roots, nested).Select(one => one with { Path = one.Path.Length == 0 ? from : $"{from}/{one.Path}" }));
                 }
@@ -1363,7 +1363,7 @@ internal sealed partial class TreeMirror : IDisposable
                 return;
             }
 
-            if (string.Equals(level.InGit, "objects/info", HeldDirectory.NamesCompared) && Names.Equals(entry.Name, "alternates"))
+            if (string.Equals(level.InGit, "objects/info", PathCase.Compared) && Names.Equals(entry.Name, "alternates"))
             {
                 MadeAlternates(level, entry.Name);
                 return;
@@ -1629,7 +1629,7 @@ internal sealed partial class TreeMirror : IDisposable
         private static bool OfRemotes(string? inGit)
             => inGit is not null
                 && (Names.Equals(inGit, "remotes") || Names.Equals(inGit, "branches")
-                    || inGit.StartsWith("remotes/", HeldDirectory.NamesCompared) || inGit.StartsWith("branches/", HeldDirectory.NamesCompared));
+                    || inGit.StartsWith("remotes/", PathCase.Compared) || inGit.StartsWith("branches/", PathCase.Compared));
 
         /// <summary>
         /// The configuration of a git directory the mirror holds (<paramref name="level"/>'s, its file <paramref name="name"/>),
@@ -1659,7 +1659,7 @@ internal sealed partial class TreeMirror : IDisposable
                 var entries = new List<GitConfigEntry>();
                 var carried = new HashSet<GitConfigEntry>();
                 var notCarried = new List<string>();
-                var sealedConfigurations = owner._configurations().ToHashSet(StringComparer.FromComparison(HeldDirectory.NamesCompared));
+                var sealedConfigurations = owner._configurations().ToHashSet(StringComparer.FromComparison(PathCase.Compared));
                 var file = System.IO.Path.Join(level.Named, name);
 
                 // Every remote's address the repository's configuration sets, read first, every include followed: a condition on
@@ -1864,8 +1864,8 @@ internal sealed partial class TreeMirror : IDisposable
 
                 // The tree's own objects as the system names them too, where this is their file: a line made whole from there
                 // names them so.
-                var ownAsNamed = string.Equals(System.IO.Path.GetDirectoryName(level.Named), own, HeldDirectory.NamesCompared) ? objects : own;
-                bool IsOwn(string whole) => string.Equals(whole, own, HeldDirectory.NamesCompared) || string.Equals(whole, ownAsNamed, HeldDirectory.NamesCompared);
+                var ownAsNamed = string.Equals(System.IO.Path.GetDirectoryName(level.Named), own, PathCase.Compared) ? objects : own;
+                bool IsOwn(string whole) => string.Equals(whole, own, PathCase.Compared) || string.Equals(whole, ownAsNamed, PathCase.Compared);
                 GitObjectStore? Pinned(string whole) => Stores.GetValueOrDefault(whole);
 
                 var lines = GitAlternates.Named(bytes, objects);

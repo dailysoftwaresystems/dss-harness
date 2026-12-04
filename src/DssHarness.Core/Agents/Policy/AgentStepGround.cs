@@ -129,7 +129,7 @@ public static class AgentStepGround
             ReporterRoot: null,
             WorktreeRules: policy.WorktreeRules ?? true,
             ProtectedPaths: policy.ProtectedPaths ?? true,
-            [.. trees.SelectMany(tree => HarnessLayout.StatePathsUnder(tree, config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot)).Distinct(HeldDirectory.NamesComparer)])
+            [.. trees.SelectMany(tree => HarnessLayout.StatePathsUnder(tree, config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot)).Distinct(PathCase.Comparer)])
         {
             Trees = trees,
             Child = AgentChildSettings.Of(policy),
@@ -175,5 +175,5 @@ public static class AgentStepGround
 
     /// <summary>The paths, each once, in the order they were given.</summary>
     private static IReadOnlyList<string> Distinct(IReadOnlyList<string> paths)
-        => [.. paths.Distinct(HeldDirectory.NamesComparer)];
+        => [.. paths.Distinct(PathCase.Comparer)];
 }

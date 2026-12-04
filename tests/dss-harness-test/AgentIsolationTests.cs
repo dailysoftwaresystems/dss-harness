@@ -1144,13 +1144,13 @@ public sealed class AgentIsolationTests
 
     /// <summary>
     /// A tree spelt in another letter case than git names its top is that top where the system takes one case for another,
-    /// by the one rule of whether two paths are one place (<see cref="HeldDirectory.NamesCompared"/>) - the pins' and the
+    /// by the one rule of whether two paths are one place (<see cref="PathCase.Compared"/>) - the pins' and the
     /// mirrors' - so its git directories are its own, as a launch whose ground names it so writes them.
     /// </summary>
     [Fact]
     public async Task ATreeSpeltInAnotherCase_IsItsRepositorysTop_WhereTheSystemTakesOneCaseForAnother()
     {
-        Assert.SkipUnless(HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
+        Assert.SkipUnless(PathCase.Compared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
 
         using var temp = new TempDirectory();
         using var home = new TempDirectory();
@@ -1168,7 +1168,7 @@ public sealed class AgentIsolationTests
 
     /// <summary>
     /// On Linux, which tells two spellings of a name apart letter by letter, a tree spelt in another letter case than the
-    /// main checkout is another tree, by the one rule of whether two paths are one place (<see cref="HeldDirectory.NamesCompared"/>):
+    /// main checkout is another tree, by the one rule of whether two paths are one place (<see cref="PathCase.Compared"/>):
     /// an execution's ground keeps both trees and both places it writes, and seals the tool's state under each - a place
     /// of it spelt as a written place in another case among it - and a worktrees root configured as a slot spelt in another
     /// case is a place of the state beside that slot.

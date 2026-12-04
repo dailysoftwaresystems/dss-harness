@@ -219,10 +219,11 @@ public sealed record LaunchIsolation(
     public IReadOnlyList<string> LegacyWorktrees { get; init; } = [];
 
     /// <summary>
-    /// What every launch that starts a process of the agent's says where it starts with no isolation of the operating
-    /// system's, under either mode: why there is no mechanism, and what would give one - under
+    /// What a launch says as an attempt of it starts a process of the agent's - Claude Code's - with no isolation of the
+    /// operating system's, under either mode: why there is no mechanism, and what would give one - under
     /// <see cref="AgentIsolationMode.Required"/> that nothing the agent writes is built, tested or run here then; or, under a
-    /// mechanism that leaves something reached, what. Null where it runs under one that leaves nothing, or needs none.
+    /// mechanism that leaves something reached, what. Null where it runs under one that leaves nothing, or needs none; and
+    /// never said by an attempt that starts none (<see cref="StartsAProcess"/>).
     /// </summary>
     public string? Notice => NoticeSaying(
         runsWithout: true,
@@ -237,6 +238,33 @@ public sealed record LaunchIsolation(
     /// </summary>
     /// <param name="mode">The configuration's mode.</param>
     public static LaunchIsolation Unneeded(string mode) => new(mode, null, StartsNoProcess, null);
+
+    /// <summary>
+    /// Whether an attempt on the client <paramref name="client"/> starts a process of the agent's: the client that starts a
+    /// program of its own (<c>claude-code</c>), every other reaching the model from the tool's own process. The one owner
+    /// of the question, for the launch's decision and for each attempt of it alike.
+    /// </summary>
+    /// <param name="client">The attempt's client.</param>
+    public static bool StartsAProcess(string? client) => string.Equals(client, Agents.ClaudeCode.ClaudeCodeClient.ClientName, StringComparison.Ordinal);
+
+    /// <summary>
+    /// What a run's record says of its isolation: what this decision gives - the mechanism, or why there was none - where an
+    /// attempt of it started a process of the agent's (<paramref name="startedTheProgram"/>), which then ran under it; and
+    /// otherwise, every attempt served from the tool's own process, that none was needed (<see cref="Unneeded"/>) - so the
+    /// record names the mechanism a process ran under, never the launch's plan.
+    /// </summary>
+    /// <param name="startedTheProgram">Whether an attempt of the run started a process of the agent's.</param>
+    public AgentIsolationRecord RecordFor(bool startedTheProgram)
+    {
+        if (startedTheProgram)
+        {
+            return Record;
+        }
+
+        using var unneeded = Unneeded(Mode);
+
+        return unneeded.Record;
+    }
 }
 
 /// <summary>
@@ -331,8 +359,8 @@ public static class ExecutionGrounds
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckout);
 
         var worktreesRoot = config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot;
-        IReadOnlyList<string> over = [.. trees.Prepend(mainCheckout).Distinct(HeldDirectory.NamesComparer)];
-        IReadOnlyList<string> written = [.. writable.Distinct(HeldDirectory.NamesComparer)];
+        IReadOnlyList<string> over = [.. trees.Prepend(mainCheckout).Distinct(PathCase.Comparer)];
+        IReadOnlyList<string> written = [.. writable.Distinct(PathCase.Comparer)];
 
         // A place of the tool's state the execution writes as a whole - the slot a sweep keeps its workers in - is its own,
         // and is not sealed: the profile keeps a place both sealed and written sealed.
@@ -342,8 +370,8 @@ public static class ExecutionGrounds
             written,
             HarnessLayout.SecretSlotDirectoriesUnder(mainCheckout),
             [.. over.SelectMany(each => HarnessLayout.StatePathsUnder(each, worktreesRoot))
-                .Distinct(HeldDirectory.NamesComparer)
-                .Where(state => !written.Contains(state, HeldDirectory.NamesComparer))]);
+                .Distinct(PathCase.Comparer)
+                .Where(state => !written.Contains(state, PathCase.Comparer))]);
     }
 }
 
@@ -805,7 +833,7 @@ public sealed class AgentIsolation(
         }
 
         var cachesRoot = Path.Combine(root, IsolationCaches.Directory);
-        var comparer = HeldDirectory.NamesComparer;
+        var comparer = PathCase.Comparer;
 
         // A tree the ground writes that is one of git's linked worktrees - an agent an earlier version of this tool made -
         // is said at the launch: the work writes its own git directory alone there, so git add and git fetch fail inside the
@@ -921,7 +949,7 @@ public sealed class AgentIsolation(
     /// </summary>
     private IReadOnlyList<(string Tree, string GitDirectory, string CommonDirectory, bool Reftable)> Written(IsolationGround ground, GitPlaces gitPlaces)
     {
-        var comparer = HeldDirectory.NamesComparer;
+        var comparer = PathCase.Comparer;
 
         return [.. gitPlaces.Directories.Where(directory => ground.WritableRoots.Any(root => comparer.Equals(Real(root), Real(directory.Tree))))];
     }
@@ -936,7 +964,7 @@ public sealed class AgentIsolation(
     /// </summary>
     private async Task<Left> LeftAsync(IReadOnlyList<(string Tree, string GitDirectory, string CommonDirectory, bool Reftable)> written, Action<WaitTold>? told, CancellationToken cancellationToken)
     {
-        var comparer = HeldDirectory.NamesComparer;
+        var comparer = PathCase.Comparer;
         var operations = new Dictionary<string, string>(comparer);
         var replacements = new HashSet<(string Common, string Ref, string Object)>();
 
@@ -1092,7 +1120,7 @@ public sealed class AgentIsolation(
     {
         ArgumentNullException.ThrowIfNull(trees);
 
-        var comparer = HeldDirectory.NamesComparer;
+        var comparer = PathCase.Comparer;
         var places = new List<IsolatedPath>();
         var directories = new List<(string Tree, string GitDirectory, string CommonDirectory, bool Reftable)>();
         var listed = new HashSet<string>(comparer);
@@ -1278,7 +1306,7 @@ public sealed class AgentIsolation(
             var named = reader.ReadToEnd().TrimEnd('\r', '\n');
 
             return named.Length > 0
-                && HeldDirectory.NamesComparer.Equals(Real(Path.GetFullPath(named, gitDirectory)), Real(gitDirectory));
+                && PathCase.Comparer.Equals(Real(Path.GetFullPath(named, gitDirectory)), Real(gitDirectory));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -1508,7 +1536,7 @@ public sealed class AgentIsolation(
     /// </summary>
     private (IsolationProfile Profile, IsolationProfile? ClaudeCode, (string Why, string Remedy)? Unheld) Built(IsolationGround ground, GitPlaces gitPlaces, IReadOnlyList<string> written, string caches, string? temp, IIsolationMechanism mechanism, string locks)
     {
-        var comparer = HeldDirectory.NamesComparer;
+        var comparer = PathCase.Comparer;
         var open = new IsolationProfile([], [.. written.Select(root => new IsolatedWrite(root, Directory: true, Writable: true))]) { Temp = temp is null ? null : Real(temp) };
 
         // A git directory the work writes whole - a main checkout's, an agent repository's own - that keeps its refs in a
