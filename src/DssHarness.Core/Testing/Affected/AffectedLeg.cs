@@ -219,8 +219,11 @@ public sealed record AffectedUnit(string Name, string Source, IReadOnlyList<stri
 /// </summary>
 /// <param name="Units">The units of its listing the items kept on it, by their names, each once; none where it runs whole.</param>
 /// <param name="Named">The units every leg is given, as its runner takes them after its filter option, each once; none where it runs whole.</param>
-/// <param name="WholeBecause">Why every test of it runs, naming each item that leaves it whole; <see langword="null"/> where it is given its units.</param>
-public sealed record AffectedTogether(IReadOnlyList<string> Units, IReadOnlyList<string> Named, string? WholeBecause)
+/// <param name="WholeBecause">
+/// Why every test of it runs, naming each item that leaves it whole; <see langword="null"/> where it is given its units,
+/// which its carried line leaves out, as a state file leaves out every null, and reads back as null.
+/// </param>
+public sealed record AffectedTogether(IReadOnlyList<string> Units, IReadOnlyList<string> Named, string? WholeBecause = null)
 {
     /// <summary>Why a leg the run's work items kept no unit on, and none left whole, runs no test: its line's detail.</summary>
     public const string Nothing = "the run's work items kept no unit on it, and none ran it whole";
