@@ -4725,7 +4725,14 @@ work's (`GitMirrors.MeetAsync`): there every file each configuration git reads f
 tree's own, each submodule's at any depth and each linked worktree's `config.worktree`
 (`AgentIsolation.ConfigurationsBelow`) - is sealed by the launch whether its condition holds or not, each read by the
 tool itself as git reads it (`AgentIsolation.IncludedBy`, never a git handed its name), one it cannot so read keeping
-the launch from any isolation, named - and runs a hook only as a commit or a push at a launch's own pin (`GitMirrors.Hooked`); and none
+the launch from any isolation, named. What a file the tool cannot so read includes cannot be told, and an `includeIf`
+whose condition does not hold now is no answer either: the work can make it hold - an `onbranch:` by switching
+branches - so such a file is taken as one that may include, and refusing the isolation there (running unisolated
+where `preferred` lets it) is the safe reading, never sealing less. The git directories below are walked by path
+(`AgentIsolation.ConfigurationsBelow`: `modules/` and `worktrees/`, at the launch, before its work runs), and what the
+walk finds is only read through handles (`HiddenPlaces.Reach`) and sealed, so a directory swapped for a link while it
+walks can only add places sealed, never leave one out; it is left so. Every git of the tool's runs a hook only as a
+commit or a push at a launch's own pin (`GitMirrors.Hooked`); and none
 starts in, or names, a place a running launch's work writes that no pinned tree covers (`GitMirrors.InTheWorks`, the
 first rule `GitClient` meets for every git it starts, hooked or not; `GitDirectoryPins.WrittenHolding`, by what the paths
 say alone, over this process's pins and every live launch's recorded ones). A repository the agent made there - in its
