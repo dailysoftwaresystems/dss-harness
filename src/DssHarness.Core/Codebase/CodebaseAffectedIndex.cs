@@ -62,9 +62,13 @@ internal sealed class CodebaseAffectedIndex
     private readonly ConcurrentDictionary<string, Folders> _byLanguage = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ExtractDynamic[]> _unread = new(StringComparer.Ordinal);
 
-    /// <summary>The members of each set of candidates something calls that make tests where they are called (<see cref="MakingCalled"/>), by the set's id: told once a set.</summary>
-    private readonly ConcurrentDictionary<string, string[]> _makingIn = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ImmutableSortedSet<string>> _callingFiles = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Of each set of candidates whose files callers inside its members bring (<see cref="CallingFiles"/>): for each such
+    /// member, each file that only such callers bring, with every member a caller that brings it is inside.
+    /// </summary>
+    private readonly Dictionary<string, Dictionary<string, List<(string File, HashSet<string> Within)>>> _inside = new(StringComparer.Ordinal);
     private readonly Lock _calling = new();
     private readonly Lazy<Dictionary<string, List<string>>> _projects;
     private readonly Lazy<Tests> _tests;
@@ -77,6 +81,7 @@ internal sealed class CodebaseAffectedIndex
     private readonly Lazy<ILookup<string, string>> _generated;
     private readonly Lazy<GeneratedReads> _generatedReads;
     private readonly Lazy<ILookup<string, WideMark>> _wide;
+    private readonly Lazy<ILookup<string, WideMark>> _wideIn;
     private readonly Lazy<ILookup<string, (string Runner, IReadOnlyList<string> Keys, IReadOnlyList<string> Untold)>> _programRunners;
 
     /// <summary>The types that run the tests of a type, and those of them that are test types.</summary>
@@ -97,9 +102,9 @@ internal sealed class CodebaseAffectedIndex
         _queries = queries;
         _projects = new(ProjectsByFolder);
         _tests = new(TestsDeclared);
-        _runners = (new Narrowed(BuiltOn, type => !RunsNone(type)), new Narrowed(BuiltOn, type => !RunsNone(type) && IsTestType(type)));
-        _declaring = (new Narrowed(GivenBy, type => _tests.Value.Of[type].Any(test => !test.ByType)), new Narrowed(GivenBy, type => _tests.Value.Of.Contains(type)));
-        _marking = new Narrowed(OverriddenBy, member => MarkOf(member) is not null);
+        _runners = (Narrow(Derived, type => !RunsNone(type)), Narrow(Derived, type => !RunsNone(type) && IsTestType(type)));
+        _declaring = (Narrow(Given, type => _tests.Value.Of[type].Any(test => !test.ByType)), Narrow(Given, type => _tests.Value.Of.Contains(type)));
+        _marking = Narrow(Overridden, member => MarkOf(member) is not null);
         _withTests = new(WithTests);
         _tested = new(() => new Folders(_withTests.Value));
         _handedOn = new(HandedOn);
@@ -109,6 +114,7 @@ internal sealed class CodebaseAffectedIndex
         _generated = new(NamesInGenerated);
         _generatedReads = new(() => new GeneratedReads(_queries));
         _wide = new(WideByFolder);
+        _wideIn = new(() => WideMarks().ToLookup(mark => mark.Path, StringComparer.Ordinal));
         _programRunners = new(ProgramRunners);
     }
 
@@ -164,60 +170,92 @@ internal sealed class CodebaseAffectedIndex
     /// <summary>Every mark of <see cref="WideAt"/>, each once, a counted step each, whatever folders it is filed under.</summary>
     public IEnumerable<WideMark> WideMarks() => Work.Each(_wide.Value.SelectMany(folder => folder).Distinct<WideMark>(ReferenceEqualityComparer.Instance));
 
+    /// <summary>The marks of <see cref="WideAt"/> the file at <paramref name="path"/> holds, found at a step, each read a step.</summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    public IEnumerable<WideMark> WideIn(string path)
+    {
+        Work.Step();
+        return Work.Each(_wideIn.Value[path]);
+    }
+
     /// <summary>
     /// The marks of <see cref="WideAt"/>, by each folder of their file's projects: one pass over the files the view lists with
     /// such a mark (<see cref="CodebaseGraphQueries.WideFiles"/>) and their marks, each a counted step. Each is a doubt of its
     /// file's projects' tests, but one that names a folder (<see cref="ExtractDynamic.Folder"/>), which is of those below that
-    /// folder (<see cref="TestedBelow"/>).
+    /// folder (<see cref="TestedBelow"/>) - told once a folder, however many marks name it.
     /// </summary>
     private ILookup<string, WideMark> WideByFolder()
-        => Work.Each(_queries.WideFiles)
+    {
+        var told = new Dictionary<string, ImmutableSortedSet<string>?>(StringComparer.Ordinal);
+
+        return Work.Each(_queries.WideFiles)
             .SelectMany(path => Work.Each(_queries.ExtractOf(path)?.Dynamic ?? []).Where(mark => mark.ProjectWide).Select(mark => (Path: path, Mark: mark)))
             .Select(marked => (marked.Path, marked.Mark, Projects: ProjectsOf(marked.Path)))
             .Select(marked => new WideMark(
                 marked.Path,
                 marked.Mark,
-                marked.Mark.Folder is { } folder ? TestedBelow(folder) : marked.Projects,
+                marked.Mark.Folder is { } folder ? TestedBelow(folder, told) : marked.Projects,
                 [.. marked.Projects.SelectMany(FoldersOf).DefaultIfEmpty(string.Empty).Distinct(StringComparer.Ordinal)]))
             .SelectMany(marked => marked.Folders.Select(folder => (Folder: folder, Marked: marked)))
             .ToLookup(one => one.Folder, one => one.Marked, StringComparer.Ordinal);
+    }
 
     /// <summary>
-    /// The projects of the tests the view sees below <paramref name="folder"/>, by id in order: each file with tests there, at
-    /// any depth, a step, and its projects (<see cref="ProjectsOf"/>). None - so every test is in doubt - where it sees no test
-    /// there, as of a folder outside the tree, or a file of tests there is built with none: which tests are there is not
-    /// told by any project.
+    /// The projects of the tests the view sees below <paramref name="folder"/>, by id in order: of each file with tests there,
+    /// at any depth, its projects (<see cref="ProjectsOf"/>). None - so every test is in doubt - where it sees no test there,
+    /// as of a folder outside the tree, or a file of tests there is built with none: which tests are there is not told by any
+    /// project. Each folder's are told once into <paramref name="told"/>, after the folders in it - the most of theirs and its
+    /// own files' kept whole and the others added to them - so marks that name one folder, or folders one inside another, go
+    /// through what is below it once: a step for each folder, each file and each project added, never one a mark.
     /// </summary>
     /// <param name="folder">A folder, by its path from the tree's root.</param>
-    private IReadOnlyList<string> TestedBelow(string folder)
+    /// <param name="told">What each folder told before holds below it: its projects, none where it holds no test, and null where a test there is built with none.</param>
+    private IReadOnlyList<string> TestedBelow(string folder, Dictionary<string, ImmutableSortedSet<string>?> told)
     {
-        var projects = new SortedSet<string>(StringComparer.Ordinal);
-        var below = new Stack<string>([folder]);
-        var any = false;
+        // A folder is opened, and told once each folder in it is.
+        var left = new Stack<(string Folder, bool Opened)>([(folder, false)]);
 
-        while (below.TryPop(out var at))
+        while (left.TryPop(out var at))
         {
-            var (files, folders) = TestsUnder(at);
-
-            foreach (var file in Work.Each(files))
+            if (told.ContainsKey(at.Folder))
             {
-                any = true;
+                continue;
+            }
 
-                if (ProjectsOf(file) is not { Count: > 0 } of)
+            var (files, folders) = TestsUnder(at.Folder);
+
+            if (!at.Opened)
+            {
+                left.Push((at.Folder, true));
+
+                foreach (var inner in Work.Each(folders))
                 {
-                    return [];
+                    left.Push((inner, false));
                 }
 
-                projects.UnionWith(of);
+                continue;
             }
 
-            foreach (var inner in Work.Each(folders))
-            {
-                below.Push(inner);
-            }
+            told[at.Folder] = Together(
+            [
+                .. folders.Select(inner => told[inner]),
+                .. Work.Each(files).Select(file => ProjectsOf(file) is { Count: > 0 } of ? ImmutableSortedSet.CreateRange<string>(StringComparer.Ordinal, of) : null),
+            ]);
         }
 
-        return any ? [.. projects] : [];
+        return told[folder] is { Count: > 0 } projects ? [.. projects] : [];
+
+        // A file of tests built with no project leaves every test in doubt; else the largest kept whole, each other's project added a step each.
+        static ImmutableSortedSet<string>? Together(List<ImmutableSortedSet<string>?> sets)
+        {
+            if (sets.Exists(set => set is null))
+            {
+                return null;
+            }
+
+            var largest = sets.MaxBy(set => set!.Count) ?? ImmutableSortedSet<string>.Empty.WithComparer(StringComparer.Ordinal);
+            return sets.Where(set => !ReferenceEquals(set, largest)).Aggregate(largest, (whole, set) => whole.Union(Work.Each(set!)));
+        }
     }
 
     /// <summary>The name of the implementation that made the node <paramref name="id"/>, which its id begins with.</summary>
@@ -494,7 +532,7 @@ internal sealed class CodebaseAffectedIndex
     /// </summary>
     /// <param name="id">A member's id, the view's.</param>
     public IEnumerable<(string Id, ExtractNode Node)> MarkedAbove(string id)
-        => OverriddenBy(id).SelectMany(_marking.From).Distinct(StringComparer.Ordinal).Select(marked => (marked, MarkOf(marked)!));
+        => Next(id, Overridden).SelectMany(_marking.From).Distinct(StringComparer.Ordinal).Select(marked => (marked, MarkOf(marked)!));
 
     /// <summary>
     /// The files the test <paramref name="id"/> names is run in, where it is made in a function its caller calls - it, or a
@@ -513,21 +551,16 @@ internal sealed class CodebaseAffectedIndex
     /// tests or groups to run where it is called (<see cref="CalledIn"/>) is reached - such a function, or one that calls such
     /// a function in turn - by id, each once: none where it calls none. What each makes is its own place of the walk of what
     /// changes affect, so each function is gone through once however many call it, and a caller steps to the functions it
-    /// calls alone (<see cref="MadeBy"/>). A set of candidates it calls is one step, its members that are such functions
-    /// told once a set (<see cref="CodeCandidateSet"/>), so many that call a set of many take a step each and the set's
-    /// members once, never each of them each member.
+    /// calls alone (<see cref="MadeBy"/>). A set of candidates it calls one of whose members is such a function is one of
+    /// them (<see cref="CallsThrough"/>), whose place goes on to those members, so many that call a set of many take a step
+    /// each and the set's members one each, never each of them each member.
     /// </summary>
-    /// <param name="id">A declaration's id, the view's: a group, a test, a file's top, or such a function.</param>
+    /// <param name="id">A declaration's id, the view's: a group, a test, a file's top, such a function or such a set.</param>
     public IEnumerable<string> MakingCalled(string id)
     {
         var making = _making.Value;
 
-        return making.Count == 0
-            ? []
-            : _queries.StepsWalked(id, Called)
-                .SelectMany(step => _queries.IsCandidates(step.To) ? _makingIn.GetOrAdd(step.To, set => [.. _queries.StepsWalked(set, Called).Select(member => member.To).Where(making.Contains)]) : [step.To])
-                .Where(making.Contains)
-                .Distinct(StringComparer.Ordinal);
+        return making.Count == 0 ? [] : _queries.StepsWalked(id, Called).Select(step => step.To).Where(making.Contains).Distinct(StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -569,8 +602,14 @@ internal sealed class CodebaseAffectedIndex
     /// that calls it: functions that call one another are one set, gone through once, whose files are those of the code
     /// that is no function calling any of them, and those of each set that calls one of them - the largest of those kept
     /// whole and the others' added to it, so a function that one function alone calls, and no other code, shares that one's
-    /// files, the same set. So the work is a step for each function, each way between two and each file added, however many
-    /// functions that make tests a function calls, never a walk of every caller for each of them.
+    /// files, the same set. A set of candidates one of whose members it is goes as a function does (<see cref="CallsThrough"/>):
+    /// its files are told once, those of what calls the set, and each member shares them - but for what calls the set from
+    /// inside one member, a test or a group that member makes: the link cannot tell which member it calls, so it calls every
+    /// other, and is the own of the one it is inside, as a caller a function declares itself is never its caller - so a file
+    /// only such callers bring is taken out for the members they are all inside alone. A set that calls a function that
+    /// calls it in turn is one with those, whose files they share whole. So the work is a step for each function and each
+    /// set, each way between two, each file added and each file a caller inside a member brings, however many functions
+    /// that make tests a function calls, or a set holds, never a walk of every caller for each of them.
     /// </summary>
     private ImmutableSortedSet<string> CallingFiles(string function)
     {
@@ -582,27 +621,54 @@ internal sealed class CodebaseAffectedIndex
             }
 
             // A set is closed after every set that calls it, so what each of those is called in is known.
-            foreach (var alike in Components.Of([function], one => Callers(one).Where(caller => IsFunction(caller) && !_callingFiles.ContainsKey(caller)), StringComparer.Ordinal))
+            foreach (var alike in Components.Of([function], one => Callers(one).Where(caller => CallsThrough(caller) && !_callingFiles.ContainsKey(caller)), StringComparer.Ordinal))
             {
                 var members = alike.ToHashSet(StringComparer.Ordinal);
                 var own = ImmutableSortedSet.CreateBuilder<string>(StringComparer.Ordinal);
                 var called = new List<ImmutableSortedSet<string>>();
 
+                // A set alone: its members, and each file a caller inside some of them brings, with those it is inside.
+                var held = alike is [var set] && _queries.IsCandidates(set) ? _queries.StepsWalked(set, Called).Select(step => step.To).ToHashSet(StringComparer.Ordinal) : null;
+                var inside = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
                 foreach (var caller in alike.SelectMany(Callers))
                 {
                     Work.Step();
 
-                    if (!IsFunction(caller))
+                    if (!CallsThrough(caller))
                     {
-                        own.UnionWith(CodeGraphIds.PathOf(caller) is { } path ? [path] : _queries.PartsOf(caller).Select(part => part.Path));
+                        IEnumerable<string> paths = CodeGraphIds.PathOf(caller) is { } path ? [path] : _queries.PartsOf(caller).Select(part => part.Path);
+                        List<string> within = held is null ? [] : [.. Around(caller).Where(held.Contains)];
+
+                        if (within.Count == 0)
+                        {
+                            own.UnionWith(paths);
+                            continue;
+                        }
+
+                        foreach (var one in paths)
+                        {
+                            Work.Step();
+                            (inside.TryGetValue(one, out var those) ? those : inside[one] = new(StringComparer.Ordinal)).UnionWith(within);
+                        }
                     }
                     else if (!members.Contains(caller))
                     {
-                        called.Add(_callingFiles[caller]);
+                        called.Add(Taken(caller, members));
                     }
                 }
 
                 var files = Together([.. called, own.ToImmutable()]);
+
+                // A file only callers inside members bring is the set's, and theirs to take out (Taken).
+                if (held is not null && inside.Where(file => !files.Contains(file.Key)).ToList() is { Count: > 0 } only)
+                {
+                    files = files.Union(only.Select(file => file.Key));
+                    _inside[alike[0]] = only
+                        .SelectMany(file => file.Value.Select(member => (Member: member, File: file.Key, Within: file.Value)))
+                        .GroupBy(one => one.Member, StringComparer.Ordinal)
+                        .ToDictionary(member => member.Key, member => member.Select(one => (one.File, one.Within)).ToList(), StringComparer.Ordinal);
+                }
 
                 foreach (var one in alike)
                 {
@@ -613,8 +679,23 @@ internal sealed class CodebaseAffectedIndex
             return _callingFiles[function];
         }
 
-        // What it declares itself names it - a test it makes refers to it - and is run where it is.
-        IEnumerable<string> Callers(string one) => _queries.StepsBySet(one, Calling).Select(step => step.To).Where(caller => !Around(caller).Contains(one, StringComparer.Ordinal));
+        // What it declares itself names it - a test it makes refers to it - and is run where it is. A set of candidates it is
+        // one of calls it, and is called by what names the set, once a set: what names it from inside one of its members
+        // may name another, so it calls each.
+        IEnumerable<string> Callers(string one) => _queries.StepsWalked(one, Calling).Select(step => step.To).Where(caller => !Around(caller).Contains(one, StringComparer.Ordinal));
+
+        // What calls the set from inside its own members alone - every one it is inside among them - calls none of them:
+        // the set's files but those, each a step; the same set where none is.
+        ImmutableSortedSet<string> Taken(string caller, HashSet<string> members)
+        {
+            if (!_inside.TryGetValue(caller, out var byMember))
+            {
+                return _callingFiles[caller];
+            }
+
+            List<string> gone = [.. Work.Each(members.Where(byMember.ContainsKey).SelectMany(member => byMember[member])).Where(one => one.Within.IsSubsetOf(members)).Select(one => one.File)];
+            return gone.Count == 0 ? _callingFiles[caller] : _callingFiles[caller].Except(gone);
+        }
 
         // The largest kept whole, each other's file added to it a step each, each set once: one alone is itself, the same set.
         static ImmutableSortedSet<string> Together(List<ImmutableSortedSet<string>> sets)
@@ -641,9 +722,17 @@ internal sealed class CodebaseAffectedIndex
                     .OfType<string>()
                     .Where(IsFunction),
                 one => one,
-                one => _queries.StepsBySet(one, Calling).Select(step => step.To).Where(IsFunction),
+                one => _queries.StepsWalked(one, Calling).Select(step => step.To).Where(CallsThrough),
                 comparer: StringComparer.Ordinal)
             .ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Whether what calls the node <paramref name="id"/> names calls on through it, as the functions that make tests where
+    /// they are called are told (<see cref="MakingCalled"/>, <see cref="CalledIn"/>): a function, or a set of candidates
+    /// (<see cref="CodeCandidateSet"/>) - a node of those walks of its own, what names it calling each member, gone through
+    /// once however many of its members they reach.
+    /// </summary>
+    private bool CallsThrough(string id) => IsFunction(id) || _queries.IsCandidates(id);
 
     /// <summary>Whether the node <paramref name="id"/> names is a function: a member that is no test, no group and no file's top, nor a data file's key.</summary>
     private bool IsFunction(string id)
@@ -660,11 +749,17 @@ internal sealed class CodebaseAffectedIndex
     /// <summary>The declaration of the member <paramref name="member"/> names that says it is a test or is run with what holds it; null where none does.</summary>
     private ExtractNode? MarkOf(string member) => _queries.PartsOf(member).Select(part => part.Node).FirstOrDefault(node => node.Listed is not null || node.WithHolder);
 
-    private IEnumerable<string> OverriddenBy(string member) => _queries.StepsBySet(member, Overridden).Select(step => step.To);
+    /// <summary>
+    /// The declarations <paramref name="keeps"/> takes of those one edge of <paramref name="edges"/> after another reaches
+    /// (<see cref="Narrowed"/>): a set of candidates among them a node of its own (<see cref="Next"/>), gone through once
+    /// however many of its members lead to it or it leads to, and never one taken - so the types built on a name m types
+    /// share, n of them, are m + n steps from those m, never m x n.
+    /// </summary>
+    private Narrowed Narrow(IReadOnlyList<(GraphSide Side, string Kind)> edges, Func<string, bool> keeps)
+        => new(id => Next(id, edges), id => !_queries.IsCandidates(id) && keeps(id));
 
-    private IEnumerable<string> GivenBy(string type) => _queries.StepsBySet(type, Given).Select(step => step.To);
-
-    private IEnumerable<string> BuiltOn(string type) => _queries.StepsBySet(type, Derived).Select(step => step.To);
+    /// <summary>What one edge of <paramref name="edges"/> reaches from <paramref name="id"/>: a set of candidates a node of its own, which reaches its members.</summary>
+    private IEnumerable<string> Next(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges) => _queries.StepsWalked(id, edges).Select(step => step.To);
 
     private Tests TestsDeclared()
     {
@@ -727,10 +822,11 @@ internal sealed class CodebaseAffectedIndex
         var test = IsTestCode(id);
         var tested = false;
 
-        foreach (var step in own.Concat(own.SelectMany(HeldBy).Where(held => _queries.KindOfNode(held) == CodeNodeKinds.Member)).SelectMany(of => _queries.StepsBySet(of, Naming)))
+        foreach (var step in own.Concat(own.SelectMany(HeldBy).Where(held => _queries.KindOfNode(held) == CodeNodeKinds.Member)).SelectMany(of => _queries.StepsWalked(of, Naming)))
         {
-            // An edge of candidates may be of another declaration of its name, which says nothing of this one.
-            if (step.Confidence == CodeConfidences.Candidates || Around(step.To).Any(own.Contains))
+            // An edge of candidates, and a set of them, which is one step however many name it, may be of another
+            // declaration of its name, which says nothing of this one.
+            if (step.Confidence == CodeConfidences.Candidates || _queries.IsCandidates(step.To) || Around(step.To).Any(own.Contains))
             {
                 continue;
             }
@@ -793,9 +889,12 @@ internal sealed class CodebaseAffectedIndex
     /// <summary>The types and the members marked found, with the type each such member is declared in and every type built on one.</summary>
     private HashSet<string> Marked() => FoundWith(Work.Each(_queries.Nodes).Where(id => _queries.PartsOf(id).Any(part => part.Node.Found))).ToHashSet(StringComparer.Ordinal);
 
-    /// <summary>Each of <paramref name="ids"/> and every type built on one, once.</summary>
+    /// <summary>
+    /// Each of <paramref name="ids"/> and every type built on one, once - a set of candidates of the bases a type may be
+    /// built on gone through once, however many of its members the walk reaches, and no type itself.
+    /// </summary>
     private IEnumerable<string> AndBuilt(IEnumerable<string> ids)
-        => Walk.Visit(ids, id => id, id => _queries.StepsBySet(id, Built).Select(step => step.To), comparer: StringComparer.Ordinal);
+        => Walk.Visit(ids, id => id, id => _queries.StepsWalked(id, Built).Select(step => step.To), comparer: StringComparer.Ordinal).Where(id => !_queries.IsCandidates(id));
 
     private HashSet<string> HandedOn()
     {
@@ -806,15 +905,28 @@ internal sealed class CodebaseAffectedIndex
             .Where(reference => !reference.Probe && reference.Kind is CodeEdgeKinds.Inherits or CodeEdgeKinds.Implements or CodeEdgeKinds.MixesIn)
             .ToLookup(reference => reference.From.Whole(), reference => reference.Name, StringComparer.Ordinal);
 
+        // The names of the members of each set of candidates of bases, told once a set however many types may be built on it.
+        var named = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
         var itself = Work.Each(_queries.Nodes).Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Type && (_queries.PartsOf(id).Any(part => part.Node.Found) || BuiltOutside(id)));
 
         return AndBuilt(itself).ToHashSet(StringComparer.Ordinal);
 
+        // A set of candidates it may be built on is one step, its members' names looked up in the set's own: so a type costs
+        // what it writes and links itself, never what each set holds.
         bool BuiltOutside(string type)
         {
-            var linked = _queries.StepsBySet(type, Bases).SelectMany(step => _queries.PartsOf(step.To)).Select(part => part.Node.Name).ToHashSet(StringComparer.Ordinal);
-            return written[type].Any(name => !linked.Contains(name));
+            var bases = _queries.StepsWalked(type, Bases).Select(step => step.To).ToList();
+            var linked = bases.Where(to => !_queries.IsCandidates(to)).SelectMany(Names).ToHashSet(StringComparer.Ordinal);
+            var sets = bases.Where(_queries.IsCandidates).Select(NamesIn).ToList();
+
+            return written[type].Any(name => !linked.Contains(name) && !sets.Exists(set => set.Contains(name)));
         }
+
+        HashSet<string> NamesIn(string set)
+            => named.TryGetValue(set, out var known) ? known : named[set] = _queries.StepsWalked(set, Bases).SelectMany(step => Names(step.To)).ToHashSet(StringComparer.Ordinal);
+
+        IEnumerable<string> Names(string id) => _queries.PartsOf(id).Select(part => part.Node.Name);
     }
 
     private ILookup<string, string> NamesInGenerated()
@@ -1061,7 +1173,8 @@ internal sealed class CodebaseAffectedIndex
 
 /// <summary>
 /// A mark that says what its code loads or runs may be any file of its projects (<see cref="ExtractDynamic.ProjectWide"/>),
-/// as a change of a file below their folders meets it (<see cref="CodebaseAffectedIndex.WideAt"/>).
+/// as a change of a file below their folders meets it (<see cref="CodebaseAffectedIndex.WideAt"/>) - and one that names a
+/// folder (<see cref="ExtractDynamic.Folder"/>) as whatever reaches its file meets it too (<see cref="CodebaseAffectedIndex.WideIn"/>).
 /// </summary>
 /// <param name="Path">The file it is in, relative to the tree with forward separators.</param>
 /// <param name="Mark">The mark.</param>

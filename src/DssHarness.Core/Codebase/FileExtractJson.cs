@@ -142,6 +142,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public IReadOnlyList<string>? LayoutRoots { get; init; }
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public IReadOnlyList<string>? LoadRoots { get; init; }
+
         /// <summary><paramref name="extract"/> as its record holds it.</summary>
         /// <exception cref="JsonException">A field names a node, or a scope, the extract holds none of: no sound extract does, and none is kept otherwise.</exception>
         public static StoredExtract Of(FileExtract extract)
@@ -280,6 +283,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 Gives = extract.Gives,
                 PublishesTaken = extract.PublishesTaken,
                 LayoutRoots = extract.LayoutRoots,
+                LoadRoots = extract.LoadRoots,
             };
 
             // Each of the names a test is listed by as the record holds it, and its place there, which is after what is before it.
@@ -493,6 +497,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 Gives = Gives,
                 PublishesTaken = PublishesTaken,
                 LayoutRoots = LayoutRoots,
+                LoadRoots = LoadRoots,
             };
 
             static List<CodeTestNames<T>> Named<T>(string what, IReadOnlyList<StoredListed>? stored, Func<string?, T> name)
