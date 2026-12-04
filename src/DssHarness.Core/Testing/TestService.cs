@@ -1122,6 +1122,7 @@ public sealed class TestService(
                 Platform = request.PlatformKey,
                 Files = _fileSystem,
                 Variable = name => environment.TryGetValue(name, out var set) ? set : Environment.GetEnvironmentVariable(name),
+                Variables = () => ProcessRunner.Sees(environment),
             };
         }
 

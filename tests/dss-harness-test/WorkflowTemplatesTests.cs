@@ -1435,7 +1435,7 @@ public sealed class WorkflowTemplatesTests
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
-        var place = new CommandPlace(temp.Path, temp.Path, harness.Platform.PlatformKey, harness.FileSystem, _ => null);
+        var place = new CommandPlace(temp.Path, temp.Path, harness.Platform.PlatformKey, harness.FileSystem, _ => null, () => []);
 
         // The words each way an agent was asked to run a command was said in, before the tool's own took its place.
         string[] asks =

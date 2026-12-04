@@ -7257,7 +7257,8 @@ the path the writer writes (`CodeKeyPaths.Canonical`), never the loose form of a
 are, which code splits as .NET's configuration does; and each field or property whose name is the segment as a naming policy the repository declares
 (`codebaseGraph.keyNaming`: `camelCase`, `snake_case`, `kebab-case` or `exact`, `camelCase` and `exact` the default)
 writes it - each a `uses` edge of `candidates`, for nothing says the code reads that key; every key a literal or a name
-names is joined, however many keys share it, and a key its file keeps to itself - an MSBuild project's own property -
+names is joined, however many keys share it - by one edge to the set of them where it names several, as a reference's
+candidates are - and a key its file keeps to itself - an MSBuild project's own property -
 is joined to none, while one its assembly carries as metadata, which the assembly's code reads, is joined as any other. The join is derived whole at every link, so a changed policy links again and reads no file again. A `.xaml` root's `x:Class` and a C# `partial` type say they
 are parts of one declaration (`ExtractNode.Part`), and the linker derives `partOf` between the parts of one qualified
 name - ids stay per language - which every walk that reads members - the `node` operation, a `related` walk, a type's
@@ -7305,7 +7306,8 @@ implementation that breaks it) hold it to fixtures for each claim, determinism w
 from many threads, a sound model, tolerance of any cut of a fixture, pure content tests that never both say yes with
 another's, the same answer read over a file in blocks of three characters as from its string, each test that holds no other to
 saying what a runner lists it by, the extracts stored with the tests for its version (`fixtures/codebase-graph/<language>/v<version>/`,
-written where missing with `DSSHARNESS_STORE_EXTRACTS=1`), and the edges its fixtures name through the linker. A test
+written where missing with `DSSHARNESS_STORE_EXTRACTS=1`), and the edges its fixtures name through the linker, read
+as an answer of one hop reads them (an edge to a set of candidates as one to each member). A test
 over the registry (`CodebaseAffectedFixtureTests`) holds every implementation to a fixture of its own
 (`AffectedFixture`) as well: a file of its kind that a test reads by its path, through a helper, by its folder and by a
 glob, and what its own language or format says that leads from a file to a test - the same four in code, a file
@@ -7884,10 +7886,29 @@ relative one names the same file from every file of its language. An interface's
 itself or through a base, the interface itself or one extending it - to the member with a body that answers it: the type's
 own, else its nearest base's it inherits or mixes in, never an interface's own, which has none. A dispatch is as sure as
 the least sure edge on its way up, each of several bases that answer alike is one of the candidates, however many, and
-an edge found more than one way is listed once, as sure as its surest finding. Every declaration a reference may be is
-an edge of its own - two or more of `candidates`, none picked and none dropped, however many - through the name index,
-so no reference is counted as naming too many, and a link result counts only what references named outside the
-repository - never a probe that found nothing, since nothing it depends on is missing.
+an edge found more than one way is listed once, as sure as its surest finding - the first kept and put aside only for a
+surer one, never made again. Every declaration a reference may be is one of its targets - two or more of `candidates`,
+none picked and none dropped, however many - through the name index, so no reference is counted as naming too many: the
+reference is one edge of `candidates` to a node standing for the set of them (`CodeNodeKinds.Candidates`,
+`CodeCandidateSet`), one for each kind it makes - a call of a type instantiates - and the set one `exact` edge of that
+kind to each member, at line 0, for it is in no file. A set is named by its kind and the SHA-256 of its members' ids in
+ordinal order (`candidates:<kind>:<digest>`), so the same declarations are one node however many references name them,
+in every view, and a set a declaration joins or leaves is another node; it is made once a link from the ranks of its
+members' ids and its edges to them made once, so the edges grow with the references and the sets' members and never with
+the two multiplied - `Name` read by six thousand references and declared by three hundred is some six thousand three
+hundred edges, not two million. The keys' join makes its sets alike, and a test's call of a set is one `tests` edge to
+the set of `tests` of the same members. Every answer of one hop, a card's counts and a `related` walk read a set as an
+edge to each member, as sure as the edge into it, and a set is no hop of its own; a best-first walk - a context pack's,
+a change's impact, what a change affects - goes through it as a node, once on each side it is come to by and on by that
+side alone: from a member to what names the set, from what names it to each member, so one member reaches another
+through what names them both - the step out carrying the score on whole, as sure as the less sure of its two edges, and
+the node it reaches reached from the one before the set. Of what a change affects, a set is a place of its own
+(`through`, by the way it was come to), what its members make to run where they are called is told once a set, and what
+a change took from one view is kept by the view before it as it keeps a set of files'. Every node's id is one string in
+a link, made once and named by every edge from or to the node and by the link made from it, which keeps what this one
+found. The graph's records hold each set as a node with no file whose edges name its members; one whose id is not its
+kind's and members' is refused. A link result counts only what references named outside the repository - never a probe
+that found nothing, since nothing it depends on is missing.
 A linker that answers otherwise raises `CodeGraphLinker.Revision`,
 which every link result names: a graph linked by another revision is linked again, though no file changed and none is
 read again.
@@ -12945,13 +12966,56 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   23.0.0 - by the version `node --version` says, asked once as the files are found. Whether Node strips
   types is what its runner's source reads (`--experimental-strip-types`): the last of that flag, the flag that implies
   it and its `no-` form, in `NODE_OPTIONS` before the command line; where none is given, that version: from 22.18.0 of 22
-  and from 23.6.0 on (`NodeTestShards.Typed`). **Cypress** (`CypressShards`) lists nothing either: its spec files are found by the
-  `specPattern` its configuration's `e2e` block writes plainly - read by JavaScript's rules, never from a comment or the
-  component block - or Cypress's default where it writes none, each a run of its own, whose JUnit report is read as of
-  the spec it was given (`ShardRun.Source`) - written from its documentation alone, as it says. The block is read from
-  the one object the configuration exports (`export default`, `module.exports =`), itself or given alone to
-  `defineConfig`, written out whole; one that exports a name, a call, another file's `require` or nothing, or whose object
-  spreads another or computes a key, is refused naming why, never read as one that names no pattern.
+  and from 23.6.0 on (`NodeTestShards.Typed`). **Cypress** (`CypressShards`) lists nothing either: its spec files are
+  found by the `specPattern` its configuration's `e2e` block writes plainly - read by JavaScript's rules, never from a
+  comment or the component block - or Cypress's default where it writes none, each a run of its own, whose JUnit report
+  is read as of the spec it was given (`ShardRun.Source`), given it by a `--spec` that Cypress finds that file alone by
+  (`CypressShards.Glob.Spec`): what its reading of `--spec` takes as more than a character - its server's
+  `parseSpecArgv` parting it at a `,`, braces 3.0.3 and picomatch 2.3.1, which fast-glob gives `posix` - each of
+  `* ? [ { ( ) | + " '`, a backtick and `\` written as the class of its one character by a range (`[*-*]`), which
+  picomatch matches as that class alone, a `,` so where as many `[` and `{` stand before it as `]` and `}` and as itself
+  otherwise, so Cypress never parts its list there, and a `!` that begins the path as `@(!)` - written from its
+  documentation and its source alone, as it says. Its spec files are found as Cypress 16.5.0's own search finds them
+  (`CypressShards.Glob`), read from its source and its libraries' - globby 11.1.0, dir-glob 3.0.1, fast-glob 3.3.3,
+  glob-parent 5.1.2, picomatch 2.3.1, globby's, fast-glob's and glob-parent's as its lock file holds them: the tests'
+  start taken off a pattern that begins with it, a Windows leg's `\` read as `/`, a directory named read as every file
+  below it, braces expanded, slashes run together read as one, a leading `./` passed over, a pattern without `*` or `?`
+  looked for as a file and any other walked from the directories before its first glob (all of a pattern's choices from
+  the start where one is walked from there), a link to a directory followed, as fast-glob's `followSymbolicLinks` is by
+  default, as far as its deep filter takes the walk (`CypressShards.Glob.DeepPattern`), and a link to a file listed as
+  the file but one that leads nowhere, round to itself or below a file passed over where a walk meets it, as
+  @nodelib/fs.scandir keeps it as the link it is (`CypressShards.Glob.IsFile`), `dot` false - no `*`, `?` or `**` is
+  the first `.` of a name the pattern does not write - `**` with anything else in its part one `*`, an excluding
+  pattern matched as though `dot` were true and, where it ends with `/**` or its last part names one name, leaving out
+  each directory it matches below where a walk starts; `**/node_modules/**` left out unless the start or a pattern
+  holds `node_modules`, and `*.hot-update.js` where the block writes no `excludeSpecPattern`. What that search reads in
+  a way not read here is refused naming why: `[ ] ( ) ! | "` and `\` (but in a Windows leg's pattern), braces that are
+  not each a choice parted by `,` or that stand beside a quote, a path from the root of the file system, a directory
+  named `.` or `..`; and where Cypress's own search fails - fast-glob's error filter lets a path that is not there
+  alone pass - so is the leg: a walk from a file, a look at a link that leads round to itself, a look below a file,
+  through a link or not, but on a Windows leg, where libuv reads what Windows answers there as `ENOENT`
+  (`CypressShards.Glob.Look`), and a link back into a directory the walk is in where the deep filter takes every depth
+  below it, which fast-glob follows round until the system stops it. Its configuration is the one of
+  `cypress.config.ts`, `.mjs`, `.cjs`, `.js`, `.mts` and `.cts` there, looked for in that order
+  (`CodeTestFrameworks.CypressConfigurations`, the one list of them, which the codebase graph looks for too); with more than one
+  there Cypress stops its run (`CONFIG_FILES_LANGUAGE_CONFLICT`), and the leg is refused naming them. The block is read
+  from the one object the configuration exports (`export default`, `module.exports =`), itself or given alone to
+  `defineConfig`, written out whole; one that exports a name, a call, another file's `require` or nothing, or whose
+  object spreads another or computes a key, is refused naming why, never read as one that names no pattern. Cypress
+  takes the object the block's `setupNodeEvents` returns as its configuration (its configuration API's documentation,
+  whose Usage says that where the hook returns no object Cypress does not modify the configuration; so a member of its
+  config the hook hands on is read as a member read), so the hook is read where the block writes it out
+  (`CypressShards.E2e.Hook`) - a method, a function or an arrow function with a body, its parameters plain names - and
+  passes where it returns no value of its own (a function, an arrow function or a method written inside it returns its
+  own) and reads its config, its second parameter, by its members alone: one that returns a value, assigns, deletes,
+  updates or calls a member of its config, hands the config on or names `arguments` or `eval` is refused, as is one the
+  block gives by a name, a call or a `require`. So is a variable of the leg's environment Cypress reads as its
+  `specPattern` or `excludeSpecPattern` (`CypressShards.Overriding`), as its source reads one: a name that, upper-cased,
+  begins with `CYPRESS_`, read past it as the option so named or as the one lodash's `camelCase` names its lower case -
+  `CYPRESS_SPEC_PATTERN`, `cypress_spec_pattern`, `CYPRESS_specPattern` - where it holds anything; a name beyond ASCII
+  whose first five letters are those is refused unread. `--env`, `cypress.env.json` and the configuration's `env` set
+  `Cypress.env()` alone, never an option. Each such refusal names a `shard` form of the leg's test settings as the way
+  to split it.
 - **Pest** (`PestShards`) lists by PHPUnit's `--list-tests-xml`, each test file a unit by the class Pest makes of it,
   whose file is found by Pest's own rule from the files below its test directory; a shard is given its classes in one
   `--filter`, as Pest reads a test's name. It was measured with its plugins registered and without, alike.

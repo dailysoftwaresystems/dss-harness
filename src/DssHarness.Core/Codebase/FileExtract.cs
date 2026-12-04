@@ -1936,6 +1936,15 @@ public static class CodeTestFrameworks
     /// <summary>Cypress, of JavaScript and TypeScript.</summary>
     public const string Cypress = "cypress";
 
+    /// <summary>
+    /// The configuration files Cypress looks for where its project is, in the order it looks: Cypress 16.5.0's
+    /// <c>packages/data-context/src/data/ProjectLifecycleManager.ts</c>, read - it takes the one it finds, and stops a run that
+    /// finds more than one with its <c>CONFIG_FILES_LANGUAGE_CONFLICT</c> error. The one list of them, which the codebase graph
+    /// looks for above a package and Cypress's shards read.
+    /// </summary>
+    public static IReadOnlyList<string> CypressConfigurations { get; } =
+        ["cypress.config.ts", "cypress.config.mjs", "cypress.config.cjs", "cypress.config.js", "cypress.config.mts", "cypress.config.cts"];
+
     /// <summary>Dart's <c>package:test</c>, and Flutter's on it.</summary>
     public const string Dart = "dart";
 
