@@ -27,7 +27,8 @@ public sealed record ReportedTest(string Name, string? Class, double? Seconds, b
 
     /// <summary>
     /// Whether this is no test, but the file's word that <see cref="Source"/> was loaded, with what that took beside its
-    /// tests: a source file none of whose tests was chosen is reported by nothing else.
+    /// tests - a source file none of whose tests was chosen is reported by nothing else - or, red, its word of a failure it
+    /// names no test by: what the file set up or tore down threw (a hook of Mocha's).
     /// </summary>
     public bool Loaded { get; init; }
 

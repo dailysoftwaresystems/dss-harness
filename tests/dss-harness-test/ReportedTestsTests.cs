@@ -83,6 +83,22 @@ public sealed class ReportedTestsTests
         Assert.True(names.Count > ResultDigest.Bound, "the report names more red tests than the digest keeps");
     }
 
+    /// <summary>
+    /// Catch2's, doctest's and Boost.Test's own reports each say which test reddened, by the word each writes for it, in the
+    /// least of each form: a Boost.Test case that aborted is red as one that failed, and one skipped is not.
+    /// </summary>
+    [Theory]
+    [InlineData("""<Catch2TestRun><TestCase name="a"><OverallResult success="false" skips="0"/></TestCase></Catch2TestRun>""", true)]
+    [InlineData("""<Catch2TestRun><TestCase name="a"><OverallResult success="true" skips="0"/></TestCase></Catch2TestRun>""", false)]
+    [InlineData("""<doctest><TestSuite><TestCase name="a"><OverallResultsAsserts successes="0" failures="1" test_case_success="false"/></TestCase></TestSuite></doctest>""", true)]
+    [InlineData("""<doctest><TestSuite><TestCase name="a"><OverallResultsAsserts successes="1" failures="0" test_case_success="true"/></TestCase></TestSuite></doctest>""", false)]
+    [InlineData("""<TestResult><TestSuite name="master"><TestCase name="a" result="failed"/></TestSuite></TestResult>""", true)]
+    [InlineData("""<TestResult><TestSuite name="master"><TestCase name="a" result="aborted"/></TestSuite></TestResult>""", true)]
+    [InlineData("""<TestResult><TestSuite name="master"><TestCase name="a" result="passed"/></TestSuite></TestResult>""", false)]
+    [InlineData("""<TestResult><TestSuite name="master"><TestCase name="a" result="skipped"/></TestSuite></TestResult>""", false)]
+    public void A_frameworks_own_report_says_which_test_reddened(string report, bool red)
+        => Assert.Equal([red], Read(report).Select(test => test.Red));
+
     /// <summary>A result whose definition the file does not hold - a run cut short before it wrote them - is read by its shown name.</summary>
     [Fact]
     public void A_trx_result_without_its_definition_is_read_by_its_shown_name()

@@ -1,0 +1,1 @@
+    private static bool IsDisabled(string name) => name.StartsWith(Disabled, StringComparison.Ordinal) || name.Contains($"/{Disabled}", StringComparison.Ordinal);

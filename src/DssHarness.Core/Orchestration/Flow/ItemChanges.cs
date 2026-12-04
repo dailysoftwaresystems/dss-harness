@@ -692,7 +692,7 @@ public sealed class ItemChanges(
     /// (<paramref name="path"/> null) as of any file, but that its declarations' lines are of the main tree's file with the
     /// rows in it, which no worktree holds, so none are told.
     /// </summary>
-    private static void Tell(CodeComparedFile file, AgentOwnPath? path, List<FlowOwnDeclaration> declarations, List<FlowOwnFile> files)
+    internal static void Tell(CodeComparedFile file, AgentOwnPath? path, List<FlowOwnDeclaration> declarations, List<FlowOwnFile> files)
     {
         // A name declared more than once in one file is one declaration of the graph's, and one here.
         declarations.AddRange(file.Nodes.DistinctBy(node => node.Id, StringComparer.Ordinal)

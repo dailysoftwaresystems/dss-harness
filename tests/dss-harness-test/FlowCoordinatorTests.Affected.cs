@@ -34,7 +34,7 @@ public sealed partial class FlowCoordinatorTests
     /// runner is asked, which is handed no filter; what the runner answers each leg chose is joined in under the item; and a
     /// step that runs the work items together is handed the record leg by leg: a leg one item ran whole runs whole, though
     /// another item and a step's names give it units, saying which item and why; one every item chose on runs every unit
-    /// kept on it; and one no item chose on runs whole, saying so of each.
+    /// kept on it, the names given every leg apart from them; and one no item chose on runs whole, saying so of each.
     /// </summary>
     [Fact]
     public async Task AWorkItemsTestStep_IsOwedBeforeItRuns_KeepsWhatEachLegChose_AndTheGateRunsALegAnItemRanWholeWhole()
@@ -103,7 +103,8 @@ public sealed partial class FlowCoordinatorTests
         Assert.Null(gate.Step.Filter);
         Assert.Equal("work item 'a' (items[0]) ran it whole: the run graphs no codebase", gate.Together!.Of("native").WholeBecause);
         Assert.Null(gate.Together.Of("wsl").WholeBecause);
-        Assert.Equal(["A.1", "B.2", "Named.1"], gate.Together.Of("wsl").Units);
+        Assert.Equal(["A.1", "B.2"], gate.Together.Of("wsl").Units);
+        Assert.Equal(["Named.1"], gate.Together.Of("wsl").Named);
         Assert.Equal(
             "work item 'a' (items[0]) kept no choice of units on it, so what it needs there is not known; "
                 + "work item 'b' (items[1]) kept no choice of units on it, so what it needs there is not known",
@@ -209,8 +210,8 @@ public sealed partial class FlowCoordinatorTests
 
     /// <summary>
     /// Units a check of a work item names are kept under the item, all else of its entry as it was: the item's next test
-    /// step that chooses by its changes is handed them as named by a check, and the gate gives them every leg beside each
-    /// leg's choice. A template filled in the item reads its entry as text (run.itemAffected); one filled in no work item
+    /// step that chooses by its changes is handed them as named by a check, its answer joined to the first visit's, and
+    /// the gate gives them every leg beside each leg's choice. A template filled in the item reads its entry as text (run.itemAffected); one filled in no work item
     /// says so, and every entry reads as text anywhere (run.affected).
     /// </summary>
     [Fact]
@@ -252,30 +253,32 @@ public sealed partial class FlowCoordinatorTests
         var runner = new FakeRunner()
             .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"list": ["a"]}""")))
             .On("verify", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Affected = ChosenFor("items[0]", "a", [ChoseOn("wsl", "A.1")]) })
-            .On("route", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Check)] });
+            .On("route", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Check)] })
+            .On("again", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Affected = ChosenFor("items[0]", "a", [ChoseOn("wsl", "A.2")]) });
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
 
         var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
 
-        // The check's unit joined the item's entry, the leg's choice as it was; the route kept it last.
+        // The check's unit joined the item's entry, the leg's choice as it was; the second visit's choice joined the first's.
         var entry = Assert.Single(records.Affected[^1]);
-        Assert.Equal("items[0]: wsl A.1 (by items[0].again)", Kept(entry));
+        Assert.Equal("items[0]: wsl A.2, A.1 (by items[0].again)", Kept(entry));
         Assert.Equal([new AffectedNamed("Check.1", AffectedNamers.Check)], entry.Named);
         Assert.Equal([new AffectedNamed("Check.1", AffectedNamers.Check)], runner.Runs.Single(run => run.Instance == "items[0].again").Named);
         Assert.Empty(runner.Runs.Single(run => run.Instance == "items[0].verify").Named);
 
         Assert.Equal(
-            ["work item 'a' (items[0]): named for it: Check.1 (by check); leg 'wsl': its changes chose 1 of its 3 unit(s)"],
+            ["work item 'a' (items[0]): named for it: Check.1 (by check); leg 'wsl': its changes chose 2 of its 3 unit(s)"],
             runner.Runs.Single(run => run.Instance == "items[0].look").Step.Exclude);
         Assert.Equal(
-            ["this is read in no work item, so no work item's tests are said", "work item 'a' (items[0]): named for it: Check.1 (by check); leg 'wsl': its changes chose 1 of its 3 unit(s)"],
+            ["this is read in no work item, so no work item's tests are said", "work item 'a' (items[0]): named for it: Check.1 (by check); leg 'wsl': its changes chose 2 of its 3 unit(s)"],
             runner.Runs.Single(run => run.Instance == "outside").Step.Exclude);
 
         var gate = runner.Runs.Single(run => run.Instance == "gate").Together!;
 
-        Assert.Equal(["Check.1", "A.1"], gate.Of("wsl").Units);
+        Assert.Equal(["A.2", "A.1"], gate.Of("wsl").Units);
+        Assert.Equal(["Check.1"], gate.Of("wsl").Named);
         Assert.Equal("work item 'a' (items[0]) kept no choice of units on it, so what it needs there is not known", gate.Of("native").WholeBecause);
     }
 
@@ -307,7 +310,156 @@ public sealed partial class FlowCoordinatorTests
         var entry = Assert.Single(records.Affected[^1]);
         Assert.Equal(("route", null, "route"), (entry.Key, entry.Item, entry.By));
         Assert.Equal([new AffectedNamed("Check.1", AffectedNamers.Check)], entry.Named);
-        Assert.Equal(["Check.1"], runner.Runs.Single(run => run.Instance == "gate").Together!.Of("native").Units);
+        Assert.Equal(["Check.1"], runner.Runs.Single(run => run.Instance == "gate").Together!.Of("native").Named);
+        Assert.Empty(runner.Runs.Single(run => run.Instance == "gate").Together!.Of("native").Units);
+    }
+
+    /// <summary>
+    /// A later visit of a work item never narrows what an earlier one chose: a leg the later visit chose on runs both
+    /// visits' units at the gate, and one it did not choose on - its item's changes grew since - is owed again, so the gate
+    /// runs it whole, saying so, never only what the earlier visit chose there.
+    /// </summary>
+    [Fact]
+    public async Task ALegALaterVisitDidNotChooseOn_IsOwedAgain_AndTheGateRunsItWhole()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: plan
+                type: orient
+              - name: items
+                forEach: plan.list
+                dependsOn: [plan]
+                steps:
+                  - name: verify
+                    type: test
+                    filterFrom: changes
+                  - name: again
+                    type: test
+                    dependsOn: [verify]
+                    filterFrom: changes
+              - name: gate
+                type: test
+                dependsOn: [items]
+                filterFrom: items
+            """);
+        var records = new Snapshots();
+        var runner = new FakeRunner()
+            .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"list": ["a"]}""")))
+            .On("verify", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Affected = ChosenFor("items[0]", "a", [ChoseOn("native", "N.1"), ChoseOn("wsl", "W.1")]) })
+            .On("again", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Affected = ChosenFor("items[0]", "a", [ChoseOn("native", "N.2")]) });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
+
+        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+
+        var gate = runner.Runs.Single(run => run.Instance == "gate").Together!;
+
+        Assert.Equal(["N.2", "N.1"], gate.Of("native").Units);
+        Assert.Null(gate.Of("native").WholeBecause);
+        Assert.Equal("work item 'a' (items[0]) owes it a choice for its newest changes, so what it needs there now is not known", gate.Of("wsl").WholeBecause);
+    }
+
+    /// <summary>
+    /// The units a check named for a work item are read from the item's own entry - kept under the item - never from an
+    /// entry a step of the item kept its filter's units in under another key, though that entry names the item too: the
+    /// item's next test step that chooses by its changes is handed them, whichever entry the record holds first.
+    /// </summary>
+    [Fact]
+    public async Task TheUnitsACheckNamed_AreReadFromTheItemsOwnEntry_NeverFromAStepsEntryOfTheItem()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: plan
+                type: orient
+              - name: items
+                forEach: plan.list
+                dependsOn: [plan]
+                steps:
+                  - name: first
+                    type: test
+                    filter: [Plan.1]
+                    affected: 'a'
+                  - name: route
+                    type: orient
+                    dependsOn: [first]
+                  - name: verify
+                    type: test
+                    dependsOn: [route]
+                    filterFrom: changes
+            """);
+        var records = new Snapshots();
+        var runner = new FakeRunner()
+            .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"list": ["a"]}""")))
+            .On("route", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Check)] });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
+
+        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+        Assert.Equal(["a", "items[0]"], records.Affected[^1].Select(entry => entry.Key));
+        Assert.Equal(["items[0]", "items[0]"], records.Affected[^1].Select(entry => entry.Item));
+        Assert.Equal([new AffectedNamed("Check.1", AffectedNamers.Check)], runner.Runs.Single(run => run.Instance == "items[0].verify").Named);
+    }
+
+    /// <summary>
+    /// Under filterFrom named, a work item's test step runs the units a check named for the item beside its filter's, and
+    /// a later step under the same key joins its units to the key's, never replacing them, so the gate gives every leg
+    /// each; the item's entry a check made before any step asked of its changes says it was not asked, never that its
+    /// changes reach no test.
+    /// </summary>
+    [Fact]
+    public async Task UnderFilterFromNamed_AnItemsTestStepRunsWhatACheckNamed_AndItsEntrySaysItWasNotAsked()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: plan
+                type: orient
+              - name: items
+                forEach: plan.list
+                dependsOn: [plan]
+                steps:
+                  - name: first
+                    type: test
+                    filter: [Plan.1]
+                    affected: 'a'
+                  - name: route
+                    type: orient
+                    dependsOn: [first]
+                  - name: again
+                    type: test
+                    dependsOn: [route]
+                    filter: [Plan.2]
+                    affected: 'a'
+              - name: gate
+                type: test
+                dependsOn: [items]
+                filterFrom: items
+            """);
+        var records = new Snapshots();
+        var runner = new FakeRunner()
+            .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"list": ["a"]}""")))
+            .On("route", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Check)] });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
+
+        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+        Assert.Equal(["Plan.1"], runner.Runs.Single(run => run.Instance == "items[0].first").Step.Filter!.Written);
+        Assert.Equal(["Plan.2", "Check.1"], runner.Runs.Single(run => run.Instance == "items[0].again").Step.Filter!.Written);
+        Assert.Equal(["a: Plan.1, Plan.2 (by items[0].again)", "items[0]: nothing (by items[0].route)"], records.Affected[^1].Select(Kept));
+        Assert.Equal(
+            "work item 'items[0]': named for it: Check.1 (by check); no test step of it has asked what its changes reach, so nothing is said of them",
+            records.Affected[^1].Single(entry => entry.Key == "items[0]").Told());
+
+        var gate = runner.Runs.Single(run => run.Instance == "gate").Together!.Of("native");
+
+        Assert.Equal(["Plan.1", "Plan.2", "Check.1"], gate.Named);
+        Assert.Empty(gate.Units);
+        Assert.Null(gate.WholeBecause);
     }
 
     /// <summary>

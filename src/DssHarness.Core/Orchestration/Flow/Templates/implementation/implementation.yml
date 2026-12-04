@@ -390,7 +390,7 @@ steps:
             type: anchor-citations
             failOn: never
       # The round's gate tests what the run's work affects: what every work item built in this run kept in the run's
-      # record of affected tests, together, leg by leg - a leg an item ran whole, or kept no choice on, runs whole - the
+      # record of affected tests, together, leg by leg - a leg an item ran whole, kept no choice on or owes one, runs whole - the
       # input finalTests set to all tests every test instead. Where no item kept a unit, it runs no test and ends
       # skipped, saying so.
       - name: gate

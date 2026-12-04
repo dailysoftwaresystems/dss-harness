@@ -60,7 +60,8 @@ while one of its sites is left.
 3. Where a leg says it found no test to run, a unit your task gave or your answer added names tests that are not
    there: where your work was to write them, write them; a unit your answer added that names none, leave out of your
    answer's tests.
-4. Build and run the tests again as the engine runs them. Where you cannot, say why in what you ran.
+4. Build with `build_leg` and run the tests again with `measure`, as the engine runs them. Where you cannot, say why
+   in what you ran.
 
 Keep to the paths your task allows. Where your change is not the cause of a red result, and you take it to have been
 there before this run - a test red before its changes, a missing tool - report it in `preExisting`, quoting the line

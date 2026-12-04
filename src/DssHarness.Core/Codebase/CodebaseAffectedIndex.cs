@@ -61,6 +61,9 @@ internal sealed class CodebaseAffectedIndex
     private readonly ConcurrentDictionary<string, IReadOnlyList<string>> _above = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Folders> _byLanguage = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ExtractDynamic[]> _unread = new(StringComparer.Ordinal);
+
+    /// <summary>The members of each set of candidates something calls that make tests where they are called (<see cref="MakingCalled"/>), by the set's id: told once a set.</summary>
+    private readonly ConcurrentDictionary<string, string[]> _makingIn = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ImmutableSortedSet<string>> _callingFiles = new(StringComparer.Ordinal);
     private readonly Lock _calling = new();
     private readonly Lazy<Dictionary<string, List<string>>> _projects;
@@ -510,7 +513,9 @@ internal sealed class CodebaseAffectedIndex
     /// tests or groups to run where it is called (<see cref="CalledIn"/>) is reached - such a function, or one that calls such
     /// a function in turn - by id, each once: none where it calls none. What each makes is its own place of the walk of what
     /// changes affect, so each function is gone through once however many call it, and a caller steps to the functions it
-    /// calls alone (<see cref="MadeBy"/>).
+    /// calls alone (<see cref="MadeBy"/>). A set of candidates it calls is one step, its members that are such functions
+    /// told once a set (<see cref="CodeCandidateSet"/>), so many that call a set of many take a step each and the set's
+    /// members once, never each of them each member.
     /// </summary>
     /// <param name="id">A declaration's id, the view's: a group, a test, a file's top, or such a function.</param>
     public IEnumerable<string> MakingCalled(string id)
@@ -519,7 +524,10 @@ internal sealed class CodebaseAffectedIndex
 
         return making.Count == 0
             ? []
-            : _queries.StepsBySet(id, Called).Select(step => step.To).Where(making.Contains).Distinct(StringComparer.Ordinal);
+            : _queries.StepsWalked(id, Called)
+                .SelectMany(step => _queries.IsCandidates(step.To) ? _makingIn.GetOrAdd(step.To, set => [.. _queries.StepsWalked(set, Called).Select(member => member.To).Where(making.Contains)]) : [step.To])
+                .Where(making.Contains)
+                .Distinct(StringComparer.Ordinal);
     }
 
     /// <summary>

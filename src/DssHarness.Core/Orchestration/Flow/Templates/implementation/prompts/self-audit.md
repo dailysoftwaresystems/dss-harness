@@ -41,7 +41,8 @@ Where a line says that the item audit left no output, it was skipped in the firs
 own and were audited with the plan; or it failed, or a person had it passed over, and what it would have found is
 unknown - say so under unverified, never as a pass.
 
-The work is in the main tree, committed; `git diff {orient.startCommit} HEAD` shows all of it.
+The work is in the main tree, committed; `git_history` shows all of it, its `diff` from `{orient.startCommit}` to
+`HEAD`.
 
 ## What the engine recorded
 
@@ -121,10 +122,10 @@ never of the baseline, whose failing to run is no part of what was asked: it is 
    the items' work, and do not report it in `preExisting` too.
 4. Read the class records above for a class left open: a diff that touches one site and whose closing names a case -
    one format, one target, one form - instead of a universe; the same theme in earlier commit subjects of the run
-   (`git log {orient.startCommit}..HEAD --format=%s` shows them); a path among the hotspots above; a pin that lists
+   (`git_history`'s `log` from `{orient.startCommit}` shows them); a path among the hotspots above; a pin that lists
    the reported case by hand. Disprove it where you can - search the data across every tier, format and file kind and
    compare what you find with the records, and measure two cells of the universe the pin does not name, plus the
-   optimised form, with the measure tool on each leg and reference it reaches - and where you cannot, a site still
+   optimised form, with `measure` on each leg and reference it reaches - and where you cannot, a site still
    deciding the same thing, or a neighbour that fails, is a finding, green or not, and gets a work item.
 5. Each issue the run owes its next round, listed above, becomes a work item of that round, listed and started first,
    built beside the rest - no other item may need its result. Make it one built to the issue's size - the files its

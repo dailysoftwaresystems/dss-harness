@@ -278,6 +278,13 @@ public sealed record LegEntry
     public IReadOnlyList<ArmEntry> Arms { get; init; } = [];
 
     /// <summary>
+    /// Each arm <c>prove-affected-tests</c> proved on the leg, in the registry's order, with what it came to: empty for every
+    /// other command. The leg's verdict is the worst of them: failed where one was missed, unwitnessed where one could not
+    /// be judged.
+    /// </summary>
+    public IReadOnlyList<Mutations.ProofEntry> Proofs { get; init; } = [];
+
+    /// <summary>
     /// What <c>check-mutations --pending</c> made of the leg's arms: how many held a recorded <c>passed</c>, and how many it
     /// swept; <see langword="null"/> for every leg of every other command, and of a sweep without it.
     /// </summary>

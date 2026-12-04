@@ -19,14 +19,29 @@ public static class AffectedSources
     public const string Named = "named";
 
     /// <summary>
+    /// A work item of the run kept it on the leg - its changes, or a doubt, chose it there - and the step that runs the run's
+    /// work items together runs it (a <c>test</c> step's <c>filterFrom: items</c>; <see cref="AffectedTests.Kept"/>).
+    /// </summary>
+    public const string Kept = "kept";
+
+    /// <summary>
     /// It holds a test a run of the leg reported red, run again to tell who broke it (<see cref="AgainAsk"/>): never the
     /// graph's, and never a work item's own choice.
     /// </summary>
     public const string Again = "again";
 
     /// <summary>Every source, in the order a record counts them.</summary>
-    public static IReadOnlyList<string> All { get; } = [Changes, Doubt, Named, Again];
+    public static IReadOnlyList<string> All { get; } = [Changes, Doubt, Named, Kept, Again];
 }
+
+/// <summary>
+/// What one unit named for a work item chose of a leg's own listing, as its runner says it: the one owner of which named
+/// unit chose which listed unit, so a reader holds a name to the units it chose - never a name to a unit's name, which is
+/// another language for most runners (a test's name against a file's path).
+/// </summary>
+/// <param name="Unit">The unit as it was named, as every leg's runner takes it after its filter option.</param>
+/// <param name="Chose">The units of the leg's listing its runner listed for it, by their names, each once.</param>
+public sealed record AffectedNamedUnits(string Unit, IReadOnlyList<string> Chose);
 
 /// <summary>Who named a unit for a work item (<see cref="AffectedNamed.By"/>): never the graph.</summary>
 public static class AffectedNamers

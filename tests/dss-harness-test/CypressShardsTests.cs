@@ -1,3 +1,4 @@
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -5,7 +6,7 @@ using DssHarness.Core.Testing.Shards;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// How Cypress's spec files are found by their names and given, from its documentation alone: nothing of Cypress was
+/// How Cypress's spec files are found by their names and given, from its documentation and its source alone: nothing of Cypress was
 /// measured (it is not downloaded), and these tests hold the strategy to what it says it does with that.
 /// </summary>
 public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressShards>
@@ -32,8 +33,8 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     /// <summary>
     /// The spec files are those under the pattern the configuration's e2e block writes as text - <c>**</c> any depth,
     /// <c>{a,b}</c> one of the two - less those its excluding pattern names, and the documented default's where the block
-    /// names none; never below <c>node_modules</c>. What a comment says, the component testing type's block and a key of
-    /// that name elsewhere are none of it.
+    /// names none; below <c>node_modules</c> only where a pattern names it. What a comment says, the component testing type's block, a key of that
+    /// name elsewhere and a <c>setupNodeEvents</c> hook that returns nothing and only reads its config are none of it.
     /// </summary>
     [Fact]
     public async Task The_spec_files_are_found_by_the_e2e_blocks_pattern_or_the_default()
@@ -52,7 +53,11 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
             + "  component: { specPattern: 'src/**/*.cy.ts' },\n"
             + "  e2e: {\n"
             + "    baseUrl: 'http://localhost:3000',\n"
-            + "    setupNodeEvents(on, config) { return { ...config, specPattern: 'src/**/*.cy.ts' }; },\n"
+            + "    setupNodeEvents(on, config) {\n"
+            + "      // implement node event listeners here\n"
+            + "      on('task', { log(message) { console.log(message); return null; } });\n"
+            + "      if (config.isTextTerminal) { return; }\n"
+            + "    },\n"
             + "    /* specPattern: 'src/**', */\n"
             + "  },\n"
             + "});\n");
@@ -161,8 +166,35 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
         "module.exports = { video: false };\nmodule.exports = { e2e: { specPattern: 'src/**/*.cy.js' } };\n",
         "'cypress.config.js' exports its configuration more than once, " + ExportIt)]
     [InlineData(
+        "module.exports = { e2e: { specPattern: 'cypress/e2e/{a}.cy.js' } };\n",
+        "'cypress.config.js' writes the pattern 'cypress/e2e/{a}.cy.js', whose braces are not each a choice parted by ',' that holds no quote" + WriteWithThose)]
+    [InlineData(
+        "module.exports = { e2e: { excludeSpecPattern: 'cypress/e2e/{1..3}.cy.js' } };\n",
+        "'cypress.config.js' writes the pattern 'cypress/e2e/{1..3}.cy.js', whose braces are not each a choice parted by ',' that holds no quote" + WriteWithThose)]
+    [InlineData(
+        "module.exports = { e2e: { specPattern: 'cypress/e2e/{a,b.cy.js' } };\n",
+        "'cypress.config.js' writes the pattern 'cypress/e2e/{a,b.cy.js', whose braces are not each a choice parted by ',' that holds no quote" + WriteWithThose)]
+    [InlineData(
+        "module.exports = { e2e: { specPattern: \"cypress/e2e/{a,'b'}.cy.js\" } };\n",
+        "'cypress.config.js' writes the pattern 'cypress/e2e/{a,'b'}.cy.js', whose braces are not each a choice parted by ',' that holds no quote" + WriteWithThose)]
+    [InlineData(
+        "module.exports = { e2e: { specPattern: 'cypress\\\\e2e\\\\*.cy.js' } };\n",
+        "'cypress.config.js' writes the pattern 'cypress\\e2e\\*.cy.js', whose '\\' Cypress reads as more than a character" + WriteWithThose)]
+    [InlineData(
+        "module.exports = { e2e: { specPattern: ['cypress/e2e/a|b.cy.js'] } };\n",
+        "'cypress.config.js' writes the pattern 'cypress/e2e/a|b.cy.js', whose '|' Cypress reads as more than a character" + WriteWithThose)]
+    [InlineData(
+        "module.exports = { e2e: { excludeSpecPattern: 'cypress/e2e/\"a\".cy.js' } };\n",
+        "'cypress.config.js' writes the pattern 'cypress/e2e/\"a\".cy.js', whose '\"' Cypress reads as more than a character" + WriteWithThose)]
+    [InlineData(
+        "module.exports = { e2e: { specPattern: '/cypress/e2e/*.cy.js' } };\n",
+        "'cypress.config.js' writes the pattern '/cypress/e2e/*.cy.js', whose path begins at the root of the file system, and the spec files are found here by their paths from where the tests start: write it so")]
+    [InlineData(
+        "module.exports = { e2e: { excludeSpecPattern: 'cypress/../cypress/e2e/*.cy.js' } };\n",
+        "'cypress.config.js' writes the pattern 'cypress/../cypress/e2e/*.cy.js', whose '..' names a directory by where it stands, and the spec files are found here by their paths from where the tests start: write it without")]
+    [InlineData(
         null,
-        "no configuration file of Cypress's (cypress.config.js, cypress.config.mjs, cypress.config.cjs, cypress.config.ts) is where its tests start, and Cypress runs none without one")]
+        "no configuration file of Cypress's (cypress.config.ts, cypress.config.mjs, cypress.config.cjs, cypress.config.js, cypress.config.mts, cypress.config.cts) is where its tests start, and Cypress runs none without one")]
     public async Task A_configuration_whose_patterns_cannot_be_read_is_refused(string? configuration, string refused)
     {
         if (configuration is not null)
@@ -175,6 +207,193 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
         var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("cypress|run"), TestContext.Current.CancellationToken));
 
         Assert.Equal($"Cypress's spec files could not be found: {refused}. No test was run.", listed.Message);
+    }
+
+    /// <summary>
+    /// The spec files are found as Cypress's search finds them, read from its source: no <c>*</c>, <c>?</c> or <c>**</c> is
+    /// the first '.' of a name the pattern does not write, and an excluding pattern leaves such a name out too; <c>**</c> with
+    /// anything else in its part is one <c>*</c>; a leading <c>./</c> and slashes run together are passed over; a directory
+    /// named is every file below it, as an excluding pattern's is, its <c>..</c> taken with the part before it; braces are
+    /// choices, nested and empty ones too; an excluding pattern whose last part names one name leaves out every directory it
+    /// matches below where its walk starts, and all of a pattern's choices are walked from where the tests start where one of
+    /// them is; <c>node_modules</c> is left out unless a pattern names it, and <c>*.hot-update.js</c> where the block leaves
+    /// out nothing of its own; a pattern without a glob is a file looked for; and one whose directories before its first glob
+    /// hold a <c>?</c> that is no glob there is walked from a directory of that name.
+    /// </summary>
+    [Theory]
+    [InlineData(null, null, "cypress/e2e/a.cy.js|cypress/e2e/skip/f.cy.js|cypress/e2e/sub/e.cy.js|cypress/e2e/sub/skip/g.cy.js")]
+    [InlineData("'**/*.cy.js'", null, "cypress/e2e/a.cy.js|cypress/e2e/skip/f.cy.js|cypress/e2e/sub/e.cy.js|cypress/e2e/sub/skip/g.cy.js|n.cy.js")]
+    [InlineData("['cypress/e2e/.*/*.cy.js', '**/.*.cy.js']", null, "cypress/e2e/.b.cy.js|cypress/e2e/.c/d.cy.js")]
+    [InlineData("['cypress/e2e/?b.cy.js', 'cypress/e2e/?.cy.js']", null, "cypress/e2e/a.cy.js")]
+    [InlineData("'cypress/e2e**/*.cy.js'", null, "cypress/e2e/a.cy.js")]
+    [InlineData("'./cypress//e2e/sub/*.cy.js'", null, "cypress/e2e/sub/e.cy.js")]
+    [InlineData("'cypress/*//*.cy.js'", null, "cypress/e2e/a.cy.js")]
+    [InlineData("'cypress/e2e/sub'", null, "cypress/e2e/sub/e.cy.js|cypress/e2e/sub/skip/g.cy.js")]
+    [InlineData("'cypress/e2e/sub/../skip'", null, "cypress/e2e/skip/f.cy.js")]
+    [InlineData("'cypress/e2e/{sub/,{skip,nothing}/,}*.cy.js'", null, "cypress/e2e/a.cy.js|cypress/e2e/skip/f.cy.js|cypress/e2e/sub/e.cy.js")]
+    [InlineData("'cypress/e2e/{.,}*.cy.js'", "'**/*b.cy.js'", "cypress/e2e/a.cy.js")]
+    [InlineData("'**/*.cy.js'", "'**/skip'", "cypress/e2e/a.cy.js|cypress/e2e/sub/e.cy.js|n.cy.js")]
+    [InlineData("'**/*.cy.js'", "'cypress/e2e/sub'", "cypress/e2e/a.cy.js|cypress/e2e/skip/f.cy.js|n.cy.js")]
+    [InlineData("'{**/x.cy.js,cypress/e2e/*.cy.js}'", "'**/e2e'", "")]
+    [InlineData("'cypress/e2e/*.cy.js'", "'**/e2e'", "cypress/e2e/a.cy.js")]
+    [InlineData("'node_modules/**/*.cy.js'", null, "node_modules/h/i.cy.js")]
+    [InlineData("'**/*.js'", null, "cypress/e2e/a.cy.js|cypress/e2e/skip/f.cy.js|cypress/e2e/sub/e.cy.js|cypress/e2e/sub/skip/g.cy.js|cypress/j.hot-update.js|n.cy.js")]
+    [InlineData("'**/*.js'", "[]", "cypress/e2e/a.cy.js|cypress/e2e/skip/f.cy.js|cypress/e2e/sub/e.cy.js|cypress/e2e/sub/skip/g.cy.js|cypress/j.hot-update.js|k.hot-update.js|n.cy.js")]
+    [InlineData("['n.cy.js', 'none.cy.js']", null, "n.cy.js")]
+    [InlineData("'cypress/e?e/*.cy.js'", null, "")]
+    [InlineData("'cypress/*2e/*.cy.js'", null, "cypress/e2e/a.cy.js")]
+    public async Task The_spec_files_are_found_as_cypresss_search_finds_them(string? specPattern, string? excludeSpecPattern, string found)
+    {
+        foreach (var file in (string[])["cypress/e2e/a.cy.js", "cypress/e2e/.b.cy.js", "cypress/e2e/.c/d.cy.js", "cypress/e2e/sub/e.cy.js", "cypress/e2e/skip/f.cy.js", "cypress/e2e/sub/skip/g.cy.js", "node_modules/h/i.cy.js", "cypress/j.hot-update.js", "k.hot-update.js", ".l/m.cy.js", "n.cy.js"])
+        {
+            _temp.WriteFile(file, string.Empty);
+        }
+
+        var block = new List<string>();
+
+        if (specPattern is not null)
+        {
+            block.Add($"specPattern: {specPattern}");
+        }
+
+        if (excludeSpecPattern is not null)
+        {
+            block.Add($"excludeSpecPattern: {excludeSpecPattern}");
+        }
+
+        _temp.WriteFile("cypress.config.ts", $"module.exports = {{ e2e: {{ {string.Join(", ", block)} }} }};\n");
+
+        Assert.Null(_strategy.Problem(Tests("cypress|run")));
+
+        var listing = await _strategy.ListAsync(Tests("cypress|run"), TestContext.Current.CancellationToken);
+
+        Assert.Equal([.. found.Split('|', StringSplitOptions.RemoveEmptyEntries)], listing.Units.Select(unit => unit.Source));
+    }
+
+    /// <summary>
+    /// A link to a directory is walked into as fast-glob follows one by its default, as far as its deep filter takes the walk:
+    /// a link back into the walk is followed round as deep as the pattern's parts reach, where none says every depth.
+    /// </summary>
+    [Theory]
+    [InlineData("'cypress/e2e/*/*.cy.js'", null, "cypress/e2e/linked/c.cy.js|cypress/e2e/sub/b.cy.js")]
+    [InlineData("'cypress/e2e/*/*/*.cy.js'", null, "cypress/e2e/sub/loop/a.cy.js")]
+    [InlineData("'cypress/e2e/linked/*.cy.js'", null, "cypress/e2e/linked/c.cy.js")]
+    [InlineData(null, "'**/sub/**'", "cypress/e2e/a.cy.js|cypress/e2e/linked/c.cy.js")]
+    public async Task A_link_to_a_directory_is_followed_as_cypresss_search_follows_it(string? specPattern, string? excludeSpecPattern, string found)
+    {
+        Linked(specPattern, excludeSpecPattern);
+
+        var listing = await _strategy.ListAsync(Tests("cypress|run"), TestContext.Current.CancellationToken);
+
+        Assert.Equal([.. found.Split('|')], listing.Units.Select(unit => unit.Source));
+    }
+
+    /// <summary>
+    /// What fails Cypress's search is refused, naming why: a link back into its walk where it looks at every depth, which it
+    /// follows round until the system stops it, a walk from a file, and a file looked for below one.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "the link 'cypress/e2e/sub/loop' leads back into a directory its search walks through, below which it looks at every depth, and it follows the link round until the system stops it")]
+    [InlineData("'cypress/e2e.js/*.cy.js'", "its search walks the file 'cypress/e2e.js' as a directory, and fails there")]
+    [InlineData("'cypress/e2e.js/a.cy.js'", "its search looks for 'cypress/e2e.js/a.cy.js' below the file 'cypress/e2e.js', and fails there")]
+    public async Task What_fails_cypresss_search_is_refused(string? specPattern, string why)
+    {
+        Linked(specPattern, null);
+
+        var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("cypress|run"), TestContext.Current.CancellationToken));
+
+        Assert.Equal($"Cypress's spec files could not be found: {why}. No test was run.", listed.Message);
+    }
+
+    /// <summary>
+    /// A link to a file is listed as the file, as fast-glob lists one; one that leads nowhere, round to itself or below a file
+    /// is passed over where a walk meets it, as fast-glob keeps it as the link it is, no file, and a path looked for below one
+    /// that leads nowhere is not there. On a Windows leg a look below a file, or through a link that leads below one or round
+    /// to itself on the way, finds nothing, as Node's there does.
+    /// </summary>
+    [Theory]
+    [InlineData("'cypress/e2e/*.cy.js'", false, "cypress/e2e/a.cy.js|cypress/e2e/b.cy.js")]
+    [InlineData("'cypress/e2e/*.cy.js'", true, "cypress/e2e/a.cy.js|cypress/e2e/b.cy.js")]
+    [InlineData("['cypress/e2e/b.cy.js', 'cypress/e2e/gone.cy.js', 'cypress/e2e/gone.cy.js/a.cy.js']", false, "cypress/e2e/b.cy.js")]
+    [InlineData("['cypress/e2e/b.cy.js', 'cypress/e2e/below.cy.js', 'cypress/e2e/b.cy.js/a.cy.js', 'cypress/e2e/round.cy.js/a.cy.js']", true, "cypress/e2e/b.cy.js")]
+    [InlineData("['cypress/e2e/b.cy.js', 'cypress/e2e/below.cy.js/*.cy.js', 'cypress/e2e/b.cy.js/sub/*.cy.js']", true, "cypress/e2e/b.cy.js")]
+    public async Task A_link_to_a_file_is_listed_as_cypresss_search_lists_it(string specPattern, bool windows, string found)
+    {
+        FileLinked(specPattern);
+
+        var listing = await _strategy.ListAsync(Tests("cypress|run") with { Platform = windows ? PlatformNames.Windows : PlatformNames.Linux }, TestContext.Current.CancellationToken);
+
+        Assert.Equal([.. found.Split('|')], listing.Units.Select(unit => unit.Source));
+    }
+
+    /// <summary>
+    /// A link Cypress's search looks for or walks from that leads round to itself fails the search, and outside Windows one
+    /// that leads below a file, or round to itself on the way, does too, as a walk from a link to a file does and, outside
+    /// Windows, a look below one; each is refused naming why.
+    /// </summary>
+    [Theory]
+    [InlineData("'cypress/e2e/round.cy.js'", false, "the link 'cypress/e2e/round.cy.js' leads round to itself or past what may be read, and its search fails there")]
+    [InlineData("'cypress/e2e/round.cy.js'", true, "the link 'cypress/e2e/round.cy.js' leads round to itself or past what may be read, and its search fails there")]
+    [InlineData("'cypress/e2e/round.cy.js/*.cy.js'", true, "the link 'cypress/e2e/round.cy.js' leads round to itself or past what may be read, and its search fails there")]
+    [InlineData("'cypress/e2e/round.cy.js/a.cy.js'", false, "the link 'cypress/e2e/round.cy.js' leads round to itself or past what may be read, and its search fails there")]
+    [InlineData("'cypress/e2e/below.cy.js'", false, "the link 'cypress/e2e/below.cy.js' leads below a file, and its search fails there")]
+    [InlineData("'cypress/e2e/b.cy.js/*.cy.js'", false, "its search walks the file 'cypress/e2e/b.cy.js' as a directory, and fails there")]
+    [InlineData("'cypress/e2e/b.cy.js/*.cy.js'", true, "its search walks the file 'cypress/e2e/b.cy.js' as a directory, and fails there")]
+    [InlineData("'cypress/e2e/b.cy.js/sub/*.cy.js'", false, "its search looks for 'cypress/e2e/b.cy.js/sub' below the file 'cypress/e2e/b.cy.js', and fails there")]
+    public async Task What_fails_cypresss_search_at_a_link_is_refused(string specPattern, bool windows, string why)
+    {
+        FileLinked(specPattern);
+
+        var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("cypress|run") with { Platform = windows ? PlatformNames.Windows : PlatformNames.Linux }, TestContext.Current.CancellationToken));
+
+        Assert.Equal($"Cypress's spec files could not be found: {why}. No test was run.", listed.Message);
+    }
+
+    /// <summary>
+    /// A pattern that begins with where the tests start, and a separator, is read from there, as Cypress takes them off it;
+    /// on a Windows leg its back slashes are read as '/', as Cypress reads them there, and on any other leg they are refused.
+    /// </summary>
+    [Fact]
+    public async Task A_pattern_from_where_the_tests_start_is_read_from_there()
+    {
+        _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
+        _temp.WriteFile("cypress/e2e/sub/b.cy.js", string.Empty);
+
+        var start = _temp.Path.Replace("\\", "\\\\", StringComparison.Ordinal);
+
+        _temp.WriteFile("cypress.config.js", $"module.exports = {{ e2e: {{ specPattern: '{start}/cypress/e2e/*.cy.js' }} }};\n");
+        var elsewhere = await _strategy.ListAsync(Tests("cypress|run"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["cypress/e2e/a.cy.js"], elsewhere.Units.Select(unit => unit.Source));
+
+        _temp.WriteFile("cypress.config.js", $"module.exports = {{ e2e: {{ specPattern: ['{start}\\\\cypress\\\\e2e\\\\*.cy.js', 'cypress\\\\e2e\\\\sub\\\\*.cy.js'] }} }};\n");
+        var windows = await _strategy.ListAsync(Tests("cypress|run") with { Platform = PlatformNames.Windows }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["cypress/e2e/a.cy.js", "cypress/e2e/sub/b.cy.js"], windows.Units.Select(unit => unit.Source));
+    }
+
+    /// <summary>
+    /// Each configuration file Cypress looks for is read, <c>.mts</c> and <c>.cts</c> too; where more than one is there Cypress
+    /// stops its run, and the leg is refused naming them in the order Cypress looks for them.
+    /// </summary>
+    [Theory]
+    [InlineData("cypress.config.mts")]
+    [InlineData("cypress.config.cts")]
+    public async Task Each_configuration_file_cypress_looks_for_is_read_and_two_are_refused(string name)
+    {
+        _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
+        _temp.WriteFile("cypress/e2e/b.cy.js", string.Empty);
+        _temp.WriteFile(name, "export default { e2e: { specPattern: 'cypress/e2e/a.cy.js' } };\n");
+
+        var listing = await _strategy.ListAsync(Tests("cypress|run"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["cypress/e2e/a.cy.js"], listing.Units.Select(unit => unit.Source));
+
+        _temp.WriteFile("cypress.config.js", "module.exports = { e2e: {} };\n");
+
+        Assert.Equal(
+            $"more than one configuration file of Cypress's is where its tests start (cypress.config.js, {name}), and Cypress stops a run that finds more than one: keep one",
+            _strategy.Problem(Tests("cypress|run")));
     }
 
     /// <summary>
@@ -197,6 +416,163 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     }
 
     /// <summary>
+    /// The e2e block's <c>setupNodeEvents</c> hook, whose returned object Cypress takes as its configuration, is refused where
+    /// it may give one other than the block's text: where it returns a value - an object, its config, a call's, an arrow
+    /// function's expression - changes its config - a member assigned, updated, deleted or called, or assigned through a
+    /// pattern - hands it on, or names <c>arguments</c> or <c>eval</c>; where it is not written out in the block - a name, a
+    /// call, a getter, a name alone - and where its parameters are other than plain names. Each refusal names the shard form
+    /// that splits such a leg, never the pattern the block writes.
+    /// </summary>
+    [Theory]
+    [InlineData("setupNodeEvents(on, config) { return { ...config, specPattern: 'src/**/*.cy.ts' }; }", HookReturns)]
+    [InlineData("setupNodeEvents(on, config) { return config; }", HookReturns)]
+    [InlineData("setupNodeEvents(on, config) { return require('./cypress/plugins/index.js')(on, config); }", HookReturns)]
+    [InlineData("setupNodeEvents(on, config) { if (config.isTextTerminal) return config }", HookReturns)]
+    [InlineData("setupNodeEvents(on, config) { on('task', { log(message) { return null; } }); if (config.isTextTerminal) { return config.env; } }", HookReturns)]
+    [InlineData("setupNodeEvents: (on, config) => ({ ...config, specPattern: 'src/**/*.cy.ts' })", HookReturns)]
+    [InlineData("setupNodeEvents: async (on, config) => { on('task', {}); return config; }", HookReturns)]
+    [InlineData("setupNodeEvents(on, config) { config.specPattern = 'src/**/*.cy.ts'; }", HookChanges)]
+    [InlineData("setupNodeEvents: function (on, config) { config.env.specs = 'src'; }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { config.specPattern += ',src/**/*.cy.ts'; }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { config.excludeSpecPattern ||= 'cypress/e2e/a.cy.js'; }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { config.retries++; }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { delete config.excludeSpecPattern; }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { [config.specPattern] = ['src/**/*.cy.ts']; }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { Object.assign(config, { specPattern: 'src/**/*.cy.ts' }); }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { plugin(on, config); }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { const given = config; given.specPattern = 'src/**/*.cy.ts'; }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { config.env.set('specs', 'src'); }", HookChanges)]
+    [InlineData("setupNodeEvents(on, config) { arguments[1].specPattern = 'src/**/*.cy.ts'; }", HookUnnamed)]
+    [InlineData("setupNodeEvents(on, config) { eval('config.specPattern = 1'); }", HookUnnamed)]
+    [InlineData("setupNodeEvents: require('./cypress/plugins/index.js')", HookElsewhere)]
+    [InlineData("setupNodeEvents: plugins", HookElsewhere)]
+    [InlineData("setupNodeEvents", HookElsewhere)]
+    [InlineData("get setupNodeEvents() { return (on, config) => config; }", HookElsewhere)]
+    [InlineData("setupNodeEvents(on, { env }) {}", HookParameters)]
+    [InlineData("setupNodeEvents(on, config = {}) {}", HookParameters)]
+    [InlineData("setupNodeEvents(on, config: object = {}) {}", HookParameters)]
+    [InlineData("setupNodeEvents(on, ...rest) {}", HookParameters)]
+    [InlineData("setupNodeEvents(this: void, on, config) {}", HookParameters)]
+    public async Task A_hook_that_may_give_another_configuration_is_refused(string hook, string why)
+    {
+        _temp.WriteFile("cypress.config.ts", $"module.exports = {{ e2e: {{ specPattern: 'src/**/*.cy.js', {hook} }} }};\n");
+
+        var refused = $"'cypress.config.ts' {why}, and what such a hook makes of the pattern Cypress finds its spec files by is not read here: {SplitIt}";
+
+        Assert.Equal(refused, _strategy.Problem(Tests("cypress|run")));
+
+        var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("cypress|run"), TestContext.Current.CancellationToken));
+
+        Assert.Equal($"Cypress's spec files could not be found: {refused}. No test was run.", listed.Message);
+    }
+
+    /// <summary>
+    /// A <c>setupNodeEvents</c> hook written out in the e2e block - a method, <c>async</c> or not, a function or an arrow
+    /// function with a body, its key a name or a string, with types said of its parameters and of what it returns or not -
+    /// that returns no value of its own and reads its config by its members alone leaves the block's pattern to find the spec
+    /// files: what a function, an arrow function or a method written inside it returns is none of the hook's.
+    /// </summary>
+    [Theory]
+    [InlineData("setupNodeEvents(on, config) {}")]
+    [InlineData("async setupNodeEvents(on, config) { await Promise.resolve(); }")]
+    [InlineData("setupNodeEvents: function (on, config) { on('before:run', () => {}); }")]
+    [InlineData("setupNodeEvents: on => { on('task', {}); }")]
+    [InlineData("'setupNodeEvents': async (on, config) => { if (!config.isTextTerminal) { return; } }")]
+    [InlineData("setupNodeEvents(on: Cypress.PluginEvents, config: Cypress.PluginConfigOptions): void {}")]
+    [InlineData("setupNodeEvents: async (on: Cypress.PluginEvents, config?: Cypress.PluginConfigOptions): Promise<void> => { on('task', {}); }")]
+    [InlineData("setupNodeEvents(on, config) { on('task', { read: (name) => { return name; }, write: function (name) { return name; }, get size() { return 1; } }); on('after:run', function done() { return 0; }); }")]
+    [InlineData("setupNodeEvents(on, config) { const url = config.baseUrl + '/a'; if (config.env.retries <= 1 && config.isTextTerminal) { on('task', { url() { return url; } }); } }")]
+    public async Task A_hook_that_only_reads_its_config_leaves_the_blocks_pattern(string hook)
+    {
+        _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
+        _temp.WriteFile("src/f.cy.js", string.Empty);
+        _temp.WriteFile("cypress.config.ts", $"module.exports = {{ e2e: {{ specPattern: 'src/**/*.cy.js', {hook} }} }};\n");
+
+        Assert.Null(_strategy.Problem(Tests("cypress|run")));
+
+        var listing = await _strategy.ListAsync(Tests("cypress|run"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["src/f.cy.js"], listing.Units.Select(unit => unit.Source));
+    }
+
+    /// <summary>
+    /// A variable of the leg's environment that Cypress reads as its specPattern or excludeSpecPattern over the
+    /// configuration's - one that holds anything, named <c>CYPRESS_</c> in any case and then the option's own name, or one
+    /// lodash's camelCase makes it of in lower case, apostrophes taken out - is refused naming it, as one beyond ASCII that
+    /// begins as such a name does is: whose upper case is <c>CYPRESS_</c> by a long s, or whose letter loses its mark.
+    /// </summary>
+    [Theory]
+    [InlineData("CYPRESS_SPEC_PATTERN", "specPattern")]
+    [InlineData("cypress_spec_pattern", "specPattern")]
+    [InlineData("Cypress_Spec-Pattern", "specPattern")]
+    [InlineData("CYPRESS_specPattern", "specPattern")]
+    [InlineData("CYPRESS__SPEC__PATTERN__", "specPattern")]
+    [InlineData("CYPRESS_SPEC_PAT'TERN", "specPattern")]
+    [InlineData("CYPRESS_EXCLUDE_SPEC_PATTERN", "excludeSpecPattern")]
+    [InlineData("CYPRESS_excludeSpecPattern", "excludeSpecPattern")]
+    [InlineData("cypreſſ_spec_pattern", null)]
+    [InlineData("cypress_spéc_pattern", null)]
+    public async Task A_variable_cypress_reads_as_a_pattern_is_refused(string name, string? option)
+    {
+        _temp.WriteFile("cypress.config.js", "module.exports = { e2e: { specPattern: 'src/**/*.cy.js' } };\n");
+
+        var tests = Setting((name, "src/**/*.cy.js"), ("CYPRESS_BASE_URL", "http://localhost:3000"));
+        var refused = option is null
+            ? $"its environment sets '{name}', a name beyond ASCII that begins as those Cypress reads as options of its configuration do, and is not read here as Cypress reads one, so whether it sets the pattern its spec files are found by is not known: unset it for the leg, or {SplitIt}"
+            : $"its environment sets '{name}', which Cypress reads as its {option} over the one its configuration gives, by which its spec files are found: unset it for the leg, or {SplitIt}";
+
+        Assert.Equal(refused, _strategy.Problem(tests));
+
+        var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(tests, TestContext.Current.CancellationToken));
+
+        Assert.Equal($"Cypress's spec files could not be found: {refused}. No test was run.", listed.Message);
+    }
+
+    /// <summary>
+    /// A variable Cypress reads as no pattern of its spec files leaves the configuration's to find them: one that holds
+    /// nothing, one named past <c>CYPRESS_</c> as neither option nor what camelCase makes either of - a digit is a word of
+    /// its own, an apostrophe joins what it stands between - one of another option, one without the prefix, and one beyond
+    /// ASCII whose upper case does not begin as Cypress's names do.
+    /// </summary>
+    [Theory]
+    [InlineData("CYPRESS_SPEC_PATTERN", "")]
+    [InlineData("CYPRESS_SPECPATTERN", "cypress/e2e/*.cy.js")]
+    [InlineData("CYPRESS_SpecPattern", "cypress/e2e/*.cy.js")]
+    [InlineData("CYPRESS_SPEC_PATTERN2", "cypress/e2e/*.cy.js")]
+    [InlineData("CYPRESS_SPEC'PATTERN", "cypress/e2e/*.cy.js")]
+    [InlineData("CYPRESS_BASE_URL", "http://localhost:3000")]
+    [InlineData("CYPRESSSPEC_PATTERN", "cypress/e2e/*.cy.js")]
+    [InlineData("SPEC_PATTERN", "cypress/e2e/*.cy.js")]
+    [InlineData("ÇYPRESS_SPEC_PATTERN", "cypress/e2e/*.cy.js")]
+    public async Task A_variable_cypress_reads_as_no_pattern_leaves_the_configurations(string name, string value)
+    {
+        _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
+        _temp.WriteFile("src/f.cy.js", string.Empty);
+        _temp.WriteFile("cypress.config.js", "module.exports = { e2e: { specPattern: 'src/**/*.cy.js' } };\n");
+
+        var tests = Setting((name, value));
+
+        Assert.Null(_strategy.Problem(tests));
+
+        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["src/f.cy.js"], listing.Units.Select(unit => unit.Source));
+    }
+
+    /// <summary>Of the variables Cypress reads as its patterns, the one a refusal names is the least name, however they come.</summary>
+    [Fact]
+    public void The_least_name_cypress_reads_as_a_pattern_is_the_one_refused()
+    {
+        _temp.WriteFile("cypress.config.js", "module.exports = { e2e: {} };\n");
+
+        var tests = Setting(("CYPRESS_SPEC_PATTERN", "src/**/*.cy.js"), ("CYPRESS_BASE_URL", "http://localhost:3000"), ("CYPRESS_EXCLUDE_SPEC_PATTERN", "a.cy.js"), ("CYPRESS_specPattern", "src/**/*.cy.js"));
+
+        Assert.Equal(
+            $"its environment sets 'CYPRESS_EXCLUDE_SPEC_PATTERN', which Cypress reads as its excludeSpecPattern over the one its configuration gives, by which its spec files are found: unset it for the leg, or {SplitIt}",
+            _strategy.Problem(tests));
+    }
+
+    /// <summary>
     /// Each spec file is given a run of its own, with the JUnit report of the <c>junit</c> reporter written below its results
     /// as the documentation shows (<c>mochaFile=</c>): a run's report is of the one spec it was given, which it says.
     /// </summary>
@@ -215,6 +591,35 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
         Assert.Equal(runs.Select(run => Path.Combine(run.Results, CypressShards.ReportName)), runs.Select(run => run.Report));
         Assert.Equal(["cypress/e2e/a.cy.js", "cypress/e2e/sub/b.cy.tsx"], runs.Select(run => run.Source));
         Assert.NotEqual(runs[0].Results, runs[1].Results);
+    }
+
+    /// <summary>
+    /// A spec file is given Cypress so that it finds that file and no other: what its reading of <c>--spec</c> takes as more
+    /// than a character written as the class of that one character, a ',' so where Cypress would part its list there, and a
+    /// '!' that begins the path as the choice of it alone.
+    /// </summary>
+    [Theory]
+    [InlineData("cypress/e2e/a.cy.js", "cypress/e2e/a.cy.js")]
+    [InlineData("cypress/e2e/a[1].cy.js", "cypress/e2e/a[[-[]1].cy.js")]
+    [InlineData("cypress/e2e/{a}.cy.js", "cypress/e2e/[{-{]a}.cy.js")]
+    [InlineData("cypress/e2e/a(b)*?|+.cy.js", "cypress/e2e/a[(-(]b[)-)][*-*][?-?][|-|][+-+].cy.js")]
+    [InlineData("cypress/e2e/\"'`.cy.js", "cypress/e2e/[\"-\"]['-'][`-`].cy.js")]
+    [InlineData("cypress/e2e/a\\b.cy.js", "cypress/e2e/a[\\\\-\\\\]b.cy.js")]
+    [InlineData("cypress/e2e/a,b.cy.js", "cypress/e2e/a[,-,]b.cy.js")]
+    [InlineData("cypress/e2e/a],b.cy.js", "cypress/e2e/a],b.cy.js")]
+    [InlineData("cypress/e2e/a[b,c.cy.js", "cypress/e2e/a[[-[]b,c.cy.js")]
+    [InlineData("cypress/e2e/a[],b.cy.js", "cypress/e2e/a[[-[]],b.cy.js")]
+    [InlineData("!a.cy.js", "@(!)a.cy.js")]
+    [InlineData("cypress/!a@b.cy.js", "cypress/!a@b.cy.js")]
+    public void A_spec_file_is_given_cypress_as_itself_alone(string path, string spec)
+    {
+        var tests = Tests("cypress|run");
+        var runs = _strategy.Give(tests, new TestListing([]), [Unit(path)], Shards.Next(tests));
+
+        Assert.Equal(
+            $"cypress run --spec {spec} --reporter junit --reporter-options mochaFile={Path.Combine(runs[0].Results, CypressShards.ReportName)}",
+            Line(runs[0].Command));
+        Assert.Equal(path, runs[0].Source);
     }
 
     /// <summary>A test was listed as the spec file that holds it, where its report names one.</summary>
@@ -250,7 +655,80 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     private const string ExportIt = "and the e2e block that gives its spec files' pattern is read here from an object written out whole alone: "
         + "export the object itself, or give it alone to defineConfig, as Cypress's documentation does";
 
+    /// <summary>What follows a reason a pattern is not read: what is.</summary>
+    private const string WriteWithThose = ", and the spec files are found here by '*', '**', '?' and '{a,b}' alone: write it with those";
+
+    /// <summary>What ends a refusal of a leg whose spec files cannot be found from its configuration's text: what splits it.</summary>
+    private const string SplitIt = "give its test settings a shard form of their own, which says how its tests are split";
+
+    /// <summary>Why a hook that returns a value is refused.</summary>
+    private const string HookReturns = "has its e2e block's setupNodeEvents return a value, which Cypress takes as its configuration";
+
+    /// <summary>Why a hook that changes its config, or hands it on, is refused.</summary>
+    private const string HookChanges = "has its e2e block's setupNodeEvents change its config or hand it on";
+
+    /// <summary>Why a hook that names what reaches its config by no name is refused.</summary>
+    private const string HookUnnamed = "has its e2e block's setupNodeEvents name arguments or eval, which reach its config by no name";
+
+    /// <summary>Why a hook not written out in the block is refused.</summary>
+    private const string HookElsewhere = "gives its e2e block's setupNodeEvents by code not written out there";
+
+    /// <summary>Why a hook whose parameters are not plain names is refused.</summary>
+    private const string HookParameters = "has its e2e block's setupNodeEvents take its parameters in a form other than plain names";
+
     private static TestUnit Unit(string path) => new(path, []) { Source = path, Given = path };
+
+    /// <summary>
+    /// The tree of the link tests, its configuration's e2e block writing <paramref name="specPattern"/> and
+    /// <paramref name="excludeSpecPattern"/> where given: a link below the spec files back to where they are, one to a
+    /// directory beside them, one named as a spec file that leads nowhere, which fast-glob neither walks nor lists, and a
+    /// file named as a spec directory.
+    /// </summary>
+    private void Linked(string? specPattern, string? excludeSpecPattern)
+    {
+        _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
+        _temp.WriteFile("cypress/e2e/sub/b.cy.js", string.Empty);
+        _temp.WriteFile("shared/c.cy.js", string.Empty);
+        _temp.WriteFile("cypress/e2e.js", string.Empty);
+        TestLinks.DirectoryLink(_temp.Combine("cypress/e2e/sub/loop"), _temp.Combine("cypress/e2e"));
+        TestLinks.DirectoryLink(_temp.Combine("cypress/e2e/linked"), _temp.Combine("shared"));
+        Directory.CreateDirectory(_temp.Combine("gone"));
+        TestLinks.DirectoryLink(_temp.Combine("cypress/e2e/gone.cy.js"), _temp.Combine("gone"));
+        Directory.Delete(_temp.Combine("gone"));
+
+        var block = new List<string>();
+
+        if (specPattern is not null)
+        {
+            block.Add($"specPattern: {specPattern}");
+        }
+
+        if (excludeSpecPattern is not null)
+        {
+            block.Add($"excludeSpecPattern: {excludeSpecPattern}");
+        }
+
+        _temp.WriteFile("cypress.config.ts", $"module.exports = {{ e2e: {{ {string.Join(", ", block)} }} }};\n");
+    }
+
+    /// <summary>
+    /// The tree of the file link tests, its configuration's e2e block writing <paramref name="specPattern"/>: a spec file, a
+    /// link among them to a file elsewhere, and links among them that lead nowhere, round to themselves and below a file -
+    /// symbolic links, which Windows without developer mode does not let this user make, where the test is skipped.
+    /// </summary>
+    private void FileLinked(string specPattern)
+    {
+        _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
+        _temp.WriteFile("shared/b.cy.js", string.Empty);
+        TestLinks.OrSkip(() =>
+        {
+            File.CreateSymbolicLink(_temp.Combine("cypress/e2e/b.cy.js"), _temp.Combine("shared/b.cy.js"));
+            File.CreateSymbolicLink(_temp.Combine("cypress/e2e/gone.cy.js"), _temp.Combine("shared/gone.cy.js"));
+            File.CreateSymbolicLink(_temp.Combine("cypress/e2e/round.cy.js"), _temp.Combine("cypress/e2e/round.cy.js"));
+            File.CreateSymbolicLink(_temp.Combine("cypress/e2e/below.cy.js"), _temp.Combine("shared/b.cy.js/c.cy.js"));
+        });
+        _temp.WriteFile("cypress.config.ts", $"module.exports = {{ e2e: {{ specPattern: {specPattern} }} }};\n");
+    }
 
     private static IEnumerable<string> Named(IEnumerable<TestUnit> units) => units.Select(unit => unit.Name);
 
@@ -262,4 +740,12 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
 
         return Shards.Tests(_temp.Path, words[0], _ => words[1..], answers ?? new Answers((_, _) => throw new InvalidOperationException("Nothing is asked.")));
     }
+
+    /// <summary><c>cypress run</c>'s tests, whose processes start with <paramref name="variables"/> set, in the order given.</summary>
+    private SplitTests Setting(params (string Name, string? Value)[] variables)
+        => Tests("cypress|run") with
+        {
+            Variable = name => variables.FirstOrDefault(variable => variable.Name == name).Value,
+            Variables = () => variables.Select(variable => new KeyValuePair<string, string?>(variable.Name, variable.Value)),
+        };
 }

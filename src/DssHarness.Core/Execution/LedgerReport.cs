@@ -162,6 +162,9 @@ public sealed record LedgerLine(
     /// <summary>Each mutation arm the leg was asked about, as <see cref="LegEntry.Arms"/> says.</summary>
     public IReadOnlyList<ArmEntry> Arms { get; init; } = [];
 
+    /// <summary>Each arm the proof of affected tests proved on the leg, as <see cref="LegEntry.Proofs"/> says.</summary>
+    public IReadOnlyList<Mutations.ProofEntry> Proofs { get; init; } = [];
+
     /// <summary>The tree the leg worked in, as <see cref="LegEntry.Tree"/> says.</summary>
     public WorkedTree? Tree { get; init; }
 
@@ -482,6 +485,7 @@ public sealed class LedgerReport
                     Again = entry.Again,
                     Digest = entry.Digest,
                     Arms = entry.Arms,
+                    Proofs = entry.Proofs,
                     Tree = entry.Tree,
                     PendingSweep = entry.PendingSweep,
                     Controls = entry.Controls,
@@ -1169,6 +1173,11 @@ public sealed class LedgerReport
                 // what its run measured beside what it declares, and where its records are.
                 Arms = line.Arms.Count > 0 ? line.Arms.Select(arm => ArmDocument(arm, show)) : null,
 
+                // Only for a leg prove-affected-tests proved: each arm, what it came to, the units its change selected of
+                // those listed, the tests it reddened, each it missed with what the graph knows of it and what the change
+                // reached, the time of both runs, and where its records are.
+                Proofs = line.Proofs.Count > 0 ? line.Proofs.Select(proof => ProofDocument(proof, show)) : null,
+
                 // Only for a leg check-mutations --pending swept: how many of its arms held a passed, and how many it swept.
                 line.PendingSweep,
 
@@ -1186,6 +1195,28 @@ public sealed class LedgerReport
             }),
         },
         JsonOptions);
+
+    /// <summary>
+    /// An arm's proof as data: what it came to and why, the units selected of those listed, the tests it reddened, each it
+    /// missed and what the change reached, the time of both runs and where its records are - each text of the harness's
+    /// own told as <paramref name="show"/> tells it.
+    /// </summary>
+    private static object ProofDocument(Mutations.ProofEntry proof, Func<string, string> show)
+        => new
+        {
+            proof.Arm,
+            proof.Verdict,
+            Detail = show(proof.Detail),
+            proof.Listed,
+            proof.Selected,
+            WholeBecause = proof.WholeBecause is { } why ? show(why) : null,
+            proof.Red,
+            Missed = proof.Missed.Select(miss => new { miss.Test, Known = miss.Known is { } known ? show(known) : null }),
+            Reached = proof.Reached.Select(reach => new { reach.Test, Path = reach.Path.Select(show) }),
+            proof.SelectedSeconds,
+            proof.WholeSeconds,
+            Records = proof.Records is { } records ? show(records) : null,
+        };
 
     /// <summary>
     /// A control's line as data: what it came to and why, the cases it reddened, where its records are, and what ctest

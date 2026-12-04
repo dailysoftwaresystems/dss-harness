@@ -1850,7 +1850,8 @@ public sealed partial class LegStepRunnerTests : IDisposable
         var request = Assert.IsType<TestLegsRequest>(Assert.Single(legs.Asked));
 
         Assert.Empty(request.Filters);
-        Assert.Equal(["Named.1"], request.Together!("native").Units);
+        Assert.Equal(["Named.1"], request.Together!("native").Named);
+        Assert.Empty(request.Together("native").Units);
     }
 
     /// <summary>The test step's runner over <paramref name="legs"/>, asking an item's changes of <paramref name="asks"/>.</summary>

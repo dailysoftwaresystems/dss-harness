@@ -169,12 +169,18 @@ internal static class GitWildmatch
                     {
                         tokens.Add(new Token(TokenKind.Stars));
                     }
+                    else if (pattern[afterStars] == '\\')
+                    {
+                        // **\/ - any run that ends at a slash, the slash its own: git tries no empty one before an escaped slash.
+                        tokens.Add(new Token(TokenKind.Directories));
+                        at = afterStars + 1;
+                    }
                     else
                     {
                         // **/ - nothing where it begins, or any run that ends at a slash, the slash its own.
                         tokens.Add(new Token(TokenKind.DirectoriesStart));
                         tokens.Add(new Token(TokenKind.Directories));
-                        at = pattern[afterStars] == '\\' ? afterStars + 1 : afterStars;
+                        at = afterStars;
                     }
 
                     break;

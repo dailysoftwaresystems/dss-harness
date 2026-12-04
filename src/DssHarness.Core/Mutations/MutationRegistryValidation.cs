@@ -131,7 +131,8 @@ public static class MutationRegistryValidation
                 await SoundAsync(control.After, control.Line, empty: false).ConfigureAwait(false);
             }
 
-            if (arm.Kind == RedKind.TestRed)
+            // An arm the proof alone reads leaves its diag out: no run of it is held to a text.
+            if (arm.Kind == RedKind.TestRed && !arm.OnlyProved)
             {
                 await SoundAsync(arm.Diagnostic, arm.Line, empty: true).ConfigureAwait(false);
             }

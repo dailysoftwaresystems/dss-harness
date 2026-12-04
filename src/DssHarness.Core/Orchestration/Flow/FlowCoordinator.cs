@@ -16403,7 +16403,7 @@ public sealed class FlowCoordinator
         // What the run's class-closure checks and routings say of its items' classes, gathered by their one owner: each
         // item's record as its newest check judged it - whole for the self-audit's instance-closure lens, and each
         // class's claim alone - the hotspots those checks named, the classes its reviews reopened, and each item's counts.
-        var items = FlowItems.Among([.. _created.Where(instance => instance.Step.IsGroup).Select(ItemStepOf)]);
+        var items = RunItems;
         IReadOnlyList<FlowClosureRecords.Step> closing = [.. _created.Select(instance
             => new FlowClosureRecords.Step(instance.Id, items.KnownItemOf(instance.Id), instance.Step.IsGroup ? null : instance.Step.Type, instance.State == FlowInstanceState.Done, instance.Output))];
         var records = FlowClosureRecords.RecordsOf(closing);
@@ -17050,13 +17050,15 @@ public sealed class FlowCoordinator
     /// its <c>filterWhen</c>, true or false; and where it reads true or the step says none, its <c>filter</c> - the list
     /// written out, or the names its expression yields - each unit once, in the order read. A step whose units are its
     /// filter's keeps them (<c>affected</c>) in the run's record of affected tests under the key it fills to, before
-    /// anything of the step runs (<see cref="KeepUnits"/>) - the key's entry removed instead where the step runs for a work
-    /// item a plan update takes back - and one whose filter reads no unit ends skipped, saying why: its <c>noTests</c>, where
-    /// it gives one. A step whose units are its work item's changes' (changes, both) is skipped by nothing here, for the
-    /// changes may reach tests: it keeps the item's entry as owed on every leg before anything of it runs, so one that ends
-    /// before it answers, or runs every test as its filterWhen says, leaves the gate whole for the item; its runner asks,
-    /// and what each leg chose is joined in under the item (<see cref="KeepChosen"/>), even for an item a plan update takes
-    /// back, whose undo is still its change. A step that runs the run's work items together (items) reads the record
+    /// anything of the step runs, joined to what the key kept before (<see cref="KeepUnits"/>) - even for a work item a plan
+    /// update takes back, whose undo is still its change: one path for every <c>filterFrom</c> - and runs them with the
+    /// units a check named for its work item, for every test a check names runs for the item; one whose filter reads no unit
+    /// and that is given none by a check ends skipped, saying why: its <c>noTests</c>, where it gives one. A step whose units
+    /// are its work item's changes' (changes, both) is skipped by nothing here, for the changes may reach tests: it keeps
+    /// the item's entry as owed on every leg before anything of it runs, so one that ends before it answers, or runs every
+    /// test as its filterWhen says, leaves the gate whole for the item; its runner asks, and what each leg chose is joined
+    /// in under the item (<see cref="KeepChosen"/>), even for an item a plan update takes back, whose undo is still its
+    /// change. A step that runs the run's work items together (items) reads the record
     /// leg by leg (<see cref="FlowAffectedTestsFile.Together"/>), and is skipped where the record holds nothing any leg
     /// could run. Where a filterWhen reads false, nothing is chosen and every test of the step's legs runs. What cannot be
     /// read - a filterFrom that fills to none of its words, a filterWhen neither true nor false, a filter that yields no
@@ -17130,15 +17132,18 @@ public sealed class FlowCoordinator
             }
         }
 
+        // The work item the step is of, and the units a check named for it, which its entry holds (EntryOf): every test a
+        // check names runs for the item, whatever the step's units come from.
+        var item = RunItems.ItemOf(instance.Id);
+        IReadOnlyList<Testing.Affected.AffectedNamed> checks = item is not null && EntryOf(item) is { } held
+            ? [.. held.Named.Where(one => one.By == Testing.Affected.AffectedNamers.Check)]
+            : [];
+
         // A step whose units are its work item's changes' owes the item a choice, kept before anything of it runs as none
         // made on any leg yet: so a step that ends before it answers - refused, stopped past its time limit, thrown - or
         // that runs every test as its filterWhen says leaves each leg of the run's gate whole for the item, never fewer;
         // what it chooses is joined in when it answers (KeepChosen).
-        var item = from is WorkflowStep.FilterFromChanges or WorkflowStep.FilterFromBoth
-            ? FlowItems.Among([.. _created.Where(made => made.Step.IsGroup).Select(ItemStepOf)]).ItemOf(instance.Id)
-            : null;
-
-        if (item is not null)
+        if (from is WorkflowStep.FilterFromChanges or WorkflowStep.FilterFromBoth && item is not null)
         {
             KeepChosen(instance, new FlowAffectedTests(item, [], instance.Id, default) { Item = item, Legs = [] });
         }
@@ -17199,11 +17204,8 @@ public sealed class FlowCoordinator
         {
             // Its runner asks what the item's own changes affect and keeps what each leg chose under the item. The units its
             // filter names are the item's own, run beside them under both and never under changes; those a check named for
-            // the item, which its entry holds, run under either, for every test a check names runs. A step of no work item
-            // has no changes to ask of: its runner runs every test of its legs, saying why.
-            var checks = _affected.FirstOrDefault(held => item is not null && string.Equals(held.Item, item, StringComparison.Ordinal))?.Named
-                .Where(one => one.By == Testing.Affected.AffectedNamers.Check) ?? Enumerable.Empty<Testing.Affected.AffectedNamed>();
-
+            // the item run under either. A step of no work item has no changes to ask of: its runner runs every test of its
+            // legs, saying why.
             start = new TestStart(
                 null,
                 from,
@@ -17226,14 +17228,15 @@ public sealed class FlowCoordinator
                 return Unread("affected", $"'{affected}' fills to nothing, and an entry of the run's affected tests is kept under a key");
             }
 
-            if (TakenBack(scope))
-            {
-                ForgetUnits(key);
-            }
-            else
-            {
-                KeepUnits(key, units ?? [], instance);
-            }
+            // Kept for a work item a plan update takes back too: its undo is still its change, and what it runs the gate runs.
+            KeepUnits(key, units ?? [], instance);
+        }
+
+        // The units a check named for its work item run with its filter's, as under the other filterFroms; a step given no
+        // filter runs every test already.
+        if (units is not null && checks.Count > 0)
+        {
+            units = [.. units.Concat(checks.Select(one => one.Unit)).Distinct(StringComparer.Ordinal)];
         }
 
         if (units is [])
@@ -17246,60 +17249,48 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>
-    /// Whether <paramref name="scope"/> is, or lies inside, a work item a plan update takes back (its kind
-    /// <c>removed</c>): a test step that keeps its units keeps none there, for the item's work is undone.
+    /// The run's work items as its steps stand: each made group of a work item, so which item a step is of
+    /// (<see cref="FlowItems.ItemOf"/>) is read one way wherever the engine asks it.
     /// </summary>
-    private static bool TakenBack(Scope scope)
-    {
-        for (var at = scope; at is not null; at = at.World)
-        {
-            if (at.WorkItemKind is { } kind)
-            {
-                return kind == FlowUpdatePieceKinds.Removed;
-            }
-        }
-
-        return false;
-    }
+    private FlowItems RunItems => FlowItems.Among([.. _created.Where(made => made.Step.IsGroup).Select(ItemStepOf)]);
 
     /// <summary>
-    /// Keeps <paramref name="units"/> under <paramref name="key"/> in the run's record of affected tests, the key's entry
-    /// replaced where it has one and added after the others where it does not, and writes the record whole: the one owner
-    /// of what <c>run.affectedTests</c> reads, written before anything of <paramref name="by"/> runs.
+    /// Keeps <paramref name="units"/> under <paramref name="key"/> in the run's record of affected tests (<see cref="Keep"/>):
+    /// the one owner of what <c>run.affectedTests</c> reads, written before anything of <paramref name="by"/> runs. The
+    /// entry of a work item's step holds the item's instance (<see cref="FlowAffectedTests.Item"/>), as every entry of the
+    /// item does, so whoever reads the record finds whose units they are without the run's steps; one of a step of no work
+    /// item holds none.
     /// </summary>
     /// <param name="key">The key the step filled.</param>
-    /// <param name="units">The units the step runs, each once.</param>
+    /// <param name="units">The units the step's filter read, each once.</param>
     /// <param name="by">The step that keeps them.</param>
     private void KeepUnits(string key, IReadOnlyList<string> units, FlowInstance by)
-    {
-        var entry = new FlowAffectedTests(key, units, by.Id, _clock.GetUtcNow());
-        var at = _affected.FindIndex(held => string.Equals(held.Key, key, StringComparison.Ordinal));
-
-        if (at >= 0)
-        {
-            _affected[at] = entry;
-        }
-        else
-        {
-            _affected.Add(entry);
-        }
-
-        WriteAffected();
-    }
+        => Keep(new FlowAffectedTests(key, units, by.Id, _clock.GetUtcNow()) { Item = RunItems.ItemOf(by.Id) });
 
     /// <summary>
-    /// Keeps what <paramref name="by"/>, a work item's test step, chose under its item in the run's record of affected tests:
-    /// joined to what the item kept before - never smaller, a leg once run whole staying whole
-    /// (<see cref="FlowAffectedTests.With"/>) - or added after the others; and writes the record whole. Its keeper and time
-    /// are the engine's, and so are those of each result it kept of a unit (<see cref="FlowAffectedTests.Ran"/>).
+    /// Keeps what <paramref name="by"/>, a work item's test step, chose under its item in the run's record of affected tests
+    /// (<see cref="Keep"/>). Its keeper and time are the engine's, and so are those of each result it kept of a unit
+    /// (<see cref="FlowAffectedTests.Ran"/>).
     /// </summary>
     /// <param name="by">The step that chose.</param>
     /// <param name="chosen">What it chose, under its item.</param>
     private void KeepChosen(FlowInstance by, FlowAffectedTests chosen)
     {
         var now = _clock.GetUtcNow();
-        var entry = chosen with { By = by.Id, At = now, Ran = [.. chosen.Ran.Select(ran => ran with { By = by.Id, At = now })] };
-        var at = _affected.FindIndex(held => string.Equals(held.Key, entry.Key, StringComparison.Ordinal));
+
+        Keep(chosen with { By = by.Id, At = now, Ran = [.. chosen.Ran.Select(ran => ran with { By = by.Id, At = now })] });
+    }
+
+    /// <summary>
+    /// Keeps <paramref name="entry"/> in the run's record of affected tests, joined to what its key kept before - never
+    /// smaller, a leg once run whole staying whole, a redo's and an undo's units joined to the first visit's, whatever the
+    /// step's <c>filterFrom</c> (<see cref="FlowAffectedTests.With"/>) - or added after the others; and writes the record
+    /// whole: the one path every test step keeps its units by.
+    /// </summary>
+    /// <param name="entry">The entry, its keeper and time the engine's.</param>
+    private void Keep(FlowAffectedTests entry)
+    {
+        var at = EntryAt(entry.Key);
 
         if (at >= 0)
         {
@@ -17313,6 +17304,18 @@ public sealed class FlowCoordinator
         WriteAffected();
     }
 
+    /// <summary>Where the run's record of affected tests holds the entry kept under <paramref name="key"/>; -1 where none: the one lookup of an entry.</summary>
+    /// <param name="key">The key: a work item's instance for the item's own entry, or the key a step filled.</param>
+    private int EntryAt(string key) => _affected.FindIndex(held => string.Equals(held.Key, key, StringComparison.Ordinal));
+
+    /// <summary>
+    /// The entry of the work item <paramref name="item"/> - kept under the item itself, its choice and the units a check
+    /// named for it - or <see langword="null"/> where it holds none yet; never an entry a step of it kept its filter's units
+    /// in under another key (<see cref="FlowAffectedTests.Chosen"/>).
+    /// </summary>
+    /// <param name="item">The work item's instance.</param>
+    private FlowAffectedTests? EntryOf(string item) => EntryAt(item) is >= 0 and var at && _affected[at].Chosen ? _affected[at] : null;
+
     /// <summary>
     /// Keeps <paramref name="named"/>, units a check of <paramref name="by"/> named, in the run's record of affected tests
     /// under the work item <paramref name="by"/> is a step of (<see cref="FlowItems.ItemOf"/>), as a test step of it reads
@@ -17324,18 +17327,19 @@ public sealed class FlowCoordinator
     /// <param name="named">The units, each once.</param>
     private void KeepNamed(FlowInstance by, IReadOnlyList<Testing.Affected.AffectedNamed> named)
     {
-        var item = FlowItems.Among([.. _created.Where(made => made.Step.IsGroup).Select(ItemStepOf)]).ItemOf(by.Id);
+        var item = RunItems.ItemOf(by.Id);
         var key = item ?? by.Id;
         var now = _clock.GetUtcNow();
-        var at = _affected.FindIndex(held => string.Equals(held.Key, key, StringComparison.Ordinal));
+        var at = EntryAt(key);
 
+        // An entry made here holds no ask of the item's changes: it says nothing of them (FlowAffectedTests.Unasked).
         if (at >= 0)
         {
             _affected[at] = _affected[at].Naming(named, by.Id, now);
         }
         else
         {
-            _affected.Add(new FlowAffectedTests(key, [], by.Id, now) { Item = item, Named = [.. named.DistinctBy(one => one.Unit, StringComparer.Ordinal)] });
+            _affected.Add(new FlowAffectedTests(key, [], by.Id, now) { Item = item, Named = [.. named.DistinctBy(one => one.Unit, StringComparer.Ordinal)], Unasked = item is not null });
         }
 
         WriteAffected();

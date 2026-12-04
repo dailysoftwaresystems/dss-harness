@@ -299,9 +299,11 @@ public static partial class ResultFiles
     /// Mocha's JSON report: each test once by its full title, with its file; <c>tests</c> names them all, and <c>pending</c> and
     /// <c>failures</c> name again those that did not run and those that failed. A test did not run where the pending list names
     /// one of its file and full title, as many of them as it names so; it is red where the failures list - what its failures
-    /// are read from (<see cref="MochaFailures"/>) - names one of its file and full title, as many as it names so, a hook's
-    /// failure naming no test. A report that breaks off after its tests names those, as far as its pending and failed ones
-    /// were read, and the break is said.
+    /// are read from (<see cref="MochaFailures"/>) - names one of its file and full title, as many as it names so. A failure
+    /// it names no test by - a hook's, whose full title is the hook's - is told after the tests as a red failure of its file
+    /// that is no test (<see cref="ReportedTest.Loaded"/>), as jest's file that failed of itself is: the tests the hook stood
+    /// before ran not, and are not red, so nothing else says it. A report that breaks off after its tests names those, as far
+    /// as its pending and failed ones were read, and the break is said.
     /// </summary>
     /// <param name="tests">The tests, as <c>tests</c> lists them.</param>
     /// <param name="pending">The pending ones, as <c>pending</c> lists them.</param>
@@ -314,13 +316,26 @@ public static partial class ResultFiles
 
         // Red where the failures list names it as the pending list names one that did not run - two alike, one failed, are
         // one red and one not - counted among the tests that ran alone: one that did not run never failed.
-        var red = MochaNamed(told, failures, at => !notRun[at]);
+        var hooks = new List<JsonObject>();
+        var red = MochaNamed(told, failures, at => !notRun[at], hooks);
 
         for (var at = 0; at < told.Count; at++)
         {
             var seconds = NumberOf(Member(told[at], "duration")) / 1000 ?? (notRun[at] ? 0 : (double?)null);
 
             each(new ReportedTest(TextOf(Member(told[at], "fullTitle")) ?? string.Empty, null, seconds, !notRun[at]) { Source = TextOf(Member(told[at], "file")), Red = red[at] });
+        }
+
+        foreach (var hook in hooks)
+        {
+            var file = TextOf(Member(hook, "file"));
+
+            each(new ReportedTest(TextOf(Member(hook, "fullTitle")) ?? TextOf(Member(hook, "title")) ?? file ?? string.Empty, null, null, Ran: false)
+            {
+                Source = file,
+                Loaded = true,
+                Red = true,
+            });
         }
     }
 
@@ -345,8 +360,9 @@ public static partial class ResultFiles
     /// <param name="tests">The tests, as <c>tests</c> lists them.</param>
     /// <param name="listed">The list that names some of them again; an entry that is no object names none.</param>
     /// <param name="among">Which of the tests, by their place, the list may name; null for every one.</param>
+    /// <param name="unnamed">Gathers each entry of the list that names none of the tests, in the list's order, where given.</param>
     /// <returns>For each of <paramref name="tests"/>, in its order, whether the list names it.</returns>
-    private static bool[] MochaNamed(IReadOnlyList<JsonNode?> tests, IEnumerable<JsonNode?> listed, Func<int, bool>? among)
+    private static bool[] MochaNamed(IReadOnlyList<JsonNode?> tests, IEnumerable<JsonNode?> listed, Func<int, bool>? among, List<JsonObject>? unnamed = null)
     {
         ArgumentNullException.ThrowIfNull(tests);
         ArgumentNullException.ThrowIfNull(listed);
@@ -371,6 +387,21 @@ public static partial class ResultFiles
             {
                 named[key] = left - 1;
                 said[at] = true;
+            }
+        }
+
+        // What is left of the list names no test: each entry of it, as many of one file and full title as are left.
+        if (unnamed is not null)
+        {
+            foreach (var entry in listed.OfType<JsonObject>())
+            {
+                var key = KeyOf(entry);
+
+                if (named.TryGetValue(key, out var left) && left > 0)
+                {
+                    named[key] = left - 1;
+                    unnamed.Add(entry);
+                }
             }
         }
 

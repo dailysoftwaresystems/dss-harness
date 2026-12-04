@@ -1016,7 +1016,7 @@ public sealed partial class AgentPolicyTests
                 "run-orchestrator", "resume-orchestrator", "answer-orchestrator", "amend-orchestrator-request", "pause-orchestrator",
                 "stop-orchestrator", "ask-orchestrator-status", "ask-orchestrator", "analyze-orchestrator-report", "create-agent", "seed-agent", "refresh-agent",
                 "rebase-agent", "fold-agent", "delete-agent", "legs", "install-missing-tools", "update-tool", "sync", "build", "test",
-                "run", "check-mutations", "stop-run", "clean", "host-exec", "up", "down", "host-agent", "sync-serve", "host-hold",
+                "run", "check-mutations", "prove-affected-tests", "stop-run", "clean", "host-exec", "up", "down", "host-agent", "sync-serve", "host-hold",
                 "contain-exec", "isolate-exec", "workflow-cache",
             ],
             AgentPolicy.SlotOrStateVerbs);

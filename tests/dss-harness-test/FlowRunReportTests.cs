@@ -514,10 +514,11 @@ public sealed class FlowRunReportTests
 
     /// <summary>
     /// The run's record of affected tests is a section of its own, alike in every form: each entry as it reads, each of
-    /// its legs' choice counted by what chose each unit, each unit a check named that no leg chose for the changes or a
-    /// doubt - what the graph missed, said only where every leg chose - the units named and run nowhere, and the run's
-    /// totals of each. A run that keeps no record says nothing of it, and one whose record does not read says so in its
-    /// notes, never refusing the whole report.
+    /// its legs' choice counted by what chose each unit, each unit a check named of which a leg's runner lists a unit no
+    /// change and no doubt chose - what the graph missed, said only where every leg chose, and never of a name its runner
+    /// lists nothing for, which ran nowhere - the units named and run nowhere, and the run's totals of each. A run that
+    /// keeps no record says nothing of it, and one whose record does not read says so in its notes, never refusing the
+    /// whole report.
     /// </summary>
     [Fact]
     public void TheAffectedTests_AreToldEntryByEntry_WithWhatTheGraphMissed_AndTheRunsTotals()
@@ -532,7 +533,10 @@ public sealed class FlowRunReportTests
             ],
             [new AffectedDoubt(AffectedDoubtKinds.Match, string.Empty, "the runner listed a unit that no test the codebase graph knows is held by") { Units = ["B.1"] }],
             false,
-            []);
+            [])
+        {
+            NamedUnits = [new AffectedNamedUnits("Check.1", ["Check.1"]), new AffectedNamedUnits("Gone", [])],
+        };
         var whole = new AffectedLeg("native", 0, [], [], true, []) { WholeBecause = "noGraph: the run graphs no codebase" };
         var untested = new AffectedUntested(new ChangeAsked("docs/a.md"), [new AffectedStep("md:docs/a.md", "a.md", "was changed")]);
         var a = new FlowAffectedTests("items[0]", [], "items[0].verify", Began)
@@ -556,20 +560,19 @@ public sealed class FlowRunReportTests
         Assert.Equal(
             """[{"id":"wsl","listed":3,"changes":1,"doubt":1,"named":1,"whole":null}]""",
             affected["entries"]![0]!["legs"]!.ToJsonString());
-        Assert.Equal(["Check.1", "Gone"], affected["entries"]![0]!["missed"]!.AsArray().Select(unit => unit!.GetValue<string>()));
+        Assert.Equal(["Check.1"], affected["entries"]![0]!["missed"]!.AsArray().Select(unit => unit!.GetValue<string>()));
         Assert.Empty(affected["entries"]![1]!["missed"]!.AsArray());
         Assert.Equal(
-            """{"entries":3,"changes":1,"doubt":1,"named":1,"wholeLegs":1,"untested":1,"nowhere":1,"missed":2}""",
+            """{"entries":3,"changes":1,"doubt":1,"named":1,"wholeLegs":1,"untested":1,"nowhere":1,"missed":1}""",
             affected["totals"]!.ToJsonString());
 
         string[] lines =
         [
             a.Told(),
-            "the graph missed 'Check.1' of 'items[0]': a check named it, and no leg chose it for the changes or a doubt",
-            "the graph missed 'Gone' of 'items[0]': a check named it, and no leg chose it for the changes or a doubt",
+            "the graph missed 'Check.1' of 'items[0]': a check named it, and a unit a leg's runner lists for it was chosen for no change and no doubt",
             b.Told(),
             step.Told(),
-            "in all, 3 entr(ies): unit(s) chosen for the changes 1, for a doubt 1, named 1; leg(s) run whole 1; change(s) that reach no test 1; unit(s) named and run nowhere 1; unit(s) the graph missed 2",
+            "in all, 3 entr(ies): unit(s) chosen for the changes 1, for a doubt 1, named 1; leg(s) run whole 1; change(s) that reach no test 1; unit(s) named and run nowhere 1; unit(s) the graph missed 1",
         ];
 
         Assert.Contains($"affected tests:\n{string.Join("\n", lines.Select(line => $"  {line}"))}\n", FlowRunReport.Text(report), StringComparison.Ordinal);

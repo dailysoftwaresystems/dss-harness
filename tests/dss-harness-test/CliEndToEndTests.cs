@@ -36,7 +36,7 @@ public sealed partial class CliEndToEndTests
             "create-orchestrator", "delete-orchestrator", "list-orchestrator",
             "create-agent", "seed-agent", "refresh-agent", "rebase-agent", "fold-agent", "delete-agent",
             "check-root-litter", "check-anchor-citations", "fix-line-endings", "check-ci-legs",
-            "legs", "install-missing-tools", "update-tool", "sync", "build", "test", "run", "host-exec", "help",
+            "legs", "install-missing-tools", "update-tool", "sync", "build", "test", "run", "host-exec", "help", "prove-affected-tests",
         ];
 
         foreach (var command in commands)

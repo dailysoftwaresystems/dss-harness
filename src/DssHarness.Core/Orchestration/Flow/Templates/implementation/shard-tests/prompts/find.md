@@ -55,8 +55,9 @@ says there is none.
 
 ## What to do
 
-1. Find what the runner already has for each of these: read its help, its documentation and its source, and run what
-   you may run.
+1. Find what the runner already has for each of these: read its help, its documentation and its source - the tree's
+   files with the file tools, a page of the web with `web_fetch` where you are given the web. You run no form of your
+   own: the engine runs yours once your items are built, and what it showed comes back to you where it does not hold.
 2. Where it has them all, the form is all that is needed, and nothing is built for it. Where one is missing, give an
    item that adds the smallest thing that serves to what starts the tests: an argument, or a variable it reads, that
    has it print its tests, or run only those a file names. It asks the runner, or the code that registers the tests,
@@ -88,7 +89,7 @@ Where no way is safe, answer no form and no items, and say why: a person is aske
 
 ## What to return
 
-A summary a person who was not there can follow: how the tests are split, and what you ran and read that shows it;
+A summary a person who was not there can follow: how the tests are split, and what you read that shows it;
 what has to be built, and what CI will do; or why there is no way, and what would give one. The form, or null. The
 items, empty where nothing has to be built.
 

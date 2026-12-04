@@ -592,7 +592,7 @@ public sealed class AffectedTestsTests
         Assert.Equal(
             "the doubt untold says not where it is, the projects it names, the tests or the units it adds",
             new AffectedLeg("unit", 1, [], [new AffectedDoubt(GraphAffectedDoubts.Untold, Cart, "why") { Projects = null! }], false, []).Problem());
-        Assert.Equal("the unit 'A' comes from 'plan', which is none of changes, doubt, named, again", (a with { Source = "plan" }).Problem());
+        Assert.Equal("the unit 'A' comes from 'plan', which is none of changes, doubt, named, kept, again", (a with { Source = "plan" }).Problem());
         Assert.Equal("leg 'unit' says of a name named for its item that is empty", new AffectedLeg("unit", 1, [], [], false, []) { Untold = [new(" ", "why")] }.Problem());
         Assert.Equal(
             "leg 'unit' says of a name named for its item that it is not known whether its runner lists it, and not why",

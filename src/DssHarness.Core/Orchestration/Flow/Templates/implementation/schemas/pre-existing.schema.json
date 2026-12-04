@@ -64,7 +64,7 @@
             "ran",
             "none"
           ],
-          "description": "read: you read a file at the base commit. ran: you ran a command there. none: you could not reproduce it, and the course is unproven."
+          "description": "read: you read a file at the base commit. ran: you called git_history, build_leg, measure or run_runner there. none: you could not reproduce it, and the course is unproven."
         },
         "at": {
           "type": "string",
@@ -84,11 +84,11 @@
         },
         "command": {
           "type": "string",
-          "description": "For ran, the command word for word; otherwise empty."
+          "description": "For ran, the call: its tool and its input, word for word; otherwise empty."
         },
         "output": {
           "type": "string",
-          "description": "For ran, what it printed that shows the issue, word for word; for none, what you tried; otherwise empty."
+          "description": "For ran, what it answered that shows the issue, word for word; for none, what you tried; otherwise empty."
         }
       }
     },
@@ -119,7 +119,7 @@
         },
         "measureFirst": {
           "type": "array",
-          "description": "What must be measured before it is fixed, as the measure tool takes each; empty where nothing must.",
+          "description": "What must be measured before it is fixed, as measure takes each; empty where nothing must.",
           "items": {
             "type": "string"
           }

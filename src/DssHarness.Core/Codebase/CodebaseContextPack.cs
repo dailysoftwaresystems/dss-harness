@@ -236,8 +236,9 @@ public static partial class CodebaseContextPack
     /// of them at once, each node settled once at its best score, a change's tests carried whole and every other edge half,
     /// weighed by the edge's confidence and shared among the nodes of that edge's kind the node it was reached from reaches
     /// (<see cref="BestFirst"/>), so a hub is gone through and its many neighbours ranked down, never cut. The sources come
-    /// first, then every node reached, each with the edge and the node its best path reached it by - a set of files among
-    /// them (<see cref="CodebaseGraphQueries.IsSet"/>), which a file's readers are reached through and no answer lists.
+    /// first, then every node reached, each with the edge and the node its best path reached it by - a set of files or of
+    /// candidates among them (<see cref="CodebaseGraphQueries.IsSet"/>), which a file's readers and a reference's candidates
+    /// are reached through and no answer lists.
     /// </summary>
     /// <param name="queries">The view walked.</param>
     /// <param name="changed">The declarations changed, each with its weight and its order.</param>
@@ -253,11 +254,11 @@ public static partial class CodebaseContextPack
 
     /// <summary>
     /// The walk over <paramref name="edges"/> of <paramref name="queries"/>' view (<see cref="Walk"/>):
-    /// a node whose card <paramref name="goesThrough"/> refuses is neither settled nor gone through; a set of files, which
-    /// has nothing to read, is never asked of.
+    /// a node whose card <paramref name="goesThrough"/> refuses is neither settled nor gone through; a set of files or of
+    /// candidates, which has nothing to read, is never asked of, and a set of candidates is no hop of its own.
     /// </summary>
-    private static IEnumerable<GraphWalked> BestFirst(CodebaseGraphQueries queries, IEnumerable<GraphWalked> sources, IReadOnlyList<(GraphSide Side, string Kind)> edges, bool impact, Func<GraphCard, bool> goesThrough)
-        => Walk(sources, id => queries.StepsBySet(id, edges), impact, id => queries.IsSet(id) || goesThrough(queries.Card(id)));
+    internal static IEnumerable<GraphWalked> BestFirst(CodebaseGraphQueries queries, IEnumerable<GraphWalked> sources, IReadOnlyList<(GraphSide Side, string Kind)> edges, bool impact, Func<GraphCard, bool> goesThrough)
+        => Walk(sources, id => queries.StepsWalked(id, edges), impact, id => queries.IsSet(id) || goesThrough(queries.Card(id)), queries.IsCandidates);
 
     /// <summary>
     /// The one walk: from <paramref name="sources"/> by the <paramref name="steps"/> of each place reached, best first, as
@@ -269,26 +270,38 @@ public static partial class CodebaseContextPack
     /// among them, with no count of hops - a place settled and a step followed each a counted step. Each place it settles
     /// names the step and the place its best path reached it by,
     /// settled before it, as its score never rises along a path. A place is a node of the graph, or - where what a walk
-    /// goes on by depends on how it came - a node and that (<see cref="CodebaseAffected"/>).
+    /// goes on by depends on how it came - a node and that (<see cref="CodebaseAffected"/>). A node
+    /// <paramref name="isCandidates"/> says is a set of candidates is a place on each side it is come to by, and no hop of its
+    /// own: it goes on by that side alone - from a member to what names the set, from what names it to each member - each
+    /// step carrying the score on whole, weighed by its confidence and shared among those it reaches, and each place it
+    /// reaches is reached from the place before the set, as sure as the less sure of the two steps - so a reference that
+    /// may be any of several declarations reaches each as it would had it an edge to each, and one member reaches another
+    /// through what names them both, never through the set alone.
     /// </summary>
     /// <param name="sources">Where it begins, each with its weight and its order.</param>
     /// <param name="steps">The steps of a place, by its id.</param>
     /// <param name="impact">Whether it walks a change's impact, whose tests lead.</param>
     /// <param name="goesThrough">Whether a place reached is settled and gone through, by its id.</param>
-    internal static IEnumerable<GraphWalked> Walk(IEnumerable<GraphWalked> sources, Func<string, IReadOnlyList<GraphStep>> steps, bool impact, Func<string, bool> goesThrough)
+    /// <param name="isCandidates">Whether a place is a set of candidates, by its id.</param>
+    internal static IEnumerable<GraphWalked> Walk(IEnumerable<GraphWalked> sources, Func<string, IReadOnlyList<GraphStep>> steps, bool impact, Func<string, bool> goesThrough, Func<string, bool> isCandidates)
     {
         var queue = new PriorityQueue<GraphWalked, GraphWalked>(ReachOrder.Instance);
         var best = new Dictionary<string, GraphWalked>(StringComparer.Ordinal);
         var settled = new HashSet<string>(StringComparer.Ordinal);
 
+        // The place a node is when come to by a step on a side: a set of candidates one on each side, every other node one.
+        string PlaceOf(string id, GraphSide? side) => side is { } on && isCandidates(id) ? $"{id}\n{(on == GraphSide.In ? "in" : "out")}" : id;
+
         void Offer(GraphWalked reach)
         {
-            if (settled.Contains(reach.Id) || (best.TryGetValue(reach.Id, out var had) && ReachOrder.Instance.Compare(reach, had) >= 0))
+            var place = PlaceOf(reach.Id, reach.By?.Side);
+
+            if (settled.Contains(place) || (best.TryGetValue(place, out var had) && ReachOrder.Instance.Compare(reach, had) >= 0))
             {
                 return;
             }
 
-            best[reach.Id] = reach;
+            best[place] = reach;
             queue.Enqueue(reach, reach);
         }
 
@@ -299,8 +312,8 @@ public static partial class CodebaseContextPack
 
         while (queue.TryDequeue(out var reach, out _))
         {
-            // A reach a better one came after is passed over: a node is settled once, at its best.
-            if (!settled.Add(reach.Id))
+            // A reach a better one came after is passed over: a place is settled once, at its best.
+            if (!settled.Add(PlaceOf(reach.Id, reach.By?.Side)))
             {
                 continue;
             }
@@ -310,18 +323,25 @@ public static partial class CodebaseContextPack
 
             var onward = steps(reach.Id);
             var degrees = onward.GroupBy(step => (step.Side, step.Kind)).ToDictionary(kind => kind.Key, kind => kind.Select(step => step.To).Distinct(StringComparer.Ordinal).Count());
+            var set = reach is { By: { } entered, From: { } before } && isCandidates(reach.Id) ? (Entered: entered, Before: before) : default((GraphStep Entered, string Before)?);
 
             foreach (var step in onward)
             {
                 Work.Step();
 
-                if (settled.Contains(step.To) || !goesThrough(step.To))
+                // A set of candidates goes on by the side it was come to by alone.
+                var through = set is { } came && came.Entered.Side == step.Side;
+
+                if ((set is not null && !through) || settled.Contains(PlaceOf(step.To, step.Side)) || !goesThrough(step.To))
                 {
                     continue;
                 }
 
-                var score = reach.Score * Carried(step.Kind, impact) * Confidence(step.Confidence) / degrees[(step.Side, step.Kind)];
-                Offer(new GraphWalked(step.To, score, reach.Order, reach.Hop + 1) { By = step, From = reach.Id });
+                var score = reach.Score * (through ? 1 : Carried(step.Kind, impact)) * Confidence(step.Confidence) / degrees[(step.Side, step.Kind)];
+
+                Offer(through
+                    ? new GraphWalked(step.To, score, reach.Order, reach.Hop) { By = step with { Confidence = CodeConfidences.Weaker(set!.Value.Entered.Confidence, step.Confidence) }, From = set.Value.Before }
+                    : new GraphWalked(step.To, score, reach.Order, reach.Hop + 1) { By = step, From = reach.Id });
             }
         }
     }

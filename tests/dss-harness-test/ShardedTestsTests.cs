@@ -1623,7 +1623,7 @@ public sealed class ShardedTestsTests
 
     /// <summary>
     /// A strategy reads a variable as its runner's processes find it: as the invocation sets it, else as its host does,
-    /// else as this process has it, by the names its system tells apart.
+    /// else as this process has it, by the names its system tells apart - each by its name, and all of them together.
     /// </summary>
     [Fact]
     public async Task AStrategy_ReadsAVariableAsItsRunnerFindsIt()
@@ -1632,9 +1632,15 @@ public sealed class ShardedTestsTests
 
         await kit.RunAsync(new ShardSplit(2));
 
+        var asked = kit.Strategy.Asked!;
+        var all = asked.Variables().ToList();
+
         Assert.Equal(
             ["the leg", "the host", Environment.GetEnvironmentVariable("PATH"), null],
-            ((string[])["FROM", "OF_THE_HOST", "PATH", $"NOT_SET_{Guid.NewGuid():N}"]).Select(kit.Strategy.Asked!.Variable));
+            ((string[])["FROM", "OF_THE_HOST", "PATH", $"NOT_SET_{Guid.NewGuid():N}"]).Select(asked.Variable));
+        Assert.Equal(
+            ["the leg", "the host", Environment.GetEnvironmentVariable("PATH")],
+            ((string[])["FROM", "OF_THE_HOST", "PATH"]).Select(name => all.Single(variable => ProcessRunner.NameOf(variable.Key) == ProcessRunner.NameOf(name)).Value));
         Assert.False(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PATH")));
     }
 
@@ -2243,12 +2249,130 @@ public sealed class ShardedTestsTests
 
     /// <summary>
     /// Red tests to run again are refused before the build beside a filter, for the units that hold them are the run's to
-    /// find; beside a work item's ask, which chooses by its changes; and beside a proof of shards.
+    /// find; beside a work item's ask, which chooses by its changes; beside what the run's work items kept, which runs what
+    /// they kept; and beside a proof of shards.
     /// </summary>
     [Fact]
-    public void ARunAgain_IsRefusedBesideAFilterAWorkItemsAskOrAProofOfShards()
+    public void ARunAgain_IsRefusedBesideAFilterAWorkItemsAskWhatTheItemsKeptOrAProofOfShards()
     {
         using var kit = new Kit(Units(("A", 1))) { Again = Again("A.1"), Filters = ["A"] };
+
+        var filtered = Assert.Throws<HarnessException>(() => kit.Check(null));
+
+        kit.Filters = [];
+        kit.Affected = Ask(Reached("A"));
+
+        var asked = Assert.Throws<HarnessException>(() => kit.Check(null));
+
+        kit.Affected = null;
+        kit.Kept = new AffectedTogether(["A"], [], null);
+
+        var kept = Assert.Throws<HarnessException>(() => kit.Check(null));
+
+        kit.Kept = null;
+
+        var proved = Assert.Throws<HarnessException>(() => kit.Check(new ShardSplit(2, Proves: true)));
+
+        Assert.Equal(
+            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given red tests to run again and --filter beside them, so nothing was run: the units that hold them are found in its listing (--again). Give no --filter beside it."),
+            (filtered.ExitCode, filtered.Message));
+        Assert.Equal(
+            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given red tests to run again and a work item's ask beside them, so nothing was run: --again runs the units that hold its red tests, and --affected those its changes choose. Give one or the other."),
+            (asked.ExitCode, asked.Message));
+        Assert.Equal(
+            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given red tests to run again and what the run's work items kept on it beside them, so nothing was run: --again runs the units that hold its red tests, and --together what they kept. Give one or the other."),
+            (kept.ExitCode, kept.Message));
+        Assert.Equal(
+            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given red tests to run again and --prove-shards, so nothing was run: --prove-shards holds a leg's shards to what its whole command runs, and a run again runs the units that hold its red tests. Give one or the other."),
+            (proved.ExitCode, proved.Message));
+    }
+
+    /// <summary>The red tests of the names given, as a run of a leg of the kit's reports them: by their names alone.</summary>
+    private static AgainAsk Again(params string[] names) => new([.. names.Select(name => new LegRedTest(name))]);
+
+    /// <summary>
+    /// A work item's ask that selects nothing - its changes reach no test, leave none in doubt, and no unit is named for it -
+    /// lists nothing and runs none of the leg's tests, wherever the test service is asked: its line says so, and the leg is
+    /// not selected.
+    /// </summary>
+    [Fact]
+    public async Task AnAskThatSelectsNothing_ListsNothing_AndRunsNoneOfTheLegsTests()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1))) { Affected = Ask() };
+
+        var result = await kit.RunAsync(split: null);
+
+        Assert.Equal((LegVerdict.SkippedNotSelected, AffectedAsk.SelectsNone), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Empty(kit.Listings);
+        Assert.Empty(kit.Ran);
+        Assert.True(result.Entry.Affected!.ReachedNothing);
+        Assert.Equal($"{AffectedAsk.SelectsNone}: nothing of it was listed, and none of its tests runs", result.Entry.Affected.Describe());
+    }
+
+    /// <summary>
+    /// A leg given what the run's work items kept on it runs each unit kept, found by its name in what its runner lists of
+    /// its build, and the units its runner lists for the names given every leg - listed together, given as a filter is
+    /// given - all dealt as a shard of them is, never given as the runner's filter; a unit kept that its runner lists no
+    /// more ran nowhere, which its line says. A leg whose kept units its runner lists none of, and that is given no name,
+    /// runs no test and is not selected.
+    /// </summary>
+    [Fact]
+    public async Task ALegGivenWhatTheItemsKept_RunsEachUnitFoundByItsName_AsAShardOfThem_NeverAsItsFilter()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 2), ("C", 1))) { Kept = new AffectedTogether(["B", "Z"], ["C"], null) };
+        using var none = new Kit(Units(("A", 1))) { Kept = new AffectedTogether(["Z"], [], null) };
+
+        var result = await kit.RunAsync(split: null);
+        var gone = await none.RunAsync(split: null);
+
+        Assert.Equal((LegVerdict.Passed, string.Empty), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal(["s1of1: B.1 B.2 C.1"], kit.Ran);
+        Assert.DoesNotContain("--only", kit.Commands.Single(command => command.Process == "s1of1").Arguments);
+        Assert.Equal([("B", AffectedSources.Kept), ("C", AffectedSources.Named)], result.Entry.Affected!.Units.Select(unit => (unit.Name, unit.Source)));
+        Assert.Equal(["Z"], result.Entry.Affected.Gone);
+        Assert.True(result.Entry.Affected.ByItems);
+        Assert.Equal(
+            "the run's work items kept 2 of its 3 unit(s), 1 of them named for it; the run's work items kept 'Z', which its runner lists no more: it ran nowhere here",
+            result.Entry.Affected.Describe());
+        Assert.Equal(2, kit.Listings.Count);
+        Assert.Equal(["--only", "C"], kit.Listings[1].Skip(1).SkipLast(1));
+        Assert.Empty(kit.Listings[0].Skip(1).SkipLast(1));
+
+        Assert.Equal(
+            (LegVerdict.SkippedNotSelected, "its runner lists none of the units the run's work items kept on it now, nor any for the units every leg is given"),
+            (gone.Entry.Verdict, gone.Entry.Detail));
+        Assert.Empty(none.Ran);
+    }
+
+    /// <summary>
+    /// A leg given what the run's work items kept on it whose runner has no exact way to be given a choice of its tests runs
+    /// whole as written, saying why, and lists nothing: what was kept is never given it as its filter.
+    /// </summary>
+    [Fact]
+    public async Task ALegGivenWhatTheItemsKept_WhoseRunnerCannotBeGivenAChoice_RunsWhole_SayingWhy()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1))) { Kept = new AffectedTogether(["B"], [], null) };
+
+        kit.Strategy.Cannot = "it takes no list of its tests";
+
+        var result = await kit.RunAsync(split: null);
+
+        Assert.Equal(LegVerdict.Passed, result.Entry.Verdict);
+        Assert.Equal(["test: A.1 B.1"], kit.Ran);
+        Assert.Empty(kit.Listings);
+        Assert.Equal(
+            "ran whole for the run's work items: runner: a runner of the test's own cannot be given a choice of its tests: it takes no list of its tests",
+            result.Entry.Affected!.Describe());
+    }
+
+    /// <summary>
+    /// What the run's work items kept on a leg is refused beside a filter or an ask, for the units every leg is given are
+    /// in it, and beside a proof of shards, which holds them to the whole command: nothing is run.
+    /// </summary>
+    [Fact]
+    public void WhatTheItemsKept_IsRefusedBesideAFilterAnAskOrAProofOfShards()
+    {
+        using var kit = new Kit(Units(("A", 1))) { Kept = new AffectedTogether(["A"], [], null), Filters = ["A"] };
 
         var filtered = Assert.Throws<HarnessException>(() => kit.Check(null));
 
@@ -2262,18 +2386,15 @@ public sealed class ShardedTestsTests
         var proved = Assert.Throws<HarnessException>(() => kit.Check(new ShardSplit(2, Proves: true)));
 
         Assert.Equal(
-            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given red tests to run again and --filter beside them, so nothing was run: the units that hold them are found in its listing (--again). Give no --filter beside it."),
+            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given what the run's work items kept on it (--together) and --filter beside it, so nothing was run: the leg runs what they kept, and the units every leg is given are in it. Give one or the other."),
             (filtered.ExitCode, filtered.Message));
         Assert.Equal(
-            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given red tests to run again and a work item's ask beside them, so nothing was run: --again runs the units that hold its red tests, and --affected those its changes choose. Give one or the other."),
+            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given what the run's work items kept on it (--together) and --affected beside it, so nothing was run: the leg runs what they kept, and the units every leg is given are in it. Give one or the other."),
             (asked.ExitCode, asked.Message));
         Assert.Equal(
-            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given red tests to run again and --prove-shards, so nothing was run: --prove-shards holds a leg's shards to what its whole command runs, and a run again runs the units that hold its red tests. Give one or the other."),
+            (HarnessExit.UsageError, "Leg 'win-msvc-release' is given what the run's work items kept on it and --prove-shards, so nothing was run: --prove-shards holds a leg's shards to what its whole command runs, and the leg runs what they kept. Give one or the other."),
             (proved.ExitCode, proved.Message));
     }
-
-    /// <summary>The red tests of the names given, as a run of a leg of the kit's reports them: by their names alone.</summary>
-    private static AgainAsk Again(params string[] names) => new([.. names.Select(name => new LegRedTest(name))]);
 
     /// <summary>An item's ask of the tests named, each of the leg's runner's framework unless another is given.</summary>
     private static AffectedAsk Ask(params AffectedReach[] reached) => new("item-1", "cart", [], AffectedAnswer.None with { Tests = [.. reached] });
@@ -2409,6 +2530,9 @@ public sealed class ShardedTestsTests
 
         /// <summary>What its invocation names as its results; none where it names none.</summary>
         public List<string>? Results { get; set; }
+
+        /// <summary>What the run's work items kept on its leg, where a step that runs them together gives it that; none otherwise.</summary>
+        public AffectedTogether? Kept { get; set; }
 
         /// <summary>The filter units its leg is given.</summary>
         public IReadOnlyList<string> Filters { get; set; } = [];
@@ -2710,6 +2834,7 @@ public sealed class ShardedTestsTests
             Split = split,
             Affected = KnowingAsk,
             Again = Again,
+            Together = Kept,
             Filters = Filters,
             Excludes = Excludes,
             InCopy = InCopy,

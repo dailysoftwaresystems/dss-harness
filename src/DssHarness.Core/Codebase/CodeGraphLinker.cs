@@ -87,7 +87,7 @@ public static class CodeGraphLinker
     /// revision that made it (<see cref="CodeGraphSymbolsFile.Linker"/>), so a graph linked by another one is linked again
     /// though no file changed, and no file is read again.
     /// </summary>
-    public const int Revision = 13;
+    public const int Revision = 14;
 
     /// <summary>
     /// Links <paramref name="files"/>, one tree's every file, into its symbols and edges. The keys of the configuration
@@ -209,9 +209,11 @@ public static class CodeGraphLinker
 
         // A macro whose text writes a framework's test, and each whose text calls one of those, any number of macros up -
         // through what each file includes, wherever each is defined.
+        // A set of candidates a call names (CodeCandidateSet) stands between the call and each macro it may be: it is gone
+        // through as a macro would be, and is never one.
         var defined = all.Where(node => node.SubKind == "macro").Select(node => node.Id.Whole()).ToHashSet(StringComparer.Ordinal);
         var calls = edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls).ToList();
-        var between = calls.Where(edge => defined.Contains(edge.From) && defined.Contains(edge.To)).ToList();
+        var between = calls.Where(edge => (defined.Contains(edge.From) || CodeCandidateSet.IsId(edge.From)) && (defined.Contains(edge.To) || CodeCandidateSet.IsId(edge.To))).ToList();
         var callers = between.ToLookup(edge => edge.To, edge => edge.From, StringComparer.Ordinal);
         var macros = Walk.Visit(all.Where(node => node is { Test: true, SubKind: "macro" }).Select(node => node.Id.Whole()), id => id, id => callers[id], comparer: StringComparer.Ordinal)
             .ToHashSet(StringComparer.Ordinal);
@@ -225,6 +227,7 @@ public static class CodeGraphLinker
         // A macro a used one's text calls, of those, is what its uses are made of too.
         var called = between.ToLookup(edge => edge.From, edge => edge.To, StringComparer.Ordinal);
         used.UnionWith(Walk.Visit([.. used], id => id, id => called[id].Where(macros.Contains), comparer: StringComparer.Ordinal));
+        used.RemoveWhere(CodeCandidateSet.IsId);
 
         return (tests, used);
     }
@@ -235,9 +238,57 @@ public static class CodeGraphLinker
     /// <param name="ScopeKey">The scope it is declared in, by key.</param>
     /// <param name="FileOnly">Whether it is its file's alone: declared in a closed scope, or a type or scope whose own scope is closed.</param>
     /// <param name="SeenKey">The scope whose declarations alone see it, by key; <see langword="null"/> where it is kept to none.</param>
-    private sealed record Declaration(ExtractNode Node, CodeGraphFile File, ScopeKey? ScopeKey, bool FileOnly, ScopeKey? SeenKey)
+    /// <param name="Linked">Its id as the link writes it: the one text every edge from or to it names (<see cref="LinkedId"/>).</param>
+    private sealed record Declaration(ExtractNode Node, CodeGraphFile File, ScopeKey? ScopeKey, bool FileOnly, ScopeKey? SeenKey, LinkedId Linked)
     {
         public QualifiedName Id => Node.Id;
+
+        /// <summary>Its id's text: the very string each edge from or to it names.</summary>
+        public string Text => Linked.Text;
+    }
+
+    /// <summary>
+    /// A node's id as one link writes it: its text, one string for the id however many edges name it, and its rank among
+    /// the ids of the link's declarations in ordinal order - what a set of candidates is told apart by while it is made.
+    /// </summary>
+    /// <param name="text">The id's text.</param>
+    internal sealed class LinkedId(string text)
+    {
+        /// <summary>The id's text: the very string each edge from or to the node names.</summary>
+        public string Text { get; } = text;
+
+        /// <summary>Its rank among the ids of the link's declarations in ordinal order, from 0; -1 for any other node's.</summary>
+        public int Rank { get; set; } = -1;
+    }
+
+    /// <summary>A set of candidates as it is being made: its kind and the ranks of its members' ids, in order (<see cref="LinkedId.Rank"/>).</summary>
+    private sealed class MembersKey(string kind, int[] ranks) : IEquatable<MembersKey>
+    {
+        private readonly int _hash = Hashed(kind, ranks);
+
+        public string Kind { get; } = kind;
+
+        public int[] Ranks { get; } = ranks;
+
+        public bool Equals(MembersKey? other)
+            => other is not null && _hash == other._hash && string.Equals(Kind, other.Kind, StringComparison.Ordinal) && Ranks.AsSpan().SequenceEqual(other.Ranks);
+
+        public override bool Equals(object? obj) => Equals(obj as MembersKey);
+
+        public override int GetHashCode() => _hash;
+
+        private static int Hashed(string kind, int[] ranks)
+        {
+            var hash = new HashCode();
+            hash.Add(kind, StringComparer.Ordinal);
+
+            foreach (var rank in ranks)
+            {
+                hash.Add(rank);
+            }
+
+            return hash.ToHashCode();
+        }
     }
 
     /// <summary>
@@ -396,7 +447,11 @@ public static class CodeGraphLinker
     /// nothing, or why it left candidates, where the linker knows; <see langword="null"/> where it gives none.
     /// </param>
     /// <param name="Reads">Every key its finding read.</param>
-    internal sealed record Finding(IReadOnlyList<CodeEdge> Edges, bool External, string? Sign, KeptReads Reads);
+    internal sealed record Finding(IReadOnlyList<CodeEdge> Edges, bool External, string? Sign, KeptReads Reads)
+    {
+        /// <summary>The sets of candidates its edges name (<see cref="CodeCandidateSet"/>): one for each kind it left several of.</summary>
+        public IReadOnlyList<CodeCandidateSet> Sets { get; init; } = [];
+    }
 
     /// <summary>
     /// What a finding read, kept so that a part many findings read is kept once: the keys read directly, as
@@ -583,14 +638,22 @@ public static class CodeGraphLinker
     /// <summary>What a link keeps for the next to be made from it: the files it was given, what each reference found, and each type's bases after each round.</summary>
     internal sealed class LinkMemory
     {
-        internal LinkMemory(LinkKeys keys, IReadOnlyDictionary<string, CodeGraphFile> files, IReadOnlyDictionary<string, FileFound> found, IReadOnlyList<Dictionary<QualifiedName, List<string[]>>> rounds, IReadOnlyDictionary<string, FolderRead> folders)
+        internal LinkMemory(LinkKeys keys, IReadOnlyDictionary<string, CodeGraphFile> files, IReadOnlyDictionary<string, FileFound> found, IReadOnlyList<Dictionary<QualifiedName, List<string[]>>> rounds, IReadOnlyDictionary<string, FolderRead> folders, IReadOnlyDictionary<string, LinkedId> ids, IReadOnlyDictionary<string, CodeCandidateSet> candidates)
         {
             Keys = keys;
             Files = files;
             Found = found;
             Rounds = rounds;
             Folders = folders;
+            Ids = ids;
+            Candidates = candidates;
         }
+
+        /// <summary>Each node's id as the link wrote it, by its text: a link made from it names an id it held by the very same string, so what it keeps of this one's findings shares their ids.</summary>
+        internal IReadOnlyDictionary<string, LinkedId> Ids { get; }
+
+        /// <summary>Each set of candidates the link held, by id: a link made from it that makes one of them again holds this one, which what it keeps of this link's findings names.</summary>
+        internal IReadOnlyDictionary<string, CodeCandidateSet> Candidates { get; }
 
         internal LinkKeys Keys { get; }
 
@@ -680,6 +743,21 @@ public static class CodeGraphLinker
 
         /// <summary>Each file's node's id by its path, made once a file: every edge from or to a file names that one text.</summary>
         private readonly Dictionary<string, string> _fileIds = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Each node's id as the link writes it, by its text (<see cref="Linked(string)"/>): one string an id, which every edge
+        /// from or to the node names, so an edge costs a reference an end and never the id's text again.
+        /// </summary>
+        private readonly Dictionary<string, LinkedId> _ids = new(StringComparer.Ordinal);
+
+        /// <summary>Each set of candidates made, by its kind and its members (<see cref="SetOf"/>): made once a link, however many findings leave the same.</summary>
+        private readonly Dictionary<MembersKey, CodeCandidateSet> _setsMade = [];
+
+        /// <summary>Each set of candidates the link holds, by id: those its edges name, each one's edges to its members made once (<see cref="Hold"/>).</summary>
+        private readonly Dictionary<string, CodeCandidateSet> _candidates = new(StringComparer.Ordinal);
+
+        /// <summary>The set of <c>tests</c> of each set of <c>calls</c> a test makes, by the latter's id.</summary>
+        private readonly Dictionary<string, CodeCandidateSet> _testsOf = new(StringComparer.Ordinal);
 
         /// <summary>The naming policies a key's last segment is joined to a member's name by, in the order declared.</summary>
         private readonly IReadOnlyList<string> _keyNaming;
@@ -927,7 +1005,7 @@ public static class CodeGraphLinker
                 }
 
                 _byPath[file.Path] = file;
-                _fileIds[file.Path] = CodeGraphIds.FileId(file.Path);
+                _fileIds[file.Path] = Linked(CodeGraphIds.FileId(file.Path)).Text;
                 _tree.Add(file.Path);
                 Add(_byFileName, CodeGraphIds.FileName(file.Path), file.Path);
 
@@ -989,7 +1067,7 @@ public static class CodeGraphLinker
                 {
                     _mostExports = Math.Max(_mostExports, node.Exports?.Count ?? 0);
                     var (scopeKey, fileOnly, seenKey, local) = Placed(file, node, closed, bodies);
-                    var declaration = new Declaration(node, file, scopeKey, fileOnly, seenKey);
+                    var declaration = new Declaration(node, file, scopeKey, fileOnly, seenKey, Linked(node.Id.Whole()));
                     _declarations.Add(declaration);
                     Add(_byId, node.Id, declaration);
                     owners.TryAdd(node.Id, declaration);
@@ -1117,7 +1195,102 @@ public static class CodeGraphLinker
                     }
                 }
             }
+
+            // Each declaration's id ranked once, in ordinal order: a set of candidates is told apart by its members' ranks.
+            var rank = 0;
+
+            foreach (var id in _ids.Values.OrderBy(id => id.Text, StringComparer.Ordinal))
+            {
+                id.Rank = rank++;
+            }
         }
+
+        /// <summary>
+        /// The id <paramref name="text"/> as the link writes it: the one made for it before, else the very string the link this
+        /// is made from wrote it by, else <paramref name="text"/> - so each id is one string, shared by every edge that names it
+        /// and by what this link keeps of the one before.
+        /// </summary>
+        private LinkedId Linked(string text)
+        {
+            if (_ids.TryGetValue(text, out var known))
+            {
+                return known;
+            }
+
+            var written = _previous is { } previous && previous.Ids.TryGetValue(text, out var before) ? before.Text : text;
+            return _ids[written] = new LinkedId(written);
+        }
+
+        /// <summary>The id <paramref name="name"/> names, as the link writes it (<see cref="Linked(string)"/>).</summary>
+        private string IdOf(QualifiedName name) => Linked(name.Whole()).Text;
+
+        /// <summary>
+        /// The set of candidates of <paramref name="kind"/> whose members are <paramref name="found"/> - each id once - made
+        /// once a link, from the ranks of its members' ids; <see langword="null"/> where they are fewer than two ids, which are
+        /// no set.
+        /// </summary>
+        private CodeCandidateSet? SetOf(string kind, IEnumerable<Declaration> found)
+        {
+            LinkedId[] members = [.. found.Select(declaration => declaration.Linked).Distinct().OrderBy(id => id.Rank)];
+
+            if (members.Length < 2)
+            {
+                return null;
+            }
+
+            var key = new MembersKey(kind, [.. members.Select(id => id.Rank)]);
+
+            if (_setsMade.TryGetValue(key, out var made))
+            {
+                return made;
+            }
+
+            return _setsMade[key] = Known(new CodeCandidateSet(kind, [.. members.Select(id => id.Text)]));
+        }
+
+        /// <summary>
+        /// <paramref name="set"/> as the link holds it: the one of its id the link holds, else the one the link it is made from
+        /// held, else <paramref name="set"/> - one set, and one string of its id, whether a finding that names it is kept or
+        /// made again.
+        /// </summary>
+        private CodeCandidateSet Known(CodeCandidateSet set)
+            => _candidates.GetValueOrDefault(set.Id) ?? _previous?.Candidates.GetValueOrDefault(set.Id) ?? set;
+
+        /// <summary>
+        /// Holds <paramref name="set"/> among the link's sets of candidates, and makes its edge to each member - of the set's
+        /// kind, <c>exact</c>, for each is one of them, at line 0, for a set is in no file - once, however many edges name it.
+        /// </summary>
+        private void Hold(CodeCandidateSet set)
+        {
+            if (!_candidates.TryAdd(set.Id, set))
+            {
+                return;
+            }
+
+            foreach (var member in set.Members)
+            {
+                _edges.Add(new CodeEdge(set.Id, member, set.Kind, 0, CodeConfidences.Exact));
+            }
+        }
+
+        /// <summary>The set of <c>tests</c> whose members are those of <paramref name="calls"/>, a set of <c>calls</c> a test makes: made and held once.</summary>
+        private CodeCandidateSet TestsOf(CodeCandidateSet calls)
+        {
+            if (!_testsOf.TryGetValue(calls.Id, out var tests))
+            {
+                _testsOf[calls.Id] = tests = Known(new CodeCandidateSet(CodeEdgeKinds.Tests, calls.Members));
+            }
+
+            Hold(tests);
+            return tests;
+        }
+
+        /// <summary>
+        /// <paramref name="edge"/>, or - where it names a set of candidates the link holds - an edge like it to each member of
+        /// the set: what an edge stands for where each declaration it may be is asked of.
+        /// </summary>
+        private IEnumerable<CodeEdge> Members(CodeEdge edge)
+            => _candidates.TryGetValue(edge.To, out var set) ? set.Members.Select(member => edge with { To = member }) : [edge];
 
         /// <summary>
         /// <paramref name="files"/> as the link reads them: each whose extract says the scope its directory's path gave what it
@@ -1258,21 +1431,42 @@ public static class CodeGraphLinker
 
             var join = CodeFileJoin.Join(_files);
             var joined = join.Joined;
-            _edges.AddRange(joined.Edges);
 
-            // Every edge once: one found more than one way is as sure as its surest finding.
-            var edges = _edges.GroupBy(edge => (edge.From, edge.To, edge.Kind, edge.Line))
-                .Select(alike => alike.First() with { Confidence = alike.Select(edge => edge.Confidence).Aggregate(CodeConfidences.Surer) })
-                .ToList();
+            // The join's edges name each node by the link's one string of its id, as every other edge does.
+            _edges.AddRange(joined.Edges.Select(edge => edge with { From = Linked(edge.From).Text, To = Linked(edge.To).Text }));
+
+            // Every edge once: one found more than one way is as sure as its surest finding - the first kept as it is, and
+            // put aside for a later one only where that one is surer, so no edge is made again.
+            var at = new Dictionary<(string From, string To, string Kind, int Line), int>(_edges.Count);
+            var edges = new List<CodeEdge>(_edges.Count);
+
+            foreach (var edge in _edges)
+            {
+                if (!at.TryAdd((edge.From, edge.To, edge.Kind, edge.Line), edges.Count))
+                {
+                    var had = at[(edge.From, edge.To, edge.Kind, edge.Line)];
+
+                    if (CodeConfidences.Surer(edges[had].Confidence, edge.Confidence) != edges[had].Confidence)
+                    {
+                        edges[had] = edge;
+                    }
+
+                    continue;
+                }
+
+                edges.Add(edge);
+            }
+
             var symbols = _files.Select(file => new CodeGraphSymbol(FileIdOf(file.Path), CodeNodeKinds.File, [file.Path]) { Names = joined.Names.GetValueOrDefault(file.Path) })
-                .Concat(joined.Sets.Select(set => new CodeGraphSymbol(set.Key, CodeNodeKinds.Files, []) { Set = set.Value }))
-                .Concat(_byId.Select(pair => new CodeGraphSymbol(pair.Key.Whole(), pair.Value[0].Node.Kind, [.. pair.Value.Select(declaration => declaration.File.Path).Distinct(StringComparer.Ordinal)])))
+                .Concat(joined.Sets.Select(set => new CodeGraphSymbol(Linked(set.Key).Text, CodeNodeKinds.Files, []) { Set = set.Value }))
+                .Concat(_candidates.Values.Select(set => new CodeGraphSymbol(set.Id, CodeNodeKinds.Candidates, [])))
+                .Concat(_byId.Select(pair => new CodeGraphSymbol(pair.Value[0].Text, pair.Value[0].Node.Kind, [.. pair.Value.Select(declaration => declaration.File.Path).Distinct(StringComparer.Ordinal)])))
                 .ToList();
 
             return new CodeGraphLinked(symbols, edges, _external, _resolved.Count)
             {
                 Signs = _signs.ToDictionary(signs => signs.Key, IReadOnlyList<string> (signs) => [.. signs.Value], StringComparer.Ordinal),
-                Memory = new LinkMemory(_keys, _byPath, _found.ToDictionary(found => found.Key.Path, found => found.Value, StringComparer.Ordinal), rounds, _folders),
+                Memory = new LinkMemory(_keys, _byPath, _found.ToDictionary(found => found.Key.Path, found => found.Value, StringComparer.Ordinal), rounds, _folders, _ids, _candidates),
                 ChainLinks = _chainLinks,
                 ExposedFiles = _exposedFiles,
                 Join = join,
@@ -1416,7 +1610,7 @@ public static class CodeGraphLinker
                 return;
             }
 
-            var found = finding.Edges.Select(edge => edge.To).ToArray();
+            var found = finding.Edges.SelectMany(edge => finding.Sets.FirstOrDefault(set => string.Equals(set.Id, edge.To, StringComparison.Ordinal))?.Members ?? [edge.To]).ToArray();
 
             if (!bases.TryGetValue(from.Id, out var ranks))
             {
@@ -1439,6 +1633,11 @@ public static class CodeGraphLinker
         /// <summary>Takes what one reference found: its edges and its counts.</summary>
         private void Take(Declaration from, Finding finding, ExtractReference reference)
         {
+            foreach (var set in finding.Sets)
+            {
+                Hold(set);
+            }
+
             _edges.AddRange(finding.Edges);
 
             // A use that names nothing the repository declares is the common case - a member of a type the repository
@@ -1454,12 +1653,12 @@ public static class CodeGraphLinker
             // external callee: nothing it depends on is missing.
             if (finding.External && !reference.Probe)
             {
-                Count(_external, from.Id.Whole());
+                Count(_external, from.Text);
             }
 
             if (finding.Sign is { } sign)
             {
-                Signed(from.Id.Whole(), sign);
+                Signed(from.Text, sign);
             }
         }
 
@@ -1491,7 +1690,7 @@ public static class CodeGraphLinker
         {
             foreach (var declaration in _declarations)
             {
-                _edges.Add(new CodeEdge((declaration.Node.Parent ?? QualifiedName.Of(FileIdOf(declaration.File.Path))).Whole(), declaration.Id.Whole(), CodeEdgeKinds.Contains, declaration.Node.Start, CodeConfidences.Exact));
+                _edges.Add(new CodeEdge(declaration.Node.Parent is { } parent ? IdOf(parent) : FileIdOf(declaration.File.Path), declaration.Text, CodeEdgeKinds.Contains, declaration.Node.Start, CodeConfidences.Exact));
             }
         }
 
@@ -1522,16 +1721,32 @@ public static class CodeGraphLinker
                 // Several found are candidates for one another, whichever was meant - save where every one of them is (<see cref="Finds.Every"/>).
                 var sure = found.Count == 1 || foundAll.Every ? confidence : CodeConfidences.Candidates;
 
-                return new Finding(
-                    [.. found.Select(target => new CodeEdge(
-                        from.Id.Whole(),
-                        target.Id.Whole(),
-                        reference.Kind == CodeEdgeKinds.Calls && target.Node.Kind == CodeNodeKinds.Type ? CodeEdgeKinds.Instantiates : reference.Kind,
-                        reference.Line,
-                        sure))],
-                    External: false,
-                    sure == CodeConfidences.Candidates ? SignOf(from, reference, file, found, doubt) : null,
-                    _reads.Kept());
+                string KindOf(Declaration target) => reference.Kind == CodeEdgeKinds.Calls && target.Node.Kind == CodeNodeKinds.Type ? CodeEdgeKinds.Instantiates : reference.Kind;
+
+                if (sure != CodeConfidences.Candidates)
+                {
+                    return new Finding([.. found.Select(target => new CodeEdge(from.Text, target.Text, KindOf(target), reference.Line, sure))], External: false, null, _reads.Kept());
+                }
+
+                // The candidates of each kind are one set, the reference one edge to it - where they are two ids or more -
+                // so a name many declarations share is one node, and each reference of it one edge (<see cref="CodeCandidateSet"/>).
+                var edges = new List<CodeEdge>();
+                var sets = new List<CodeCandidateSet>();
+
+                foreach (var alike in found.GroupBy(KindOf, StringComparer.Ordinal))
+                {
+                    if (SetOf(alike.Key, alike) is { } set)
+                    {
+                        sets.Add(set);
+                        edges.Add(new CodeEdge(from.Text, set.Id, alike.Key, reference.Line, sure));
+                    }
+                    else
+                    {
+                        edges.AddRange(alike.Select(target => new CodeEdge(from.Text, target.Text, alike.Key, reference.Line, sure)));
+                    }
+                }
+
+                return new Finding(edges, External: false, SignOf(from, reference, file, found, doubt), _reads.Kept()) { Sets = sets };
             }
             finally
             {
@@ -4104,7 +4319,7 @@ public static class CodeGraphLinker
                         {
                             foreach (var id in ContainersOf(import.Target).Where(container => Sees(file, container)).Select(container => container.Id).Distinct())
                             {
-                                _edges.Add(new CodeEdge(from, id.Whole(), CodeEdgeKinds.Imports, import.Line, CodeConfidences.Exact));
+                                _edges.Add(new CodeEdge(from, IdOf(id), CodeEdgeKinds.Imports, import.Line, CodeConfidences.Exact));
                             }
 
                             continue;
@@ -4136,7 +4351,8 @@ public static class CodeGraphLinker
         /// </summary>
         private void Dispatches()
         {
-            var bases = _edges.Where(edge => IsBase(edge.Kind)).ToLookup(edge => edge.From, StringComparer.Ordinal);
+            // A base found among candidates is each of them: the set's own edges to its members are no type's.
+            var bases = _edges.Where(edge => IsBase(edge.Kind) && !_candidates.ContainsKey(edge.From)).SelectMany(Members).ToLookup(edge => edge.From, StringComparer.Ordinal);
 
             foreach (var type in bases.Select(group => group.Key).ToList())
             {
@@ -4146,7 +4362,7 @@ public static class CodeGraphLinker
                     {
                         foreach (var (answer, found) in Answering(type, member, bases))
                         {
-                            _edges.Add(new CodeEdge(member.Id.Whole(), answer.Id.Whole(), CodeEdgeKinds.Dispatches, answer.Node.Start, CodeConfidences.Weaker(way, found)));
+                            _edges.Add(new CodeEdge(member.Text, answer.Text, CodeEdgeKinds.Dispatches, answer.Node.Start, CodeConfidences.Weaker(way, found)));
                         }
                     }
                 }
@@ -4265,7 +4481,7 @@ public static class CodeGraphLinker
                 {
                     foreach (var body in bodies)
                     {
-                        _edges.Add(new CodeEdge(prototype.Id.Whole(), body.Id.Whole(), CodeEdgeKinds.Declares, prototype.Node.Start, bodies.Count == 1 ? CodeConfidences.Unique : CodeConfidences.Candidates));
+                        _edges.Add(new CodeEdge(prototype.Text, body.Text, CodeEdgeKinds.Declares, prototype.Node.Start, bodies.Count == 1 ? CodeConfidences.Unique : CodeConfidences.Candidates));
                     }
                 }
             }
@@ -4274,17 +4490,18 @@ public static class CodeGraphLinker
         /// <summary>
         /// Each <c>tests</c> edge: from a test to each member it calls directly, as sure as the call - a test its own file
         /// marks, one that is a test by its type (<see cref="CodeGraphLinker.TestsByType"/>), and one by its macro
-        /// (<see cref="CodeGraphLinker.TestsByMacro"/>).
+        /// (<see cref="CodeGraphLinker.TestsByMacro"/>). A call of a set of candidates is one edge to the set of <c>tests</c> of
+        /// the same members (<see cref="TestsOf"/>), never one to each.
         /// </summary>
         private void Tests()
         {
-            var tests = _declarations.Where(declaration => declaration.Node.Test).Select(declaration => declaration.Id.Whole()).ToHashSet(StringComparer.Ordinal);
+            var tests = _declarations.Where(declaration => declaration.Node.Test).Select(declaration => declaration.Text).ToHashSet(StringComparer.Ordinal);
             tests.UnionWith(TestsByType(_declarations.Select(declaration => declaration.Node), _edges));
             tests.UnionWith(TestsByMacro(_declarations.Select(declaration => declaration.Node), _edges).Tests);
 
             foreach (var call in _edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls && tests.Contains(edge.From)).ToList())
             {
-                _edges.Add(call with { Kind = CodeEdgeKinds.Tests });
+                _edges.Add(_candidates.TryGetValue(call.To, out var set) ? call with { Kind = CodeEdgeKinds.Tests, To = TestsOf(set).Id } : call with { Kind = CodeEdgeKinds.Tests });
             }
         }
 
@@ -4334,7 +4551,7 @@ public static class CodeGraphLinker
                 for (var at = 1; at < ids.Count; at++)
                 {
                     var part = byId[ids[at]];
-                    _edges.Add(new CodeEdge(ids[at].Whole(), ids[0].Whole(), CodeEdgeKinds.PartOf, part.Node.Start, part.Node.Qualified == first.Node.Qualified ? CodeConfidences.Exact : CodeConfidences.Unique));
+                    _edges.Add(new CodeEdge(part.Text, first.Text, CodeEdgeKinds.PartOf, part.Node.Start, part.Node.Qualified == first.Node.Qualified ? CodeConfidences.Exact : CodeConfidences.Unique));
                 }
             }
         }
@@ -4433,13 +4650,13 @@ public static class CodeGraphLinker
                             .Where(key => key.Node.SubKind == CodeSubKinds.Key && !key.FileOnly));
 
                     // A value is joined once, and each place it is written uses what it names: from the node whose code holds
-                    // it, as its implementation said it - the file's own where none does.
-                    foreach (var place in joined.Count == 0 ? [] : literal.Places)
+                    // it, as its implementation said it - the file's own where none does - one edge to the key it names, or
+                    // to the set of the keys where it names several (<see cref="CodeCandidateSet"/>).
+                    var to = literal.Places.Count == 0 || joined.Count == 0 ? null : SetOf(CodeEdgeKinds.Uses, joined) is { } set ? Held(set) : joined[0].Text;
+
+                    foreach (var place in to is null ? [] : literal.Places)
                     {
-                        foreach (var key in joined)
-                        {
-                            _edges.Add(new CodeEdge((place.Node ?? QualifiedName.Of(FileIdOf(file.Path))).Whole(), key.Id.Whole(), CodeEdgeKinds.Uses, place.Line, CodeConfidences.Candidates));
-                        }
+                        _edges.Add(new CodeEdge(place.Node is { } node ? IdOf(node) : FileIdOf(file.Path), to!, CodeEdgeKinds.Uses, place.Line, CodeConfidences.Candidates));
                     }
                 }
             }
@@ -4447,15 +4664,28 @@ public static class CodeGraphLinker
             foreach (var (name, keys) in byMember)
             {
                 // A deserialiser binds a key to a value of its name - a field, a property - and never to a member it calls,
-                // nor to another file's data.
-                foreach (var member in (_byName.TryGetValue(name, out var members) ? members : []).Where(member => IsValue(member) && !CodeSubKinds.IsData(member.Node.SubKind)))
+                // nor to another file's data: each such value one edge to the key, or to the set of the keys of its name.
+                var values = (_byName.TryGetValue(name, out var members) ? members : []).Where(member => IsValue(member) && !CodeSubKinds.IsData(member.Node.SubKind)).ToList();
+
+                if (values.Count == 0)
                 {
-                    foreach (var key in keys)
-                    {
-                        _edges.Add(new CodeEdge(member.Id.Whole(), key.Id.Whole(), CodeEdgeKinds.Uses, member.Node.Start, CodeConfidences.Candidates));
-                    }
+                    continue;
+                }
+
+                var named = SetOf(CodeEdgeKinds.Uses, keys) is { } set ? Held(set) : keys[0].Text;
+
+                foreach (var member in values)
+                {
+                    _edges.Add(new CodeEdge(member.Text, named, CodeEdgeKinds.Uses, member.Node.Start, CodeConfidences.Candidates));
                 }
             }
+        }
+
+        /// <summary>Holds <paramref name="set"/> (<see cref="Hold"/>), and gives its id.</summary>
+        private string Held(CodeCandidateSet set)
+        {
+            Hold(set);
+            return set.Id;
         }
 
         /// <summary>

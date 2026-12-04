@@ -1,6 +1,7 @@
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Git;
@@ -32,8 +33,27 @@ namespace DssHarness.Core.Git;
 /// <param name="file">The file; null where the isolation's own directory cannot be named (<see cref="FileIn"/>), and then no launch of this process pins a git directory, nor reads one sealed.</param>
 public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity identity, string? file)
 {
+    private readonly Lock _reading = new();
+
+    /// <summary>The file as last read, with how it stood then; null before any read, or where none was there.</summary>
+    private (FileStanding Standing, GitWorkRecordFile? File)? _read;
+
     /// <summary>The file's name, in the isolation's own directory.</summary>
     public const string FileName = "git-directories.json";
+
+    /// <summary>The directory, in the isolation's own, that holds the lock of every mirror's place (<see cref="MirrorLock"/>).</summary>
+    public const string LocksName = "mirror-locks";
+
+    /// <summary>
+    /// The directory the lock of every mirror's place is kept in (<see cref="MirrorLock"/>), in the isolation's own beside
+    /// this file: the tool's own state, which every launch's isolation hides, so no launch's work opens a lock to hold it -
+    /// whichever tree the launch works over. Null where no file can be named, and then no launch of this process pins.
+    /// </summary>
+    public string? Locks => file is null ? null : LocksIn(Path.GetDirectoryName(file)!);
+
+    /// <summary>The directory of the mirrors' locks in the isolation's own directory <paramref name="isolationDirectory"/> (<see cref="Locks"/>).</summary>
+    /// <param name="isolationDirectory">The isolation's own directory (<see cref="UserState.IsolationDirectory"/>).</param>
+    public static string LocksIn(string isolationDirectory) => Path.Combine(isolationDirectory, LocksName);
 
     /// <summary>The file, as <see cref="UserState.IsolationDirectory"/> places it; null where that names no directory.</summary>
     /// <param name="host">This machine: its user's home and its system.</param>
@@ -53,14 +73,15 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
     }
 
     /// <summary>
-    /// Records, before the launch's work starts, that it seals <paramref name="sealedDirectories"/> and writes
-    /// <paramref name="writes"/>, into this process's record; where no file can be named, nothing - no launch of this
-    /// process pins then (<see cref="FileIn"/>).
+    /// Records, before the launch's work starts, that it seals <paramref name="sealedDirectories"/>, writes
+    /// <paramref name="writes"/> and pins <paramref name="pins"/>, into this process's record; where no file can be named,
+    /// nothing - no launch of this process pins then (<see cref="FileIn"/>).
     /// </summary>
     /// <param name="sealedDirectories">The git directories the launch pins that its work writes no part of, each whole as the system names it.</param>
     /// <param name="writes">The places the launch's work writes, each whole; null where it writes every place, as a launch without the isolation does.</param>
+    /// <param name="pins">The trees the launch pins, as it pins them (<see cref="GitDirectoryPins.Pin"/>): for every other process's gits to meet them as this one's do (<see cref="Pinned"/>); none where null.</param>
     /// <exception cref="HarnessException">The file could not be read or written: no launch's work starts until it can be.</exception>
-    public void Record(IReadOnlyList<string> sealedDirectories, IReadOnlyList<string>? writes)
+    public void Record(IReadOnlyList<string> sealedDirectories, IReadOnlyList<string>? writes, IReadOnlyList<GitWorkPin>? pins = null)
     {
         ArgumentNullException.ThrowIfNull(sealedDirectories);
 
@@ -75,12 +96,15 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
         MachineWideFile.Update(path, MachineWideFile.Window, () =>
         {
             var read = MachineWideFile.Read<GitWorkRecordFile>(fileSystem, path, ex => Unread(path, ex));
-            var mine = new GitWorkRecord(identity.CurrentMachine, identity.CurrentId, identity.Current, [.. sealedDirectories], writes is null ? null : [.. writes]);
+            var mine = new GitWorkRecord(identity.CurrentMachine, identity.CurrentId, identity.Current, [.. sealedDirectories], writes is null ? null : [.. writes])
+            {
+                Pins = pins is null ? null : [.. pins],
+            };
             var kept = new List<GitWorkRecord>();
 
             foreach (var record in read?.Records ?? [])
             {
-                if (record.ProcessId == identity.CurrentId && identity.IsHere(record.Machine) && string.Equals(record.ProcessStamp, identity.Current, StringComparison.Ordinal))
+                if (Mine(record))
                 {
                     mine = United(record, mine);
                 }
@@ -114,18 +138,82 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
 
         var whole = Whole(gitDirectory);
 
-        return MachineWideFile.Update(path, MachineWideFile.Window, () =>
+        if (Current(path) is not { } read)
         {
-            if (!MachineWideFile.TryRead<GitWorkRecordFile>(fileSystem, path, out var read, out _) || read is null)
+            return false;
+        }
+
+        var live = read.Records.Where(record => identity.Stands(record.Machine, record.ProcessId, record.ProcessStamp)).ToList();
+
+        return live.Any(record => record.Sealed.Any(directory => Within(directory, whole)))
+            && !live.Any(record => record.Writes is not { } writes || writes.Any(place => Within(place, whole)));
+    }
+
+    /// <summary>
+    /// Each tree a live launch of another process of the tool's pinned, as its record names it (<see cref="GitWorkRecord.Pins"/>),
+    /// read as the records stand now - once for each change of them: so every git of this process's in it meets it as the
+    /// launching process's gits do, over its mirror, never as it stands, which that launch's work writes
+    /// (<see cref="GitDirectoryPins"/>). None where no file is, or it cannot be read.
+    /// </summary>
+    public IReadOnlyList<GitWorkPin> Pinned()
+    {
+        if (file is not { } path || Current(path) is not { } read)
+        {
+            return [];
+        }
+
+        return [.. read.Records
+            .Where(record => record.Pins is { Count: > 0 } && !Mine(record) && identity.Stands(record.Machine, record.ProcessId, record.ProcessStamp))
+            .SelectMany(record => record.Pins!)];
+    }
+
+    /// <summary>Whether <paramref name="record"/> is this process's own.</summary>
+    private bool Mine(GitWorkRecord record)
+        => record.ProcessId == identity.CurrentId && identity.IsHere(record.Machine) && string.Equals(record.ProcessStamp, identity.Current, StringComparison.Ordinal);
+
+    /// <summary>
+    /// The file at <paramref name="path"/> as it stands: read and parsed once for each change - every change is the file
+    /// written anew whole (<see cref="JsonStateFile"/>), so one that stands as it stood when last read, its length,
+    /// its write and its making alike (<see cref="IFileSystem.StandingOf"/>), holds what that read found - else under the
+    /// lock every change is made under, as every read of it is. So a pin answered many times over, a sync's includes among
+    /// them, costs a look at the file each and one read for each change. Null where none is there, or it cannot be read.
+    /// </summary>
+    private GitWorkRecordFile? Current(string path)
+    {
+        FileStanding? standing;
+
+        try
+        {
+            standing = fileSystem.StandingOf(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        if (standing is null)
+        {
+            return null;
+        }
+
+        lock (_reading)
+        {
+            if (_read is { } kept && kept.Standing == standing)
             {
-                return false;
+                return kept.File;
             }
+        }
 
-            var live = read.Records.Where(record => identity.Stands(record.Machine, record.ProcessId, record.ProcessStamp)).ToList();
+        // Looked at before the read: a change that lands between the two stands otherwise at the next look, which reads it.
+        var file = MachineWideFile.Update(path, MachineWideFile.Window, () =>
+            MachineWideFile.TryRead<GitWorkRecordFile>(fileSystem, path, out var read, out _) ? read : null);
 
-            return live.Any(record => record.Sealed.Any(directory => Within(directory, whole)))
-                && !live.Any(record => record.Writes is not { } writes || writes.Any(place => Within(place, whole)));
-        });
+        lock (_reading)
+        {
+            _read = (standing, file);
+        }
+
+        return file;
     }
 
     /// <summary>Why no launch's work starts while the file cannot be written.</summary>
@@ -145,13 +233,34 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
             + "Remove it once no agent's work runs on this machine: no launch's work starts until it can be read.";
     }
 
-    /// <summary>Two records of this process's, united: what either seals, and what either writes - every place where either writes every place.</summary>
+    /// <summary>
+    /// Two records of this process's, united: what either seals, what either writes - every place where either writes every
+    /// place - and what either pins, a tree pinned by both as the later pinned it, its git directory the work's where either
+    /// said so and what the work writes united, as this process's own pins are (<see cref="GitDirectoryPins.Pin"/>).
+    /// </summary>
     private static GitWorkRecord United(GitWorkRecord was, GitWorkRecord now)
-        => now with
+    {
+        var pins = new Dictionary<string, GitWorkPin>(StringComparer.Ordinal);
+
+        foreach (var pin in (was.Pins ?? []).Concat(now.Pins ?? []))
+        {
+            pins[pin.Tree] = pins.TryGetValue(pin.Tree, out var pinnedBefore)
+                && string.Equals(pinnedBefore.GitDirectory, pin.GitDirectory, StringComparison.Ordinal) && string.Equals(pinnedBefore.CommonDirectory, pin.CommonDirectory, StringComparison.Ordinal)
+                    ? pin with
+                    {
+                        WritesGit = pin.WritesGit || pinnedBefore.WritesGit,
+                        Written = pinnedBefore.Written is { } earlier && pin.Written is { } later ? [.. earlier.Union(later, StringComparer.Ordinal)] : null,
+                    }
+                    : pin;
+        }
+
+        return now with
         {
             Sealed = [.. was.Sealed.Union(now.Sealed, StringComparer.Ordinal)],
             Writes = was.Writes is { } before && now.Writes is { } after ? [.. before.Union(after, StringComparer.Ordinal)] : null,
+            Pins = was.Pins is null && now.Pins is null ? null : [.. pins.Values],
         };
+    }
 
     /// <summary>Whether <paramref name="directory"/> is <paramref name="root"/> or below it, as the system compares names.</summary>
     private static bool Within(string root, string directory)
@@ -181,4 +290,17 @@ public sealed record GitWorkRecordFile(IReadOnlyList<GitWorkRecord> Records);
 /// <param name="ProcessStamp">What tells it from a later process given its id; null where the system would not say.</param>
 /// <param name="Sealed">The git directories its launches pin that their work writes no part of, each whole.</param>
 /// <param name="Writes">The places its launches' work writes, each whole; left out where one writes every place, as a launch without the isolation does.</param>
-public sealed record GitWorkRecord(string Machine, int ProcessId, string? ProcessStamp, IReadOnlyList<string> Sealed, IReadOnlyList<string>? Writes = null);
+public sealed record GitWorkRecord(string Machine, int ProcessId, string? ProcessStamp, IReadOnlyList<string> Sealed, IReadOnlyList<string>? Writes = null)
+{
+    /// <summary>The trees its launches pin, as each pinned them (<see cref="GitWorkRecords.Pinned"/>); left out where none, as a record an earlier version wrote holds none.</summary>
+    public IReadOnlyList<GitWorkPin>? Pins { get; init; }
+}
+
+/// <summary>One tree a launch pins, as its process's record names it (<see cref="GitWorkRecord.Pins"/>), and as <see cref="GitDirectoryPins.Pin"/> takes it.</summary>
+/// <param name="Tree">The tree's root, absolute.</param>
+/// <param name="GitDirectory">Its own git directory.</param>
+/// <param name="CommonDirectory">The common directory it shares.</param>
+/// <param name="WritesGit">Whether the launch's work writes the git directory that holds the tree's configuration.</param>
+/// <param name="Hidden">The places the launch's isolation hides.</param>
+/// <param name="Written">The places the launch's work writes, each whole; left out where every place is taken for one it writes.</param>
+public sealed record GitWorkPin(string Tree, string GitDirectory, string CommonDirectory, bool WritesGit, IReadOnlyList<IsolatedPath> Hidden, IReadOnlyList<string>? Written = null);

@@ -38,12 +38,21 @@ public static class CodeNodeKinds
     public const string Files = "files";
 
     /// <summary>
+    /// The declarations one reference, or one key of data, may be, where the linker is left with several: what a reference
+    /// of one kind names when it is any of them (<see cref="CodeCandidateSet"/>). Made when linking, never by an
+    /// implementation, so a name many declarations share is one node and its references each one edge to it - one edge from
+    /// it to each of them, of the kind of those into it - and the graph grows with its references and what they may be,
+    /// never with the two multiplied.
+    /// </summary>
+    public const string Candidates = "candidates";
+
+    /// <summary>
     /// The kinds that are declarations - a type, a member, a section of a document - rather than a file, a project or a
     /// namespace, whose lines hold others': what a change is told by, and what a context pack seeds from a file.
     /// </summary>
     public static IReadOnlyList<string> Declarations { get; } = [Type, Member, Section];
 
-    /// <summary>Every kind an implementation may give a node of its extract: all but <see cref="File"/> and <see cref="Files"/>, which are the core's.</summary>
+    /// <summary>Every kind an implementation may give a node of its extract: all but <see cref="File"/>, <see cref="Files"/> and <see cref="Candidates"/>, which are the core's.</summary>
     public static IReadOnlyList<string> Extracted { get; } = [Project, Namespace, Type, Member, Section];
 }
 
