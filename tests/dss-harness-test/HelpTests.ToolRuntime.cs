@@ -48,7 +48,7 @@ public sealed partial class HelpTests
 
         // Help names the page that says each tool by the address it is read at, for the package holds no docs/ to link.
         Assert.Contains(
-            "those that read, and no other. The page https://github.com/dailysoftwaresystems/dss-harness/blob/main/docs/tools.md says each tool: its name on each client, its input, what it answers and may touch, and what it refuses.",
+            "those that read inside its one root, and no other. The page https://github.com/dailysoftwaresystems/dss-harness/blob/main/docs/tools.md says each tool: its name on each client, its input, what it answers and may touch, and what it refuses.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains("built for the API clients to give their agents in place of a client's own - the claude-api and glm clients below - and serving the claude-code client every one of them through the engine's tool server, each under the capability that gives it:", prose, StringComparison.Ordinal);

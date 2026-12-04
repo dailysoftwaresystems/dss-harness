@@ -529,7 +529,6 @@ public sealed class ArchitectureTests
     {
         // External facts, E1-E11, each kept and named as the fact it is.
         [@"DssHarness.Core\Waiting\Waits.cs|LeastPause"] = "E8: .NET's timers are asked for a millisecond at least",
-        [@"DssHarness.Core\Agents\AgentChildEnvironment.cs|MostTimeoutSeconds"] = "E8: what a timer of milliseconds holds, the runner's and Claude Code's own range",
         [@"DssHarness.Core\Agents\ClaudeApi\ClaudeApiRequest.cs|MostLeastItems"] = "E10: Claude's structured outputs take minItems 0 or 1 and no maxItems",
         [@"DssHarness.Core\Codebase\Lexing\CFamilyLexer.cs|MostRawDelimiter"] = "E1: the C++ raw-string delimiter is at most 16 characters",
         [@"DssHarness.Core\Codebase\Languages\MarkupText.cs|MostCharacters"] = "AngleSharp's buffered source is held whole, so a markup text over int.MaxValue characters is unread",

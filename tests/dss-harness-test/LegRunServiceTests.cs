@@ -2720,7 +2720,8 @@ public sealed partial class LegRunServiceTests
     /// <summary>
     /// A build, a test run and a run of a runner each hand their leg run what their caller holds of the tree - a
     /// side-task's leg tool call the main tree's write lock - asked once their leg is admitted, its slot held; a hold that
-    /// refuses ends the run as the refusal it is, nothing of the leg run, and its slot given back.
+    /// refuses ends the run as the refusal it is, nothing of the leg run, and its slot given back. A runner's check before
+    /// the slot, which runs nothing, is asked before the hold, as every leg's is.
     /// </summary>
     [Theory]
     [InlineData(BuildService.CommandName)]
@@ -2789,7 +2790,8 @@ public sealed partial class LegRunServiceTests
         Assert.Empty(AdmissionKit.Read(record));
         Assert.Empty(builds.ReceivedCalls());
         Assert.Empty(tests.ReceivedCalls());
-        Assert.Empty(runners.ReceivedCalls());
+        string[] vetted = command == RunnerRunService.CommandName ? [nameof(IRunnerRunService.VetAsync)] : [];
+        Assert.Equal(vetted, runners.ReceivedCalls().Select(call => call.GetMethodInfo().Name));
     }
 
     /// <summary>

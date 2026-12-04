@@ -191,7 +191,7 @@ public sealed class ClaudeToolDeciderTests : IDisposable
     /// The one table: each capability names its own tools, each once; no tool that starts agents, loads skills, asks a
     /// person or plans is in it, nor the tool an answer arrives by; and the web names none of Claude Code's. No launch is
     /// given a tool of the table: <c>--tools</c> names a side-task's own web tools alone, or none; and the reporter is given
-    /// the engine's tool server's tools that read.
+    /// the engine's tool server's tools that read inside its one root.
     /// </summary>
     [Fact]
     public void TheTable_GivesEachCapabilityItsOwnTools_AndNoLaunchIsGivenOne()
@@ -210,7 +210,7 @@ public sealed class ClaudeToolDeciderTests : IDisposable
         Assert.Empty(ClaudeCodeTools.Of([AgentCapability.Web]));
         Assert.Equal(["WebFetch", "WebSearch"], ClaudeCodeTools.Of([AgentCapability.Web], ownWeb: true));
         Assert.Equal(["WebFetch", "WebSearch"], ClaudeCodeTools.Of(AgentPolicyGround.EveryCapability, ownWeb: true));
-        Assert.Equal(["mcp__dssharness__view_file", "mcp__dssharness__find_files", "mcp__dssharness__search_files", "mcp__dssharness__read_result", "mcp__dssharness__git_history", "mcp__dssharness__harness_read"], ClaudeCodeTools.Reporter);
+        Assert.Equal(["mcp__dssharness__view_file", "mcp__dssharness__find_files", "mcp__dssharness__search_files", "mcp__dssharness__read_result"], ClaudeCodeTools.Reporter);
     }
 
     /// <summary>
