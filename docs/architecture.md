@@ -12909,34 +12909,38 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   documentation and its source alone, as it says. Its spec files are found as Cypress 16.5.0's own search finds them
   (`CypressShards.Glob`), read from its source and its libraries' - globby 11.1.0, dir-glob 3.0.1, fast-glob 3.3.3,
   glob-parent 5.1.2, globby's, fast-glob's and glob-parent's as its lock file holds them, and micromatch 4.0.8, braces
-  3.0.3 and picomatch 2.3.1, which its lock file was not read for: the first two the only versions their ranges hold in
-  the registry's record this machine's npm cache keeps, and picomatch's range holding 2.3.1 and 2.3.2, both in that
+  3.0.3 and picomatch 2.3.1, which its lock file was not read for: the first two the only versions their ranges hold
+  in the registry's record this machine's npm cache keeps, and picomatch's range holding 2.3.1 and 2.3.2, both in that
   cache, which read a pattern alike but for an extglob as `*(a)`, refused here as every `(` is: the tests' start taken
   off a pattern that begins with it, a Windows leg's `\` read as `/`, a directory named read as every file below it,
-  braces expanded, slashes run together read as one, a leading `./` passed over, a pattern without `*` or `?` looked for
-  as a file and any other walked from the directories before its first glob (all of a pattern's choices from the start
-  where one is walked from there), each pattern written by a deep filter of its own, as globby gives fast-glob a call
-  for each, a directory read at a time (`CypressShards.Glob.Walked`), a link to a directory followed, as fast-glob's
-  `followSymbolicLinks` is by default, as far as its deep filter takes the walk (`CypressShards.Glob.DeepPattern`), and
-  a link to a file listed as the file but one that leads nowhere, round to itself or below a file passed over where a
-  walk meets it, as @nodelib/fs.scandir keeps it as the link it is (`CypressShards.Glob.IsFile`), `dot` false - no `*`,
-  `?` or `**` is the first `.` of a name the pattern does not write - `**` with anything else in its part one `*`, an
-  excluding pattern matched as though `dot` were true and, where it ends with `/**` or its last part names one name,
-  leaving out each directory it matches below where a walk starts; `**/node_modules/**` left out unless the start or a
-  pattern holds `node_modules`, and `*.hot-update.js` where the block writes no `excludeSpecPattern`. What that search
-  reads in a way not read here is refused naming why: `[ ] ( ) ! | "` and `\` (but in a Windows leg's pattern), braces
-  that are not each a choice parted by `,` or that stand beside a quote, a path from the root of the file system, a
-  directory named `.` or `..`; and where Cypress's own search fails - fast-glob's error filter lets a path that is not
-  there alone pass - so is the leg: a walk from a file, a directory walked into that cannot be read, a look at a link
-  that leads round to itself - on Windows where the look ends, as Node's look through one on the way to a name finds
-  nothing there, asked, a cycle told by its own exception (`LinkCycleException`) - a look below a file, through a link
-  or not, but on a Windows leg, where libuv reads what Windows answers there as `ENOENT` (`CypressShards.Glob.Look`),
-  and a link back into a directory the walk is in where the deep filter takes every depth below it, which fast-glob
-  follows round until the system stops it; and where what the search would look at cannot be looked at here, or is a
-  link that cannot be followed here but for leading round to itself, the leg is refused too
-  (`CypressShards.Glob.Unseen`), what the leg's system answers there not told by this machine's. Its configuration is
-  the one of `cypress.config.ts`, `.mjs`, `.cjs`, `.js`, `.mts` and `.cts` there, looked for in that order
-  (`CodeTestFrameworks.CypressConfigurations`, the one list of them, which the codebase graph looks for too); with more than one
+  braces expanded, slashes run together read as one, a leading `./` passed over, a pattern without `*` or `?` looked
+  for as a file and any other walked from the directories before its first glob, each pattern written by a deep filter
+  of its own, as globby gives fast-glob a call for each, a directory read at a time (`CypressShards.Glob.Walked`), a
+  link to a directory followed, as fast-glob's `followSymbolicLinks` is by default, as far as its deep filter takes
+  the walk (`CypressShards.Glob.DeepPattern`), and a link to a file listed as the file but one whose stat fails - one
+  that leads nowhere, round to itself or below a file and, but on a Windows leg, one that cannot be followed here -
+  passed over where a walk meets it, as @nodelib/fs.scandir keeps such a link as the link it is
+  (`CypressShards.Glob.IsFile`, `CypressShards.Glob.Leads`), `dot` false - no `*`, `?` or `**` is the first `.` of a
+  name the pattern does not write - `**` with anything else in its part one `*`, an excluding pattern matched as
+  though `dot` were true and, where it ends with `/**` or its last part names one name, leaving out each directory it
+  matches below where a walk starts; `**/node_modules/**` left out unless the start or a pattern holds `node_modules`,
+  and `*.hot-update.js` where the block writes no `excludeSpecPattern`. What that search reads in a way not read here
+  is refused naming why: `[ ] ( ) ! | "` and `\` (but in a Windows leg's pattern), braces that are not each a choice
+  parted by `,`, that stand beside a quote, or that stand elsewhere than in its last name after a `*` or `?` there -
+  whether fast-glob expands braces before it parts a pattern's choices into walks and looks for some as files, or
+  walks and matches them as they stand, its `src/managers/tasks.ts` decides, which is not on this machine and was not
+  read (`CypressShards.Glob.Braced`) - a path from the root of the file system, a directory named `.` or `..`; and
+  where Cypress's own search fails - fast-glob's error filter lets a path that is not there alone pass - so is the
+  leg: a walk from a file, a directory walked into that cannot be read, a look at a link that leads round to itself -
+  on Windows where the look ends, as Node's look through one on the way to a name finds nothing there, asked, a cycle
+  told by its own exception (`LinkCycleException`) - a look below a file, through a link or not, but on a Windows leg,
+  where libuv reads what Windows answers there as `ENOENT` (`CypressShards.Glob.Look`), and a link back into a
+  directory the walk is in where the deep filter takes every depth below it, which fast-glob follows round until the
+  system stops it; and where what the search would look at cannot be looked at here, or is a link it looks for or
+  through, or on a Windows leg walks past, that cannot be followed here but for leading round to itself, the leg is
+  refused too (`CypressShards.Glob.Unseen`), what the leg's system answers there not told by this machine's. Its
+  configuration is the one of `cypress.config.ts`, `.mjs`, `.cjs`, `.js`, `.mts` and `.cts` there, looked for in that
+  order (`CodeTestFrameworks.CypressConfigurations`, the one list of them, which the codebase graph looks for too); with more than one
   there Cypress stops its run (`CONFIG_FILES_LANGUAGE_CONFLICT`), and the leg is refused naming them. The block is read
   from the one object the configuration exports (`export default`, `module.exports =`), itself or given alone to
   `defineConfig`, written out whole; one that exports a name, a call, another file's `require` or nothing, or whose

@@ -1188,17 +1188,19 @@ public sealed class CypressShards : ITestShardStrategy
         }
 
         /// <summary>The patterns of a configuration as fast-glob is given them.</summary>
-        /// <param name="Walked">The walks its patterns with a <c>*</c> or a <c>?</c> are walked by.</param>
+        /// <param name="Walked">The walks its patterns with a <c>*</c> or a <c>?</c> are walked by, one for each.</param>
         /// <param name="Named">Each pattern without, a file's path from the start.</param>
         /// <param name="LeftOut">Each excluding pattern.</param>
         public sealed record Specs(IReadOnlyList<Walk> Walked, IReadOnlyList<string> Named, IReadOnlyList<string> LeftOut);
 
         /// <summary>
-        /// One walk of fast-glob's: the choices of one pattern written that start in one directory. globby 11.1.0 gives
-        /// fast-glob a call of its own for each pattern written (<c>generateGlobTasks</c>, read), and fast-glob 3.3.3 walks
-        /// the choices of a call that start in one directory together, all of them from the start where one starts there
-        /// (<c>src/managers/tasks.ts</c>), each walk by one deep filter of its own patterns (<c>src/providers/provider.ts</c>,
-        /// read), so no pattern's deep filter takes a directory for another's.
+        /// One walk of fast-glob's: the choices of one pattern written, each a glob, that part in their last name alone, so
+        /// start in one directory. globby 11.1.0 gives fast-glob a call of its own for each pattern written
+        /// (<c>generateGlobTasks</c>, read), and fast-glob 3.3.3 walks by a deep filter of the patterns it walks together
+        /// (<c>src/providers/provider.ts</c>, read), so no pattern's deep filter takes a directory for another's; choices that
+        /// part in their last name alone take the same directories, walked together or apart. How fast-glob parts a call's
+        /// patterns into walks, and which it looks for as files (<c>src/managers/tasks.ts</c>), was not read, so a pattern
+        /// whose choices could part otherwise is refused (<see cref="Braced"/>).
         /// </summary>
         /// <param name="Root">The directory below the tests' start the walk starts in; empty for the start.</param>
         /// <param name="Patterns">The choices walked.</param>
@@ -1231,11 +1233,14 @@ public sealed class CypressShards : ITestShardStrategy
                     return (null, why);
                 }
 
-                var globs = alternatives.Where(IsDynamic).ToList();
-                var whole = globs.Exists(alternative => Base(alternative).Length == 0);
-
-                named.AddRange(alternatives.Where(alternative => !IsDynamic(alternative)));
-                walked.AddRange(globs.GroupBy(alternative => whole ? string.Empty : Base(alternative), StringComparer.Ordinal).Select(walk => new Walk(walk.Key, [.. walk])));
+                if (alternatives is [var one] && !IsDynamic(one))
+                {
+                    named.Add(one);
+                }
+                else if (alternatives.Count > 0)
+                {
+                    walked.Add(new Walk(Base(alternatives[0]), alternatives));
+                }
             }
 
             IReadOnlyList<string> ignored = tests.Start.Contains(NodeModules, StringComparison.Ordinal) || patterns.Any(pattern => pattern.Contains(NodeModules, StringComparison.Ordinal))
@@ -1261,13 +1266,14 @@ public sealed class CypressShards : ITestShardStrategy
         /// The spec files <paramref name="specs"/> finds, each by its path from where the tests start, once, in order; or why
         /// Cypress's search fails where it looks, to end a sentence. fast-glob 3.3.3 follows a link to a directory by its
         /// default (<c>followSymbolicLinks</c>, its <c>src/settings.ts</c>), as far as its deep filter takes it
-        /// (<see cref="Walked"/>), and lists a link to a file as the file, but one that leads nowhere as no file; and its
-        /// error filter lets an error pass where a path is not there alone (<c>src/providers/filters/error.ts</c>), so a walk
-        /// that starts at a file, a path looked for below a file, a link looked for or walked from that leads round to
-        /// itself or below a file (<see cref="Look"/>), a directory walked into that cannot be read, and a link that leads
-        /// back into a directory its walk is in where its deep filter takes every directory below, which it follows round
-        /// until the system stops it, fail the search, and are refused here, naming why; as is a search where what it looks
-        /// at cannot be looked at or followed here (<see cref="Unseen"/>), so what Cypress's own does there cannot be told.
+        /// (<see cref="Walked"/>), and lists a link to a file as the file, but one whose stat fails as no file
+        /// (<see cref="Leads"/>); and its error filter lets an error pass where a path is not there alone
+        /// (<c>src/providers/filters/error.ts</c>), so a walk that starts at a file, a path looked for below a file, a link
+        /// looked for or walked from that leads round to itself or below a file (<see cref="Look"/>), a directory walked into
+        /// that cannot be read, and a link that leads back into a directory its walk is in where its deep filter takes every
+        /// directory below, which it follows round until the system stops it, fail the search, and are refused here, naming
+        /// why; as is a search where what it looks at cannot be looked at or followed here (<see cref="Unseen"/>), so what
+        /// Cypress's own does there cannot be told.
         /// </summary>
         /// <param name="tests">The leg's tests.</param>
         /// <param name="specs">What finds them.</param>
@@ -1407,9 +1413,9 @@ public sealed class CypressShards : ITestShardStrategy
         }
 
         /// <summary>
-        /// Why a search is not read where what is at <paramref name="path"/> cannot be looked at here, or is a link that
-        /// cannot be followed here but for leading round to itself, to end a sentence: what the system answers Cypress's own
-        /// search there is not told by what this machine answers here.
+        /// Why a search is not read where what is at <paramref name="path"/> cannot be looked at here, or is a link it looks
+        /// through, or on a Windows leg walks past, that cannot be followed here but for leading round to itself, to end a
+        /// sentence: what the system answers Cypress's own search there is not told by what this machine answers here.
         /// </summary>
         private static string Unseen(string path)
             => $"what is at '{path}' cannot be looked at or followed here, so what Cypress's own search does there cannot be told";
@@ -1435,9 +1441,9 @@ public sealed class CypressShards : ITestShardStrategy
 
         /// <summary>
         /// Whether <paramref name="file"/>, found among a directory's files, is one fast-glob lists: a file, or a link that
-        /// leads to one (<see cref="Leads"/>); <see langword="null"/> where what it is cannot be looked at or followed here
-        /// (<see cref="Unseen"/>). A link that leads nowhere is among a directory's files outside Windows, where it is no
-        /// directory.
+        /// leads to one (<see cref="Leads"/>); <see langword="null"/> where what it is cannot be looked at here, or it is a link
+        /// that cannot be followed here on a Windows leg (<see cref="Unseen"/>). A link that leads nowhere is among a
+        /// directory's files outside Windows, where it is no directory.
         /// </summary>
         private static bool? IsFile(SplitTests tests, string file)
         {
@@ -1552,15 +1558,18 @@ public sealed class CypressShards : ITestShardStrategy
         }
 
         /// <summary>
-        /// Where <paramref name="link"/> leads, every link on the way followed, where <paramref name="exists"/> holds there;
-        /// <see langword="null"/> where it does not, or the link leads nowhere or round to itself, which fast-glob neither
-        /// walks nor lists: with <c>throwErrorOnBrokenSymbolicLink</c> false, its default, @nodelib/fs.scandir keeps a link
-        /// it cannot stat as the link it is, no file and no directory (<c>src/providers/async.ts</c>, read), and fast-glob's
-        /// <c>onlyFiles</c>, its default, lists files alone. Raised where it cannot be followed here otherwise, where whether
-        /// the system's stat of it fails cannot be told (<see cref="Unseen"/>).
+        /// Where <paramref name="link"/>, met where a walk reads its directory, leads, every link on the way followed, where
+        /// <paramref name="exists"/> holds there; <see langword="null"/> where it does not, or where the system's stat of the
+        /// link fails, which fast-glob neither walks nor lists: with <c>throwErrorOnBrokenSymbolicLink</c> false, its default,
+        /// @nodelib/fs.scandir keeps a link whose stat fails, whatever the failure, as the link it is, no file and no directory
+        /// (<c>src/providers/async.ts</c>, read), and fast-glob's <c>onlyFiles</c>, its default, lists files alone. That stat
+        /// fails where the link leads round to itself (Windows' Node and Linux's, asked) and, on a leg other than Windows, where
+        /// it cannot be followed here, the system following the links along it a name at a time as this machine's walk of them
+        /// does (<see cref="LinkPaths.Resolve"/>). What it answers on a Windows leg where the link cannot be followed here
+        /// otherwise was not read, and that is raised (<see cref="Unseen"/>).
         /// </summary>
-        /// <exception cref="IOException">The link cannot be followed here, but for leading round to itself.</exception>
-        /// <exception cref="UnauthorizedAccessException">This process may not follow it.</exception>
+        /// <exception cref="IOException">On a Windows leg, the link cannot be followed here, but for leading round to itself.</exception>
+        /// <exception cref="UnauthorizedAccessException">On a Windows leg, this process may not follow it.</exception>
         private static string? Leads(SplitTests tests, string link, Func<string, bool> exists)
         {
             try
@@ -1569,7 +1578,7 @@ public sealed class CypressShards : ITestShardStrategy
 
                 return exists(target) ? target : null;
             }
-            catch (LinkCycleException)
+            catch (Exception ex) when (ex is LinkCycleException || (tests.Platform != PlatformNames.Windows && ex is IOException or UnauthorizedAccessException))
             {
                 return null;
             }
@@ -1628,8 +1637,11 @@ public sealed class CypressShards : ITestShardStrategy
 
         /// <summary>
         /// The choices <paramref name="pattern"/>, as Cypress gives it, comes to as fast-glob reads them - a directory's every
-        /// file below it, its braces expanded, empty choices dropped, slashes run together read as one, a leading <c>./</c>
-        /// passed over - or why it is not read here, naming it as <paramref name="written"/>.
+        /// file below it, its braces expanded, slashes run together read as one, a leading <c>./</c> passed over - or why it
+        /// is not read here, naming it as <paramref name="written"/>. Whether fast-glob expands braces before it parts the
+        /// choices of a pattern into walks and looks for some as files, or walks and matches the pattern as its braces stand
+        /// (<c>src/managers/tasks.ts</c>), was not read, so braces are read only where both come to the same
+        /// (<see cref="Braced"/>), and refused elsewhere.
         /// </summary>
         private static (IReadOnlyList<string>? Alternatives, string? Unread) Alternatives(SplitTests tests, string file, string written, string pattern, bool windows)
         {
@@ -1649,6 +1661,11 @@ public sealed class CypressShards : ITestShardStrategy
             if (Expanded(pattern) is not { } expanded)
             {
                 return (null, $"{writes}whose braces are not each a choice parted by ',' that holds no quote{WriteWithThose}");
+            }
+
+            if (expanded.Count > 1 && !Braced(pattern))
+            {
+                return (null, $"{writes}whose braces are not all in its last name after a '*' or '?' there, and how Cypress's search walks and matches braces elsewhere is not read here: write each choice as a pattern of its own");
             }
 
             var alternatives = new List<string>();
@@ -1676,6 +1693,20 @@ public sealed class CypressShards : ITestShardStrategy
             }
 
             return (alternatives, null);
+        }
+
+        /// <summary>
+        /// Whether every brace of <paramref name="pattern"/> stands in its last name after a <c>*</c> or <c>?</c> there: so its
+        /// choices are each a glob of the same directories, walked from one directory by deep filters that take the same
+        /// directories however fast-glob parts them into walks, none looked for as a file, and a name's first <c>.</c> is
+        /// matched by them as by the pattern as its braces stand, the glob that may take it standing before them.
+        /// </summary>
+        private static bool Braced(string pattern)
+        {
+            var name = pattern.LastIndexOf('/') + 1;
+            var glob = pattern.AsSpan(name).IndexOfAny('*', '?');
+
+            return glob >= 0 && !pattern.AsSpan(0, name + glob).Contains('{');
         }
 
         /// <summary>
