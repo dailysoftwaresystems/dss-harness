@@ -4423,7 +4423,8 @@ public sealed class CodeGraphLinkerTests
     /// <summary>
     /// A set of candidates stands in an edge of a kind a reference may ask for, or a test's, and in no other: the one rule
     /// of its kinds, which a walk that goes on from a set by its kind reads too - each way of the walk of what changes
-    /// affect follows each of those kinds one way only, so from a set it goes on the way it came.
+    /// affect follows each of those kinds one way only, so from a set it goes on the way it came, and one made to follow
+    /// such a kind both ways is refused as it is made (<see cref="CodebaseAffectedPlaces.Way"/>).
     /// </summary>
     [Fact]
     public void ASetOfCandidates_StandsInAReferencesKindOrATestsAlone()
@@ -4434,6 +4435,14 @@ public sealed class CodeGraphLinkerTests
         Assert.Equal(
             "A set of candidates stands in no edge of 'declares': only in one a reference may ask for, or a test's. (Parameter 'kind')",
             Assert.Throws<ArgumentException>(() => new CodeCandidateSet(CodeEdgeKinds.Declares, ["t:a.A", "t:b.A"])).Message);
+
+        // A way of the walk follows such a kind one way only; a kind no set stands in it may follow both.
+        Assert.Equal(
+            "The way 'both' follows 'calls' both ways, which a set of candidates may stand in: from a set it could not tell which way it came. (Parameter 'edges')",
+            Assert.Throws<ArgumentException>(() => new CodebaseAffectedPlaces.Way("both", [(GraphSide.Out, CodeEdgeKinds.Declares), (GraphSide.Out, CodeEdgeKinds.Calls), (GraphSide.In, CodeEdgeKinds.Calls)], (_, _) => null, step => step)).Message);
+        Assert.Equal(
+            [(GraphSide.Out, CodeEdgeKinds.Declares), (GraphSide.In, CodeEdgeKinds.Declares), (GraphSide.Out, CodeEdgeKinds.Calls)],
+            new CodebaseAffectedPlaces.Way("alike", [(GraphSide.Out, CodeEdgeKinds.Declares), (GraphSide.In, CodeEdgeKinds.Declares), (GraphSide.Out, CodeEdgeKinds.Calls)], (_, _) => null, step => step).Edges);
     }
 
     /// <summary>

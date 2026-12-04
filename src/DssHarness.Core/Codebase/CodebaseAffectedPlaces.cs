@@ -163,7 +163,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// what names the set did - and the set's place need say no side. A way that would follow such a kind both ways is
     /// refused as it is made.
     /// </summary>
-    private sealed record Way(string Name, IReadOnlyList<(GraphSide Side, string Kind)> Edges, Func<CodebaseAffectedPlaces, GraphStep, string?> At, Func<GraphStep, GraphStep> Then)
+    internal sealed record Way(string Name, IReadOnlyList<(GraphSide Side, string Kind)> Edges, Func<CodebaseAffectedPlaces, GraphStep, string?> At, Func<GraphStep, GraphStep> Then)
     {
         /// <summary>The edges it follows, each kind a set of candidates may stand in one way only.</summary>
         public IReadOnlyList<(GraphSide Side, string Kind)> Edges { get; } = OneWayEach(Name, Edges);
