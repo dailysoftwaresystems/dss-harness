@@ -11255,6 +11255,17 @@ it. So:
     and nothing is asked of what is there: the step would be judged by one entry and asked of by
     another. A link that says bytes that are no UTF-8, which Linux keeps, leads to no place: read as
     the runtime reads them, each such byte as U+FFFD, they spell a name the system does not follow.
+    A link the walk cannot follow - that one, one that says nothing or what is no path here, one gone
+    or no longer a link since it was opened, one whose target this process may not read - is no
+    hidden place, as the system may still follow it: the walk raises there what the walk by paths
+    raises, naming the link alone (`LinkWalk.Nowhere`), so a question through it is answered as one
+    through any link that cannot be followed, never as one of a hidden place. A listing that asks is
+    told each entry it leaves out as hidden - a hidden place's own name, a link its walk finds leads
+    into one, and a link it will not follow elsewhere: to another machine or a device, on Linux into
+    `/proc` or `/sys`, by a name Windows takes for another, by a stream of a file, or by a file's
+    number on macOS (`HiddenPlaces.Walk.Hides`) - by its own path, never what it is or where it leads,
+    from the one walk of the list (`IsolatedFiles.Below`,
+    `IFileSystem.EnumerateFiles(string, bool, Action<string>)`).
     A name that is no UTF-8, which Linux keeps too, a listing holds as the bytes the system gave it
     (`HeldName.Bytes`), and the name it reads as stands for no name the system takes: a directory so
     named is entered by its bytes, a tree holding one is emptied and removed by them, how such a file
@@ -13307,7 +13318,8 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   looked at - passed over where a walk meets it, as @nodelib/fs.scandir keeps such a link as the link it is, and an
   entry a directory read gives that the one ask of what is there finds nothing at - a name this machine cannot look at
   again, as one whose bytes are no UTF-8 is on Linux, or one gone since - refused naming it, as fast-glob lists a file
-  by what the read said of it (`CypressShards.Glob.Met`), `dot` false - no `*`, `?` or `**` is the first `.` of a name
+  by what the read said of it, but one among the files the walk would not list, asked about only as it would walk into
+  it, passed over, as fast-glob looks at no file it does not list (`CypressShards.Glob.Met`), `dot` false - no `*`, `?` or `**` is the first `.` of a name
   the pattern does not write - `**` with anything else in its part one `*`, an excluding pattern matched as though `dot`
   were true and, where it ends with `/**` or its last part names one name, leaving out each directory it matches below
   where a walk starts, asked of the directory's own path once, as fast-glob's deep filter asks it, in work linear in the
@@ -13329,8 +13341,14 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   the search would look at cannot be looked at here - a path this process may not look at is never read as one not
   there, `IFileSystem.KindOf` the one ask of what is there (`CypressShards.Glob.Followed`) - or is a link it looks for,
   through or past that cannot be followed here but for leading round to itself - one whose bytes of where it leads are
-  no UTF-8, which Linux follows as they are, too - the leg is refused too (`CypressShards.Glob.Unseen`), what the leg's
-  system answers there not told by this machine's; and where, on a Windows leg, which keeps a link a file's or a
+  no UTF-8, which Linux follows as they are, too, under a held isolation as with nothing held, an entry among the files
+  asked about where the walk would walk into it, as this machine lists a link it cannot follow as a file - the leg is
+  refused too (`CypressShards.Glob.Unseen`), what the leg's system answers there not told by this machine's; so where
+  it would look at what an isolation hides, as a leg's work runs - a hidden place it would list or walk into, its kind
+  not told, which the held listing tells by its own path (`IFileSystem.EnumerateFiles(string, bool, Action<string>)`),
+  a link that leads into one, a path it looks for there (`IFileSystem.IsHidden`, `CypressShards.Glob.Unhidden`) - where
+  the leg's system meets a denial on macOS and Windows, never nothing, and a hidden place it never looks at refuses
+  nothing; and where, on a Windows leg, which keeps a link a file's or a
   directory's, a link the search would list or walk into as either, look for or walk from is, or leads through, a file's
   link to a directory or a directory's link to a file - each link the one walk of links follows on the way told by it
   (`IFileSystem.ResolveLinks(string, Action<string, string>)`, `LinkWalk`, `HeldLinkWalk`), its own, one it leads

@@ -213,14 +213,15 @@ public sealed class IsolatedFilesTests
     }
 
     /// <summary>
-    /// A link that says what is no UTF-8 leads where nothing can be told, so nothing through it is there while isolated: the
-    /// runtime reads such a name with a stand-in for each byte it cannot, which names another path than the one the system
-    /// follows. It stands as long as what it says, byte for byte. On Windows a link says UTF-16, which spells each name it can
-    /// (<see cref="WindowsLinksTests.ALinkOnThisMachine_IsReadAsItSaysIt"/>).
+    /// A link that says what is no UTF-8 cannot be followed by the tool, so nothing through it is there while isolated, and
+    /// what is asked through it raises as the walk by paths raises, naming the link alone - never read as a hidden place,
+    /// which the system, following the bytes, does not hide: the runtime reads such a name with a stand-in for each byte it
+    /// cannot, which names another path than the one the system follows. It stands as long as what it says, byte for byte.
+    /// On Windows a link says UTF-16, which spells each name it can (<see cref="WindowsLinksTests.ALinkOnThisMachine_IsReadAsItSaysIt"/>).
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
-    public void ALinkThatSaysNoUtf8_LeadsWhereNothingIsTold()
+    public void ALinkThatSaysNoUtf8_CannotBeFollowed_AndIsNoHiddenPlace()
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "A link on Windows says UTF-16, never bytes; see the test of what a link on this machine says.");
 
@@ -242,10 +243,14 @@ public sealed class IsolatedFilesTests
 
             using (TestIsolation.Hiding(temp.Combine("secrets")))
             {
+                var nowhere = $"The link at '{Path.Combine(LinkPaths.Resolve(temp.Path), "data")}' leads to no place that can be followed.";
+
                 Assert.False(files.DirectoryExists(data));
                 Assert.False(files.FileExists(Path.Combine(data, "key.env")));
-                Assert.Throws<FileNotFoundException>(() => files.OpenRead(Path.Combine(data, "key.env")));
-                Assert.Throws<DirectoryNotFoundException>(() => files.EnumerateFiles(data, recursive: true));
+                Assert.False(files.IsHidden(Path.Combine(data, "key.env")));
+                Assert.Equal(nowhere, Assert.Throws<IOException>(() => files.OpenRead(Path.Combine(data, "key.env"))).Message);
+                Assert.Equal(nowhere, Assert.Throws<IOException>(() => files.EnumerateFiles(data, recursive: true)).Message);
+                Assert.Equal(nowhere, Assert.Throws<IOException>(() => files.ResolveLinks(Path.Combine(data, "key.env"))).Message);
             }
 
             Assert.Throws<IOException>(() => LinkPaths.Resolve(Path.Combine(data, "key.env")));
@@ -253,6 +258,40 @@ public sealed class IsolatedFilesTests
         finally
         {
             TestLinks.RemoveByBytes(odd);
+        }
+    }
+
+    /// <summary>
+    /// A listing that asks is told each entry it leaves out of every list as hidden - a hidden place's own name, and, where
+    /// a link is listed by where it leads, a link into one - by its path as the listing spells it, at any depth, and nothing
+    /// of what is there. On Windows a link is listed by its own kind, so a directory's link into a hidden place is among the
+    /// directories, and told by where it leads when that is asked. Where nothing is held, none is told.
+    /// </summary>
+    [Fact]
+    public void AListingThatAsks_IsToldEachEntryItLeavesOutAsHidden()
+    {
+        using var temp = new TempDirectory();
+        var tree = Path.Combine(LinkPaths.Resolve(temp.Path), "tree");
+        var files = new HarnessFactory().FileSystem;
+        var told = new List<string>();
+        string[] listed = [Path.Combine(tree, "a.txt"), Path.Combine(tree, "sub", "b.txt")];
+        string[] hidden = OperatingSystem.IsWindows() ? [Path.Combine(tree, "secrets")] : [Path.Combine(tree, "secrets"), Path.Combine(tree, "sub", "way")];
+
+        temp.WriteFile(Path.Combine("tree", "a.txt"), "a");
+        temp.WriteFile(Path.Combine("tree", "secrets", "key.env"), "key");
+        temp.WriteFile(Path.Combine("tree", "sub", "b.txt"), "b");
+        TestLinks.DirectoryLink(Path.Combine(tree, "sub", "way"), Path.Combine(tree, "secrets"));
+
+        Assert.Equal(
+            [Path.Combine(tree, "a.txt"), Path.Combine(tree, "secrets", "key.env"), Path.Combine(tree, "sub", "b.txt")],
+            [.. files.EnumerateFiles(tree, recursive: true, told.Add).Order(StringComparer.Ordinal)]);
+        Assert.Empty(told);
+
+        using (TestIsolation.Hiding(Path.Combine(tree, "secrets")))
+        {
+            Assert.Equal(listed, files.EnumerateFiles(tree, recursive: true, told.Add).Order(StringComparer.Ordinal).ToArray());
+            Assert.Equal(hidden, told.Order(StringComparer.Ordinal).ToArray());
+            Assert.Equal(listed, files.EnumerateFiles(tree, recursive: true).Order(StringComparer.Ordinal).ToArray());
         }
     }
 

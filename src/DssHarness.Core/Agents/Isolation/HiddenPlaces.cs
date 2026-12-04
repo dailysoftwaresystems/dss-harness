@@ -91,7 +91,7 @@ public sealed class HiddenPlaces(IFileSystem fileSystem, IReadOnlyList<IsolatedP
     /// <param name="path">A path.</param>
     /// <param name="itself">Whether what is at it is asked about, a link as itself, and not what that leads to.</param>
     /// <param name="telling">Told each link the walk follows, and where it leads (<see cref="HeldLinkWalk.To"/>); none where nobody asks.</param>
-    /// <exception cref="IOException">A link on the way could not be read, or they lead round to each other.</exception>
+    /// <exception cref="IOException">A link on the way could not be read or followed, or they lead round to each other.</exception>
     internal HeldReach Reach(string path, bool itself, Action<string, string>? telling = null) => new Walk(this, fileSystem).To(path, itself, telling);
 
     /// <summary>
@@ -102,13 +102,13 @@ public sealed class HiddenPlaces(IFileSystem fileSystem, IReadOnlyList<IsolatedP
     /// <param name="path">Its path, as it was reached.</param>
     /// <param name="named">Its path, as the system names it.</param>
     /// <param name="name">One name in it.</param>
-    /// <exception cref="IOException">A link on the way could not be read, or they lead round to each other.</exception>
+    /// <exception cref="IOException">A link on the way could not be read or followed, or they lead round to each other.</exception>
     internal HeldReach ReachFrom(HeldDirectory directory, string path, string named, string name) => new Walk(this, fileSystem).From(directory, path, named, name);
 
     /// <summary>Where <paramref name="path"/> leads, and whether that is hidden (<see cref="Reach"/>), nothing of it held.</summary>
     /// <param name="path">A path.</param>
     /// <param name="itself">Whether what is at it is asked about, a link as itself, and not what that leads to.</param>
-    /// <exception cref="IOException">A link on the way could not be read, or they lead round to each other.</exception>
+    /// <exception cref="IOException">A link on the way could not be read or followed, or they lead round to each other.</exception>
     internal (string Path, bool Hidden) Of(string path, bool itself)
     {
         using var reach = Reach(path, itself);

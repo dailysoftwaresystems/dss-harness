@@ -209,7 +209,20 @@ public interface IFileSystem
     IEnumerable<string> EnumerateFiles(string path, bool recursive);
 
     /// <summary>
-    /// Every file under <paramref name="path"/>, recursively, as <see cref="EnumerateFiles"/> walks - never through a
+    /// The files under <paramref name="path"/>, as <see cref="EnumerateFiles(string, bool)"/> lists them, each entry this
+    /// file system leaves out of every list because it hides it - a hidden place, a link that leads into one, and a link
+    /// its walk will not follow elsewhere: to another machine or a device, on Linux into <c>/proc</c> or <c>/sys</c>, by a
+    /// name Windows takes for another, by a stream of a file, or by a file's number on macOS - told to
+    /// <paramref name="hidden"/> by its path as <paramref name="path"/> spells it: never what it is, where it leads, or why
+    /// it is hidden. So a caller can tell what it may not see from what is not there. Where nothing is hidden, none is told.
+    /// </summary>
+    /// <param name="path">The directory to list.</param>
+    /// <param name="recursive">Whether the directories below it are listed too.</param>
+    /// <param name="hidden">Told of each entry left out because it is hidden, as the list reaches it.</param>
+    IEnumerable<string> EnumerateFiles(string path, bool recursive, Action<string> hidden);
+
+    /// <summary>
+    /// Every file under <paramref name="path"/>, recursively, as <see cref="EnumerateFiles(string, bool)"/> walks - never through a
     /// directory link - passing by a directory beneath it that cannot be read, which <paramref name="unread"/> is told of
     /// with why, where the walk as a whole would fail on it.
     /// </summary>
@@ -221,7 +234,7 @@ public interface IFileSystem
 
     /// <summary>
     /// Every file under <paramref name="path"/>, recursively, with when it was last written, as
-    /// <see cref="EnumerateFiles"/> walks: never through a directory link, and a link dated as itself.
+    /// <see cref="EnumerateFiles(string, bool)"/> walks: never through a directory link, and a link dated as itself.
     /// A file removed while the walk runs never fails it: on Windows, whose listing carries each file's
     /// time, it is given as the listing saw it; on Linux and macOS, where its time is asked of the file
     /// itself, it is left out, as a directory removed then is.
@@ -237,7 +250,7 @@ public interface IFileSystem
 
     /// <summary>
     /// The directory links and junctions anywhere under <paramref name="path"/>: exactly the
-    /// directories a recursive <see cref="EnumerateFiles"/> does not walk.
+    /// directories a recursive <see cref="EnumerateFiles(string, bool)"/> does not walk.
     /// </summary>
     /// <param name="path">The directory to look under.</param>
     IEnumerable<string> EnumerateDirectoryLinks(string path);

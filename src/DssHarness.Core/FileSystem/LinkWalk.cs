@@ -98,7 +98,7 @@ internal class LinkWalk(IDictionary<string, LinkWalk.Place> known, Action<string
                 }
                 else if (target.Kind == LinkTargetKind.NoPlace)
                 {
-                    led = Nowhere(step, named);
+                    throw Nowhere(step);
                 }
                 else if (!following.Add(step))
                 {
@@ -183,12 +183,15 @@ internal class LinkWalk(IDictionary<string, LinkWalk.Place> known, Action<string
         return new Place(step, named, Hidden: false);
     }
 
-    /// <summary>What a step comes to whose link leads to no place that can be followed (<see cref="LinkTargetKind.NoPlace"/>).</summary>
-    /// <param name="step">The step, with no link on the way to it.</param>
-    /// <param name="named">The step, in the directory above it as the system names that.</param>
-    /// <exception cref="IOException">It comes to nothing, so the path leads nowhere.</exception>
-    protected virtual Place Nowhere(string step, string named)
-        => throw new IOException($"The link at '{step}' leads to no place that can be followed.");
+    /// <summary>
+    /// What a walk of the links along a path raises where the link at <paramref name="step"/> leads to no place this walk
+    /// can follow (<see cref="LinkTargetKind.NoPlace"/>): the one answer of both walks (<see cref="HeldLinkWalk"/> too), by
+    /// the link's own path alone, nothing past it read - never taken for a place that is not there, nor for a hidden one,
+    /// as the system may still follow it.
+    /// </summary>
+    /// <param name="step">The link, with no link on the way to it.</param>
+    internal static IOException Nowhere(string step)
+        => new($"The link at '{step}' leads to no place that can be followed.");
 
     /// <summary>Whether a directory is at <paramref name="path"/>.</summary>
     /// <param name="path">A path with no link on the way, which is not hidden.</param>
