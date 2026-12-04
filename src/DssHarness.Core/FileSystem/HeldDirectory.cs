@@ -1460,6 +1460,13 @@ internal interface IHeldNative
     bool WaitsOnOpens { get; }
 
     /// <summary>
+    /// Whether a link keeps a kind of its own apart from where it leads, a file's or a directory's, told by how it stands
+    /// itself: so on Windows, where a link is made as one or the other and a junction is a directory; on Linux and macOS a
+    /// link is of no kind but a link's (<see cref="IFileSystem.KindOf(string, bool)"/>).
+    /// </summary>
+    bool LinksKeepAKind { get; }
+
+    /// <summary>
     /// Hard-links the entry <paramref name="name"/> of <paramref name="parent"/> as <paramref name="newName"/> in
     /// <paramref name="into"/>: the entry itself, a link not followed.
     /// </summary>

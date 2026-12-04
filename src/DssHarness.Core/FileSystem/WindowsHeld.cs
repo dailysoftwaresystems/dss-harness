@@ -660,6 +660,12 @@ internal sealed class WindowsHeld : IHeldNative
 
     /// <inheritdoc/>
     /// <remarks>
+    /// Always: a link is made as a file's or a directory's, and a junction is a directory, by the attributes it keeps itself.
+    /// </remarks>
+    public bool LinksKeepAKind => true;
+
+    /// <inheritdoc/>
+    /// <remarks>
     /// The entry opened relative to <paramref name="parent"/> as itself - a link not followed, no directory - for its
     /// attributes alone, and linked by that handle into the directory <paramref name="into"/> holds
     /// (<c>FileLinkInformation</c>), so no name on either way is looked up again.

@@ -280,8 +280,9 @@ public sealed class LinkPathsTests
     /// <summary>
     /// The one look at what is there itself tells a link by the kind it is of itself where asked: on Windows a file's link
     /// a file and a directory's link or a junction a directory, whatever each leads to; elsewhere, where a link is of no kind
-    /// of its own, a link. What is no link is what it is, and nothing is nothing; asked otherwise a link is a link. The same
-    /// with nothing held and under a held isolation, where the directory held that the link is in reads it.
+    /// of its own, a link. What is no link is what it is, and nothing is nothing; asked as itself, with no kind of its own
+    /// asked, a link is a link everywhere. The same with nothing held and under a held isolation, where the directory held
+    /// that the link is in reads it.
     /// </summary>
     [Fact]
     public void ALinksOwnKind_IsReadOfItItself_WithNothingHeldAndUnderAHeldIsolation()
@@ -313,10 +314,45 @@ public sealed class LinkPathsTests
         void Asked()
         {
             Assert.Equal(own, names.Select(name => files.KindOf(At(name), linkKind: true)));
-            Assert.Equal([PathKind.Link, PathKind.Link, PathKind.Link], names.Take(3).Select(name => files.KindOf(At(name), linkKind: false)));
+            Assert.Equal(
+                [PathKind.Link, PathKind.Link, PathKind.Link, PathKind.File, PathKind.Directory, PathKind.None],
+                names.Select(name => files.KindOf(At(name))));
         }
 
         string At(string name) => Path.Combine(real, name);
+    }
+
+    /// <summary>
+    /// Under a held isolation a kind of its own is what the one look at how the entry stands says, never what the walk met
+    /// on its way there: a plain file the system says stands as a directory's link is, asked its kind of its own, a
+    /// directory on Windows, where a link keeps a kind of its own, and a link elsewhere; asked as itself, the file it is.
+    /// </summary>
+    [Fact]
+    public void AKindOfItsOwn_IsWhatTheOneLookAtHowItStandsSays()
+    {
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var plain = Path.Combine(real, "plain");
+        var files = new IsolatedFiles(new HeldThrough(new PhysicalFileSystem(new HarnessFactory().FilePermissions), new StandingAsALink("plain")));
+
+        File.WriteAllText(plain, "p");
+
+        using (TestIsolation.Hiding(Path.Combine(real, "secrets")))
+        {
+            Assert.Equal(OperatingSystem.IsWindows() ? PathKind.Directory : PathKind.Link, files.KindOf(plain, linkKind: true));
+            Assert.Equal(PathKind.File, files.KindOf(plain));
+        }
+    }
+
+    /// <summary>This system's way of acting on held directories, saying the entry <paramref name="said"/> stands as a directory's link.</summary>
+    private sealed class StandingAsALink(string said) : PassThroughNative
+    {
+        public override HeldStanding? StandingAt(SafeFileHandle parent, string name, string path)
+        {
+            var standing = base.StandingAt(parent, name, path);
+
+            return standing is not null && string.Equals(name, said, StringComparison.Ordinal) ? standing with { Link = true, Directory = true } : standing;
+        }
     }
 
     /// <summary>This system's way of acting on held directories, keeping each handle of a directory it opens.</summary>

@@ -60,7 +60,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     /// <inheritdoc/>
     /// <remarks>
     /// One look at the attributes of what is there itself, which on Windows are a link's own, never what it leads to: a
-    /// link's kind of its own is read from them.
+    /// link's kind of its own is read from them where links keep one (<see cref="IHeldNative.LinksKeepAKind"/>).
     /// </remarks>
     public PathKind KindOf(string path, bool linkKind)
     {
@@ -76,7 +76,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         }
 
         // A reparse point that is no link - a file a cloud or deduplication service keeps - is what it looks like.
-        return (attributes & FileAttributes.ReparsePoint) != 0 && !(linkKind && OperatingSystem.IsWindows()) && IsLink(path) ? PathKind.Link
+        return (attributes & FileAttributes.ReparsePoint) != 0 && !(linkKind && HeldDirectory.SystemNative.LinksKeepAKind) && IsLink(path) ? PathKind.Link
             : (attributes & FileAttributes.Directory) != 0 ? PathKind.Directory
             : PathKind.File;
     }
