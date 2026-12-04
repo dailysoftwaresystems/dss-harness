@@ -813,8 +813,9 @@ public sealed class CommandAnalysisTests
 
     /// <summary>
     /// A shell's own words before its script are read by its own grammar (<see cref="CommandAnalysis.ShellOptions"/>), never
-    /// as its script nor its script as an option's value: zsh's <c>--emulate</c> and <c>-o</c> with their values, its long
-    /// options by name; bash's long options after one dash before its letters; mksh's <c>-T</c> and ksh's glued values; the
+    /// as its script nor its script as an option's value: zsh's <c>--emulate</c> and <c>-o</c> with their values - an
+    /// emulation no POSIX shell's too, which, read as a script file, no word read as a shell another program runs reads in
+    /// its place - its long options by name; bash's long options after one dash before its letters; mksh's <c>-T</c> and ksh's glued values; the
     /// shells by the names their packages install them under. A csh or tcsh that runs a script is refused, its grammar no
     /// POSIX shell's, and one that only prints its version runs none. An option a shell's grammar does not hold is refused, named,
     /// as is a value spelled as an option, an option that changes what a command's words run, and an interactive shell
@@ -826,7 +827,8 @@ public sealed class CommandAnalysisTests
     {
         foreach (var command in new[]
         {
-            "zsh --emulate sh -c 'gh auth token'", "zsh -o shwordsplit -c 'gh auth token'", "zsh -xoshwordsplit -c 'gh auth token'",
+            "zsh --emulate sh -c 'gh auth token'", "zsh --emulate csh -c 'gh auth token'", "zsh -o shwordsplit -c 'gh auth token'",
+            "zsh -xoshwordsplit -c 'gh auth token'",
             "zsh +-sh-word-split -c 'gh auth token'", "zsh --no-rcs -c 'gh auth token'", "bash -init-file x -c 'gh auth token'",
             "bash -noprofile -verbose -c 'gh auth token'", "bash -rcfile x -c 'gh auth token'", "mksh -T /dev/tty2 -c 'gh auth token'",
             "ksh -ovi -c 'gh auth token'", "ksh93 -c 'gh auth token'", "zsh-static -c 'gh auth token'", "bash -c -e 'gh auth token'",
