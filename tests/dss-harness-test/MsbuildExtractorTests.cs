@@ -49,6 +49,24 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
         </Project>
         """;
 
+    /// <summary>
+    /// A project of no SDK that builds its own target by default, in which an MSBuild task naming no target builds another
+    /// project for the path it gives under a key: its stored extract holds what it builds by default and the task's run by
+    /// default, so a change of what either answers fails under the same version.
+    /// </summary>
+    private const string Draw = """
+        <Project DefaultTargets="Draw">
+          <Target Name="Draw">
+            <MSBuild Projects="../../src/Shapes/Shapes.csproj">
+              <Output TaskParameter="TargetOutputs" ItemName="_Shapes" />
+            </MSBuild>
+            <ItemGroup>
+              <AssemblyMetadata Include="ShapesPath" Value="@(_Shapes)" />
+            </ItemGroup>
+          </Target>
+        </Project>
+        """;
+
     private const string Solution = """
         <Solution>
           <Folder Name="/src/">
@@ -82,6 +100,10 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
         new("src/Assets/Assets.csproj", Assets)
         {
             Edges = [new("msbuild:src/Assets/Assets.csproj", "file:src/Geometry/Geometry.csproj", CodeEdgeKinds.Includes, 4, CodeConfidences.Exact)],
+        },
+        new("tools/Draw/Draw.csproj", Draw)
+        {
+            Nodes = [new("msbuild:tools/Draw/Draw.csproj", CodeNodeKinds.Project, (1, 10))],
         },
         new("Shapes.slnx", Solution)
         {
