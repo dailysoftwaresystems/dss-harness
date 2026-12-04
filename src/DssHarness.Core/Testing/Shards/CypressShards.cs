@@ -1252,9 +1252,10 @@ public sealed class CypressShards : ITestShardStrategy
         /// default (<c>followSymbolicLinks</c>, its <c>src/settings.ts</c>), as far as its deep filter takes it
         /// (<see cref="Reaches"/>), and lists a link to a file as the file, but one that leads nowhere as no file; and its
         /// error filter lets an error pass where a path is not there alone (<c>src/providers/filters/error.ts</c>), so a walk
-        /// that starts at a file, a file looked for below a file, and a link that leads back into a directory its walk is in
-        /// where its deep filter takes every directory below, which it follows round until the system stops it, fail the
-        /// search, and are refused here, naming why.
+        /// that starts at a file, a path looked for below a file, a link looked for or walked from that leads round to
+        /// itself, past what may be read or below a file (<see cref="Look"/>), and a link that leads back into a directory
+        /// its walk is in where its deep filter takes every directory below, which it follows round until the system stops
+        /// it, fail the search, and are refused here, naming why.
         /// </summary>
         /// <param name="tests">The leg's tests.</param>
         /// <param name="specs">What finds them.</param>
@@ -1266,36 +1267,31 @@ public sealed class CypressShards : ITestShardStrategy
 
             foreach (var path in specs.Named)
             {
-                if (tests.Files.FileExists(Path.Combine(tests.Start, path)))
-                {
-                    if (!leftOut.Exists(pattern => pattern.IsMatch(path)))
-                    {
-                        found.Add(path);
-                    }
+                var (kind, fails) = Look(tests, path);
 
-                    continue;
+                if (fails is not null)
+                {
+                    return (null, fails);
                 }
 
-                for (var slash = path.IndexOf('/'); slash > 0; slash = path.IndexOf('/', slash + 1))
+                if (kind == PathKind.File && !leftOut.Exists(pattern => pattern.IsMatch(path)))
                 {
-                    if (tests.Files.FileExists(Path.Combine(tests.Start, path[..slash])))
-                    {
-                        return (null, $"its search looks for '{path}' below the file '{path[..slash]}', and fails there");
-                    }
+                    found.Add(path);
                 }
             }
 
             foreach (var walk in specs.Walked.GroupBy(one => one.Root, StringComparer.Ordinal))
             {
                 var root = Path.Combine(tests.Start, walk.Key);
+                var (kind, fails) = Look(tests, walk.Key);
 
-                if (!tests.Files.DirectoryExists(root))
+                if (fails is not null || kind == PathKind.File)
                 {
-                    if (tests.Files.FileExists(root))
-                    {
-                        return (null, $"its search walks the file '{walk.Key}' as a directory, and fails there");
-                    }
+                    return (null, fails ?? $"its search walks the file '{walk.Key}' as a directory, and fails there");
+                }
 
+                if (kind != PathKind.Directory)
+                {
                     continue;
                 }
 
@@ -1313,7 +1309,7 @@ public sealed class CypressShards : ITestShardStrategy
                         var path = Below(at.Path, at.Directory, file);
 
                         if (patterns.Exists(pattern => pattern.IsMatch(path)) && !leftOut.Exists(pattern => pattern.IsMatch(path))
-                            && !Skipped(path, walk.Key.Length, notWalked) && tests.Files.FileExists(file))
+                            && !Skipped(path, walk.Key.Length, notWalked) && IsFile(tests, file))
                         {
                             found.Add(path);
                         }
@@ -1357,22 +1353,127 @@ public sealed class CypressShards : ITestShardStrategy
 
         /// <summary>
         /// The directory <paramref name="link"/> leads to, every link on the way followed; <see langword="null"/> where it
-        /// leads to none - nowhere, round to itself, or past what may be read - which fast-glob neither walks nor lists: with
-        /// <c>throwErrorOnBrokenSymbolicLink</c> false, its default, @nodelib/fs.scandir passes over a link it cannot stat
-        /// (<c>src/providers/async.ts</c>, read). A junction is a directory itself on Windows, so where it leads is asked.
+        /// leads to none (<see cref="Leads"/>). A junction is a directory itself on Windows, so where it leads is asked.
         /// </summary>
         private static string? Target(SplitTests tests, string link)
+            => tests.Files.DirectoryExists(link) ? Leads(tests, link, tests.Files.DirectoryExists) : null;
+
+        /// <summary>
+        /// Whether <paramref name="file"/>, found among a directory's files, is one fast-glob lists: a file, or a link that
+        /// leads to one (<see cref="Leads"/>). A link that leads nowhere is among a directory's files outside Windows, where
+        /// it is no directory.
+        /// </summary>
+        private static bool IsFile(SplitTests tests, string file) => tests.Files.KindOf(file) switch
         {
-            if (!tests.Files.DirectoryExists(link))
+            PathKind.File => true,
+            PathKind.Link => Leads(tests, file, tests.Files.FileExists) is not null,
+            _ => false,
+        };
+
+        /// <summary>
+        /// What a look for <paramref name="path"/>, from where the tests start, finds there, each name on the way to it and
+        /// its own looked at as the leg's system follows them (<see cref="Followed"/>); with why the look fails, to end a
+        /// sentence, where the leg's system fails it. fast-glob looks for a named path by @nodelib/fs.stat, which fails where
+        /// a link's stat does, with <c>throwErrorOnBrokenSymbolicLink</c> set as <c>followSymbolicLinks</c> is
+        /// (<c>src/readers/reader.ts</c>, read), and starts a walk by reading its root as a directory; only a path not there
+        /// passes its error filter. A look below a file fails outside Windows (ENOTDIR), and finds nothing on Windows, where
+        /// libuv reads what Windows answers there as ENOENT (<c>src/win/error.c</c>, read; Node's answers there, asked).
+        /// </summary>
+        private static (PathKind Kind, string? Fails) Look(SplitTests tests, string path)
+        {
+            var windows = tests.Platform == PlatformNames.Windows;
+
+            for (var slash = path.IndexOf('/'); ; slash = path.IndexOf('/', slash + 1))
             {
-                return null;
+                var name = slash < 0 ? path : path[..slash];
+                var (kind, fails) = Followed(tests, name, onTheWay: slash >= 0, windows);
+
+                if (slash < 0 || fails is not null)
+                {
+                    return (kind, fails);
+                }
+
+                if (kind == PathKind.File && !windows)
+                {
+                    return (kind, $"its search looks for '{path}' below the file '{name}', and fails there");
+                }
+
+                if (kind != PathKind.Directory)
+                {
+                    return (PathKind.None, null);
+                }
+            }
+        }
+
+        /// <summary>
+        /// What the leg's system finds at <paramref name="path"/>, from where the tests start, a link there followed: a file,
+        /// a directory, or nothing, which a link that leads nowhere finds and a name this machine cannot hold; with why a look
+        /// fails there, to end a sentence: where a link leads round to itself or past what may be read - on Windows only at
+        /// the end of the look, as a link Windows cannot follow on the way to a name finds nothing there - or, outside
+        /// Windows, below a file.
+        /// </summary>
+        private static (PathKind Kind, string? Fails) Followed(SplitTests tests, string path, bool onTheWay, bool windows)
+        {
+            var at = Path.Combine(tests.Start, path);
+
+            if (!tests.Files.FileExists(at) && !tests.Files.DirectoryExists(at))
+            {
+                return (PathKind.None, null);
             }
 
+            var kind = tests.Files.KindOf(at);
+
+            if (kind != PathKind.Link)
+            {
+                return (kind, null);
+            }
+
+            string target;
+
+            try
+            {
+                target = Resolved(tests, at);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return (PathKind.None, windows && onTheWay ? null : $"the link '{path}' leads round to itself or past what may be read, and its search fails there");
+            }
+
+            if (tests.Files.FileExists(target))
+            {
+                return (PathKind.File, null);
+            }
+
+            if (tests.Files.DirectoryExists(target))
+            {
+                return (PathKind.Directory, null);
+            }
+
+            for (var above = Path.GetDirectoryName(target); !windows && above is not null; above = Path.GetDirectoryName(above))
+            {
+                if (tests.Files.FileExists(above))
+                {
+                    return (PathKind.None, $"the link '{path}' leads below a file, and its search fails there");
+                }
+            }
+
+            return (PathKind.None, null);
+        }
+
+        /// <summary>
+        /// Where <paramref name="link"/> leads, every link on the way followed, where <paramref name="exists"/> holds there;
+        /// <see langword="null"/> where it does not, or the link leads nowhere, round to itself, or past what may be read,
+        /// which fast-glob neither walks nor lists: with <c>throwErrorOnBrokenSymbolicLink</c> false, its default,
+        /// @nodelib/fs.scandir keeps a link it cannot stat as the link it is, no file and no directory
+        /// (<c>src/providers/async.ts</c>, read), and fast-glob's <c>onlyFiles</c>, its default, lists files alone.
+        /// </summary>
+        private static string? Leads(SplitTests tests, string link, Func<string, bool> exists)
+        {
             try
             {
                 var target = Resolved(tests, link);
 
-                return tests.Files.DirectoryExists(target) ? target : null;
+                return exists(target) ? target : null;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

@@ -12909,20 +12909,22 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   (`CypressShards.Glob`), read from its source and its libraries' - globby 11.1.0, dir-glob 3.0.1, fast-glob 3.3.3,
   glob-parent 5.1.2, picomatch 2.3.1, globby's, fast-glob's and glob-parent's as its lock file holds them: the tests'
   start taken off a pattern that begins with it, a Windows leg's `\` read as `/`, a directory named read as every file
-  below it, braces expanded,
-  slashes run together read as one, a leading `./` passed over, a pattern without `*` or `?` looked for as a file and
-  any other walked from the directories before its first glob (all of a pattern's choices from the start where one is
-  walked from there), a link to a directory followed, as fast-glob's `followSymbolicLinks` is by default, as far as its
-  deep filter takes the walk (`CypressShards.Glob.DeepPattern`), and a link to a file listed as the file but one that
-  leads nowhere as none, `dot` false - no `*`, `?` or `**` is the first `.` of a name the pattern does not write - `**`
-  with anything else in its part one `*`, an excluding pattern matched as though `dot` were true and, where it ends with
-  `/**` or its last part names one name, leaving out each directory it matches below where a walk starts;
-  `**/node_modules/**` left out unless the start or a pattern holds `node_modules`, and `*.hot-update.js` where the
-  block writes no `excludeSpecPattern`. What that search reads in a way not read here is refused naming why:
-  `[ ] ( ) ! | "` and `\` (but in a Windows leg's pattern), braces that are not each a choice parted by `,` or that
-  stand beside a quote, a path from the root of the file system, a directory named `.` or `..`; and where Cypress's own
-  search fails - fast-glob's error filter lets a path that is not there alone pass - so is the leg: a walk from a file,
-  a file looked for below one, and a link back into a directory the walk is in where the deep filter takes every depth
+  below it, braces expanded, slashes run together read as one, a leading `./` passed over, a pattern without `*` or `?`
+  looked for as a file and any other walked from the directories before its first glob (all of a pattern's choices from
+  the start where one is walked from there), a link to a directory followed, as fast-glob's `followSymbolicLinks` is by
+  default, as far as its deep filter takes the walk (`CypressShards.Glob.DeepPattern`), and a link to a file listed as
+  the file but one that leads nowhere, round to itself or below a file passed over where a walk meets it, as
+  @nodelib/fs.scandir keeps it as the link it is (`CypressShards.Glob.IsFile`), `dot` false - no `*`, `?` or `**` is
+  the first `.` of a name the pattern does not write - `**` with anything else in its part one `*`, an excluding
+  pattern matched as though `dot` were true and, where it ends with `/**` or its last part names one name, leaving out
+  each directory it matches below where a walk starts; `**/node_modules/**` left out unless the start or a pattern
+  holds `node_modules`, and `*.hot-update.js` where the block writes no `excludeSpecPattern`. What that search reads in
+  a way not read here is refused naming why: `[ ] ( ) ! | "` and `\` (but in a Windows leg's pattern), braces that are
+  not each a choice parted by `,` or that stand beside a quote, a path from the root of the file system, a directory
+  named `.` or `..`; and where Cypress's own search fails - fast-glob's error filter lets a path that is not there
+  alone pass - so is the leg: a walk from a file, a look at a link that leads round to itself, a look below a file,
+  through a link or not, but on a Windows leg, where libuv reads what Windows answers there as `ENOENT`
+  (`CypressShards.Glob.Look`), and a link back into a directory the walk is in where the deep filter takes every depth
   below it, which fast-glob follows round until the system stops it. Its configuration is the one of
   `cypress.config.ts`, `.mjs`, `.cjs`, `.js`, `.mts` and `.cts` there, looked for in that order
   (`CodeTestFrameworks.CypressConfigurations`, the one list of them, which the codebase graph looks for too); with more than one

@@ -80,7 +80,7 @@ public sealed partial class HelpTests
             "Cypress is the one runner whose way rests on its documentation and its source alone: nothing of it was measured. Its spec files "
                 + "are found by the specPattern its configuration's e2e block writes plainly, or by Cypress's default where it writes none, as "
                 + "Cypress's own search finds them: no '*', '?' or '**' is the first '.' of a name the pattern does not write, '**' with anything "
-                + "else in its part is one '*', a directory named is every file below it, a link to a directory is followed, and node_modules and "
+                + "else in its part is one '*', a directory named is every file below it, a link is followed where it leads, and node_modules and "
                 + "*.hot-update.js are left out where Cypress leaves them out. Each is a run of its own, read back from the report of the junit "
                 + "reporter as of the one spec it was given, which is given it by its path with what Cypress reads there as more than a character "
                 + "written as that character alone. The block is read from the one object the configuration exports, itself or given to "
@@ -91,8 +91,8 @@ public sealed partial class HelpTests
                 + "writes it out: one that returns a value, changes its config or hands it on is refused, as is one the block gives by a name or a "
                 + "call, and so is a variable of the leg's environment that Cypress reads as its specPattern or excludeSpecPattern, as "
                 + "CYPRESS_SPEC_PATTERN: such a leg is split by a shard form of its own (below). A leg is refused too where Cypress's own search "
-                + "fails: where it follows a link back into where it walks, at every depth, round until the system stops it, or walks a file or "
-                + "looks below one.",
+                + "fails: where it follows a link back into where it walks, at every depth, round until the system stops it, walks a file, looks "
+                + "at a link that leads round to itself, or, but on a Windows leg, looks below a file, through a link or not.",
             "doctest's filter is a wildcard matched byte by byte, the case of ASCII letters aside,",
             "A name with a '*' or '?' that another name could match is given by its place among the tests listed, by --first and --last beside "
                 + "the command's own filters; every other by its name. On Windows, whose programs read their command line in the system's code "

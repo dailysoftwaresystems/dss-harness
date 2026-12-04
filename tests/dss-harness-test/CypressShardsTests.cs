@@ -306,6 +306,50 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     }
 
     /// <summary>
+    /// A link to a file is listed as the file, as fast-glob lists one; one that leads nowhere, round to itself or below a file
+    /// is passed over where a walk meets it, as fast-glob keeps it as the link it is, no file, and a path looked for below one
+    /// that leads nowhere is not there. On a Windows leg a look below a file, or through a link that leads below one or round
+    /// to itself on the way, finds nothing, as Node's there does.
+    /// </summary>
+    [Theory]
+    [InlineData("'cypress/e2e/*.cy.js'", false, "cypress/e2e/a.cy.js|cypress/e2e/b.cy.js")]
+    [InlineData("'cypress/e2e/*.cy.js'", true, "cypress/e2e/a.cy.js|cypress/e2e/b.cy.js")]
+    [InlineData("['cypress/e2e/b.cy.js', 'cypress/e2e/gone.cy.js', 'cypress/e2e/gone.cy.js/a.cy.js']", false, "cypress/e2e/b.cy.js")]
+    [InlineData("['cypress/e2e/b.cy.js', 'cypress/e2e/below.cy.js', 'cypress/e2e/b.cy.js/a.cy.js', 'cypress/e2e/round.cy.js/a.cy.js']", true, "cypress/e2e/b.cy.js")]
+    [InlineData("['cypress/e2e/b.cy.js', 'cypress/e2e/below.cy.js/*.cy.js', 'cypress/e2e/b.cy.js/sub/*.cy.js']", true, "cypress/e2e/b.cy.js")]
+    public async Task A_link_to_a_file_is_listed_as_cypresss_search_lists_it(string specPattern, bool windows, string found)
+    {
+        FileLinked(specPattern);
+
+        var listing = await _strategy.ListAsync(Tests("cypress|run") with { Platform = windows ? PlatformNames.Windows : PlatformNames.Linux }, TestContext.Current.CancellationToken);
+
+        Assert.Equal([.. found.Split('|')], listing.Units.Select(unit => unit.Source));
+    }
+
+    /// <summary>
+    /// A link Cypress's search looks for or walks from that leads round to itself fails the search, and outside Windows one
+    /// that leads below a file, or round to itself on the way, does too, as a walk from a link to a file does and, outside
+    /// Windows, a look below one; each is refused naming why.
+    /// </summary>
+    [Theory]
+    [InlineData("'cypress/e2e/round.cy.js'", false, "the link 'cypress/e2e/round.cy.js' leads round to itself or past what may be read, and its search fails there")]
+    [InlineData("'cypress/e2e/round.cy.js'", true, "the link 'cypress/e2e/round.cy.js' leads round to itself or past what may be read, and its search fails there")]
+    [InlineData("'cypress/e2e/round.cy.js/*.cy.js'", true, "the link 'cypress/e2e/round.cy.js' leads round to itself or past what may be read, and its search fails there")]
+    [InlineData("'cypress/e2e/round.cy.js/a.cy.js'", false, "the link 'cypress/e2e/round.cy.js' leads round to itself or past what may be read, and its search fails there")]
+    [InlineData("'cypress/e2e/below.cy.js'", false, "the link 'cypress/e2e/below.cy.js' leads below a file, and its search fails there")]
+    [InlineData("'cypress/e2e/b.cy.js/*.cy.js'", false, "its search walks the file 'cypress/e2e/b.cy.js' as a directory, and fails there")]
+    [InlineData("'cypress/e2e/b.cy.js/*.cy.js'", true, "its search walks the file 'cypress/e2e/b.cy.js' as a directory, and fails there")]
+    [InlineData("'cypress/e2e/b.cy.js/sub/*.cy.js'", false, "its search looks for 'cypress/e2e/b.cy.js/sub' below the file 'cypress/e2e/b.cy.js', and fails there")]
+    public async Task What_fails_cypresss_search_at_a_link_is_refused(string specPattern, bool windows, string why)
+    {
+        FileLinked(specPattern);
+
+        var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("cypress|run") with { Platform = windows ? PlatformNames.Windows : PlatformNames.Linux }, TestContext.Current.CancellationToken));
+
+        Assert.Equal($"Cypress's spec files could not be found: {why}. No test was run.", listed.Message);
+    }
+
+    /// <summary>
     /// A pattern that begins with where the tests start, and a separator, is read from there, as Cypress takes them off it;
     /// on a Windows leg its back slashes are read as '/', as Cypress reads them there, and on any other leg they are refused.
     /// </summary>
@@ -665,6 +709,25 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
         }
 
         _temp.WriteFile("cypress.config.ts", $"module.exports = {{ e2e: {{ {string.Join(", ", block)} }} }};\n");
+    }
+
+    /// <summary>
+    /// The tree of the file link tests, its configuration's e2e block writing <paramref name="specPattern"/>: a spec file, a
+    /// link among them to a file elsewhere, and links among them that lead nowhere, round to themselves and below a file -
+    /// symbolic links, which Windows without developer mode does not let this user make, where the test is skipped.
+    /// </summary>
+    private void FileLinked(string specPattern)
+    {
+        _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
+        _temp.WriteFile("shared/b.cy.js", string.Empty);
+        TestLinks.OrSkip(() =>
+        {
+            File.CreateSymbolicLink(_temp.Combine("cypress/e2e/b.cy.js"), _temp.Combine("shared/b.cy.js"));
+            File.CreateSymbolicLink(_temp.Combine("cypress/e2e/gone.cy.js"), _temp.Combine("shared/gone.cy.js"));
+            File.CreateSymbolicLink(_temp.Combine("cypress/e2e/round.cy.js"), _temp.Combine("cypress/e2e/round.cy.js"));
+            File.CreateSymbolicLink(_temp.Combine("cypress/e2e/below.cy.js"), _temp.Combine("shared/b.cy.js/c.cy.js"));
+        });
+        _temp.WriteFile("cypress.config.ts", $"module.exports = {{ e2e: {{ specPattern: {specPattern} }} }};\n");
     }
 
     private static IEnumerable<string> Named(IEnumerable<TestUnit> units) => units.Select(unit => unit.Name);

@@ -247,7 +247,7 @@ public static partial class HelpTopics
         builder.AppendLine("configuration's e2e block writes plainly, or by Cypress's default where it writes");
         builder.AppendLine("none, as Cypress's own search finds them: no '*', '?' or '**' is the first '.' of a");
         builder.AppendLine("name the pattern does not write, '**' with anything else in its part is one '*', a");
-        builder.AppendLine("directory named is every file below it, a link to a directory is followed, and");
+        builder.AppendLine("directory named is every file below it, a link is followed where it leads, and");
         builder.AppendLine("node_modules and *.hot-update.js are left out where Cypress leaves them out. Each is");
         builder.AppendLine("a run of its own, read back from the report of the junit reporter as of the one spec");
         builder.AppendLine("it was given, which is given it by its path with what Cypress reads there as more");
@@ -264,7 +264,8 @@ public static partial class HelpTopics
         builder.AppendLine("its specPattern or excludeSpecPattern, as CYPRESS_SPEC_PATTERN: such a leg is split");
         builder.AppendLine("by a shard form of its own (below). A leg is refused too where Cypress's own search");
         builder.AppendLine("fails: where it follows a link back into where it walks, at every depth, round until");
-        builder.AppendLine("the system stops it, or walks a file or looks below one.");
+        builder.AppendLine("the system stops it, walks a file, looks at a link that leads round to itself, or,");
+        builder.AppendLine("but on a Windows leg, looks below a file, through a link or not.");
         builder.AppendLine();
         builder.AppendLine("What else a command writes, as coverage, each shard writes where its args say. Under");
         builder.AppendLine("{resultsDir} each has its own; anywhere else, one shard's takes the place of another's.");
