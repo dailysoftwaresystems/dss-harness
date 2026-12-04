@@ -1,5 +1,7 @@
 using System.Runtime.Versioning;
+using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.FileSystem;
+using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Tests;
 
@@ -240,5 +242,69 @@ public sealed class LinkPathsTests
         }
 
         string At(params string[] names) => Path.Combine([real, .. names]);
+    }
+
+    /// <summary>
+    /// Whoever is told each link the walk by handles follows may throw partway: every directory the walk held is let go
+    /// before what it threw rises, as where any step of the walk fails.
+    /// </summary>
+    [Fact]
+    public void ATellingThatThrowsPartway_LeavesNoDirectoryOfTheWalkHeld()
+    {
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var native = new Handing();
+        var files = new IsolatedFiles(new HeldThrough(new PhysicalFileSystem(new HarnessFactory().FilePermissions), native));
+        var asked = Path.Combine(real, "outer", "sub");
+
+        Directory.CreateDirectory(Path.Combine(real, "target", "sub"));
+        TestLinks.DirectoryLink(Path.Combine(real, "mid"), Path.Combine(real, "target"));
+        TestLinks.DirectoryLink(Path.Combine(real, "outer"), Path.Combine(real, "mid"));
+
+        using var held = TestIsolation.Hiding(Path.Combine(real, "secrets"));
+
+        // Once told through to the end, so what the isolation reads of its places once is read before the walk asked about.
+        Assert.Equal(Path.Combine(real, "target", "sub"), files.ResolveLinks(asked, (_, _) => { }));
+        native.Handed.Clear();
+
+        var thrown = Assert.Throws<InvalidOperationException>(() => files.ResolveLinks(asked, (_, _) => throw new InvalidOperationException("Told.")));
+
+        Assert.Equal("Told.", thrown.Message);
+        Assert.NotEmpty(native.Handed);
+        Assert.All(native.Handed, handle => Assert.True(handle.IsClosed));
+    }
+
+    /// <summary>This system's way of acting on held directories, keeping each handle of a directory it opens.</summary>
+    private sealed class Handing : PassThroughNative
+    {
+        /// <summary>Each handle of a directory opened, in order.</summary>
+        public List<SafeFileHandle> Handed { get; } = [];
+
+        public override SafeFileHandle OpenAnchor(string path) => Kept(base.OpenAnchor(path));
+
+        public override HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path) => Kept(base.OpenDirectory(parent, name, path));
+
+        public override HeldOpen OpenDirectory(SafeFileHandle parent, byte[] name, string path) => Kept(base.OpenDirectory(parent, name, path));
+
+        public override SafeFileHandle OpenAbove(SafeFileHandle child, byte[] identity, string path) => Kept(base.OpenAbove(child, identity, path));
+
+        public override HeldOpen OpenToPass(SafeFileHandle parent, string name, string path) => Kept(base.OpenToPass(parent, name, path));
+
+        private SafeFileHandle Kept(SafeFileHandle handle)
+        {
+            Handed.Add(handle);
+
+            return handle;
+        }
+
+        private HeldOpen Kept(HeldOpen opened)
+        {
+            if (opened.Handle is { } handle)
+            {
+                Handed.Add(handle);
+            }
+
+            return opened;
+        }
     }
 }

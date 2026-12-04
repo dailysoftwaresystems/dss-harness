@@ -11046,7 +11046,10 @@ it. So:
     hidden place, nor another machine: a link swapped in is never followed. One walk for each
     question, each name opened once - on Windows once more from the root for each link followed, as
     the system follows a whole one - so what it costs grows as the path does and with the links in
-    it; a link met again in one walk is followed once. A list is walked as a held tree is
+    it; a link met again in one walk is followed once. Whoever asks is told each link it follows, and
+    where that leads, from what the walk itself read, never by reading the link again by its name; and
+    where what is told throws, every directory the walk held is let go before that rises, as where
+    any step of the walk fails. A list is walked as a held tree is
     (`HeldDirectory.Walk`); what a link in it is for is what the system says of the link itself on
     Windows, and on Linux and macOS, where it says nothing, where the link leads, walked - one that
     leads to a hidden place is in no list, so nothing tells whether a file or a directory is there.

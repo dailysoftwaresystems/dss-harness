@@ -28,11 +28,11 @@ public static class LinkPaths
     /// <param name="path">The path.</param>
     /// <exception cref="IOException">A link could not be read, or leads to no place that can be followed.</exception>
     /// <exception cref="LinkCycleException">The links along the path lead back to one of themselves.</exception>
-    public static string Resolve(string path) => new LinkWalk(new Dictionary<string, LinkWalk.Place>(StringComparer.Ordinal)).To(path).Path;
+    public static string Resolve(string path) => Walked(path, followed: null);
 
     /// <summary>
-    /// As <see cref="Resolve(string)"/>, telling <paramref name="followed"/> each link the walk follows, as it ends following
-    /// it, by where it is and where it leads (<see cref="IFileSystem.ResolveLinks(string, Action{string, string})"/>).
+    /// As <see cref="Resolve(string)"/>, the same one walk, telling <paramref name="followed"/> each link it follows, as it
+    /// ends following it, by where it is and where it leads (<see cref="IFileSystem.ResolveLinks(string, Action{string, string})"/>).
     /// </summary>
     /// <param name="path">The path.</param>
     /// <param name="followed">Told each link followed, and where it leads.</param>
@@ -42,8 +42,12 @@ public static class LinkPaths
     {
         ArgumentNullException.ThrowIfNull(followed);
 
-        return new LinkWalk(new Dictionary<string, LinkWalk.Place>(StringComparer.Ordinal), followed).To(path).Path;
+        return Walked(path, followed);
     }
+
+    /// <summary>The one walk of <see cref="Resolve(string)"/>, telling <paramref name="followed"/> where something asks.</summary>
+    private static string Walked(string path, Action<string, string>? followed)
+        => new LinkWalk(new Dictionary<string, LinkWalk.Place>(StringComparer.Ordinal), followed).To(path).Path;
 
     /// <summary>What the link at <paramref name="path"/> says it leads to: the one reader of it. Null where no link is there.</summary>
     /// <remarks>
