@@ -36,38 +36,38 @@ namespace DssHarness.Core.Repository;
 /// </remarks>
 public sealed class SessionTrees
 {
-    private readonly StringComparison _comparison;
     private readonly ConcurrentDictionary<string, HarnessLayout> _layouts;
     private readonly ConcurrentDictionary<string, GitLocation> _locations;
     private readonly ConcurrentDictionary<string, string> _objects;
     private readonly ConcurrentDictionary<string, AgentRepositoryMark> _agents;
 
-    private SessionTrees(StringComparison comparison)
+    private SessionTrees()
     {
-        _comparison = comparison;
-        var byRoot = StringComparer.FromComparison(comparison);
+        var byRoot = HeldDirectory.NamesComparer;
         _layouts = new ConcurrentDictionary<string, HarnessLayout>(byRoot);
         _locations = new ConcurrentDictionary<string, GitLocation>(byRoot);
         _objects = new ConcurrentDictionary<string, string>(byRoot);
         _agents = new ConcurrentDictionary<string, AgentRepositoryMark>(byRoot);
     }
 
-    /// <summary>The session's own, the calling work's (<see cref="EngineSession.Of{T}"/>); null outside a session.</summary>
-    /// <param name="comparison">How this machine compares paths.</param>
-    public static SessionTrees? OfSession(StringComparison comparison)
-        => EngineSession.Of(() => new SessionTrees(comparison));
+    /// <summary>
+    /// The session's own, the calling work's (<see cref="EngineSession.Of{T}"/>); null outside a session. Its trees are kept
+    /// by the one rule of whether two paths are one place (<see cref="HeldDirectory.NamesComparer"/>), as every place the
+    /// tool tells apart is.
+    /// </summary>
+    public static SessionTrees? OfSession()
+        => EngineSession.Of(() => new SessionTrees());
 
     /// <summary>
     /// Drops everything the calling work's session knows of a tree at <paramref name="path"/> or below it: the tree there is
     /// being made, deleted or made again. Nothing outside a session.
     /// </summary>
     /// <param name="path">The tree's path.</param>
-    /// <param name="comparison">How this machine compares paths.</param>
-    public static void Forget(string path, StringComparison comparison)
+    public static void Forget(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        if (OfSession(comparison) is not { } known)
+        if (OfSession() is not { } known)
         {
             return;
         }
@@ -109,14 +109,13 @@ public sealed class SessionTrees
     /// now - and kept where the directory is a tree's root (its prefix empty). Asked each time outside a session.
     /// </summary>
     /// <param name="directory">The directory.</param>
-    /// <param name="comparison">How this machine compares paths.</param>
     /// <param name="fileSystem">Looks for the root's <c>.git</c>.</param>
     /// <param name="ask">Asks git (<see cref="IGitClient.GetLocationAsync"/>).</param>
-    public static async Task<GitLocation?> LocationAsync(string directory, StringComparison comparison, IFileSystem fileSystem, Func<Task<GitLocation?>> ask)
+    public static async Task<GitLocation?> LocationAsync(string directory, IFileSystem fileSystem, Func<Task<GitLocation?>> ask)
     {
         ArgumentNullException.ThrowIfNull(ask);
 
-        var known = OfSession(comparison);
+        var known = OfSession();
 
         if (known is not null && known.Served(known._locations, directory, fileSystem, out var held))
         {
@@ -139,14 +138,13 @@ public sealed class SessionTrees
     /// kept. Asked each time outside a session.
     /// </summary>
     /// <param name="mainCheckout">The checkout.</param>
-    /// <param name="comparison">How this machine compares paths.</param>
     /// <param name="fileSystem">Looks for the checkout's <c>.git</c>.</param>
     /// <param name="ask">Asks git (<see cref="AgentRepositoryMark.ObjectsOfAsync"/>).</param>
-    public static async Task<string> ObjectsAsync(string mainCheckout, StringComparison comparison, IFileSystem fileSystem, Func<Task<string>> ask)
+    public static async Task<string> ObjectsAsync(string mainCheckout, IFileSystem fileSystem, Func<Task<string>> ask)
     {
         ArgumentNullException.ThrowIfNull(ask);
 
-        var known = OfSession(comparison);
+        var known = OfSession();
 
         if (known is not null && known.Served(known._objects, mainCheckout, fileSystem, out var held))
         {
@@ -192,7 +190,7 @@ public sealed class SessionTrees
     /// <param name="directory">The directory.</param>
     /// <param name="fileSystem">Looks for the directory's <c>.git</c>.</param>
     public bool IsMainCheckout(string directory, IFileSystem fileSystem)
-        => Find(directory, fileSystem) is { } layout && PathContainment.AreSame(layout.RepositoryRoot, layout.MainCheckoutRoot, _comparison);
+        => Find(directory, fileSystem) is { } layout && PathContainment.AreSame(layout.RepositoryRoot, layout.MainCheckoutRoot, HeldDirectory.NamesCompared);
 
     /// <summary>Keeps <paramref name="layout"/>, found from <paramref name="directory"/>, where that directory is the tree's own root.</summary>
     /// <param name="directory">The directory the location started from.</param>
@@ -201,7 +199,7 @@ public sealed class SessionTrees
     {
         ArgumentNullException.ThrowIfNull(layout);
 
-        if (PathContainment.AreSame(directory, layout.RepositoryRoot, _comparison))
+        if (PathContainment.AreSame(directory, layout.RepositoryRoot, HeldDirectory.NamesCompared))
         {
             _layouts[Whole(directory)] = layout;
         }
@@ -237,7 +235,7 @@ public sealed class SessionTrees
     {
         foreach (var root in facts.Keys)
         {
-            if (PathContainment.IsInsideOrSame(path, root, _comparison))
+            if (PathContainment.IsInsideOrSame(path, root, HeldDirectory.NamesCompared))
             {
                 _ = facts.TryRemove(root, out _);
             }

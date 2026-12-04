@@ -6,8 +6,8 @@ namespace DssHarness.Core.Git;
 /// <summary>
 /// The one reading of a git directory's <c>objects/info/alternates</c>, as git reads it: each object directory it names,
 /// whole (<see cref="Named"/>), and the chain git follows from them, each one's own alternates read in turn
-/// (<see cref="Reached"/>). What the mirror makes of one (<see cref="FileSystem.TreeMirror"/>) and what tells whether a
-/// sealed tree borrows objects the work may write (<see cref="GitDirectoryPins.BorrowsWritten"/>) read it alike.
+/// (<see cref="GitAlternatesWalk"/>). What the mirror makes of one (<see cref="FileSystem.TreeMirror"/>) and what tells
+/// whether a sealed tree borrows objects the work may write (<see cref="GitDirectoryPins.BorrowsWritten"/>) read it alike.
 /// </summary>
 internal static class GitAlternates
 {
@@ -75,45 +75,67 @@ internal static class GitAlternates
         return named;
     }
 
+}
+
+/// <summary>
+/// One walk of the chain git reads from object directories (<see cref="GitAlternates.Named"/>), kept for as long as one
+/// judgement of it holds - a sync of a mirror, every alternates file it makes asking it; a question of one pin: each one's
+/// own alternates read in turn, as git reads every store it adds, each line of one made whole from where that store stands,
+/// each link on its way followed, as git resolves it; every store met once however many asks and lines name it - read once
+/// and judged once - and a chain that comes back to one ending there, so the whole of what one judgement asks is linear in
+/// the stores and their lines, as deep as the chain goes - git stops five deep, and weighing more than it reads errs safe.
+/// A store the work may write is never read: what its alternates name is the work's, and git over a mirror reads the
+/// mirror of it, whose alternates the mirror makes by its own rule.
+/// </summary>
+/// <param name="written">Whether the work of a live launch may write an object directory, whole.</param>
+/// <param name="alternatesOf">
+/// An object directory's own alternates (<see cref="GitAlternates.Information"/>, <see cref="GitAlternates.FileName"/>),
+/// read by handles, a pipe refused unopened: its bytes, with the object directory as the system names it, each link on its
+/// way followed; null where it has none. Asked only of one no work writes, so no name on the way to it is the work's, and
+/// only once of each.
+/// </param>
+internal sealed class GitAlternatesWalk(Func<string, bool> written, Func<string, (byte[] Bytes, string Objects)?> alternatesOf)
+{
+    /// <summary>Each store met, whole, in the order met.</summary>
+    private readonly List<string> _stores = [];
+
+    /// <summary>Where each store met stands among them, by the one rule of whether two paths are one place.</summary>
+    private readonly Dictionary<string, int> _index = new(HeldDirectory.NamesComparer);
+
+    /// <summary>For each store met, the stores whose own alternates name it.</summary>
+    private readonly List<List<int>> _namedBy = [];
+
+    /// <summary>For each store met, the first store its chain - itself among it - reaches that git over a mirror must never read as it stands; null where none.</summary>
+    private readonly List<GitAlternatesReach?> _reach = [];
+
+    /// <summary>Each store's own alternates as they were read, by the object directory as the system names it.</summary>
+    private readonly Dictionary<string, (byte[] Bytes, string Objects)> _read = new(HeldDirectory.NamesComparer);
+
     /// <summary>
-    /// What git reads along the chain from the object directories <paramref name="named"/>: each one's own alternates read in
-    /// turn, as git reads every store it adds, each line of one made whole from where that store stands, each link on its
-    /// way followed, as git resolves it; every store met once, a chain that comes back to one ending there, in time linear
-    /// in the stores and their lines, as deep as the chain goes - git stops five deep, and weighing more than it reads errs
-    /// safe. Answers, for each store met whose chain - itself among it - reaches one the work of a live launch may write, or
-    /// one whose alternates could not be read, the first such it reaches; for no other. A store the work may write is never
-    /// read: what its alternates name is the work's, and git over a mirror reads the mirror of it, whose alternates the
-    /// mirror makes by its own rule.
+    /// Walks the chain from the object directories <paramref name="named"/>: each store no ask of this walk met before read
+    /// and judged, in the order git meets them; one an earlier ask met is judged already, its whole chain with it, and is
+    /// never read again. Answers, for each store met whose chain - itself among it - reaches one the work of a live launch
+    /// may write, or one whose alternates could not be read, the first such it reaches (<see cref="ReachOf"/>); for no other.
     /// </summary>
-    /// <param name="named">The object directories a file names, whole (<see cref="Named"/>).</param>
-    /// <param name="written">Whether the work of a live launch may write an object directory, whole.</param>
-    /// <param name="alternatesOf">
-    /// An object directory's own alternates (<see cref="Information"/>, <see cref="FileName"/>), read by handles, a pipe
-    /// refused unopened: its bytes, with the object directory as the system names it, each link on its way followed; null
-    /// where it has none. Asked only of one no work writes, so no name on the way to it is the work's.
-    /// </param>
-    public static IReadOnlyDictionary<string, GitAlternatesReach> Reached(IEnumerable<string> named, Func<string, bool> written, Func<string, (byte[] Bytes, string Objects)?> alternatesOf)
+    /// <param name="named">The object directories a file names, whole (<see cref="GitAlternates.Named"/>).</param>
+    public void Walk(IEnumerable<string> named)
     {
         ArgumentNullException.ThrowIfNull(named);
-        ArgumentNullException.ThrowIfNull(written);
-        ArgumentNullException.ThrowIfNull(alternatesOf);
 
-        var stores = new List<string>();
-        var index = new Dictionary<string, int>(HeldDirectory.NamesComparer);
-        var namedBy = new List<List<int>>();
-        var reach = new List<GitAlternatesReach?>();
+        // Every store met before this ask is judged whole: all its chain was met with it.
+        var judged = _stores.Count;
         var pending = new Queue<int>();
         var reached = new Queue<int>();
 
         int Met(string store)
         {
-            if (!index.TryGetValue(store, out var at))
+            if (!_index.TryGetValue(store, out var at))
             {
-                at = stores.Count;
-                index[store] = at;
-                stores.Add(store);
-                namedBy.Add([]);
-                reach.Add(null);
+                at = _stores.Count;
+                _index[store] = at;
+                _stores.Add(store);
+                _namedBy.Add([]);
+                _reach.Add(null);
                 pending.Enqueue(at);
             }
 
@@ -126,14 +148,15 @@ internal static class GitAlternates
         }
 
         // Each store met once, in the order git meets them: one the work may write, or one whose alternates could not be
-        // read, is reached, and its own never read; each other's alternates read, every store they name met.
+        // read, is reached, and its own never read; each other's alternates read, every store they name met - one judged
+        // before, whose chain reaches one, reaching it for this one too.
         while (pending.TryDequeue(out var at))
         {
-            var store = stores[at];
+            var store = _stores[at];
 
             if (written(store))
             {
-                reach[at] = new GitAlternatesReach(store, null);
+                _reach[at] = new GitAlternatesReach(store, null);
                 reached.Enqueue(at);
                 continue;
             }
@@ -142,11 +165,19 @@ internal static class GitAlternates
 
             try
             {
-                next = alternatesOf(store) is { } file ? Named(file.Bytes, file.Objects) : [];
+                if (alternatesOf(store) is { } file)
+                {
+                    next = GitAlternates.Named(file.Bytes, file.Objects);
+                    _read.TryAdd(file.Objects, file);
+                }
+                else
+                {
+                    next = [];
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
             {
-                reach[at] = new GitAlternatesReach(store, ex.Message.TrimEnd('.'));
+                _reach[at] = new GitAlternatesReach(store, ex.Message.TrimEnd('.'));
                 reached.Enqueue(at);
                 continue;
             }
@@ -154,7 +185,13 @@ internal static class GitAlternates
             foreach (var one in next)
             {
                 var met = Met(one);
-                namedBy[met].Add(at);
+                _namedBy[met].Add(at);
+
+                if (met < judged && _reach[met] is { } reach && _reach[at] is null)
+                {
+                    _reach[at] = reach;
+                    reached.Enqueue(at);
+                }
             }
         }
 
@@ -162,33 +199,37 @@ internal static class GitAlternates
         // reaches.
         while (reached.TryDequeue(out var at))
         {
-            foreach (var by in namedBy[at])
+            foreach (var by in _namedBy[at])
             {
-                if (reach[by] is null)
+                if (_reach[by] is null)
                 {
-                    reach[by] = reach[at];
+                    _reach[by] = _reach[at];
                     reached.Enqueue(by);
                 }
             }
         }
-
-        var answered = new Dictionary<string, GitAlternatesReach>(HeldDirectory.NamesComparer);
-
-        for (var at = 0; at < stores.Count; at++)
-        {
-            if (reach[at] is { } one)
-            {
-                answered[stores[at]] = one;
-            }
-        }
-
-        return answered;
     }
+
+    /// <summary>
+    /// The first store the chain of <paramref name="store"/> - itself among it - reaches that git over a mirror must never
+    /// read as it stands: one the work of a live launch may write, or one whose alternates could not be read; null where it
+    /// reaches none, or no ask of this walk met it.
+    /// </summary>
+    /// <param name="store">An object directory, whole.</param>
+    public GitAlternatesReach? ReachOf(string store) => _index.TryGetValue(store, out var at) ? _reach[at] : null;
+
+    /// <summary>
+    /// The alternates of the object directory the system names <paramref name="objects"/>, as an ask of this walk read them,
+    /// with that directory: what a copy of them is made from, so no store's are read twice in one judgement of them; null
+    /// where no ask read them.
+    /// </summary>
+    /// <param name="objects">An object directory, whole, as the system names it, each link on its way followed.</param>
+    public (byte[] Bytes, string Objects)? ReadOf(string objects) => _read.TryGetValue(objects, out var read) ? read : null;
 }
 
 /// <summary>
 /// What a store's chain of alternates reaches that git over a mirror must never read as it stands
-/// (<see cref="GitAlternates.Reached"/>).
+/// (<see cref="GitAlternatesWalk.ReachOf"/>).
 /// </summary>
 /// <param name="Store">The store reached, whole.</param>
 /// <param name="Unread">Why its alternates could not be read; null where it is one the work of a live launch may write.</param>

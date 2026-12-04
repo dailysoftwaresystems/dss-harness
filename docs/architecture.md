@@ -475,7 +475,7 @@ hidden one (`Reopened`); a temporary directory of the child's own (`Temp`); the 
 own pairs, which the child inherits as they are, as the last of them, so it stands over each of theirs; git reads
 `GIT_CONFIG_PARAMETERS` - a `git -c` above the launch, inherited - after them all, so a setting there stands over this
 one, as the person's own choice; a count git would refuse
-(read as git's `strtoul` reads it, or a pair it counts unset) refuses the launch, naming it - a default, not a guard,
+(read as git's `strtoul` reads it, or a pair it counts unset) leaves the launch with no isolation, naming it - a default, not a guard,
 as the seal's threat model says); the Unix sockets outside it reaches
 (`Sockets`); and, of the places it names, the anchors (`IsolationProfile.Anchors`: every directory
 above a guarded place and each writable root itself, `AnchorsOf`, each whose own holder is written).
@@ -483,12 +483,10 @@ The machine is read-only under each. What a mechanism holds of its own it says o
 (`IIsolationMechanism`): whether a rule holds a place under every spelling a file system that
 ignores letter case reaches it by (`HoldsEveryCase`), whether abstract sockets and signals are
 scoped (`Scoped`) and what is left reached where not (`Leaves`), what its anchors cost
-(`AnchorCost`), whether it gives the child a temporary directory of its own (`OwnTemp`), and whether
-it takes a command handed to it from a process apart from it (`TakesHandedCommands`), and why a process inside it
-cannot be held inside it as an outer layer of its own (`Unnested`). On Linux the
+(`AnchorCost`), and whether it gives the child a temporary directory of its own (`OwnTemp`). On Linux the
 mechanism is the system's bubblewrap (`Bubblewrap`): the machine bound read-only (`--ro-bind / /`,
 `--dev /dev`), a user namespace of its own allowing no further one (`--unshare-user
---disable-userns`) - a program's outer layer among them, for nothing is started inside it - a process namespace with its own `/proc` (`--unshare-pid --proc /proc`, so
+--disable-userns`) - a Claude Code launch's own among them, for nothing is started inside it - a process namespace with its own `/proc` (`--unshare-pid --proc /proc`, so
 `/proc/<id>/root` and `/proc/<id>/environ` reach no process outside), never `--die-with-parent`,
 whose parent would be the thread that started the step; the launch's temporary directory bound at
 `/tmp` and any read root under `/tmp` bound again read-only; then the profile's writes in its order,
@@ -4277,11 +4275,13 @@ root-level name and no nested file, where the gitignore reading had them meet th
 hold, refusing sound plans and holding every item that owned a root-level file behind every fix.
 
 Before its agent is launched, a step, the advisor, the reporter and a side-task each ask the operating system's
-isolation of the launch (`IAgentIsolation`, `AgentIsolation.ForLaunchAsync`, through `ReasonLaunch.IsolationAsync` for
-the three of a run). A launch and an execution of the tool's own reach one builder (`AgentIsolation`'s held decision,
+isolation of the launch through `ReasonLaunch.IsolationAsync`, which keys it on whether the launch starts a process of
+the agent's (`ReasonLaunch.StartsAProcess`: an entry its order may serve from is on the `claude-code` client), never on
+what the agent is given: one that starts none - an API client's, which reaches the model from the tool's own process -
+needs none (`LaunchIsolation.Unneeded`, `LaunchIsolation.StartsNoProcess`), its record names no mechanism, and nothing
+is probed: it starts on any machine; one that does asks `IAgentIsolation` (`AgentIsolation.ForLaunchAsync`). A launch and an execution of the tool's own reach one builder (`AgentIsolation`'s held decision,
 over an `IsolationGround` made of either's ground), which keeps no list of its own beside the ground's and the
-declared caches. An agent not given `run` - the reporter, an advisor that only reads, the shipped one among
-them - needs none (`LaunchIsolation.Unneeded`, `LaunchIsolation.NotGivenRun`), and nothing is probed: it starts on any machine. Otherwise the platform's mechanism, proved once per process (`IIsolationPlatform`), and a profile
+declared caches. The platform's mechanism, proved once per process (`IIsolationPlatform`), and a profile
 of the ground, the machine read-only: written, the ground's writable roots, what git writes of each of its trees that
 is itself one of them and its repository's top level (`AgentIsolation.GitPlacesAsync`: `rev-parse
 --path-format=absolute --git-dir --git-common-dir --git-path hooks --git-path reftable --show-toplevel`, git 2.31 or
@@ -4586,10 +4586,13 @@ its `objects/info/alternates` kept as a copy only where each directory it names 
 begins with `#` a comment, a line git wrote in its C quoting read back by the one reader of that quoting,
 `GitName.Unquoted` - which a diff's header and a path `count-objects` prints are read back by too - and a line not
 whole made so from the object directory as the system names it, each link followed, as git resolves one) and judged
-along the whole chain git follows: each store's own alternates read in turn, by handles, a pipe refused unopened,
-every store once however many name it and a chain that comes back to one ending there, in time linear in the stores
-and their lines, as deep as the chain goes - git stops five deep, and weighing more than it reads errs safe - and a
-store the work may write never read, its alternates the work's (`GitAlternates.Reached`). So no line of the copy ever
+along the whole chain git follows: each store's own alternates read in turn, by handles, a pipe refused unopened, by
+one walk a sync that every alternates the sync makes asks (`GitAlternatesWalk`, `Walking.Alternates`) - every store
+read and judged once a sync however many files and lines name it, a borrowed store's copy made from what the walk
+read of it, each line's store looked up by its directory (`GitObjectStore.ByObjects`), and a chain that comes back to
+one ending there - in time linear in the stores and their lines, as deep as the chain goes - git stops five deep, and
+weighing more than it reads errs safe - and a store the work may write never read, its alternates the work's. So no
+line of the copy ever
 names a real object directory from which git would reach one any live launch's work may write: the tree's own is the
 mirror's own objects; another pinned repository's that the work may write (its git directory the work's, or a place
 the work writes holding it, `GitObjectStore.Written`), or whose chain reaches one, a mirror of those objects the
@@ -4676,22 +4679,47 @@ table (`GitVerbClasses.NamingForms`, each verb's `GitNamedForm`): the options wh
 `notes`'s `-F`/`--file`, `config`'s `--file`, `fast-import`'s marks, `index-pack`'s `-o`, `push`'s `--repo`,
 `rev-parse`'s `--resolve-git-dir`, `maintenance`'s `--config-file`), whether its operands are names (`index-pack`,
 `pack-objects`, `merge-file`), which of its words are repositories by git's own grammar (`fetch`, `push`, `ls-remote`,
-`remote`: `GitRepositoryWords`, an address git reaches by another transport than a path on this machine naming none,
-`GitTransport.Of`), and the verbs whose every form opens the tree (`init`, `worktree`, `unpack-file`). The repository
-is the first operand of a `fetch`, a `push` and an `ls-remote`, counted past the values their options take as the next
-word; what follows it - a refspec, a pattern - names none, nor does any operand of a `fetch --all` or `--multiple`, which
-git takes for configured remotes and groups alone. A `remote`'s first operand is its subcommand, which names none: `add`
-names the address it adds, `show`, `prune` and `set-head` the remotes they ask, and every other subcommand - `get-url`,
-`set-url`, `rename`, `remove`, `set-branches`, `update` - reads or writes the configuration by a remote's name and
-reaches no repository by what it names. Git looks a word up first as a remote's name where it is one
-(`GitRemotes.MayNameRemote`: not `.` or `..`, no directory separator), and reads the path it spells only where no remote
-of that name is configured: such a word names the addresses the repository's own configuration gives that remote,
-each weighed as one given (`GitRemotes.Addresses`, the file of its common directory read by its handle once for a git,
-at the first such word - `GitMirrors.RemotesOf`), and the path it spells only where that file surely gives none - none set,
-one set empty, or a file it includes or a worktree's own configuration that may clear them. So a `fetch origin`, a
-`remote get-url origin` and an `ls-remote origin` meet the git directories alone, however many times the tool asks
-them. Where a word only starts the name of an option that takes a value, which git takes for that option only where no
-other option it knows starts so, the count of the operands from there is not known, and each one from there is weighed.
+`remote`: `GitRepositoryWords`), and the verbs whose every form opens the tree (`init`, `worktree`, `unpack-file`) -
+and, by the same grammar, the one writer of the work tree that reaches repositories by its own fetch, `pull`, its tree met
+as a writer's ever is. The repository is the first operand of a `fetch`, a `pull`, a `push` and an `ls-remote`, counted
+past the values their options take as the next word; what follows it - a refspec, a pattern - names none. Every operand of a `fetch --multiple` and of a `remote
+update` is a configured remote or group alone, any other word refused by git and so reaching none, and a `fetch --all`
+reaches every remote. A `remote`'s first operand is its subcommand, which names none: `add` names the address it adds,
+`show`, `prune` and `set-head` the remotes they ask, `update` the remotes and groups it fetches, and every other
+subcommand - `get-url`, `set-url`, `rename`, `remove`, `set-branches` - reads or writes the configuration by a remote's
+name and reaches no repository by what it names. Which addresses such a command reaches has one owner, `GitRemotes`
+(`GitMirrors.RemotesAsked` reads what the command line asks, `GitRemotes.Chosen` and `GitRemotes.Reached` resolve it,
+`GitClient.ReachAsync` asks git), and the answer is git's own. Git lists its configuration whole, once
+(`GitRemotes.ConfigurationAsked`: every level it reads, each include it follows, the settings the command line's own `-c`
+gives - each question asked with the command's options before its verb), and it is read as git's `remote.c` and fetch
+read it (`GitRemoteSettings`): a word is a remote's name where any configuration gives a remote of it a setting - any name
+that does not start with `/`, `team/up` among them - or where a legacy file of the common directory keeps it
+(`remotes/<name>`, `branches/<name>`, each read by its handle where git reads one, `GitRemotes.Legacy`, for a name git
+reads them by, `GitRemotes.IsNick`); a group's remotes (`remotes.<group>`) where a fetch, a push, a `--multiple` or a
+`remote update` names a group, every group once; and the address it spells where git has no remote by it. No word reaches
+the remote git defaults to: a fetch's and an `ls-remote`'s the branch's remote, else `origin`, and a fetch every remote
+where `fetch.all` is set; a push's the branch's push remote, else `remote.pushDefault`, else the branch's remote, else
+`origin`, a group's remotes where it names one; a `remote update`'s - and a last word `default` where no group is
+named so - the group `default`, else every remote; the branch HEAD names asked of git only where a branch's remote is
+set (`GitRemotes.BranchAsked`). An `--all` reaches every remote its `skipFetchAll` and `skipDefaultUpdate` leave. The
+addresses chosen are given git as remotes of the tool's own (`dssharness-reach-<n>`, by settings on the environment,
+`GitRemoteChoice.Settings`), and git's own list of its remotes (`GitRemotes.AddressesAsked`) says each as git reaches
+it, its `insteadOf` and `pushInsteadOf` rewrites made - three questions of git at most, however many words, remotes and
+groups, each asked where and as the command runs, so over a mirror of the configuration git there reads, and none where
+the tree is refused. Where git's versions part - an empty address that clears those before it, `skipFetchAll`,
+`fetch.all`, a push to a group - what any of them reaches is weighed. Where git cannot answer - an include it cannot
+read, a legacy file that could not be read - which repositories the command reaches is not known: it is refused, said in
+git's words, and runs nowhere, never taken for one that reaches none. Each address reached by a path on this machine is
+weighed as a name, an address by another transport naming none (`GitTransport.Of`); one in a place the work writes is
+refused as git would open it as it stands, under that repository's configuration and, for a push, its hooks - over the
+mirror where it is given whole, and where git meets the tree as it stands however it is given. So a `fetch origin`, a
+`remote get-url origin` and an `ls-remote origin` meet the git directories alone where origin's address is not the
+tree's, however many times the tool asks them, a fetch and a listing each asking git twice first and a reading of an
+address not at all; and an agent's repository, whose configuration opens with an include of the main checkout's, reaches
+the main checkout's origin as git reads it through that include. Where a word only starts the name of an option that takes a value, which git takes for that option only where no
+other option it knows starts so, the count of the operands from there is not known, and each one from there is weighed;
+so is it after an option one git takes its value for from the next word and another only glued (`pull`'s `-j`,
+`GitRepositoryWords.Unsure`).
 `GitMirrors.Naming` weighs each name against the tree, the input (`-`) none:
 one that leads into the tree from where git is asked meets the mirror's work tree, synced first and listed as a
 writer's, so a tag reads its message as the file stands and the packs a `pack-objects` writes come back, on every
@@ -4827,13 +4855,19 @@ whole as the system names it, every link on the way followed (`GitMirrors.LockOf
 where the system folds it (`HeldDirectory.KeyOf`), the one rule the pins, the mirrors, their stamps and the mirrors of
 borrowed objects are keyed by too (`HeldDirectory.NamesCompared`; letter by letter on Linux alone, in any case on Windows,
 macOS and any system whose rule the tool does not know, where one place errs safe), so one place spelt in two cases is one
-pin, one mirror and one stamp, and the places a launch's isolation names and the agents' repositories inside the main
-checkout are told by the same rule (`AgentIsolation`, `AgentRepositories`), never the platform's comparison of paths beside it,
+pin, one mirror and one stamp; the places a launch's or an execution's isolation names (`AgentIsolation`,
+`ExecutionGrounds`, `AgentStepGround`) and the tool's state under each tree it names (`HarnessLayout.StatePathsUnder`),
+so a tree spelt in another case than the main checkout on Linux is a tree of its own whose state is sealed, the
+agents' repositories inside the main checkout, the main checkout a mark names (`AgentRepositories`,
+`AgentRepositoryMark`, `RepositoryLocator`, `FlowOutputLogs`) and the trees an engine's session keeps (`SessionTrees`)
+are told by the same rule, and the machine's comparison of paths answers it (`IHostPlatform.PathComparison`,
+`HostPlatform`), never another rule beside it,
 `MirrorLock.PathOf` - in the directory of the mirrors' locks,
-`GitDirectoryPins.Locks`: the account's `mirror-locks`, which every launch hides - made by whichever take or launch comes
-first, with every directory on its way that is not there, a fresh account's cache among them, each below the deepest that
-stands made by handle - or, for pins no records keep, as a test makes them, one of the process's own under the system's
-temporary directory; `flock` on Linux and macOS,
+`GitDirectoryPins.Locks`: the account's `mirror-locks`, which every launch hides - made by the first take, by handle,
+below the account's isolation directory, which a launch makes below the account's home as it records what its work
+writes, before it pins any tree; nothing above it is made, and a take where that directory is not there is refused,
+said (`MirrorLock.MadeHeld`) - or, for pins no records keep, as a test makes them, one of the process's own under the
+system's temporary directory; `flock` on Linux and macOS,
 `LockFileEx` on Windows, each hold an open of the file of its own, so two holds in one process exclude each other as two
 processes' do, and a process that ends lets go of what it held by the system's own hand; a hold is let go by unlocking
 it before its file is closed - `LOCK_UN`, `UnlockFileEx` (`IHeldNative.Unlock`) - since a program the process starts
@@ -4895,10 +4929,11 @@ repository stands where it would make one, as that mirror holds none to make aga
 `.git` link there, as every git given it is given its git directories by name, and the mirror places are hidden on every
 system.
 `agentPolicy.isolation` (`AgentIsolationMode`: `required` where nothing is said, any other word than the two a
-problem of the configuration) turns no mechanism into the launch's refusal (`LaunchIsolation.Refusal`: a step ends
-failed, 14; the advisor's advice is not obtained; `run-side-task` exits 14 having started nothing) - every mode but
-`preferred` refuses - or, under `preferred`, its notice (`LaunchIsolation.Notice`), a `Notice` the runner says at the
-launch's start, as it says the one of a mechanism that leaves something reached (`IIsolationMechanism.Leaves`:
+problem of the configuration) governs the tool's own executions of the agents' work alone
+(`ExecutionIsolation.Refused`, every mode but `preferred` refusing one where there is no mechanism) and never a launch:
+a launch that starts Claude Code's process where there is none starts under either mode, with none, saying so in its
+notice (`LaunchIsolation.Notice`: under `required`, that nothing it writes is built, tested or run here), a `Notice` the
+runner says at the launch's start, as it says the one of a mechanism that leaves something reached (`IIsolationMechanism.Leaves`:
 bubblewrap on a kernel with no Landlock scope), from the same base (`IsolationDecision.NoticeSaying`); and a launch
 whose ground writes a linked worktree - an agent an earlier version of this tool made - says at its start, the same
 way, that git add and fetch fail inside the isolation there and the remedy, one `Notice` per tree
@@ -4919,30 +4954,26 @@ Code's shell or file tools (`ClaudeCodeTools.Of`, `--tools ""` - a side-task's o
 (`ClaudeCodeTools.ServerTools`, `Served`), each file read by `AgentFiles` and decided again by where the system names
 the open file, each written, made, moved or deleted relative to its directory held from the
 writable root it was decided in (`AgentFiles.Write`, `UnfollowedFiles`), as on the API clients.
-Claude Code reads its login and the key it is handed in its own process. On Linux Claude Code's
-own process runs in an outer layer of bubblewrap, which holds its process alone
-(`LaunchIsolation.ForClaudeCode`, the profile `AgentIsolation.ClaudeCodeOf` builds): the
+Claude Code reads its login and the key it is handed in its own process, which runs inside one
+profile on every mechanism - a layer of bubblewrap's, macOS's sandbox, MXC's container - that holds
+its process alone (`LaunchIsolation.ForClaudeCode`, the profile `AgentIsolation.ClaudeCodeOf` builds): the
 launch's profile, its slots still hidden and git's code-running files, the tool's state and the
 launch's directory still sealed, but Claude Code's own directories and `~/.claude.json` written -
-Claude Code ends at once, saying nothing, with no `.claude.json` it can write - and its own
+Claude Code ends at once, saying nothing, with no `.claude.json` it can write; nothing of the agents'
+work runs inside, so nothing there plants what Claude Code runs later - and its own
 temporary directory in the run's temp (`OrchestratorLayout.LaunchTemp`, under `temp/` in the run's
 directory: one directory a launch, named by the hash of the launch's directory and `-claude-tmp`, held for
 the run's life and taken away with the run's directory), in the launch's
 own records for a side-task's (`AgentIsolation.ClaudeCodeTempDirectory`, `claude-tmp`) - made by the
 client, named to it by `TMPDIR` and `CLAUDE_CODE_TMPDIR` both, so its temp is put away with the run -
 its rules laid parent first
-(`IsolationProfiles.Ordered`); the outer layer's own process namespace ends whatever the launch
-left running once bubblewrap's first process inside is ended. Where Claude Code never ran, the
-client makes its directory and the file it keeps its state in (`ClaudeTranscripts.StateFile`,
-holding `{}`) before the launch, for inside it could make neither. Where the mechanism starts none
-inside (`IIsolationMechanism.Unnested`: macOS's sandbox, `SandboxExec.NoSandboxInside`), Claude
-Code's own process runs outside every layer, and nothing of the agents' work runs there. Where the
-mechanism takes no handed command (MXC's container, on Windows), the whole `claude` runs inside the
-launch's profile with the Claude Code directories and `~/.claude.json` read alone
-(`LaunchIsolation.ForClaudeCode`): written, they would let what runs inside plant what Claude Code runs outside
-later - its settings' hooks, its own file's servers - so a login whose token has run out is not renewed inside until
-a `claude` run outside renews it, its temporary directory MXC's own inside it. Where a launch has no isolation at all
-(`preferred` on a machine with none), the runtime's tools serve it all the same, the runtime's decisions alone between
+(`IsolationProfiles.Ordered`); under bubblewrap the launch's own process namespace ends whatever
+the launch left running once bubblewrap's first process inside is ended. Where Claude Code never ran,
+the client makes its directory and the file it keeps its state in (`ClaudeTranscripts.StateFile`,
+holding `{}`) before the launch, for inside it could make neither. A launch is given a mechanism
+exactly where its Claude Code profile is given (`LaunchIsolation.ForClaudeCode` is null only where
+`Mechanism` is), so its record names a mechanism only for a process that ran inside it. Where a launch has no isolation at all
+(on a machine with none, under either mode), the runtime's tools serve it all the same, the runtime's decisions alone between
 the agent and the machine. Claude
 Code's own Bash sandbox is not used: the tool's own mechanism holds what it isolates, one mechanism for every client, and
 nothing rests on how that sandbox treats the network in print mode or weighs its own write rules against the profile -
@@ -6689,8 +6720,8 @@ and the Claude Code it starts, made ready as a step's is and refused on the find
 words (12 the configuration, 13 an update refused, 14 the program missing, 21 the install of
 Claude Code could not reach the registry, an install waited for to its end) where the entry that would serve first is on that client - one
 `ReasonLaunch.ProgramAsync` decides for every asker, a step, the advisor and the reporter alike, a later entry on it
-passed over when its turn comes with the finder's words as why - and refused, 14, where `agentPolicy.isolation` is
-`required` and the machine cannot isolate it (`AgentIsolation`, below). What differs is what it is given: its
+passed over when its turn comes with the finder's words as why - and started under either mode where the machine
+cannot isolate it, saying so (`AgentIsolation`, below). What differs is what it is given: its
 ground (`SideTaskPolicy`) - no restriction list, no allow list of pages, all four capabilities, the
 main checkout the writable root, the worktree rules and the protected paths off, this tool's own
 verbs that read local state alone served to it through `harness_read` (`HarnessReadVerbs`), as to a

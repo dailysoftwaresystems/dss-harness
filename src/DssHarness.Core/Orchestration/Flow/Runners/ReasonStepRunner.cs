@@ -272,15 +272,11 @@ public sealed class ReasonStepRunner(
             return FlowStepResult.Ended(passed: false, untold.ExitCode, $"'{run.Instance}' does not start: what its worktree held untracked as the step began cannot be told, so nothing the step makes could be told apart: {untold.Message}");
         }
 
-        // The operating system's isolation the launch runs under, decided before anything of the step is handed
-        // over: where agentPolicy.isolation is required and this machine has none, the step does not start, saying why and
-        // what would give it one.
-        using var isolated = await launch.IsolationAsync(context.Config, ground, context.Layout, StepDirectoryOf(layout, run.Instance, agent), cancellationToken).ConfigureAwait(false);
-
-        if (isolated.Refusal($"'{run.Instance}'") is { } unisolated)
-        {
-            return FlowStepResult.Ended(passed: false, HarnessExit.ToolMissing, unisolated);
-        }
+        // The operating system's isolation the launch runs under, decided before anything of the step is handed over: a
+        // launch that starts Claude Code's process starts it inside the mechanism, or with none where this machine has
+        // none - said as the launch starts, under either mode, for nothing it writes is built, tested or run without one
+        // under required; one on an API client starts none, and nothing is probed.
+        using var isolated = await launch.IsolationAsync(context.Config, ground, context.Layout, StepDirectoryOf(layout, run.Instance, agent), order, cancellationToken).ConfigureAwait(false);
 
         // The policy the step runs under, kept in its records as the configuration stood when it started: the agents'
         // configuration is read when each step starts, as its prompts are, so an edit of config.json - a side-task's

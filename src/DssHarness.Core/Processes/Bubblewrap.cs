@@ -18,9 +18,9 @@ namespace DssHarness.Core.Processes;
 /// </para>
 /// <para>
 /// A user namespace of its own with no further one allowed inside (<c>--unshare-user --disable-userns</c>), so no command
-/// makes a namespace in which to lay mounts of its own; a program's outer layer (<see cref="IsolationProfile.Outer"/>)
-/// allows none either, for nothing is started inside it - the program it holds runs no command of the agent's, and each
-/// command runs in a layer of its own started outside it. A process namespace of its own with its own <c>/proc</c>
+/// makes a namespace in which to lay mounts of its own; a Claude Code launch's own layer allows none either, for nothing
+/// is started inside it - Claude Code runs no command of the agent's, and each command runs in a layer of its own started
+/// outside it. A process namespace of its own with its own <c>/proc</c>
 /// (<c>--unshare-pid</c>), so no command reaches a process outside - its environment, its files through
 /// <c>/proc/&lt;id&gt;/root</c> - where no mount stands. Bubblewrap is not asked to end with its parent: the parent it
 /// would watch is the thread of the tool that started the contained step, whose end would kill a long launch at random;
@@ -79,15 +79,6 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
     /// <summary>The child's own temporary directory is bound in the system's one's place.</summary>
     public bool OwnTemp => false;
 
-    /// <summary>The isolated shell becomes bubblewrap in a command's place.</summary>
-    public bool TakesHandedCommands => true;
-
-    /// <summary>
-    /// None: nothing is started inside a layer of bubblewrap's - a program's outer layer holds the program alone - so none
-    /// is tried.
-    /// </summary>
-    public string? Unnested => null;
-
     /// <inheritdoc/>
     public (string Program, IReadOnlyList<string> Arguments) Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
     {
@@ -95,7 +86,7 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
         ArgumentException.ThrowIfNullOrWhiteSpace(program);
         ArgumentNullException.ThrowIfNull(arguments);
 
-        // Every layer allows no further namespace, a program's outer layer among them: nothing is started inside one.
+        // Every layer allows no further namespace, a Claude Code launch's among them: nothing is started inside one.
         List<string> line = ["--unshare-user", "--disable-userns", "--unshare-pid"];
         line.AddRange(
         [

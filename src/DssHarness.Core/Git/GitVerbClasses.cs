@@ -135,9 +135,11 @@ public static class GitVerbClasses
     /// <summary>
     /// What the command line of each verb that opens no name of the work tree of its own (<see cref="TreelessReaders"/>,
     /// <see cref="TreelessVerbs"/>) names for it to open - a file it reads or writes, a repository it reaches at a path on
-    /// this machine, where git's own grammar reads a word as one (<see cref="GitRepositoryWords"/>): a configured remote's
-    /// name its addresses, a refspec or a subcommand's word nothing - by its forms (<see cref="GitNamedForm"/>); every other
-    /// such verb names nothing it opens. A form that names nothing opens no name of the work tree, and meets the mirror of
+    /// this machine, where git's own grammar reads a word as one (<see cref="GitRepositoryWords"/>): a remote's or a group's
+    /// name the addresses git gives it, a refspec or a subcommand's word nothing, and where no word names one the remotes git
+    /// reaches by default - by its forms (<see cref="GitNamedForm"/>); every other such verb names nothing it opens. With them
+    /// the one writer of the work tree that reaches repositories by its own fetch, <c>pull</c>, by the same grammar: what it
+    /// names is weighed as theirs is, its tree met as a writer's ever is. A form that names nothing opens no name of the work tree, and meets the mirror of
     /// the git directories alone; one that names
     /// anything meets the sync its names need (<see cref="GitMirrors"/>) - a name of the work tree met over the mirror's
     /// work tree, synced and listed as a writer's is, and one that leads out of the tree from where it is asked, or names
@@ -147,21 +149,31 @@ public static class GitVerbClasses
     public static IReadOnlyDictionary<string, GitNamedForm> NamingForms { get; } = new Dictionary<string, GitNamedForm>(StringComparer.Ordinal)
     {
         ["rev-parse"] = new(["--resolve-git-dir"]), // a directory it reads as a git directory
-        ["ls-remote"] = new([], Repository: new(["--upload-pack", "--exec", "--sort", "-o", "--server-option"])), // the repository, then patterns
+        ["ls-remote"] = new([], Repository: new(["--upload-pack", "--exec", "--sort", "-o", "--server-option"], Unnamed: GitRemoteDefault.Fetch)), // the repository, then patterns; none, the branch's remote
         ["config"] = new(["--file", "-f"]), // the file it reads or writes
         ["index-pack"] = new(["-o"], Operands: true), // the pack it is handed, the index it writes
         ["pack-objects"] = new([], Operands: true), // the base of the names of the packs it writes
         ["remote"] = new([], Repository: new([], Subcommands: new Dictionary<string, GitRepositoryWords>(StringComparer.Ordinal)
         {
-            ["add"] = new(["-t", "--track", "-m", "--master"], At: 1, Remote: false), // a name, then the address it adds, which -f fetches
+            ["add"] = new(["-t", "--track", "-m", "--master"], At: 1, Lookup: GitWordLookup.Address), // a name, then the address it adds, which -f fetches
             ["show"] = new([], Every: true), // the remotes it asks
             ["prune"] = new([], Every: true), // the remotes it asks
             ["set-head"] = new([]), // the remote it asks, with -a
+            ["update"] = new([], Every: true, Lookup: GitWordLookup.Configured, Unnamed: GitRemoteDefault.Update), // the remotes and groups it fetches; none, the group default, else every remote
         })), // a subcommand, then by its own grammar
         ["fetch"] = new([], Repository: new(
-            ["--upload-pack", "-j", "--jobs", "--depth", "--shallow-since", "--shallow-exclude", "--deepen", "--submodule-prefix", "--recurse-submodules-default", "--refmap", "-o", "--server-option", "--negotiation-tip", "--filter"],
-            None: ["--all", "--multiple", "-m"])), // the repository, then refspecs; with --all or --multiple, configured remotes and groups alone
-        ["push"] = new(["--repo"], Repository: new(["--receive-pack", "--exec", "-o", "--push-option", "--recurse-submodules"])), // the repository, then refspecs
+            ["--upload-pack", "-j", "--jobs", "--depth", "--shallow-since", "--shallow-exclude", "--deepen", "--submodule-prefix", "--recurse-submodules-default", "--refmap", "-o", "--server-option", "--negotiation-tip", "--negotiation-restrict", "--negotiation-include", "--filter"],
+            Lookup: GitWordLookup.RemoteOrGroup,
+            All: ["--all"],
+            Configured: ["--multiple", "-m"],
+            Unnamed: GitRemoteDefault.Fetch)), // the repository or group, then refspecs; with --multiple, configured remotes and groups alone; --all, every remote; none, the branch's remote
+        ["push"] = new(["--repo"], Repository: new(["--receive-pack", "--exec", "-o", "--push-option", "--recurse-submodules"], Lookup: GitWordLookup.RemoteOrGroup, Unnamed: GitRemoteDefault.Push, Push: true)), // the repository or group, then refspecs; none, the branch's push remote
+        ["pull"] = new([], Repository: new(
+            ["--upload-pack", "--depth", "--shallow-since", "--shallow-exclude", "--deepen", "--refmap", "-o", "--server-option", "--negotiation-tip", "--negotiation-restrict", "--negotiation-include", "--filter", "-s", "--strategy", "-X", "--strategy-option", "--cleanup"],
+            Lookup: GitWordLookup.RemoteOrGroup,
+            All: ["--all"],
+            Unnamed: GitRemoteDefault.Fetch,
+            Unsure: ["-j", "--jobs"])), // a writer: the repository or group its fetch reaches, then refspecs; --all, every remote; none, the branch's remote
         ["init"] = new([], Always: true), // the repository it makes, where it is asked
         ["worktree"] = new([], Always: true), // a tree its command line names
         ["merge-file"] = new([], Operands: true), // the three files it merges, the first written
@@ -254,15 +266,15 @@ public sealed record GitNamedForm(IReadOnlyList<string> Options, bool Operands =
 
 /// <summary>
 /// Which words of a verb that reaches repositories name one it reaches, by git's own grammar
-/// (<see cref="GitNamedForm.Repository"/>), besides the options of its form (<see cref="GitNamedForm.Options"/>): the operand
-/// at <paramref name="At"/>, or every one from it on, counted past its options and the values they take - and none where an
-/// option of <paramref name="None"/> is given, with which git takes its operands for configured remotes and groups alone and
-/// refuses any other. Where it has subcommands, its first operand names one, whose own grammar reads the words after it, and
-/// a subcommand not listed reaches none by what it names. Every other operand - a refspec, a pattern, a subcommand's word, a
-/// remote's name a subcommand reads its configuration by, an address it only writes there - names no repository. A word git
-/// looks up first as a remote's name (<paramref name="Remote"/>, <see cref="GitRemotes.MayNameRemote"/>) names the
-/// addresses the repository's configuration gives that remote (<see cref="GitRemotes.Addresses"/>), and the path it spells
-/// only where it gives none.
+/// (<see cref="GitNamedForm.Repository"/>), besides the options of its form (<see cref="GitNamedForm.Options"/>), and what
+/// it reaches where they name none: the operand at <paramref name="At"/>, or every one from it on, counted past its options
+/// and the values they take, each looked up as <paramref name="Lookup"/> says - as a configured remote or group alone where
+/// an option of <paramref name="Configured"/> is given; every configured remote its skip settings leave where an option of
+/// <paramref name="All"/> is; and where no word names one, what git reaches then (<paramref name="Unnamed"/>). Where it has
+/// subcommands, its first operand names one, whose own grammar reads the words after it, and a subcommand not listed
+/// reaches none. Every other operand - a refspec, a pattern, a subcommand's word, a remote's name a subcommand reads or
+/// writes its configuration by - names no repository. Which addresses each word and default reaches is git's own answer,
+/// asked of git (<see cref="GitRemotes.Chosen"/>).
 /// </summary>
 /// <param name="Valued">
 /// The options that take a value, as the next word where it is neither glued nor after a <c>=</c>, which names nothing it
@@ -270,7 +282,24 @@ public sealed record GitNamedForm(IReadOnlyList<string> Options, bool Operands =
 /// </param>
 /// <param name="At">The operand that names the repository, counted from zero.</param>
 /// <param name="Every">Whether every operand from <paramref name="At"/> on names one.</param>
-/// <param name="Remote">Whether git looks each such word up first as a configured remote's name.</param>
-/// <param name="None">The options with which no operand names a repository: each as <paramref name="Valued"/> spells one; none where null.</param>
+/// <param name="Lookup">How git looks each such word up: a remote's name first, a group's too, a configured remote or group alone, or an address alone.</param>
+/// <param name="All">The options with which git reaches every configured remote its skip settings leave: each as <paramref name="Valued"/> spells one; none where null.</param>
+/// <param name="Configured">The options with which git takes each operand for a configured remote or group alone, and refuses any other: each as <paramref name="Valued"/> spells one; none where null.</param>
+/// <param name="Unnamed">What git reaches where no word names a repository.</param>
+/// <param name="Push">Whether it reaches the addresses a remote pushes to, weighed beside the one it fetches from.</param>
+/// <param name="Unsure">
+/// The options whose value one git takes from the next word and another only glued (<c>pull</c>'s <c>-j</c>): given alone,
+/// the count of the operands from there is not known, and every one from there is weighed; none where null.
+/// </param>
 /// <param name="Subcommands">The subcommands its first operand names that reach a repository by what they name, each with its grammar; none where null.</param>
-public sealed record GitRepositoryWords(IReadOnlyList<string> Valued, int At = 0, bool Every = false, bool Remote = true, IReadOnlyList<string>? None = null, IReadOnlyDictionary<string, GitRepositoryWords>? Subcommands = null);
+public sealed record GitRepositoryWords(
+    IReadOnlyList<string> Valued,
+    int At = 0,
+    bool Every = false,
+    GitWordLookup Lookup = GitWordLookup.Remote,
+    IReadOnlyList<string>? All = null,
+    IReadOnlyList<string>? Configured = null,
+    GitRemoteDefault Unnamed = GitRemoteDefault.None,
+    bool Push = false,
+    IReadOnlyList<string>? Unsure = null,
+    IReadOnlyDictionary<string, GitRepositoryWords>? Subcommands = null);

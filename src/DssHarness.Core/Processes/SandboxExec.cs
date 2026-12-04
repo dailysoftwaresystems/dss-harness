@@ -162,15 +162,6 @@ public sealed class SandboxExec(string version, Func<string, string> realPath) :
     /// <summary>The child's own temporary directory is written and named to it; the system's stays read-only.</summary>
     public bool OwnTemp => false;
 
-    /// <summary>The isolated shell becomes the sandbox in a command's place.</summary>
-    public bool TakesHandedCommands => true;
-
-    /// <summary>Why a program that would run in an outer layer of its own - a Claude Code launch - runs outside the sandbox.</summary>
-    public const string NoSandboxInside = "macOS starts no sandbox inside another";
-
-    /// <summary>macOS starts no sandbox inside another, so a program that would run in an outer layer of its own runs outside every one.</summary>
-    public string? Unnested => NoSandboxInside;
-
     /// <inheritdoc/>
     public (string Program, IReadOnlyList<string> Arguments) Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
     {

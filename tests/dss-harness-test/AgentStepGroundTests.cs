@@ -4,6 +4,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Repository;
 
 namespace DssHarness.Tests;
 
@@ -286,6 +287,30 @@ public sealed class AgentStepGroundTests
         {
             Assert.Equal(AgentPolicyAnswer.Allow, policy.Write(path));
         }
+    }
+
+    /// <summary>
+    /// On Linux, which tells two spellings of a name apart letter by letter, an agent's worktree spelt in another letter
+    /// case than the main checkout is another tree, by the one rule of whether two paths are one place
+    /// (<see cref="HeldDirectory.NamesCompared"/>): the step's ground keeps both trees and seals the tool's state under each.
+    /// </summary>
+    [Fact]
+    public void AWorktreeSpeltInAnotherCaseThanTheMainCheckout_IsAnotherTree_ItsStateSealed_WhereTheSystemTellsTheCasesApart()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux tells two spellings of a name apart letter by letter.");
+
+        var ground = AgentStepGround.Of(
+            new HarnessConfig(),
+            Definition(),
+            Step(),
+            new AgentWorkspace("/src/App", "/src/app/.o/r1/agents/a1/work", "/src/app", [], "/src/App", "/src/app/.o/r1"),
+            webSearchGiven: false,
+            claudeDirectories: [], credentialPlaces: []);
+
+        Assert.Equal(["/src/App", "/src/app"], ground.Trees);
+        Assert.Equal(
+            [.. HarnessLayout.StatePathsUnder("/src/App", WorktreeSettings.DefaultRoot), .. HarnessLayout.StatePathsUnder("/src/app", WorktreeSettings.DefaultRoot)],
+            ground.StateDirectories);
     }
 
     /// <summary>A workspace over a worktree, the shape most of the tests use.</summary>

@@ -98,10 +98,10 @@ public static partial class HelpTopics
             + "its records under `steps/run/advice/<n>/`), and an attempt a crash cut off has its measure completed at the resume from the step's stored "
             + "stream"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/<launch>-{Agents.Isolation.AgentIsolation.ClaudeCodeTempDirectory}/",
-            "ignored; the temporary directory of a claude-code launch's own process where an outer layer of bubblewrap "
-            + "holds it, one directory a launch, named by a hash of the launch's own directory - made by its client, its "
-            + "/tmp and its CLAUDE_CODE_TMPDIR - held for the run's life and never in the user's own places; taken away "
-            + "whole with the run's directory"),
+            "ignored; the temporary directory of a claude-code launch's own process where a mechanism holds it, one "
+            + "directory a launch, named by a hash of the launch's own directory - made by its client, its TMPDIR and its "
+            + "CLAUDE_CODE_TMPDIR, its /tmp under bubblewrap - held for the run's life and never in the user's own places; "
+            + "taken away whole with the run's directory"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/{OrchestratorLayout.RerunCopyName}[-<agent>]/",
             "ignored; the copy of the main tree, or of an agent's tree, that red tests are run again in without one work "
             + "item's changes: a worktree of the commit the tree stands on, made again where that moves, holding what git "

@@ -350,7 +350,7 @@ public sealed class AgentRepositoriesTests
             pins.Pin(root, store, store, written: [root]);
         }
 
-        var locator = new Core.Repository.RepositoryLocator(harness.GitClient, harness.FileSystem, harness.Platform, pins);
+        var locator = new Core.Repository.RepositoryLocator(harness.GitClient, harness.FileSystem, pins);
 
         if (!written)
         {
@@ -763,7 +763,7 @@ public sealed class AgentRepositoriesTests
             TestLinks.DirectoryLink(trees, modules);
         }
 
-        var made = await (linkedAfterTheLook ? new AgentRepositories(harness.GitClient, linking, harness.Platform) : Repositories(harness)).MakeAsync(main, Address, path, Token);
+        var made = await (linkedAfterTheLook ? new AgentRepositories(harness.GitClient, linking) : Repositories(harness)).MakeAsync(main, Address, path, Token);
 
         Assert.Equal(
             linkedAfterTheLook
@@ -792,7 +792,7 @@ public sealed class AgentRepositoriesTests
         var trees = Path.GetFullPath(Path.Combine(main, "trees"));
         var path = Path.Combine(trees, "o1", "a");
         var linking = new LinksAtTheFirstMakingHold(harness.FileSystem, () => TestLinks.DirectoryLink(trees, modules));
-        var repositories = new AgentRepositories(harness.GitClient, linking, harness.Platform);
+        var repositories = new AgentRepositories(harness.GitClient, linking);
 
         var made = await repositories.MakeAsync(main, Address, path, Token);
 
@@ -867,7 +867,7 @@ public sealed class AgentRepositoriesTests
     }
 
     private static AgentRepositories Repositories(HarnessFactory harness, IGitClient? gitClient = null)
-        => new(gitClient ?? harness.GitClient, harness.FileSystem, harness.Platform);
+        => new(gitClient ?? harness.GitClient, harness.FileSystem);
 
     /// <summary>The main checkout as git spells it, and where its agent's repository goes below it, with its parent made.</summary>
     private static async Task<(string Main, string Path)> PlaceAsync(HarnessFactory harness, TempDirectory temp)

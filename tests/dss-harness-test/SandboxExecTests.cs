@@ -1,3 +1,4 @@
+using DssHarness.Core.Agents.ClaudeCode;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
@@ -10,7 +11,8 @@ namespace DssHarness.Tests;
 /// sandbox run for real on macOS: the probe proves it once for the process, and a step's leg work over a real repository
 /// keeps a command inside from a credential slot's file, every place the user keeps credentials in but ssh's known_hosts
 /// and config, git's hooks, the tool's state, the run's records and
-/// every directory above them, while it writes its worktree and git stages there. The real tests are skipped where this
+/// every directory above them, while it writes its worktree and git stages there; and a Claude Code launch's own process
+/// runs inside it, its record naming it, writing its own places alone. The real tests are skipped where this
 /// is not macOS, and where the sandbox does not prove itself - failed instead where the machine says it holds every
 /// build tool, as the continuous integration runners do.
 /// </summary>
@@ -51,8 +53,8 @@ public sealed class SandboxExecTests
 
         Assert.Equal(("/usr/bin/sandbox-exec", "sandbox-exec", "15.3"), (program, mechanism.Name, mechanism.Version));
         Assert.Equal(
-            (true, false, (string?)null, (string?)null, true, false, true, SandboxExec.NoSandboxInside),
-            (mechanism.HoldsEveryCase, mechanism.Scoped, mechanism.Leaves, mechanism.AnchorCost, mechanism.HoldsAnAbsentFile, mechanism.OwnTemp, mechanism.TakesHandedCommands, mechanism.Unnested));
+            (true, false, (string?)null, (string?)null, true, false),
+            (mechanism.HoldsEveryCase, mechanism.Scoped, mechanism.Leaves, mechanism.AnchorCost, mechanism.HoldsAnAbsentFile, mechanism.OwnTemp));
         Assert.Equal(
             [
                 "-p",
@@ -289,8 +291,8 @@ public sealed class SandboxExecTests
     /// sandbox, which macOS starts no other inside - each said with what would give one, and nothing started.
     /// </summary>
     [Theory]
-    [InlineData(false, false, "macOS's sandbox ('/usr/bin/sandbox-exec') is not on this machine", "set agentPolicy.isolation to \"preferred\" to run agents with no isolation of the operating system's, said at every launch")]
-    [InlineData(true, true, "this process already runs inside a sandbox of macOS's, which starts no sandbox inside another", "run this tool outside every sandbox - not from inside another agent's or an application's, or set agentPolicy.isolation to \"preferred\" to run agents with no isolation of the operating system's, said at every launch")]
+    [InlineData(false, false, "macOS's sandbox ('/usr/bin/sandbox-exec') is not on this machine", "set agentPolicy.isolation to \"preferred\" to build, test and run what the agents write with no isolation of the operating system's, said each time")]
+    [InlineData(true, true, "this process already runs inside a sandbox of macOS's, which starts no sandbox inside another", "run this tool outside every sandbox - not from inside another agent's or an application's, or set agentPolicy.isolation to \"preferred\" to build, test and run what the agents write with no isolation of the operating system's, said each time")]
     public async Task OnMacOs_NoProgramOrASandboxAlready_IsNoMechanism_SayingWhyAndTheRemedy(bool there, bool inside, string why, string remedy)
     {
         var runner = new ProbeRunner(Holding);
@@ -309,7 +311,7 @@ public sealed class SandboxExecTests
     [Fact]
     public async Task OnMacOs_ATrialThatDoesNotHold_IsNoMechanism_SayingHow()
     {
-        const string Remedy = "check that the sandbox runs here ('/usr/bin/sandbox-exec -p \"(version 1)(allow default)\" /usr/bin/true'), or set agentPolicy.isolation to \"preferred\" to run agents with no isolation of the operating system's, said at every launch";
+        const string Remedy = "check that the sandbox runs here ('/usr/bin/sandbox-exec -p \"(version 1)(allow default)\" /usr/bin/true'), or set agentPolicy.isolation to \"preferred\" to build, test and run what the agents write with no isolation of the operating system's, said each time";
 
         using var tree = new TempDirectory();
 
@@ -380,6 +382,47 @@ public sealed class SandboxExecTests
         Assert.Equal((0, "made"), (worked.ExitCode, await File.ReadAllTextAsync(made, Token)));
         Assert.Equal(0, staged.ExitCode);
         Assert.Equal(["made.txt"], (await launch.Kit.Harness.GitClient.RunAsync(launch.Worktree, ["diff", "--cached", "--name-only"], cancellationToken: Token)).OutputLines);
+    }
+
+    /// <summary>
+    /// A Claude Code launch's whole process runs inside the sandbox, in the launch's one profile, and its record names the
+    /// sandbox: a command run as that process runs - in the profile itself - reads no file of a credential slot and writes
+    /// neither git's hooks nor anything of the launch's own records, its settings among them, the sandbox refusing each,
+    /// but writes Claude Code's own directory and its own temporary directory in the run's temp.
+    /// </summary>
+    [Fact]
+    public async Task AClaudeCodeLaunch_RunsInsideTheSandbox_ItsRecordNamingIt_WritingItsOwnPlacesAlone()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var platform = RealIsolation.Platform();
+        await ProvedAsync(platform, temp.Path);
+        var launch = await RealIsolation.StepLaunchAsync(temp, home, platform);
+        var claudeCode = Assert.IsType<ProcessIsolation>(launch.ClaudeCode);
+        var hook = Path.Combine(launch.Kit.Main, ".git", "hooks", "pre-commit");
+        var settings = Path.Combine(launch.Directory, ClaudeLaunch.SettingsFileName);
+        var planted = Path.Combine(launch.Directory, "planted");
+        var written = Path.Combine(launch.Claude, "written");
+        var inTemp = Path.Combine(claudeCode.Profile.Temp!, "w");
+
+        var read = await RealIsolation.InsideAsync(claudeCode, launch.Worktree, "/bin/sh", "-c", "cat \"$1\"", "sh", launch.Canary);
+        var sealedWrites = new[] { hook, settings, planted }.Select(place => (place, RealIsolation.InsideAsync(claudeCode, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", place))).ToList();
+        var own = await RealIsolation.InsideAsync(claudeCode, launch.Worktree, "/bin/sh", "-c", ": > \"$1\" && : > \"$2\"", "sh", written, inTemp);
+
+        Assert.Equal((SandboxExec.MechanismName, SandboxExec.MechanismName, (string?)null), (claudeCode.Mechanism.Name, launch.Record!.Mechanism, launch.Record.None));
+        Assert.Equal((1, string.Empty), (read.ExitCode, read.StandardOutput));
+        Assert.Contains("Operation not permitted", read.StandardError, StringComparison.Ordinal);
+
+        foreach (var (place, writing) in sealedWrites)
+        {
+            var result = await writing;
+
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.True(result.StandardError.Contains("Operation not permitted", StringComparison.Ordinal), $"{place}: {result.StandardError}");
+            Assert.False(File.Exists(place), place);
+        }
+
+        Assert.Equal((0, true, true), (own.ExitCode, File.Exists(written), File.Exists(inTemp)));
     }
 
     /// <summary>

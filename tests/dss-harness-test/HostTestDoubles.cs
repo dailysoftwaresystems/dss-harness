@@ -748,7 +748,7 @@ internal static class HostDoubles
             _ => throw new ArgumentOutOfRangeException(nameof(current), current, "Only Windows, Linux and macOS stand-ins are needed."),
         });
         platform.Processor.Returns(processor);
-        platform.PathComparison.Returns(current == PlatformId.Windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        platform.PathComparison.Returns(current == PlatformId.Linux ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
         platform.HomeDirectory.Returns(home ?? TestHost.TemporaryRoot);
         platform.AccountHome.Returns(account ?? home ?? TestHost.AccountHome);
         return platform;

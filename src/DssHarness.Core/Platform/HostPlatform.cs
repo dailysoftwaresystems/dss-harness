@@ -45,9 +45,8 @@ public sealed class HostPlatform : IHostPlatform
     /// <inheritdoc />
     public bool IsPrivilegedProcess => Environment.IsPrivilegedProcess;
 
-    public StringComparison PathComparison => Current == PlatformId.Windows
-        ? StringComparison.OrdinalIgnoreCase
-        : StringComparison.Ordinal;
+    /// <inheritdoc />
+    public StringComparison PathComparison => FileSystem.HeldDirectory.NamesCompared;
 
     public int? MaxPathLength => Current == PlatformId.Windows ? WindowsMaxPath : null;
 

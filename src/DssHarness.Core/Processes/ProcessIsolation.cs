@@ -48,13 +48,6 @@ public sealed record IsolationProfile(IReadOnlyList<IsolatedPath> Hidden, IReadO
     public IReadOnlyList<KeyValuePair<string, string>> Environment { get; init; } = [];
 
     /// <summary>
-    /// Whether the child is a program's outer layer, which holds the program alone - a Claude Code launch's own process:
-    /// nothing is started inside it, for the program it holds runs no command of the agent's, so it allows no further
-    /// namespace, as every layer does. False for every other child.
-    /// </summary>
-    public bool Outer { get; init; }
-
-    /// <summary>
     /// The Unix sockets outside the child reaches, each alone wherever it stands - inside a hidden place or the system's
     /// temporary directory among them: a push's SSH agent's. None for an agent's launch.
     /// </summary>
@@ -197,24 +190,11 @@ public interface IIsolationMechanism
     bool HoldsAnAbsentFile { get; }
 
     /// <summary>
-    /// Whether the mechanism gives the child a temporary directory of its own, removed with it - so a profile names none
-    /// (<see cref="IsolationProfile.Temp"/>) and sets no variable for one.
+    /// Whether the mechanism gives the child a temporary directory of its own, removed with it - so an execution's profile
+    /// names none (<see cref="IsolationProfile.Temp"/>) and sets no variable for one. A Claude Code launch's names its own
+    /// all the same, in the run's temp, for Claude Code to keep what it leaves there with the run.
     /// </summary>
     bool OwnTemp { get; }
-
-    /// <summary>
-    /// Whether the mechanism becomes each program this tool starts inside it in the program's place (bubblewrap, macOS's
-    /// sandbox), rather than a whole program running inside one placement of it (MXC's container) - so a launch of Claude
-    /// Code runs in an outer layer of its own where it does, and whole inside where it does not.
-    /// </summary>
-    bool TakesHandedCommands { get; }
-
-    /// <summary>
-    /// Why a program inside the mechanism cannot be held inside it as an outer layer of its own, tighter over it - macOS's
-    /// sandbox starts none inside another - so a program that runs in an outer layer where the mechanism holds one (a
-    /// Claude Code launch) runs outside every layer instead, with the user's rights; null where it can.
-    /// </summary>
-    string? Unnested { get; }
 
     /// <summary>
     /// The command line that runs <paramref name="program"/> with <paramref name="arguments"/> inside

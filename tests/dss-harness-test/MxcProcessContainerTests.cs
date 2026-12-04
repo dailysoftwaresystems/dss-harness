@@ -22,7 +22,7 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class MxcProcessContainerTests
 {
-    private const string OrPreferred = ", or set agentPolicy.isolation to \"preferred\" to run agents with no isolation of the operating system's, said at every launch";
+    private const string OrPreferred = ", or set agentPolicy.isolation to \"preferred\" to build, test and run what the agents write with no isolation of the operating system's, said each time";
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -60,8 +60,8 @@ public sealed class MxcProcessContainerTests
             ],
             arguments);
         Assert.Equal(
-            (true, false, (string?)null, MxcProcessContainer.AnchorReadAlone, true, true, false, "MXC's container takes no command handed to it"),
-            (mechanism.HoldsEveryCase, mechanism.Scoped, mechanism.Leaves, mechanism.AnchorCost, mechanism.HoldsAnAbsentFile, mechanism.OwnTemp, mechanism.TakesHandedCommands, mechanism.Unnested));
+            (true, false, (string?)null, MxcProcessContainer.AnchorReadAlone, true, true),
+            (mechanism.HoldsEveryCase, mechanism.Scoped, mechanism.Leaves, mechanism.AnchorCost, mechanism.HoldsAnAbsentFile, mechanism.OwnTemp));
     }
 
     /// <summary>
@@ -509,6 +509,9 @@ public sealed class MxcProcessContainerTests
         var launched = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], []), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
         var whole = Assert.IsType<ProcessIsolation>(launched.ForClaudeCode);
 
+        // Claude Code's own temporary directory, made as the launch's client makes it before its process starts.
+        Directory.CreateDirectory(whole.Profile.Temp!);
+
         foreach (var anchor in new[] { Path.Combine(kit.Main, ".git"), Path.Combine(kit.Main, HarnessLayout.DirectoryName) })
         {
             var moved = await RealIsolation.InsideAsync(whole, kit.Main, Interpreter, "/d", "/c", "move", anchor, anchor + "-moved");
@@ -571,7 +574,10 @@ public sealed class MxcProcessContainerTests
         var launched = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], []), main, SideTaskLayout.Of(layout, "one").Directory, Token);
         var whole = Assert.IsType<ProcessIsolation>(launched.ForClaudeCode);
 
-        Assert.False(launched.Refused);
+        // Claude Code's own temporary directory, made as the launch's client makes it before its process starts.
+        Directory.CreateDirectory(whole.Profile.Temp!);
+
+        Assert.NotNull(launched.Mechanism);
         Assert.False(File.Exists(pointer), pointer);
 
         var planted = await RealIsolation.InsideAsync(whole, main, Interpreter, "/d", "/c", "type", "nul", ">", pointer);

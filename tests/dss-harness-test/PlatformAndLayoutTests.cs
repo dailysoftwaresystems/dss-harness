@@ -43,12 +43,17 @@ public sealed class HostPlatformTests
         Assert.Equal(Running == PlatformId.Windows ? 260 : null, new HostPlatform().MaxPathLength);
     }
 
+    /// <summary>
+    /// The machine's comparison of paths is the one rule of whether two paths are one place
+    /// (<see cref="HeldDirectory.NamesCompared"/>): letter by letter on Linux alone, in any case on Windows, macOS and any
+    /// other system.
+    /// </summary>
     [Fact]
-    public void PathComparison_IgnoresCase_OnlyOnWindows()
+    public void PathComparison_IsTheOneRuleOfOnePlace_LetterByLetterOnLinuxAlone()
     {
-        var expected = Running == PlatformId.Windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var expected = Running == PlatformId.Linux ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
-        Assert.Equal(expected, new HostPlatform().PathComparison);
+        Assert.Equal((expected, expected), (new HostPlatform().PathComparison, HeldDirectory.NamesCompared));
     }
 
     [Fact]

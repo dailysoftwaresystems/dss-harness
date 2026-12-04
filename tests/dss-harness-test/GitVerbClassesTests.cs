@@ -113,30 +113,39 @@ public sealed class GitVerbClassesTests
     /// <summary>
     /// What the command line of each verb that opens no name of the work tree of its own names for it to open, whole: each
     /// such verb's options whose value is a name, whether its operands are names, which of its words name repositories by
-    /// git's own grammar - the operand, the options that take a value as the next word, those with which none does, its
-    /// subcommands that reach one and whether git looks a word up as a remote's name first - whether every form opens the
-    /// tree, and the options that let its input name what it opens - each verb one that reads the git directory alone or may
-    /// write it.
+    /// git's own grammar - the operand, how git looks it up, the options that take a value as the next word, those that
+    /// reach every remote and those that take each operand for a configured remote or group alone, what git reaches where
+    /// none names one, whether it pushes, the options whose value one git takes from the next word and another only glued,
+    /// and its subcommands that reach one - whether every form opens the tree, and the options that let its input name what
+    /// it opens - each verb one that reads the git directory alone or may write it, but pull, the one writer of the work
+    /// tree that reaches repositories by its own fetch.
     /// </summary>
     [Fact]
     public void TheNamingForms_AreTheseForms()
     {
-        Assert.Empty(GitVerbClasses.NamingForms.Keys.Except([.. GitVerbClasses.TreelessReaders, .. GitVerbClasses.TreelessVerbs], StringComparer.Ordinal));
+        Assert.Equal(["pull"], GitVerbClasses.NamingForms.Keys.Except([.. GitVerbClasses.TreelessReaders, .. GitVerbClasses.TreelessVerbs], StringComparer.Ordinal));
+        Assert.Contains("pull", GitVerbClasses.TreeWriters);
         Assert.Equal(
             [
                 "config: --file -f",
                 "fast-import: --import-marks --import-marks-if-exists --export-marks --export-pack-edges unweighed --allow-unsafe-features",
-                "fetch: repository operand 0 remote valued --upload-pack -j --jobs --depth --shallow-since --shallow-exclude --deepen "
-                    + "--submodule-prefix --recurse-submodules-default --refmap -o --server-option --negotiation-tip --filter none --all --multiple -m",
+                "fetch: repository operand 0 remote-or-group valued --upload-pack -j --jobs --depth --shallow-since --shallow-exclude --deepen "
+                    + "--submodule-prefix --recurse-submodules-default --refmap -o --server-option --negotiation-tip --negotiation-restrict "
+                    + "--negotiation-include --filter all --all "
+                    + "configured-by --multiple -m unnamed fetch",
                 "index-pack: -o operands",
                 "init: always",
-                "ls-remote: repository operand 0 remote valued --upload-pack --exec --sort -o --server-option",
+                "ls-remote: repository operand 0 remote valued --upload-pack --exec --sort -o --server-option unnamed fetch",
                 "maintenance: --config-file",
                 "merge-file: operands",
                 "notes: --file -F",
                 "pack-objects: operands",
-                "push: --repo repository operand 0 remote valued --receive-pack --exec -o --push-option --recurse-submodules",
-                "remote: repository add (operand 1 valued -t --track -m --master) prune (operands 0.. remote) set-head (operand 0 remote) show (operands 0.. remote)",
+                "pull: repository operand 0 remote-or-group valued --upload-pack --depth --shallow-since --shallow-exclude --deepen --refmap -o "
+                    + "--server-option --negotiation-tip --negotiation-restrict --negotiation-include --filter -s --strategy -X --strategy-option "
+                    + "--cleanup all --all unnamed fetch unsure -j --jobs",
+                "push: --repo repository operand 0 remote-or-group valued --receive-pack --exec -o --push-option --recurse-submodules unnamed push push",
+                "remote: repository add (operand 1 address valued -t --track -m --master) prune (operands 0.. remote) set-head (operand 0 remote) "
+                    + "show (operands 0.. remote) update (operands 0.. configured unnamed update)",
                 "rev-parse: --resolve-git-dir",
                 "tag: --file -F",
                 "unpack-file: always",
@@ -183,11 +192,13 @@ public sealed class GitVerbClassesTests
             else
             {
                 parts.Add(words.Every ? $"operands {words.At}.." : $"operand {words.At}");
-
-                if (words.Remote)
+                parts.Add(words.Lookup switch
                 {
-                    parts.Add("remote");
-                }
+                    GitWordLookup.Remote => "remote",
+                    GitWordLookup.RemoteOrGroup => "remote-or-group",
+                    GitWordLookup.Configured => "configured",
+                    _ => "address",
+                });
             }
 
             if (words.Valued.Count > 0)
@@ -196,10 +207,32 @@ public sealed class GitVerbClassesTests
                 parts.AddRange(words.Valued);
             }
 
-            if (words.None is { } none)
+            if (words.All is { } all)
             {
-                parts.Add("none");
-                parts.AddRange(none);
+                parts.Add("all");
+                parts.AddRange(all);
+            }
+
+            if (words.Configured is { } configured)
+            {
+                parts.Add("configured-by");
+                parts.AddRange(configured);
+            }
+
+            if (words.Unnamed is not GitRemoteDefault.None)
+            {
+                parts.Add($"unnamed {words.Unnamed.ToString().ToLowerInvariant()}");
+            }
+
+            if (words.Push)
+            {
+                parts.Add("push");
+            }
+
+            if (words.Unsure is { } unsure)
+            {
+                parts.Add("unsure");
+                parts.AddRange(unsure);
             }
 
             return string.Join(' ', parts);

@@ -350,8 +350,10 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
 
     /// <summary>
     /// The tool's own state (<see cref="StatePaths"/>) under one tree an agent works over: each place joined to
-    /// <paramref name="tree"/> - a worktrees root configured outside it standing as configured - each once. The one list a
-    /// step's ground and a side-task's guard, so neither reads the tree itself as state.
+    /// <paramref name="tree"/> - a worktrees root configured outside it standing as configured - each once, by the one rule
+    /// of whether two paths are one place (<see cref="FileSystem.HeldDirectory.NamesComparer"/>), so a configured root spelt
+    /// as a slot in another case is a place of its own where the system tells the two apart. The one list a step's ground
+    /// and a side-task's guard, so neither reads the tree itself as state.
     /// </summary>
     /// <param name="tree">The tree's root.</param>
     /// <param name="worktreesRoot">The configured worktrees root.</param>
@@ -359,7 +361,7 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tree);
 
-        return [.. StatePaths(worktreesRoot).Select(path => Path.Combine(tree, path)).Distinct(StringComparer.OrdinalIgnoreCase)];
+        return [.. StatePaths(worktreesRoot).Select(path => Path.Combine(tree, path)).Distinct(FileSystem.HeldDirectory.NamesComparer)];
     }
 
     /// <summary>

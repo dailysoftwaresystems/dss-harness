@@ -166,8 +166,8 @@ public static partial class HelpTopics
         builder.AppendLine("                 is bounded as a leg step is, by its legs' own bounds, the step's");
         builder.AppendLine("                 stallSeconds, timeoutMinutes and budget;");
         builder.AppendLine($"                 isolation, {string.Join(" or ", Agents.Isolation.AgentIsolationMode.Modes)} ({Agents.Isolation.AgentIsolationMode.Required} where nothing is");
-        builder.AppendLine("                 said), whether an agent given run starts where this machine cannot");
-        builder.AppendLine("                 isolate what it runs; hiddenPlaces, more places the");
+        builder.AppendLine("                 said), whether what the agents write is built, tested and run");
+        builder.AppendLine("                 where this machine cannot isolate it; hiddenPlaces, more places the");
         builder.AppendLine("                 user keeps credentials in, each a whole path or one under ~/,");
         builder.AppendLine("                 hidden beside the declared ones, which it never takes away ('help");
         builder.AppendLine("                 agent-clients')");

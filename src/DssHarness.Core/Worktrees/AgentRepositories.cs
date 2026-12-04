@@ -2,7 +2,6 @@ using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Output;
-using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -43,12 +42,10 @@ internal sealed record AgentRepositoryFound(WorktreeAddress Address, string Path
 /// </remarks>
 /// <param name="gitClient">Asks the main checkout and makes the repository.</param>
 /// <param name="fileSystem">Writes the repository's files and takes back one that could not be made.</param>
-/// <param name="platform">How paths compare.</param>
-internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSystem, IHostPlatform platform)
+internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSystem)
 {
     private readonly IGitClient _gitClient = gitClient;
     private readonly IFileSystem _fileSystem = fileSystem;
-    private readonly IHostPlatform _platform = platform;
 
     /// <summary>
     /// Whether the directory at <paramref name="path"/>, which sits at <paramref name="address"/> under the worktrees root, is
@@ -75,7 +72,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
                 mainCheckoutRoot,
                 address,
                 path,
-                () => AgentRepositoryMark.ObjectsOfAsync(_gitClient, _fileSystem, _platform, mainCheckoutRoot, cancellationToken),
+                () => AgentRepositoryMark.ObjectsOfAsync(_gitClient, _fileSystem, mainCheckoutRoot, cancellationToken),
                 cancellationToken).ConfigureAwait(false);
     }
 
@@ -115,7 +112,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             return [];
         }
 
-        var objects = await AgentRepositoryMark.ObjectsOfAsync(_gitClient, _fileSystem, _platform, mainCheckoutRoot, cancellationToken).ConfigureAwait(false);
+        var objects = await AgentRepositoryMark.ObjectsOfAsync(_gitClient, _fileSystem, mainCheckoutRoot, cancellationToken).ConfigureAwait(false);
         var found = new List<AgentRepositoryFound>();
 
         foreach (var candidate in candidates)
@@ -155,7 +152,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         // deleting of trees, which drops what the session knew of it (SessionTrees.Forget): a mark the session kept is the
         // directory's still, which the session serves only while the directory holds its .git - one taken away meanwhile
         // is none, as it is below.
-        var known = SessionTrees.OfSession(_platform.PathComparison);
+        var known = SessionTrees.OfSession();
 
         if (known?.LentMarkOf(path, _fileSystem) is { } kept)
         {
@@ -173,7 +170,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         // became of the directory.
         var borrowed = await objects().ConfigureAwait(false);
 
-        if (!await UnlessTakenAwayAsync(path, () => AgentRepositoryMark.BorrowsAsync(_gitClient, _platform, path, borrowed, cancellationToken)).ConfigureAwait(false))
+        if (!await UnlessTakenAwayAsync(path, () => AgentRepositoryMark.BorrowsAsync(_gitClient, path, borrowed, cancellationToken)).ConfigureAwait(false))
         {
             return false;
         }
@@ -248,7 +245,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         }
 
         // Where the main checkout keeps its objects is what an engine's session asks once of it (AgentRepositoryMark.ObjectsOfAsync).
-        SessionTrees.OfSession(_platform.PathComparison)?.KeepObjects(mainCheckoutRoot, common + "/objects");
+        SessionTrees.OfSession()?.KeepObjects(mainCheckoutRoot, common + "/objects");
 
         var settings = await _gitClient
             .RunAsync(mainCheckoutRoot, ["config", "--null", "--get-regexp", @"^(extensions\.partialclone|core\.worktree|lfs\.storage)$"], cancellationToken: cancellationToken)
@@ -400,7 +397,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             return $"it was checked out at {ReportText.Commit(head)}, and its HEAD reads {(at is null ? "no commit" : ReportText.Commit(at))}";
         }
 
-        return await AgentRepositoryMark.BorrowsAsync(_gitClient, _platform, path, objects, cancellationToken).ConfigureAwait(false)
+        return await AgentRepositoryMark.BorrowsAsync(_gitClient, path, objects, cancellationToken).ConfigureAwait(false)
             ? null
             : $"git does not read the main checkout's objects, '{ReportText.Printable(objects)}', from it";
     }

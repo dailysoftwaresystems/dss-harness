@@ -58,9 +58,9 @@ internal static class RealIsolation
     /// <summary>
     /// A step's launch in its worktree over a real repository: a canary in a credential slot of the main checkout, a Claude
     /// Code directory in <paramref name="home"/> holding a canary of its own, the launch's own directory, the isolation the
-    /// step's leg work over its worktree runs inside and the one a Claude Code launch's whole process runs inside - where
-    /// the mechanism holds one - each built by the one owner of a profile with the mechanism <paramref name="platform"/>
-    /// proved.
+    /// step's leg work over its worktree runs inside and the one a Claude Code launch's whole process runs inside, with what
+    /// the launch's records say of it, each built by the one owner of a profile with the mechanism
+    /// <paramref name="platform"/> proved.
     /// </summary>
     /// <param name="temp">Where the repository is made.</param>
     /// <param name="home">The home the user's git configuration is read under.</param>
@@ -88,18 +88,18 @@ internal static class RealIsolation
         var isolation = new AgentIsolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path));
         var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, launch, Token);
 
-        // The launch's client makes Claude Code's own temporary directory, as its other pre-makes are, where the outer
-        // layer holds its process - in the run's temp, named for the launch.
-        if (isolated.ForClaudeCode is { Profile.Outer: true } outer)
+        // The launch's client makes Claude Code's own temporary directory, as its other pre-makes are, wherever a mechanism
+        // holds its process - in the run's temp, named for the launch.
+        if (isolated.ForClaudeCode is { } claudeCode)
         {
-            Directory.CreateDirectory(outer.Profile.Temp!);
+            Directory.CreateDirectory(claudeCode.Profile.Temp!);
         }
 
         // What the step's leg tools run over its worktree - the repository's own build, tests and runs - is the tool's own
         // execution of the agents' work, held by its own decision.
         var work = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, worktree), kit.Main, Token);
 
-        return new StepLaunch(kit, worktree, canary, launch, Assert.IsType<ProcessIsolation>(work.ForProcess)) { ClaudeCode = isolated.ForClaudeCode, Claude = claude };
+        return new StepLaunch(kit, worktree, canary, launch, Assert.IsType<ProcessIsolation>(work.ForProcess)) { ClaudeCode = isolated.ForClaudeCode, Claude = claude, Record = isolated.Record };
     }
 
     /// <summary>
@@ -162,8 +162,11 @@ internal static class RealIsolation
     /// <param name="Work">The isolation the step's leg work over its worktree runs inside.</param>
     public sealed record StepLaunch(OrchestrationKit Kit, string Worktree, string Canary, string Directory, ProcessIsolation Work)
     {
-        /// <summary>The isolation a Claude Code launch's whole process runs inside; null where it runs outside every layer.</summary>
+        /// <summary>The isolation a Claude Code launch's whole process runs inside; null where there is none.</summary>
         public ProcessIsolation? ClaudeCode { get; init; }
+
+        /// <summary>What the launch's records say of the isolation it ran under.</summary>
+        public AgentIsolationRecord? Record { get; init; }
 
         /// <summary>The Claude Code directory, holding a canary of its own.</summary>
         public string Claude { get; init; } = string.Empty;

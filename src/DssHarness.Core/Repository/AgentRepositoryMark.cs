@@ -2,7 +2,6 @@ using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Output;
-using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Repository;
@@ -104,16 +103,14 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
     /// </summary>
     /// <param name="gitClient">Asks both repositories.</param>
     /// <param name="fileSystem">Looks for the main checkout.</param>
-    /// <param name="platform">How paths compare.</param>
     /// <param name="tree">The marked repository's root.</param>
     /// <param name="workWrites">Whether any live launch's work may write a place, whole (<see cref="GitDirectoryPins.WorkWrites"/>): the main checkout's own mark is read by it.</param>
     /// <param name="cancellationToken">Stops git.</param>
     /// <exception cref="HarnessException">git could not be asked (<see cref="HarnessExit.CommandFailed"/>).</exception>
-    public async Task<string?> NotLentAsync(IGitClient gitClient, IFileSystem fileSystem, IHostPlatform platform, string tree, Func<string, bool> workWrites, CancellationToken cancellationToken)
+    public async Task<string?> NotLentAsync(IGitClient gitClient, IFileSystem fileSystem, string tree, Func<string, bool> workWrites, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
         ArgumentNullException.ThrowIfNull(fileSystem);
-        ArgumentNullException.ThrowIfNull(platform);
 
         if (!Path.IsPathFullyQualified(MainCheckout))
         {
@@ -127,7 +124,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
 
         // A main checkout the engine's session located already is one: no bare repository and no agent's repository, which
         // names another (SessionTrees.IsMainCheckout) - what the three questions below ask, answered by the session.
-        if (SessionTrees.OfSession(platform.PathComparison)?.IsMainCheckout(MainCheckout, fileSystem) is not true)
+        if (SessionTrees.OfSession()?.IsMainCheckout(MainCheckout, fileSystem) is not true)
         {
             var main = await gitClient.GetMainWorktreeAsync(MainCheckout, cancellationToken).ConfigureAwait(false);
 
@@ -141,7 +138,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
                 return "is a bare repository, which has no checkout";
             }
 
-            if (!PathContainment.AreSame(main.Path, MainCheckout, platform.PathComparison))
+            if (!PathContainment.AreSame(main.Path, MainCheckout, HeldDirectory.NamesCompared))
             {
                 return $"is no main checkout: git answers for it with '{ReportText.Printable(main.Path)}'";
             }
@@ -152,9 +149,9 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
             }
         }
 
-        var objects = await ObjectsOfAsync(gitClient, fileSystem, platform, MainCheckout, cancellationToken).ConfigureAwait(false);
+        var objects = await ObjectsOfAsync(gitClient, fileSystem, MainCheckout, cancellationToken).ConfigureAwait(false);
 
-        return await BorrowsAsync(gitClient, platform, tree, objects, cancellationToken).ConfigureAwait(false)
+        return await BorrowsAsync(gitClient, tree, objects, cancellationToken).ConfigureAwait(false)
             ? null
             : $"does not lend it its objects: '{ReportText.Printable(objects)}' is not among the object directories git reads there";
     }
@@ -165,19 +162,16 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
     /// </summary>
     /// <param name="gitClient">Asks git.</param>
     /// <param name="fileSystem">Looks for the checkout's <c>.git</c>, which the session's answer is served while it holds.</param>
-    /// <param name="platform">How paths compare.</param>
     /// <param name="mainCheckout">The checkout.</param>
     /// <param name="cancellationToken">Stops git.</param>
     /// <exception cref="HarnessException">git could not say (<see cref="HarnessExit.CommandFailed"/>).</exception>
-    public static Task<string> ObjectsOfAsync(IGitClient gitClient, IFileSystem fileSystem, IHostPlatform platform, string mainCheckout, CancellationToken cancellationToken)
+    public static Task<string> ObjectsOfAsync(IGitClient gitClient, IFileSystem fileSystem, string mainCheckout, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
         ArgumentNullException.ThrowIfNull(fileSystem);
-        ArgumentNullException.ThrowIfNull(platform);
 
         return SessionTrees.ObjectsAsync(
             mainCheckout,
-            platform.PathComparison,
             fileSystem,
             async () => await CommonDirectoryAsync(gitClient, mainCheckout, "keeps its objects", cancellationToken).ConfigureAwait(false) + "/objects");
     }
@@ -212,15 +206,13 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
     /// directories it borrows from (<c>git count-objects -v</c>'s <c>alternate:</c> lines).
     /// </summary>
     /// <param name="gitClient">Asks git.</param>
-    /// <param name="platform">How paths compare.</param>
     /// <param name="tree">The repository's root.</param>
     /// <param name="objects">The object directory.</param>
     /// <param name="cancellationToken">Stops git.</param>
     /// <exception cref="HarnessException">git could not say (<see cref="HarnessExit.CommandFailed"/>).</exception>
-    public static async Task<bool> BorrowsAsync(IGitClient gitClient, IHostPlatform platform, string tree, string objects, CancellationToken cancellationToken)
+    public static async Task<bool> BorrowsAsync(IGitClient gitClient, string tree, string objects, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
-        ArgumentNullException.ThrowIfNull(platform);
 
         var counted = await gitClient
             .RunAsync(tree, ["-c", "core.quotePath=false", "count-objects", "-v"], cancellationToken: cancellationToken)
@@ -238,7 +230,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
         return counted.OutputLines
             .Where(line => line.StartsWith(Alternate, StringComparison.Ordinal))
             .Select(line => Unquoted(line[Alternate.Length..]))
-            .Any(borrowed => PathContainment.AreSame(Path.GetFullPath(borrowed), Path.GetFullPath(objects), platform.PathComparison));
+            .Any(borrowed => PathContainment.AreSame(Path.GetFullPath(borrowed), Path.GetFullPath(objects), HeldDirectory.NamesCompared));
     }
 
     /// <summary>The last value <paramref name="entries"/> give the key <paramref name="name"/>; empty where they give none.</summary>
