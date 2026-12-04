@@ -129,10 +129,13 @@ public sealed class ToolsDocumentTests
         var sections = Sections(RetiredChapter);
 
         Assert.Equal(AgentTools.RetiredTools.Select(tool => tool.Name), sections.Select(section => section.Name));
-        Assert.All(AgentTools.RetiredTools, tool => Assert.Contains(
-            $"**Refused with:** {tool.Refusal}",
-            sections.Single(section => section.Name == tool.Name).Words,
-            StringComparison.Ordinal));
+        Assert.All(AgentTools.RetiredTools, tool =>
+        {
+            var words = sections.Single(section => section.Name == tool.Name).Words;
+
+            Assert.Contains($"**Refused with:** {tool.Name} is retired: {tool.Gone}; then each part of its work whose tool the step is given - ", words, StringComparison.Ordinal);
+            Assert.Contains($" - {string.Join(", ", tool.DoneBy.Select(job => job.Said))} - and where the step is given none of them, the tools it is given.", words, StringComparison.Ordinal);
+        });
 
         var lines = Page.ReplaceLineEndings("\n").Split('\n');
         var start = Array.IndexOf(lines, $"## {RetiredChapter}");

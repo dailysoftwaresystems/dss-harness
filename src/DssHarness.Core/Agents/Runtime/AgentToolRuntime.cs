@@ -495,14 +495,16 @@ public sealed partial class AgentToolRuntime : IDisposable
     private async Task<Answer> AnswerAsync(AgentToolCallRequest call, CancellationToken cancellationToken)
     {
         // A tool an earlier release gave - a conversation it began may call one, its stored tools declaring it - is refused
-        // saying why it is gone and what does its work now (AgentTools.RetiredTools).
+        // saying why it is gone and which of the step's own tools does its work now (AgentTools.RetiredTools).
         if (!_tools.TryGetValue(call.Name, out var tool))
         {
+            var given = Tools.Select(given => given.Name).ToList();
+
             return Answer.Refused(call.Name, new AgentPolicyAnswer.Denied(
                 ToolsRule,
                 AgentPolicySource.Builtin,
-                AgentTools.Retired(call.Name)?.Refusal
-                    ?? $"'{call.Name}' is no tool this step is given: it is given {string.Join(", ", Tools.Select(given => given.Name))}"));
+                AgentTools.Retired(call.Name)?.Refusal(given)
+                    ?? $"'{call.Name}' is no tool this step is given: {AgentTools.GivenSaid(given)}"));
         }
 
         JsonObject input;

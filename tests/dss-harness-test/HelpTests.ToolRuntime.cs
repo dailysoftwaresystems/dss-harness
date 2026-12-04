@@ -70,7 +70,7 @@ public sealed partial class HelpTests
                 + "does, each bounded as a leg step is - its legs' own bounds, the step's stallSeconds, timeoutMinutes and budget; "
                 + "agentPolicy.commandTimeoutSeconds and maxCommandTimeoutSeconds are retired and refused, and so is a Run(...) rule, each saying "
                 + "what to delete. A call of a tool an earlier release gave - run_command, which a conversation that release began still "
-                + "declares - is refused, saying what does its work now. The environment of harness_read's child, and the claude child's before "
+                + "declares - is refused, saying which of the step's own tools do its work now. The environment of harness_read's child, and the claude child's before "
                 + "its own names are set, loses every name the configuration appoints",
             prose,
             StringComparison.Ordinal);
@@ -193,8 +193,8 @@ public sealed partial class HelpTests
                 + "legs - build, test and run only what `config.json` declares, through the harness's own services as a leg step does, each bounded "
                 + "as a leg step is - its legs' own bounds, the step's `stallSeconds`, `timeoutMinutes` and budget; `agentPolicy.commandTimeoutSeconds` "
                 + "and `maxCommandTimeoutSeconds` are retired and refused, and so is a `Run(...)` rule, each saying what to delete. A call of a tool an "
-                + "earlier release gave - `run_command`, which a conversation that release began still declares - is refused, saying what does its "
-                + "work now ([Agent tools](docs/tools.md#retired-tools)). The environment of `harness_read`'s child, and the `claude` child's, loses "
+                + "earlier release gave - `run_command`, which a conversation that release began still declares - is refused, saying which of the "
+                + "step's own tools do its work now ([Agent tools](docs/tools.md#retired-tools)). The environment of `harness_read`'s child, and the `claude` child's, loses "
                 + "every name the configuration appoints",
             readme,
             StringComparison.Ordinal);

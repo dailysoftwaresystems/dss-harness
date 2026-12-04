@@ -3846,7 +3846,8 @@ its every text refused where the verb's parser would read it as an option or a f
 by too, its lines cut by `CodeFileText.Spans`); no command - the leg tools run what `config.json` declares through the
 services a leg step runs by, bounded as a leg step is, `agentPolicy.commandTimeoutSeconds` and
 `maxCommandTimeoutSeconds` retired and refused by `MisplacedKeys`, a `Run(...)` rule by `AgentRule.Problem`, and a
-call of a tool an earlier release gave answered from `AgentTools.RetiredTools`, which `ClaudeCodeTools.ServedAs` and
+call of a tool an earlier release gave answered from `AgentTools.RetiredTools` - each part of its work by the tool that
+does it now, and of those only the ones the step is given (`AgentRetiredTool.Refusal`) - which `ClaudeCodeTools.ServedAs` and
 `AgentStreamAccount` read a stream that release stored by; a child's environment `AgentChildEnvironment`'s, every name
 the configuration appoints and every secret-shaped one gone but those `agentPolicy.keepEnvironment` gives back
 (`AgentChildSettings`, read from `agentPolicy` by the one builder of each kind of ground - `AgentStepGround` for a

@@ -249,12 +249,40 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var result = await Call(runtime, "run_command", ("program", "git"), ("args", new[] { "status" }));
 
         Assert.Equal((false, false), (result.Ok, result.Ran));
-        Assert.Equal(AgentTools.Retired("run_command")!.Refusal, result.Text);
-        Assert.StartsWith("run_command is retired: no agent runs a command; build with build_leg, test with measure, ", result.Text, StringComparison.Ordinal);
+        var given = runtime.Tools.Select(tool => tool.Name).ToList();
+
+        Assert.Equal(AgentTools.Retired("run_command")!.Refusal(given), result.Text);
+        Assert.All(
+            AgentTools.Retired("run_command")!.DoneBy.Where(job => !given.Contains(job.Tool, StringComparer.Ordinal)),
+            job => Assert.DoesNotContain(job.Tool, result.Text, StringComparison.Ordinal));
 
         var denied = Assert.Single(_events.All.OfType<PermissionDenied>());
         Assert.Equal(("run_command", "run_command", AgentToolRuntime.ToolsRule), (denied.Tool, denied.Subject, denied.Rule));
         Assert.Empty(processes.Started);
+    }
+
+    /// <summary>
+    /// The refusal of a retired tool's call names, of the tools that do its work now, those the step is given alone - the
+    /// leg tools on a step whose repository declares legs and runners, none on one whose repository declares none - and
+    /// where the step is given none of them, the tools it is given, as every refusal that names the step's tools says them.
+    /// </summary>
+    [Fact]
+    public void ARetiredToolsRefusal_NamesOnlyTheToolsTheStepIsGiven()
+    {
+        var retired = AgentTools.Retired("run_command")!;
+
+        Assert.Equal(
+            "run_command is retired: no agent runs a command; build with build_leg, test with measure, run a runner config.json declares with run_runner, read history with git_history and read this tool's own state with harness_read",
+            retired.Refusal(["view_file", "build_leg", "measure", "run_runner", "git_history", "harness_read"]));
+        Assert.Equal(
+            "run_command is retired: no agent runs a command; test with measure",
+            retired.Refusal(["view_file", "measure"]));
+        Assert.Equal(
+            "run_command is retired: no agent runs a command; this step is given none of the tools that do its work now: it is given view_file, find_files",
+            retired.Refusal(["view_file", "find_files"]));
+        Assert.Equal(
+            $"run_command is retired: no agent runs a command; this step is given none of the tools that do its work now: {AgentTools.GivenSaid([])}",
+            retired.Refusal([]));
     }
 
     /// <summary>An input that is no JSON, or does not hold to the tool's schema, fails and says how the tool is called.</summary>

@@ -155,7 +155,8 @@ public sealed class ToolLoopTests : IDisposable
     /// <summary>
     /// A conversation a release that gave run_command began goes on with the tools it began with, byte for byte -
     /// run_command among them, as every request of it sends them - and a call of it is refused with what the retired table
-    /// says: no agent runs a command, and the leg tools and the reads that do its work now.
+    /// says: no agent runs a command, and those of the step's own tools that do its work now, never one the step is not
+    /// given though the stored tools still declare it.
     /// </summary>
     [Fact]
     public async Task AConversationBegunWithRunCommand_GoesOnWithItsTools_AndACallOfItIsAnsweredRetired()
@@ -177,10 +178,14 @@ public sealed class ToolLoopTests : IDisposable
         Assert.Equal((AgentRunStatus.Completed, "second"), (second.Status, second.FinalText));
         Assert.Equal(3, _chat.Requests.Count);
         Assert.All(_chat.Requests.Skip(1), request => Assert.Equal(earlier.ToJsonString(), request.Tools));
-        Assert.Equal(
-            (false, "run_command is retired: no agent runs a command; build with build_leg, test with measure, run a runner config.json declares with run_runner, read history with git_history and this tool's own reads with harness_read"),
-            Answer(_chat.Requests[2].Messages, "c1"));
-        Assert.Equal(AgentTools.Retired("run_command")!.Refusal, Answer(_chat.Requests[2].Messages, "c1").Text);
+        // Answered by the tools the step is given - those the conversation's first request carried - never one it is not.
+        var offered = JsonNode.Parse(_chat.Requests[0].Tools)!.AsArray().Select(tool => tool!["name"]!.GetValue<string>()).ToList();
+
+        Assert.Equal((false, AgentTools.Retired("run_command")!.Refusal(offered)), Answer(_chat.Requests[2].Messages, "c1"));
+        Assert.StartsWith("run_command is retired: no agent runs a command; ", Answer(_chat.Requests[2].Messages, "c1").Text, StringComparison.Ordinal);
+        Assert.All(
+            AgentTools.Retired("run_command")!.DoneBy.Where(job => !offered.Contains(job.Tool, StringComparer.Ordinal)),
+            job => Assert.DoesNotContain(job.Tool, Answer(_chat.Requests[2].Messages, "c1").Text, StringComparison.Ordinal));
     }
 
     /// <summary>

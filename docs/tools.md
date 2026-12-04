@@ -358,9 +358,10 @@ continuation record's account.
 ### `run_command`
 
 - **Was:** a program run with its arguments (`program`, `args`, `cwd`, `stdin`, `timeout_seconds`), under `run`.
-- **Refused with:** run_command is retired: no agent runs a command; build with build_leg, test with measure, run a
-  runner config.json declares with run_runner, read history with git_history and this tool's own reads with
-  harness_read
+- **Refused with:** run_command is retired: no agent runs a command; then each part of its work whose tool the step is
+  given - build with build_leg, test with measure, run a runner config.json declares with run_runner, read history with
+  git_history, read this tool's own state with harness_read - and where the step is given none of them, the tools it is
+  given. A tool it is not given is never named, for a call of it would only be refused again.
 
 ## How tools are decided
 

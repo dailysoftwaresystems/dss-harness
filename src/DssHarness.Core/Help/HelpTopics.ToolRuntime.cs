@@ -99,7 +99,7 @@ public static partial class HelpTopics
             + "bounds, the step's stallSeconds, timeoutMinutes and budget; agentPolicy.commandTimeoutSeconds and "
             + "maxCommandTimeoutSeconds are retired and refused, and so is a Run(...) rule, each saying what to delete. "
             + $"A call of a tool an earlier release gave - {string.Join(", ", Agents.Runtime.AgentTools.RetiredTools.Select(tool => tool.Name))}, "
-            + "which a conversation that release began still declares - is refused, saying what does its work now. "
+            + "which a conversation that release began still declares - is refused, saying which of the step's own tools do its work now. "
             + $"The environment of {Agents.Runtime.AgentTools.HarnessRead}'s child, and the claude child's before its own names are set, loses every name the "
             + "configuration appoints and every secret-shaped name - ending "
             + $"{string.Join(", ", Agents.AgentChildEnvironment.SecretSuffixes)}, in any case - but those "

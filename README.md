@@ -2484,7 +2484,8 @@ harness's own services as a leg step does, each bounded as a leg step is - its l
 step's `stallSeconds`, `timeoutMinutes` and budget; `agentPolicy.commandTimeoutSeconds` and
 `maxCommandTimeoutSeconds` are retired and refused, and so is a `Run(...)` rule, each saying what to
 delete. A call of a tool an earlier release gave - `run_command`, which a conversation that release
-began still declares - is refused, saying what does its work now ([Agent tools](docs/tools.md#retired-tools)).
+began still declares - is refused, saying which of the step's own tools do its work now
+([Agent tools](docs/tools.md#retired-tools)).
 The environment of `harness_read`'s child, and the `claude` child's, loses every
 name the configuration appoints and every secret-shaped name (ending `_API_KEY`, `_SECRET`,
 `_SECRET_KEY`, `_ACCESS_KEY`, `_PRIVATE_KEY`, `_PASSWORD` or `_TOKEN`) but those
