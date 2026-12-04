@@ -49,6 +49,12 @@ public sealed record AgentToolOffer
     /// <summary>Whether the run is given its measure tool.</summary>
     public bool Measure { get; init; }
 
+    /// <summary>Whether the run is given <c>build_leg</c>.</summary>
+    public bool BuildLeg { get; init; }
+
+    /// <summary>The runners <c>run_runner</c> takes, by name; <see langword="null"/> where the run is given no <c>run_runner</c>.</summary>
+    public IReadOnlyList<string>? Runners { get; init; }
+
     /// <summary>What <paramref name="run"/> gives its tools: the one reading of a run's facts every client offers its tools by.</summary>
     /// <param name="run">The run.</param>
     public static AgentToolOffer Of(AgentRun run)
@@ -65,7 +71,9 @@ public sealed record AgentToolOffer
             Graph = run.Graph is { } graph ? graph.Operations ?? CodebaseGraphTool.Operations(write: true, narrow: false) : null,
             GraphBuilt = run.Graph?.Tool is not null,
             NarrowReads = run.Graph?.Narrow == true,
-            Measure = run.Measure is not null,
+            Measure = run.Legs?.Measure is not null,
+            BuildLeg = run.Legs?.Build is not null,
+            Runners = run.Legs is { RunRunner: not null } legs ? legs.Runners : null,
         };
     }
 }
@@ -145,6 +153,8 @@ public static class AgentTools
     {
         Graph = CodebaseGraphTool.Operations(write: true, narrow: true, pack: true, changes: true, mapPages: 1),
         Measure = true,
+        BuildLeg = true,
+        Runners = [],
     });
 
     /// <summary>
@@ -242,15 +252,22 @@ public static class AgentTools
             // The run's measure tool: a build and a test run, never a read beside others, so alone in its turn and holding a
             // side-task's lock.
             new(AgentMeasureSupport.ToolName, AgentCapability.Run, true, AgentMeasureSupport.Told, AgentMeasureSupport.Asked) { OfTheRun = true },
+
+            // The run's other leg tools, alone in their turns and holding a side-task's lock as measure does: a build alone,
+            // and a runner the configuration declares, its runners named where the offer names them.
+            new(AgentLegCalls.BuildToolName, AgentCapability.Run, true, AgentLegCalls.BuildTold, AgentLegCalls.BuildAsked) { OfTheRun = true },
+            new(AgentLegCalls.RunRunnerToolName, AgentCapability.Run, true, AgentLegCalls.RunRunnerTold, AgentLegCalls.RunRunnerAsked(offer.Runners ?? [])) { OfTheRun = true },
         ];
     }
 
-    /// <summary>Whether <paramref name="offer"/> gives <paramref name="tool"/> beyond its capability: a source to search, a graph, a measure tool.</summary>
+    /// <summary>Whether <paramref name="offer"/> gives <paramref name="tool"/> beyond its capability: a source to search, a graph, a leg tool.</summary>
     private static bool Gives(AgentToolOffer offer, AgentToolDefinition tool) => tool.Name switch
     {
         WebSearch => offer.WebSearch is { Sources: [_, ..] },
         AgentGraphSupport.ToolName => offer.Graph is not null,
         AgentMeasureSupport.ToolName => offer.Measure,
+        AgentLegCalls.BuildToolName => offer.BuildLeg,
+        AgentLegCalls.RunRunnerToolName => offer.Runners is [_, ..],
         _ => true,
     };
 

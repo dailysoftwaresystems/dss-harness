@@ -69,8 +69,9 @@ Where a line says that a step left no output, that thing was not read or did not
    are those of the entry's own `log` file, numbered as that file numbers them.
 2. Where the baseline shows the same failure, its cause is older than the items' work: look for it there first. It is
    yours to put right all the same, for the step has to pass, and it is not reported in `preExisting` too.
-   Find the cause in the code and the configuration, and reproduce it where the repository's tools let you; say in
-   the evidence whether you did.
+   Find the cause in the code and the configuration, and reproduce it where you can - `build_leg` for a build,
+   `measure` for a test, `run_runner` for a runner this run's configuration declares; say in the evidence whether you
+   did.
 3. Decide the course by the cause:
    - **fix**: work items that put it right - at most four, each sized to one builder's cycle, with the paths it owns,
      the tests that show the failure is gone, and its definition of done, by the rule for a definition of done below,

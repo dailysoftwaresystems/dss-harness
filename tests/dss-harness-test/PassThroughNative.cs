@@ -124,6 +124,16 @@ internal sealed class Asking : PassThroughNative
     /// <summary>Each root this was asked to hold, in order: the first thing any walk by handles asks.</summary>
     public List<string> Anchors { get; } = [];
 
+    /// <summary>Each directory this was asked to list, by its path, in order: what a walk or a listing of a mirror costs.</summary>
+    public List<string> Listed { get; } = [];
+
+    public override IReadOnlyList<HeldName> Entries(SafeFileHandle directory, string path)
+    {
+        Listed.Add(path);
+
+        return base.Entries(directory, path);
+    }
+
     public override SafeFileHandle OpenAnchor(string path)
     {
         Anchors.Add(path);
@@ -203,5 +213,41 @@ internal sealed class Asking : PassThroughNative
     {
         ByBytes.Add((asked, HeldName.Escaped(name)));
         call();
+    }
+}
+
+/// <summary>
+/// This system's own way, with each blocking take of a lock told as it starts (<see cref="IHeldNative.Lock"/>): the counted
+/// step every wait for another's hold passes, which a test awaits in place of the wait's own telling - so a break that does
+/// not tell the wait fails an assertion, and one that does not wait ends the take, never a test that waits for ever.
+/// </summary>
+/// <param name="reached">Completed as the first blocking take starts.</param>
+internal sealed class LockWaitReached(TaskCompletionSource reached) : PassThroughNative
+{
+    public override bool Lock(SafeFileHandle file, bool shared, bool wait, string path)
+    {
+        if (wait)
+        {
+            reached.TrySetResult();
+        }
+
+        return base.Lock(file, shared, wait, path);
+    }
+}
+
+/// <summary>A file system that counts how many times each file was opened to read, passing every call on.</summary>
+/// <param name="inner">The file system every call is passed on to.</param>
+internal sealed class ReadCounting(IFileSystem inner) : PassThroughFileSystem(inner)
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _reads = new(StringComparer.Ordinal);
+
+    /// <summary>How many times <paramref name="path"/> was opened to read.</summary>
+    public int Read(string path) => _reads.GetValueOrDefault(path);
+
+    public override Stream OpenRead(string path)
+    {
+        _reads.AddOrUpdate(path, 1, (_, count) => count + 1);
+
+        return base.OpenRead(path);
     }
 }

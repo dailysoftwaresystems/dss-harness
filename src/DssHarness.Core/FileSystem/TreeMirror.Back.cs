@@ -28,6 +28,9 @@ internal sealed partial class TreeMirror
     /// <summary>Why a link git made in the mirror of a git directory is not carried, as a sync back says it.</summary>
     private const string GitLinkNotCarried = "a link git made in the mirror of the git directory, which the tool carries none of: the git directory's is left as it is";
 
+    /// <summary>Why a reflog git wrote is not carried where a ref's step was not, as a sync back says it.</summary>
+    private const string ReflogNotCarried = "a reflog git wrote beside a ref the way back did not carry, which would record a move the git directory never made: the git directory's is left as it is";
+
     /// <summary>
     /// What the sync back a crash left part way did not carry to the tree, each by its path and why: finished when the
     /// mirror was held (<see cref="Hold"/>), before what the crash left was removed; empty where none was pending.
@@ -134,9 +137,9 @@ internal sealed partial class TreeMirror
     internal MirrorListing Listed(CancellationToken cancellationToken, bool tree = true)
     {
         var (entries, made) = tree
-            ? ListedOf(Path, _known, (relative, entry) => !(relative.Length == 0 && Names.Equals(entry.Name, GitFile.Name)), cancellationToken)
+            ? ListedOf(Path, _known, (relative, entry) => !(relative.Length == 0 && Names.Equals(entry.Name, GitFile.Name)), git: false, cancellationToken)
             : (Entries: new Dictionary<string, MirrorEntry>(StringComparer.Ordinal), Made: new Dictionary<string, byte[]?>(StringComparer.Ordinal));
-        var (git, gitMade) = ListedOf(GitPath, _knownGit, GitListed, cancellationToken);
+        var (git, gitMade) = ListedOf(GitPath, _knownGit, GitListed, git: true, cancellationToken);
 
         return new MirrorListing(entries) { Made = made, Git = git, GitMade = gitMade, HasTree = tree };
     }
@@ -160,9 +163,11 @@ internal sealed partial class TreeMirror
     /// <summary>
     /// The listing of the mirror's directory <paramref name="root"/> (<see cref="Listed"/>), each entry <paramref name="held"/>
     /// keeps - given the path of the directory it is in from the root and the entry - and every file the tool made in it, as
-    /// <paramref name="known"/> records them, apart.
+    /// <paramref name="known"/> records them, apart. Of a git directory's (<paramref name="git"/>), what told each real file
+    /// git locks to write from every other is weighed with how it stood (<see cref="Weighed(byte[], long, DateTime)"/>), as
+    /// the way back weighs the git directory's file then (<see cref="AsAtBaseline"/>).
     /// </summary>
-    private (Dictionary<string, MirrorEntry> Entries, Dictionary<string, byte[]?> Made) ListedOf(string root, Known known, Func<string, HeldName, bool> held, CancellationToken cancellationToken)
+    private (Dictionary<string, MirrorEntry> Entries, Dictionary<string, byte[]?> Made) ListedOf(string root, Known known, Func<string, HeldName, bool> held, bool git, CancellationToken cancellationToken)
     {
         // Keyed as spelt, whatever the system takes for one: an entry git renamed to another letter case is a name gone and one
         // made, carried as a removal and a making - on a file system that takes one case for another, as macOS's and
@@ -220,7 +225,8 @@ internal sealed partial class TreeMirror
                         identity,
                         step.Entry.Kind switch
                         {
-                            PathKind.File => (told ? CopiedFrom(known, said) : null) ?? identity,
+                            PathKind.File when git => (told ? CopiedFrom(known, said, weighed: true) : null) ?? (Carried(said) is GitCarried.Locked ? WeighedOf(step.Directory, step.Entry.Name) : identity),
+                            PathKind.File => (told ? CopiedFrom(known, said, weighed: false) : null) ?? identity,
                             PathKind.Link when told && KnownOf(known, said[..Math.Max(0, said.LastIndexOf('/'))]) is { } holding && holding.Links.TryGetValue(step.Entry.Name, out var linked) => linked,
                             _ => null,
                         },
@@ -266,6 +272,14 @@ internal sealed partial class TreeMirror
 
         try
         {
+            // A copy git wrote in place is made a file of its own first, so the listing weighs it as git's write.
+            if (baseline.HasTree)
+            {
+                Rewritten(Path, _known);
+            }
+
+            Rewritten(GitPath, _knownGit);
+
             var now = Listed(CancellationToken.None, baseline.HasTree);
             var links = new List<LeftOutOf>();
             var treeLinks = new List<LeftOutOf>();
@@ -414,7 +428,8 @@ internal sealed partial class TreeMirror
     /// removed it; an object, a pack or a reftable's table, written once and named by what it holds, linked where nothing is
     /// there under its name and never removed; a directory made, and never removed. Removals first, the deepest first, then
     /// the directories, the shallowest first, then what is written once, so no ref is put before the objects it names, then
-    /// what is locked. A link git made there - git writes none - is not carried, and said in
+    /// what is locked, then every reflog's step - put or removed - after every ref's, so none is carried where its ref was
+    /// not (<see cref="AppliedAll"/>). A link git made there - git writes none - is not carried, and said in
     /// <paramref name="links"/>.
     /// </summary>
     private static List<BackStep> PlannedGit(IReadOnlyDictionary<string, MirrorEntry> baseline, IReadOnlyDictionary<string, MirrorEntry> now, List<LeftOutOf> links)
@@ -465,11 +480,100 @@ internal sealed partial class TreeMirror
 
         return
         [
-            .. removed.OrderByDescending(step => Depth(step.Path)).ThenBy(step => step.Path, StringComparer.Ordinal),
+            .. removed.Where(step => !InLogs(step.Path)).OrderByDescending(step => Depth(step.Path)).ThenBy(step => step.Path, StringComparer.Ordinal),
             .. directories.OrderBy(step => Depth(step.Path)).ThenBy(step => step.Path, StringComparer.Ordinal),
             .. once.OrderBy(step => step.Path, StringComparer.Ordinal),
-            .. locked.OrderBy(step => step.Path, StringComparer.Ordinal),
+            .. locked.Where(step => !InLogs(step.Path)).OrderBy(step => step.Path, StringComparer.Ordinal),
+            .. removed.Where(step => InLogs(step.Path)).OrderByDescending(step => Depth(step.Path)).ThenBy(step => step.Path, StringComparer.Ordinal),
+            .. locked.Where(step => InLogs(step.Path)).OrderBy(step => step.Path, StringComparer.Ordinal),
         ];
+    }
+
+    /// <summary>
+    /// The names of the file of a git directory at <paramref name="path"/> - from it, parted by <c>/</c> - as from the git
+    /// directory it is a file of: a linked worktree's own in its record (<c>worktrees/&lt;name&gt;/</c>) from that record.
+    /// </summary>
+    private static string[] OwnNames(string path)
+        => path.Split('/') is ["worktrees", _, _, ..] parts ? parts[2..] : path.Split('/');
+
+    /// <summary>Whether the file of a git directory at <paramref name="path"/> is a reflog (<c>logs/</c>), a linked worktree's among them.</summary>
+    private static bool InLogs(string path) => OwnNames(path) is ["logs", _, ..];
+
+    /// <summary>Whether the step <paramref name="step"/> puts or removes a ref of a git directory: <c>HEAD</c>, <c>packed-refs</c>, or one below <c>refs/</c>.</summary>
+    private static bool OfRef(BackStep step)
+        => step.Act is BackAct.GitPut or BackAct.GitRemove && OwnNames(step.Path) is ["HEAD"] or ["packed-refs"] or ["refs", _, ..];
+
+    /// <summary>
+    /// Whether git may write the file of a git directory at <paramref name="path"/> - from it, its names parted by <c>/</c> -
+    /// in place, through the very inode, so the mirror holds it as a copy (<see cref="Walking.Filed"/>): every file but those
+    /// of the object store (<c>objects/</c>), which git writes as new files and renames, and those it writes only through its
+    /// lock and a rename - a ref (<c>refs/</c>, a reftable's <c>reftable/</c>), <c>HEAD</c>, <c>packed-refs</c>, the index,
+    /// <c>shallow</c> and a configuration, a linked worktree's own of these in its record among them. A reflog git appends
+    /// to, <c>FETCH_HEAD</c>, <c>ORIG_HEAD</c>, and a message or a state file git rewrites are among the rest, and so is any
+    /// file a git to come writes that none of these names.
+    /// </summary>
+    private static bool WrittenInPlace(string path)
+        => OwnNames(path) switch
+        {
+            ["objects", ..] or ["refs", ..] or ["reftable", ..] => false,
+            ["HEAD" or "index" or "packed-refs" or "shallow" or "config" or "config.worktree"] => false,
+            _ => true,
+        };
+
+    /// <summary>What the file <paramref name="name"/> of <paramref name="directory"/> holds, by its SHA-256, read through the handle a regular file alone is opened by.</summary>
+    /// <exception cref="IOException">It is no regular file, or could not be read.</exception>
+    private static byte[] Digest(HeldDirectory directory, string name)
+    {
+        using var read = directory.OpenRead(name);
+
+        return SHA256.HashData(read);
+    }
+
+    /// <summary>
+    /// Each copy the mirror holds below <paramref name="root"/>, as <paramref name="known"/> records them
+    /// (<see cref="Known.Copies"/>), whose bytes git wrote in place since it was made (<see cref="Copy.Digest"/>) - a reflog
+    /// it appended to, a <c>FETCH_HEAD</c> it rewrote, the very inode - made a file of its own before the mirror is listed
+    /// again: its bytes written anew beside it and renamed over it, so the listing weighs it as git's write by the identity that
+    /// changed, and the way back carries it by the same protocol as every other write. One git replaced or removed is listed
+    /// as it stands. Linear in the copies' bytes.
+    /// </summary>
+    /// <exception cref="IOException">A directory of the mirror could not be held, or a copy read or made anew.</exception>
+    private void Rewritten(string root, Known known)
+    {
+        var pending = new Stack<(HeldDirectory Directory, Known Known)>();
+        pending.Push((HeldDirectory.Hold(_native, root, root, make: false), known));
+
+        try
+        {
+            while (pending.TryPop(out var at))
+            {
+                using var directory = at.Directory;
+
+                foreach (var (name, copy) in at.Known.Copies)
+                {
+                    if (directory.KindOf(name) == PathKind.File && !Digest(directory, name).AsSpan().SequenceEqual(copy.Digest))
+                    {
+                        // Written beside itself and renamed over itself (HeldDirectory.Write): the same bytes under a new inode.
+                        directory.CopyInto(name, directory, name);
+                    }
+                }
+
+                foreach (var (name, below) in at.Known.Below)
+                {
+                    if (directory.KindOf(name) == PathKind.Directory)
+                    {
+                        pending.Push((directory.Below(name, make: false), below));
+                    }
+                }
+            }
+        }
+        finally
+        {
+            while (pending.TryPop(out var left))
+            {
+                left.Directory.Dispose();
+            }
+        }
     }
 
     /// <summary>How many names a path holds past its first, parted by <c>/</c>.</summary>
@@ -503,16 +607,28 @@ internal sealed partial class TreeMirror
         };
     }
 
-    /// <summary>Each of <paramref name="steps"/> applied in order (<see cref="Applied"/>); those not applied, said.</summary>
+    /// <summary>
+    /// Each of <paramref name="steps"/> applied in order (<see cref="Applied"/>); those not applied, said. A reflog records the
+    /// moves of the refs git writes it beside, under their locks: where a ref's step was not carried, no reflog's is, so none
+    /// records a move the git directory never made - every reflog's step comes after every ref's (<see cref="PlannedGit"/>).
+    /// </summary>
     private static List<LeftOutOf> AppliedAll(IHeldNative native, BackRoots roots, IReadOnlyList<BackStep> steps)
     {
         var left = new List<LeftOutOf>();
+        var refLeft = false;
 
         foreach (var step in steps)
         {
+            if (refLeft && step.Act is BackAct.GitPut or BackAct.GitRemove && InLogs(step.Path))
+            {
+                left.Add(GitNotApplied(roots, step, ReflogNotCarried));
+                continue;
+            }
+
             if (Applied(native, roots, step) is { } notApplied)
             {
                 left.Add(notApplied);
+                refLeft |= OfRef(step);
             }
         }
 
@@ -783,12 +899,12 @@ internal sealed partial class TreeMirror
     private static string? Unlinked(HeldDirectory into, HeldName entry, BackStep step)
     {
         var locked = entry.Name + LockSuffix;
-        var ours = Same(into.IdentityOf(locked), step.ExpectedIdentity);
+        var ours = Same(WeighedOf(into, locked), step.ExpectedIdentity);
 
         if (into.KindOf(entry) == PathKind.None)
         {
             // Gone already; a lock of the tool's a crash left after the removal taken away.
-            var kept = ours ? Unlocked(into, locked, step.ExpectedIdentity) : string.Empty;
+            var kept = ours ? Unlocked(into, locked, step.ExpectedIdentity, weighed: true) : string.Empty;
 
             return kept.Length == 0 ? null : $"it was removed{kept}";
         }
@@ -807,7 +923,7 @@ internal sealed partial class TreeMirror
 
         if (!AsAtBaseline(into, entry, into.KindOf(entry), step))
         {
-            return ChangedMeanwhile + Unlocked(into, locked, step.ExpectedIdentity);
+            return ChangedMeanwhile + Unlocked(into, locked, step.ExpectedIdentity, weighed: true);
         }
 
         into.DeleteFile(entry);
@@ -817,14 +933,15 @@ internal sealed partial class TreeMirror
 
     /// <summary>
     /// Takes away the lock <paramref name="locked"/> of <paramref name="into"/> where it is the tool's - a link of
-    /// <paramref name="identity"/> - and nothing else.
+    /// <paramref name="identity"/>, told as a listing of the git directory tells it where <paramref name="weighed"/>
+    /// (<see cref="WeighedOf"/>) - and nothing else.
     /// </summary>
     /// <returns>Nothing where it was taken away or was another's; where it could not be, what to add to why the step was not carried.</returns>
-    private static string Unlocked(HeldDirectory into, string locked, byte[]? identity)
+    private static string Unlocked(HeldDirectory into, string locked, byte[]? identity, bool weighed = false)
     {
         try
         {
-            if (Same(into.IdentityOf(locked), identity))
+            if (Same(weighed ? WeighedOf(into, locked) : into.IdentityOf(locked), identity))
             {
                 into.DeleteFile(locked);
             }
@@ -1014,7 +1131,22 @@ internal sealed partial class TreeMirror
     /// </summary>
     private static bool AsAtBaseline(HeldDirectory into, HeldName entry, PathKind kind, BackStep step)
         => kind == step.Expected
-            && (step.Expected == PathKind.File ? Same(into.IdentityOf(entry), step.ExpectedIdentity) : step.ExpectedIdentity is null || Same(into.IdentityOf(entry), step.ExpectedIdentity));
+            && (step.Expected == PathKind.File
+                ? Same(step.Act is BackAct.GitPut or BackAct.GitRemove ? WeighedOf(into, entry.Name) : into.IdentityOf(entry), step.ExpectedIdentity)
+                : step.ExpectedIdentity is null || Same(into.IdentityOf(entry), step.ExpectedIdentity));
+
+    /// <summary>
+    /// What tells a file of a git directory as it stands from what it was (<see cref="BackAct.GitPut"/>,
+    /// <see cref="BackAct.GitRemove"/>): <paramref name="identity"/>, and its length and when it was last written - so a file
+    /// written in place, the very inode, a reflog appended to or a <c>FETCH_HEAD</c> rewritten, is told another; null where
+    /// nothing tells it.
+    /// </summary>
+    private static byte[]? Weighed(byte[]? identity, long length, DateTime written)
+        => identity is null ? null : [.. identity, .. BitConverter.GetBytes(length), .. BitConverter.GetBytes(written.Ticks)];
+
+    /// <summary>The file <paramref name="name"/> of <paramref name="directory"/> as it stands, weighed (<see cref="Weighed(byte[], long, DateTime)"/>); null where nothing is there.</summary>
+    private static byte[]? WeighedOf(HeldDirectory directory, string name)
+        => directory.StandingOf(name) is { } standing ? Weighed(directory.IdentityOf(name), standing.Length, standing.Written) : null;
 
     /// <summary>A step not applied, said by its path and why.</summary>
     private static LeftOutOf NotApplied(BackStep step, string why) => new(step.Path, why);
@@ -1040,9 +1172,10 @@ internal sealed partial class TreeMirror
 
     /// <summary>
     /// What told the real regular file at <paramref name="path"/> from every other where the mirror holds a copy of it, as
-    /// <paramref name="known"/> records it (<see cref="Known.Copies"/>); null where it holds the very inode.
+    /// <paramref name="known"/> records it (<see cref="Known.Copies"/>) - with how it stood when copied where
+    /// <paramref name="weighed"/> (<see cref="Weighed(byte[], long, DateTime)"/>); null where it holds the very inode.
     /// </summary>
-    private static byte[]? CopiedFrom(Known known, string path)
+    private static byte[]? CopiedFrom(Known known, string path, bool weighed)
     {
         var names = path.Split('/');
 
@@ -1056,7 +1189,7 @@ internal sealed partial class TreeMirror
             known = below;
         }
 
-        return known.Copies.TryGetValue(names[^1], out var copy) ? copy.Identity : null;
+        return !known.Copies.TryGetValue(names[^1], out var copy) ? null : weighed ? Weighed(copy.Identity, copy.Length, copy.Written) : copy.Identity;
     }
 
     /// <summary>Whether the file at <paramref name="path"/>, a told path from the mirror's root <paramref name="known"/> records, is one the tool made (<see cref="Known.Made"/>).</summary>

@@ -447,9 +447,10 @@ same profile (`IsolationProfile`): the places hidden; the write rules in their o
 each writable root written, each place inside it written by nobody; the places read again inside a
 hidden one (`Reopened`); a temporary directory of the child's own (`Temp`); the variables set inside
 (`Environment`: `TMPDIR` and each declared tool cache's, and for an agent's launch
-`AgentIsolation.GitVariables` - `safe.bareRepository=explicit` through `GIT_CONFIG_COUNT`, so a git its commands start
-in a bare repository the work made, by a `-C` or after a `cd` no reading of the words follows, runs none of that
-repository's configuration or hooks); the Unix sockets outside it reaches
+`AgentIsolation.GitVariablesOver` - `safe.bareRepository=explicit` through `GIT_CONFIG_COUNT`, counted after the person's
+own pairs, which the child inherits as they are, as the last of them, so git reads it last; a count git would refuse
+(read as git's `strtoul` reads it, or a pair it counts unset) refuses the launch, naming it - a default, not a guard,
+as the seal's threat model says); the Unix sockets outside it reaches
 (`Sockets`); and, of the places it names, the anchors (`IsolationProfile.Anchors`: every directory
 above a guarded place and each writable root itself, `AnchorsOf`, each whose own holder is written).
 The machine is read-only under each. What a mechanism holds of its own it says on its type
@@ -579,7 +580,7 @@ and macOS a bound child starts as any other: an interrupt or a termination signa
 harness ends it with the harness's stop, a hang-up of its terminal reaches it as it reaches the
 harness, and a kill of the harness alone does not reach it - `stop-run --now` ends the harness with
 its whole tree. Save under a **process scope** (`ProcessScope`), which a run's machine step and a
-reason step's measure call open around their legs (`FlowStepLegs`), flowing with the operation and seen by nothing outside it: there
+agent's leg tool call open around their legs (`FlowStepLegs`), flowing with the operation and seen by nothing outside it: there
 every child but a contained one is started apart from the terminal, so the engine's first Ctrl+C -
 a safe pause - leaves the builds running, and a bound child's group is recorded in the step's
 directory as a contained child's session is, while anything is in it, so a killed engine leaves
@@ -1885,7 +1886,8 @@ apply: a file one tree checked out with other line endings merges as `git merge`
 with carriage returns, under `core.autocrlf` or a `text=auto` attribute, keeps them on every side, as git keeps them,
 so a merge git makes clean is clean. git stores a file to read it so, and what it stores goes to an object directory
 of the question's own - a temporary directory as `GIT_OBJECT_DIRECTORY`, the repository's own as
-`GIT_ALTERNATE_OBJECT_DIRECTORIES`, quoted so a path holding the character that parts that list is still one entry -
+`GIT_ALTERNATE_OBJECT_DIRECTORIES` - in a tree an isolated agent works over, as the mirror of its git directories holds
+them (`GitMet.Objects`), never the pinned git directory - quoted so a path holding the character that parts that list is still one entry -
 discarded with the answer: neither the repository's objects nor its index are written by a merge that was only
 measured. What git would record for a file is asked in one place (`GitClient.StoredIdsAsync`), of `hash-object` at the
 work tree's root, told the two things `git add` reads in the index and hash-object does not (`GitClient.StoringAsync`).
@@ -3683,7 +3685,7 @@ the `claude-code` client every one of them through the engine's tool server (`Ag
 `AgentCallRecords`, each call answered by `AgentToolRuntime.ServeAsync`, whose end the launch's
 stream tells; `ClaudeCodeTools.ServerTools`, `Served`): the
 tools are the one
-registry `AgentTools.Registry` holds - the runtime's own and the run's graph and measure tools
+registry `AgentTools.Registry` holds - the runtime's own and the run's graph and leg tools
 (`AgentToolDefinition.OfTheRun`, offered only where the run gives them) - and a step's are chosen
 from it in one place, `AgentTools.Offered`, by the step's capabilities and what its run gives
 (`AgentToolOffer`): what a step is offered, what the server serves, what help prints, what runs and
@@ -3905,7 +3907,7 @@ left right, and the run ends with it as given, for the check to record. Every JS
 or a letter past ASCII reads as it was written: the envelope, a value a problem quotes, a template's JSON value
 (`FlowValue.AsTemplateText`, `{run.closure}` among them), the engine's account of the work a piece starts from
 (`{piece.before}`), a red leg's digest in the continuation record, a handoff given as the whole answer
-(`AgentHandoffSignal.AnswerOf`), each tool's input schema and a measure call's answer. The runner writes
+(`AgentHandoffSignal.AnswerOf`), each tool's input schema and each leg tool call's answer. The runner writes
 the notes as `notes.md` (`OrchestratorLayout.StepNotesFileName`) before `result.json`, and removes an earlier attempt's
 before an attempt begins, for the step's directory is every attempt's; it writes the first user message as sent, masked,
 as `user.md` (`OrchestratorLayout.StepUserFileName`) before the client is taken - the parts the attempt was given, held
@@ -4119,16 +4121,30 @@ undo - reads the item's classes and the record so far (`{input.item.classes}`, `
 "The class you are closing", and the implement step's answer schema requires the record of each class (`closure`:
 class, invariant, home, sites before and after, searches citing the tool calls that made them, the universe covered,
 the pin, the arm, each neighbour and its measurement, the closing claim), each class's arm in its own entry; where the
-repository declares legs, each reason step whose agent runs commands is given the `measure` tool (`AgentMeasureSupport`
-on the step's request and run, standing alone in its turn), by one rule - `AgentMeasureSupport.OfferedOn`, the ground's
-tools given `run` - that the engine gives it by, the tool runtime offers it by and the Claude Code client serves it by,
-so no launch is told to take a tool its server does not list; its every call - a leg, its variant, a filter, the cell
-measured - runs through `ITestLegs` as a leg step's legs are (`FlowStepLegs`, the one owner of a step's legs: the
-isolation decided first, the process scope over the step's directory, the ledger kept), in the agent's worktree where
-it has one - an agent that only reads measures its own tree, at the main checkout's HEAD or the commit its step names,
-which no fold moves and the
-start of its next step takes back - and in a local copy of the main tree where it does not
-(`ReasonStepRunner.MeasuredAsync`), read by
+repository declares legs, each reason step - and each side-task - whose agent runs is given the leg tools (`AgentLegs`
+on the step's request and run, each standing alone in its turn): `measure`, `build_leg` and, where the repository
+declares runners, `run_runner`, by one rule - `AgentLegs.OfferedOn`, the ground's tools given `run` - that the engine
+gives them by, the tool runtime offers them by and the Claude Code client serves them by, so no launch is told to take
+a tool its server does not list. One builder makes them for every ground (`FlowLegTools`, over `ITestLegs`,
+`IBuildLegs` and `IRunnerLegs`): a reason step's (`ReasonStepRunner`) and a side-task's turn by turn, by the ground the
+turn runs on (`SideTaskService`, over the main tree); every call runs as a leg step's legs are (`FlowStepLegs`, the one
+owner of a step's legs: the isolation decided first, the process scope over the step's directory, the ledger kept),
+asking the machine's queue at the run's priority (`FlowLegToolsGround.Priority`; a side-task's at the least, for it
+belongs to no run), in the agent's worktree where it has one - an agent that only reads measures its own tree, at the
+main checkout's HEAD or the commit its step names, which no fold moves and the start of its next step takes back - in a
+local copy of the main tree where it does not, and a side-task's in the main tree itself, as the person's own build
+there, each of its calls holding the main tree's lock. A `build_leg` call builds the legs
+it names, as a build step does; a `run_runner` call runs a runner the configuration declares, as a run step does, on
+its legs and with the values of its action's inputs - one that writes the tree (`HarnessConfig.WritingRunners`) in the
+agent's tree itself, refused where the agent writes no file, its step's `writes` narrow what it writes, or it has no
+tree of its own, and followed as every write is (`AfterWrites`); each answers a leg step's own output
+(`LegStepRunner.Output`) with the run's summary and its isolation, its records in `builds/<call id>/` or
+`runner-runs/<call id>/` of the step's directory (`AgentLegCalls.RecordsOf`, `call.json` holding the answer). A red
+leg's entry - in a leg step's output, a `measure` answer's `red` and the other leg tools' answers alike - is made by one
+owner (`LegRedEntry.Of`), its log named only where the agent may read it (the call's `Reads`, the runtime's own decision
+of a read) and its last lines beside its digest where it may not. A leg tool's call holding a secret of the run is
+refused before anything runs. A `measure` call - a leg, its variant, a filter, the cell measured - runs through
+`ITestLegs`, read by
 `FlowLegVerdicts.ClassOf` - a red leg failed, a leg that passed passed, every other verdict unmeasured with the leg's
 words as why - and answered with the verdict as the ledger spells it, the run's directory and the call's own records,
 `measures/<call id>/` of the step's directory (`AgentMeasureSupport.RecordsOf`: the ledger, a red leg's log in an
@@ -4455,10 +4471,11 @@ launch and an execution alike, `ClaudeCodeDirectories.Of`: `~/.claude`, the tool
 the claude-code client's logins - with `~/.claude.json` beside `~/.claude`, the shell snapshots Claude Code sources
 read again (`Reopened`); hidden too, on every system, each tree's mirror place in its git
 directory, `dssharness-mirror`, made first where it is not there, which holds the mirror of the tree, of its git
-directories and of every repository of its own below the tree - a main checkout's walks every agent tree below it - and
-the file of the lock every git of the tool's over them holds (`MirrorLock`): a command that could write the place could
-put there what git over a mirror opens, and one that could open the lock's file could hold it for ever, and every git of
-the tool's over the tree wait on it; hidden too, every place the user keeps credentials in (`AgentPolicyGround.CredentialPlaces`,
+directories and of every repository of its own below the tree - a main checkout's walks every agent tree below it: a
+command that could write the place could put there what git over a mirror opens; and, whatever trees the launch works
+over, the directory of the mirrors' locks in the isolation's own (`GitWorkRecords.LocksIn`, `mirror-locks`), made first,
+which holds the lock of every mirror's place (`MirrorLock`): a command that could open a lock's file - of its own trees'
+places or another launch's - could hold it for ever, and every git of the tool's over that place wait on it; hidden too, every place the user keeps credentials in (`AgentPolicyGround.CredentialPlaces`,
 from the one declared list `UserCredentials.Declared` and `agentPolicy.hiddenPlaces`, which adds and never takes away,
 resolved by `UserCredentials.Of` against the home, `XDG_CONFIG_HOME`, `APPDATA` and each tool's own variable that moves
 its place - `GNUPGHOME`, `DOCKER_CONFIG`, `KUBECONFIG` and their kind - in this process's environment, which every
@@ -4557,6 +4574,26 @@ puts the branch where the state says. A worktree added while the work ran - by t
 is none of it: no ground writes a worktree's git directory but its own. The user's own git, an editor or a prompt
 started outside read the repository as it stands - the refs and objects the work wrote, and a repository it made
 inside its tree, whose configuration git started in that directory runs as any repository's.
+The threat the seal guards is the work's code reaching the tool's rights: a configuration, a hook, a filter, a driver or
+an alias the work could have written, run by a git of the tool's outside the isolation. So every git of the tool's over
+a tree an isolated agent works over reads no configuration the work wrote - over the tree's mirror, with the person's
+configuration kept whole or one the tool made of the work's, or on Windows as it stands where it reads none of the
+work's (`GitMirrors.MeetAsync`) - and runs a hook only as a commit or a push at a launch's own pin (`GitMirrors.Hooked`); and none
+starts in, or names, a place a running launch's work writes that no pinned tree covers (`GitMirrors.InTheWorks`, the
+first rule `GitClient` meets for every git it starts, hooked or not; `GitDirectoryPins.WrittenHolding`, by what the paths
+say alone, over this process's pins and every live launch's recorded ones). A repository the agent made there - in its
+caches, or in a temporary directory outside every tree it works over - is the agent's own code, as a script it wrote is: its
+configuration and hooks run only when the agent's own commands run git in it, inside the isolation, with the work's
+rights, which the words policy reads (`AgentPolicy`); the tool runs no git in one, and only ever deletes it with the
+agent. Its work directory is below the main checkout, which every launch pins, and an agent's tree under a
+`worktrees.root` outside the main checkout is pinned for its launch: a repository made below either is met as below any
+pinned tree. The launch's `safe.bareRepository=explicit` (`AgentIsolation.GitVariablesOver`, counted after the person's
+own pairs) is a cheap default, not a guard: every place git reads that setting from - the system's file, the global
+ones, the variables of its command line - is chosen through the environment of the process that runs git, so no
+isolation makes it one the work cannot undo. Nothing leans on it. An agent has no general command line, in a flow or a
+side-task: it runs no git and sets no environment of its own, and what it writes runs only through the tool's build,
+measure and runner tools, inside the isolation, with the agent's own rights; and no git of the tool's starts in a
+repository the agent made (`GitMirrors.InTheWorks`).
 On Linux and macOS, where an open of a file can wait for ever - a pipe the work put where git reads, a `.gitignore`, a
 `.gitattributes`, a `.gitmodules`, a file it compares - a git of the tool's meets a tree an isolated agent works over by
 its verb's class, every verb a git of the tool's runs listed by what it opens by one owner
@@ -4575,8 +4612,9 @@ walk the work tree is mirrored by: each regular file hard-linked by its handle f
 (`staging/`, under a name of its own) and renamed into the mirror only once the inode linked is told regular there, so
 no git over the mirror, whenever it runs - while another sync goes on among them - meets anything else in it, a pipe, a
 socket or a device removed there and said, a link left out and said (git writes none, and the tool
-follows none there), the hooks and a mirror's place passed in silence. The mirror's own `.git` is a link to the mirror of
-the tree's own git directory - the common one, or a linked worktree's record in it (`TreeMirror.GitDirectoryPath`) - and
+follows none there), the hooks and a mirror's place passed in silence - but a file git may write in place, every one
+but the object store's and those git writes only through its lock and a rename, is a copy (below). The mirror's own
+`.git` is a link to the mirror of the tree's own git directory - the common one, or a linked worktree's record in it (`TreeMirror.GitDirectoryPath`) - and
 every git over the mirror is given the mirror's git directories by name. A question - a verb that reads the work tree and
 writes neither it nor the index: a status, a listing, a diff, a search, a hash of its files, a `log` whose rename
 detection reads the attributes and which reads the `.mailmap` - is asked over the mirror with its work tree synced
@@ -4618,7 +4656,17 @@ one that names a submodule's repository strictly inside the modules directory of
 the deletion's question of each submodule's repository for commits and a stash found nowhere else
 (`GitClient.AskRepositoryAsync`); and a blob is unpacked (`GitClient.UnpackAsync`) through a repository of the
 question's own in its scratch, its objects the question's store with the repository's as their alternate, never by
-naming the repository's git directory. A question in a directory below the tree is asked in that directory of the
+naming the repository's git directory: such a git apart, whose store reads a pinned repository's objects
+(`GitDirectoryPins.TreeHolding`), is met as a reader of that repository at its tree's root, the alternate the mirror's
+objects, that mirror synced and held until it has run (`GitMet.Objects`, `GitMet.Back`); and a git whose store would
+read objects of a pinned tree that no mirror of the repository it is met for stands in for is refused, said
+(`GitMirrors.ObjectsUnmet`). An index the caller names at or below a pinned git directory is the one of the same name in
+that directory's mirror (`GitMet.Index`), carried back as every file of it - git opens no name of a pinned git
+directory - and an index the tool puts in place itself is built beside it and renamed over it through its directory
+held, a lock a stopped git left on it stopping nothing (`GitClient.IndexExactlyAsync`). A file of a git directory the tool reads or copies itself by a name git
+answered - `MERGE_HEAD`, `shallow`, an index it copies - is reached through its directory held by its handle from the
+repository's top, a link on the way refused, and opened only as a regular file, a pipe refused unopened
+(`GitDirectoryFiles`), never by the path alone. A question in a directory below the tree is asked in that directory of the
 mirror, unless a `.git` stands on the way to it (`GitDirectoryPins.Above`, which holds each directory on the way by its
 handle and reads each `.git` met as git does, judged against the pin in force there): one in a submodule's directory -
 its `.git` a file naming a git directory strictly inside the pinned modules directory - or in a linked worktree's of
@@ -4640,7 +4688,11 @@ process's one record, united over the process's launches for its life, in `git-d
 own directory, changed under the machine-wide lock every file processes decide by is changed under (`MachineWideFile`)
 and read under it, a record whose process no longer stands (`IProcessIdentity.Stands`) read no more and swept at the next
 change; a record that cannot be kept refuses the launch, and a file that cannot be read is written over by no change.
-Each time a pin is answered (`GitDirectoryPins.Of` and `Above`, a pin met below a launch's among them), its git
+Each record names the trees its launches pin too (`GitWorkRecord.Pins`), as each pinned them, and every process's pins
+are its own and those of every live record of another's (`GitWorkRecords.Pinned`, `GitDirectoryPins.Pinned`, its own
+first where both name a tree), so a git of a process that launches nothing - the person's own in another terminal, a
+deletion of an agent, a resume before its first launch - meets a tree a running launch works over as the launching
+process's gits do, over its mirror, never as it stands. Each time a pin is answered (`GitDirectoryPins.Of` and `Above`, a pin met below a launch's among them), its git
 directory is mirrored as one the work writes unless a live record seals it, or a git directory it stands in, and none
 writes it or a place above it (`GitWorkRecords.Seals`); one no live record names, and a file that cannot be read, are
 the work's. A git directory a mirror holds that the work writes - such
@@ -4690,13 +4742,23 @@ else from the including file's directory) and made the same way in the mirror's 
 git's prefix, or a file the tool cannot read as git does, left naming the file and said; each copy named in an answer as
 its file, `TreeMirror.Included`), at every depth git follows - git's own bound of ten (`MAX_INCLUDE_DEPTH`): an
 eleventh that is there is left naming the file, read by the tool not at all, so git over the mirror refuses the
-configuration as git does where it stands, and the tool adds no bound of its own - each such condition weighed as git's `include_by_gitdir` weighs it against the tree's own git directory as named and
+configuration as git does where it stands; one met through a configuration the tool made of the work's, which git over
+the mirror reads with every include of the work's in it, so it counts the copy's depth from one, refuses that
+configuration as its own includes do (`TreeMirror.TooDeep`); and the tool adds no bound of its own. An include of a
+file in a place the work may write (`GitDirectoryPin.WorkWrites`, a sealed place below a written one among them, as the
+work may replace it) is the work's, never carried whole: left out, as git passes an include of nothing, and said - each such condition weighed as git's `include_by_gitdir` weighs it against the tree's own git directory as named and
 whole (`GitMirrorSettings.GitDirectoryMatches`, git's wildmatch with names parted by slashes in `GitWildmatch`, an
-automaton's states stepped a byte at a time: `~` from `HOME`, `./` from the configuration's directory whole and matched
-byte for byte, `**/` before a pattern not from the root, `**` after a trailing slash, folded for `/i`), an include it
-lets in kept with no condition and one it keeps out left out, one from another user's home or git's prefix kept and
-said, every other condition kept, as git over the mirror weighs `onbranch:` against the same `HEAD` and
-`hasconfig:remote.*.url:` against the same configuration, and nothing else changed (`GitMirrorSettings.Whole`, each
+automaton's states stepped a byte at a time: `~` from the real path of `HOME`, each link followed, as git's
+`interpolate_path` takes it for a condition - an include's `~/` from `HOME` as named - nothing weighed, kept and said,
+where the tool cannot hold it (`GitDirectoryNames.RealHome`, `HOME` read from the environment `TreeMirror.Hold` is
+given, the process's own), `./` from the configuration's directory whole and matched byte for byte, `**/`
+before a pattern not from the root, `**` after a trailing slash, `**\/` never empty, folded for `/i`), an include it
+lets in kept with no condition and one it keeps out left out, one from another user's home, git's prefix or a home
+whose real path the tool cannot tell kept and said, every other condition kept, as git over the mirror weighs `onbranch:` against the same `HEAD` and
+`hasconfig:remote.*.url:` against the same configuration - but in a sealed configuration a made one carries, whose
+remotes the made one does not all carry, where it is weighed against every address the repository's configuration
+sets, read first (`GitDirectoryNames.RemoteAddresses`): one an address matches kept with no condition, any other kept
+as it is - and nothing else changed (`GitMirrorSettings.Whole`, each
 key written by `GitConfigText.Entry`; the tree's git directory named and whole and the configuration's directory whole
 given by `TreeMirror`) - and a `config.worktree` the same, in it and in each linked worktree's
 record; its `modules/` and its own `commondir` passed in silence, as a question in a submodule is asked over that one's
@@ -4712,7 +4774,12 @@ list over a copy of its index (`NestedRepositoryFiles`) and its `.git` so git ta
 verb that opens no name of the work tree of its own and may write the git directory (`AgentPolicy.GitTreelessVerbs`) runs
 over the mirror as a writer does - a fetch, a push, a reading of the configuration or of a credential reading the
 configuration the mirror holds, the person's kept whole where the isolation seals it and the one the tool made where the
-work writes it, what it wrote (refs, objects) carried back - but a verb of worktrees that writes their records, which
+work writes it, what it wrote (refs, objects) carried back - over the mirror of the git directories alone, the work
+tree's neither synced nor listed but where it is asked below the root, unless it opens what its command line names or
+makes a work tree (`AgentPolicy.GitTreelessNamingFiles`: `init`, `worktree`, `merge-file`, `unpack-file`); so is a
+`hash-object` of files of the caller's own outside the tree, read unfiltered (`GitMirrors.HashesNoTreeFile`, each file
+named whole by `GitClient.HashAsync`), a writer into the repository's store or a question into a store of its own - so a
+fold that merges k paths costs k syncs of the git directories and the tree once, never k times the tree - but a verb of worktrees that writes their records, which
 name the git directory each worktree's `.git` leads to: where the isolation seals them it runs where it is asked with the
 tree's pinned git directories, as over the mirror a worktree it made would name the mirror's; where the work writes them
 it is refused, as the tool mirrors no linked worktree of such a repository, the records of its linked worktrees are the
@@ -4723,7 +4790,8 @@ and the repository it makes is carried into the tree by the way back, the files 
 by git's own lock protocol (`TreeMirror` `InNestedGit`, the `NestedGit*` steps, `AppliedByLocks`), after the work
 tree's; it is refused, naming the place, where the repository would be made anywhere but strictly below the tree's root -
 the root, whose git directory it would make again, a place outside the tree or named from the root of the file system,
-a git directory made elsewhere (`--separate-git-dir`) - from a template other than the empty one, read from a place the
+a place at or below a git directory - the tree's own or a nested repository's - which the way back would carry a
+repository into as that directory's own files, a git directory made elsewhere (`--separate-git-dir`) - from a template other than the empty one, read from a place the
 work could have written, or with a word of none of these (`GitMirrors.Unmade`). Where a `.git` the tool neither made nor
 pinned stands between, it is refused as a
 question is. Every answer of a git over a
@@ -4785,41 +4853,75 @@ removed is removed through its lock the same way; an object, a pack or a reftabl
 what it holds, is linked in where nothing is there under its name, and never removed; a directory is made, and never
 removed; a lock git left and a temporary of its object store are carried never, nor a link git made, which is said; and
 a file the tool made (`TreeMirror.Known.Made`, listed apart in `MirrorListing.GitMade`) is never carried, its rewrite or
-removal by git said. A lock of the tool's a crash left is told by the inode it is a link of and finished. The plan is
+removal by git said. A file of a git directory git writes in place - a reflog it appends to, `FETCH_HEAD`, `ORIG_HEAD`,
+a message or a state file it rewrites: every one but those of the object store and those git writes only through its
+lock and a rename, a ref, `HEAD`, `packed-refs`, the index, `shallow` and a configuration (`TreeMirror.WrittenInPlace`)
+- is held in the mirror as a copy, never the git directory's inode, which git over the mirror would write past every
+weighing, what the copy held kept (`TreeMirror.Copy.Digest`); one git wrote in place is made a file of its own before
+the mirror is listed again (`TreeMirror.Rewritten`), so it is carried as every other write is. The git directory's file
+is weighed against the baseline by its identity and by its length and the time it was last written
+(`TreeMirror.Weighed`), so one the work appended to meanwhile, the very inode, is changed, left as the work wrote it and
+said; and every reflog's step comes after every ref's, none carried where a ref's was not (`TreeMirror.AppliedAll`), as
+it would record a move the git directory never made. A lock of the tool's a crash left is told by the inode it is a link of and finished. The plan is
 journaled whole in the mirror's place before the
 first write, made durable first - its bytes before it is put in place, the place's entries after (`HeldDirectory.Write`'s
-`durable`, `IHeldNative.Synced`: `fsync` on Linux and macOS) - so a machine that stops part way leaves it, not a process
+`durable`, `IHeldNative.Synced`: `fsync` on Linux; on macOS `fcntl(F_FULLFSYNC)`, which Apple documents as what writes
+past the drive's own cache, `fsync` where the file system takes none - unproved there, as no macOS machine has run it) -
+so a machine that stops part way leaves it, not a process
 alone; a sync back a crash stopped part way is finished from its journal when the mirror is next held, before
 what the crash left is removed, each step done again only where it is not done, and what it could not carry is said
 (`TreeMirror.Finished`); a sync back that could not be made at all is git's refusal (128). A writer so costs its sync
 and two listings of the mirror's work tree, before and after it, each reading every directory's entries once - linear in
-the tree's entries, as git's own status of the tree is - and the journal, linear in what git changed. Each launch's
-place has one lock (`MirrorLock`: a file `lock` in it, which the place's clearing keeps; `flock` on Linux and macOS,
+the tree's entries, as git's own status of the tree is - and the journal, linear in what git changed; one that opens no
+name of the work tree lists the git directories alone (`TreeMirror.Listed(tree: false)`). Whether a path a writer names
+meets what the mirror leaves out is a lookup of the path and each directory above it in two sets made once for the command
+(`GitMirrors.Meets`), linear in the paths named, whatever is left out; `update-index` reading its paths from its input
+runs where it sets or clears a flag alone (`--[no-]skip-worktree`, `--[no-]assume-unchanged`), which stages nothing. The
+records every process keeps (`GitWorkRecords`) are read and parsed once for each change - the file is written anew whole
+at each, so one that stands as it stood holds what the last read found - and a made configuration asks for the sealed
+configurations once for its whole reading, so the pins a sync answers cost a look at the file each and a lookup per
+include. Each place has
+one lock (`MirrorLock`: a file named by the place itself - whole, as git names its git directory, letter case folded
+where the system folds it, `MirrorLock.PathOf` - in the directory of the mirrors' locks,
+`GitDirectoryPins.Locks`: the isolation's own `mirror-locks`, which every launch hides, or, for pins no records keep, as a
+test makes them, one of the process's own under the system's temporary directory; `flock` on Linux and macOS,
 `LockFileEx` on Windows, each hold an open of the file of its own, so two holds in one process exclude each other as two
-processes' do, and a process that ends lets go of what it held by the system's own hand), which holds every mirror kept
-in the place or met below its tree: whatever writes a mirror holds it alone - its hold (what a crash left finished, the
-place cleared, the mirror made), its sync, a writer from its sync to its sync back - and a git that reads a mirror holds
-it beside the others that read until it has run (`GitMet.Back` lets it go); so nothing syncs into what git is reading or
-writing, and no process finishes another's live sync back or clears a mirror under another's git. The file holds a
-stamp each exclusive holder writes anew as it takes it (`MirrorLock.Restamp`); a holder that finds another than the one
-it last wrote makes every mirror of the place again (`GitMirrors.Held.Drop`), as another wrote the place since - a whole
-sync, linear in the tree. A wait for another's hold is told (`GitMirrors.Waiting`) and waited on a thread of its own for
-as long as that hold stands; the place is hidden from the work, so no command holds it. No hook ever runs over a
-mirror: the one git of the tool's that runs the repository's hooks, a run's commit and push, runs inside the isolation
+processes' do, and a process that ends lets go of what it held by the system's own hand). A launch's place's lock holds
+every mirror kept in it - the nested mirrors of repositories of their own among them - and a submodule's or a linked
+worktree's place has its own, whichever pin led there: one met below a main checkout and one pinned as a launch's tree
+take the one lock. Whatever writes a mirror holds it alone - its hold (what a crash left finished, the place cleared, the
+mirror made), its sync, a writer from its sync to its sync back - and a git that reads a mirror holds it beside the
+others that read until it has run (`GitMet.Back` lets it go); so nothing syncs into what git is reading or writing, and
+no process finishes another's live sync back or clears a mirror under another's git. The file holds a stamp each
+exclusive holder writes anew as it takes it (`MirrorLock.Restamp`); a holder that finds another than the one it last
+wrote makes every mirror of the place again (`GitMirrors.Held.Drop`), as another wrote the place since - a whole sync,
+linear in the tree. A git that reads takes its shared hold once its sync's exclusive one is let go, and where the stamp
+it then reads is not the one its own sync wrote, another holder wrote the place between the two, and it meets the place
+again - its sync and its git one hold, as near as two holds of `flock` can be. A wait for another's hold is said as it
+begins and every five minutes while it lasts, through the running operation's teller (`Waits.ForAsync`, `Waits.Told`),
+and waited on a thread of its own for as long as that hold stands; no launch's work can open the file to hold it. No
+hook ever runs over a mirror: the one git of the tool's that runs the repository's hooks, a run's commit and push, runs inside the isolation
 over the tree itself, and every other runs none.
-On Windows no open waits (`IHeldNative.WaitsOnOpens`), and a git of the tool's meets a pinned tree as it stands, but
-where it would read what the work wrote or write through what the work made (`GitMirrors.MeetAsync`, `ReadsTheWorks`):
-in a repository of its own, whose configuration is the work's (`GitDirectoryPin.GitMirrored`), a git runs over the
-mirror of its git directories alone - linked by their handles (`WindowsHeld.Link`: `NtSetInformationFile`'s
-`FileLinkInformation`, the entry opened relative to its directory, a link never followed; each told by its volume's
-serial and its 128-bit file id, `WindowsHeld.EntryIdentityOf`), the configuration the tool made of the work's in place
-of the work's - with `GIT_WORK_TREE` the tree itself and the index of the mirror of its git directory, the repository's
-own, which a question reads with no copy made and writes none, a writer's work carried back as on every system; a git
+On Windows no open waits (`IHeldNative.WaitsOnOpens`), and a git of the tool's meets a pinned tree as it stands - below
+the tree's root given the git directories the judgement found (`GitMirrors.Sealed`, by `GitOver.Given`, the sealed ones
+as they stand), so git never finds a repository itself, which a `.git` the work made there since would be; at the root as
+the pins give them (`GitOwnSettings.Apply`) - but where it would read what the work wrote or write through what the work
+made (`GitMirrors.MeetAsync`, `ReadsTheWorks`): in a repository of its own, whose configuration is the work's
+(`GitDirectoryPin.GitMirrored`), a git runs over the mirror of its git directories - linked by their handles
+(`WindowsHeld.Link`: `NtSetInformationFile`'s `FileLinkInformation`, the entry opened relative to its directory, a link
+never followed; each told by its volume's serial and its 128-bit file id, `WindowsHeld.EntryIdentityOf`; a file whose
+volume gives no id taken nothing of and said, `TreeMirror` `Untold`), the configuration the tool made of the work's in
+place of the work's - with `GIT_WORK_TREE` the tree itself and the index of the mirror of its git directory, the
+repository's own, which a question reads with no copy made and writes none; but a git that writes the tree or what its
+command line names (`mirrorsTree`) runs over the mirror's work tree too, synced as on every system, and its work comes
+back through held directories, so no write of the tool's follows a junction the work swapped in for a directory of its
+tree between git's look at a path and its open of it by name; a git
 at a `.git` the tool neither made nor pinned is refused, as everywhere; and an init runs in the mirror's work tree,
 made anew for it holding nothing but the directories on the way to where it is asked and to what it makes, each one the
 tree holds as a directory of its own (`TreeMirror.Way`), and is carried into the tree by the way back, refused where a
 repository stands where it would make one, as that mirror holds none to make again. The mirror's work tree holds no
-`.git` link there, as no git but an init is given it, and the mirror places are hidden on every system.
+`.git` link there, as every git given it is given its git directories by name, and the mirror places are hidden on every
+system.
 `agentPolicy.isolation` (`AgentIsolationMode`: `required` where nothing is said, any other word than the two a
 problem of the configuration) turns no mechanism into the launch's refusal (`LaunchIsolation.Refusal`: a step ends
 failed, 14; the advisor's advice is not obtained; `run-side-task` exits 14 having started nothing) - every mode but
@@ -4921,9 +5023,9 @@ x509 reaches no gpg agent hidden with the runtime directory, and fails there; on
 `user.signingKey` names a file under `~/.ssh` reads no such file, and fails too, where `key::` and the public key's line
 sign through the agent. Its refusal, notice and record are a
 launch's, from one base (`IsolationDecision`),
-with words of their own. A run's leg step (`LegStepRunner`), and a reason step's measure call, ask it for their tree
+with words of their own. A run's leg step (`LegStepRunner`), and an agent's leg tool call, ask it for their tree
 before anything starts, through the one owner of a step's legs (`FlowStepLegs`) - none here under `required` ends the
-step 14, and answers the call unmeasured, nothing run - and hand the leg service an `ILegIsolation`
+step 14, and answers the call unmeasured or refused, nothing run - and hand the leg service an `ILegIsolation`
 (`LegRunRequest.Isolation`, carried by each leg command's request) that asks it again for each leg this machine runs,
 of its own ground (`ExecutionGrounds.OfLeg`: the tree it works in, what `LegStepRunner.WritesBeside` names - a
 sweep's workers - and the build directory of the leg's run of each runner action its work runs, its runner's and its
@@ -5474,8 +5576,9 @@ turn gave none, a limit ended its run, or a resume found the attempt cut off by 
 one from the stored stream of the step (`FlowCoordinator.EngineHandoffOf` over `IFlowStreamAccount`, routed by
 `FlowStepRunners` to the reason step runner): its first line says why (`FlowHandoff.ByEngine`), and its body is
 `Agents\AgentStreamAccount.cs`'s account of the newest attempt's events alone, every run of it - the files the attempt
-wrote (its write-tool calls, paths as their inputs name them), every command it ran
-and how each ended, in order, and its last `AgentCompactionBounds.LastIterations` messages
+wrote (its write-tool calls, paths as their inputs name them), every call it ran - each tool of the run capability
+in the one registry: a command by its program and arguments, a leg tool by its name and typed input - and how each
+ended, in order, and its last `AgentCompactionBounds.LastIterations` messages
 word for word - beside the steps before it that left notes, named by step and
 never by path; where the stream holds nothing the handoff stands on its first line alone. A reason step's `writes` given
 as an expression is read where the step starts (`ReadAtStart`'s `writes` key, `FlowList` replaced by the names it
@@ -5817,8 +5920,8 @@ line is kept), each leg's verdict read on its own and `red` holding the red legs
 `--json` says them (`FailedUnits.Document`; `{run.red}` says their line's words, `FlowChecks`), and for a leg whose
 tests ran in shards each shard that did not pass, with what it did not report and what it reported and was not dealt
 (`shards`) - or, where each passed and the whole command they were held to ran other tests, that (`whole`); the ledger (`LegRunResult.ToDocument`) and, in an agent's
-worktree, each red leg's failing phase logs - its own, then each other red shard's (`LedgerLine.FailingLogs`), and a red whole command's - are kept in the step's directory, by the one owner of a step's legs (`FlowStepLegs`), which a
-reason step's measure call runs its leg through too. A leg run something other than its legs ended - refused, or
+worktree, each red leg's failing phase logs - its own, then each other red shard's (`LedgerLine.FailingLogs`), and a red whole command's - are kept in the step's directory, by the one owner of a step's legs (`FlowStepLegs`), which an
+agent's leg tool call runs its legs through too; each red entry is made by `LegRedEntry.Of`, which the leg tools' answers read as well. A leg run something other than its legs ended - refused, or
 stopped (`FlowStepLegs.EndedOutsideItsLegs`) - ends the step with its own code. `ShardFormStepRunner` answers such a
 result itself, refused and with its legs, where none failed and its form was not shown to hold, so that a form never
 passes for one that was (*Tests in shards* below). The checks that run no legs answer `FlowStepResult.Red` where they found red,
@@ -6832,7 +6935,7 @@ agent's `shared/`, `rows/`, `evidence/` (`AgentEvidence`'s copies of its worktre
 `sessions/` (the provider's messages as they came)), and in each attempt's directory
 (`OrchestratorLayout.AttemptDirectories`: every step's, each advice's, ask's and analysis's), what
 `OrchestratorLayout.AttemptPlacesKeptAsTheyCame` names - the red legs' and red CI jobs' `logs/`, which
-the runner's values alone masked, a measure call's `logs/`, `handed/`, a side agent's `work/` and
+the runner's values alone masked, a leg tool call's `logs/` (`AgentLegCalls.Directories`), `handed/`, a side agent's `work/` and
 `sessions/`, and the continuation record, which quotes red legs' lines as they came. A command line the
 parser refuses writes none: no command began.
 
@@ -7130,7 +7233,8 @@ the path the writer writes (`CodeKeyPaths.Canonical`), never the loose form of a
 are, which code splits as .NET's configuration does; and each field or property whose name is the segment as a naming policy the repository declares
 (`codebaseGraph.keyNaming`: `camelCase`, `snake_case`, `kebab-case` or `exact`, `camelCase` and `exact` the default)
 writes it - each a `uses` edge of `candidates`, for nothing says the code reads that key; every key a literal or a name
-names is joined, however many keys share it, and a key its file keeps to itself - an MSBuild project's own property -
+names is joined, however many keys share it - by one edge to the set of them where it names several, as a reference's
+candidates are - and a key its file keeps to itself - an MSBuild project's own property -
 is joined to none, while one its assembly carries as metadata, which the assembly's code reads, is joined as any other. The join is derived whole at every link, so a changed policy links again and reads no file again. A `.xaml` root's `x:Class` and a C# `partial` type say they
 are parts of one declaration (`ExtractNode.Part`), and the linker derives `partOf` between the parts of one qualified
 name - ids stay per language - which every walk that reads members - the `node` operation, a `related` walk, a type's
@@ -7180,7 +7284,8 @@ another's, the same answer read over a file in blocks of three characters as fro
 saying what a runner lists it by, the extracts stored with the tests for its version (`fixtures/codebase-graph/<language>/v<version>/`,
 written where missing with `DSSHARNESS_STORE_EXTRACTS=1`; an implementation raises its `Version` for each change of what it
 extracts, so a graph kept by an older one is extracted again and its stored extracts are written anew), and the edges its
-fixtures name through the linker. A test
+fixtures name through the linker, read as an answer of one hop reads them (an edge to a set of candidates as one to each
+member). A test
 over the registry (`CodebaseAffectedFixtureTests`) holds every implementation to a fixture of its own
 (`AffectedFixture`) as well: a file of its kind that a test reads by its path, through a helper, by its folder and by a
 glob, and what its own language or format says that leads from a file to a test - the same four in code, a file
@@ -7759,10 +7864,29 @@ relative one names the same file from every file of its language. An interface's
 itself or through a base, the interface itself or one extending it - to the member with a body that answers it: the type's
 own, else its nearest base's it inherits or mixes in, never an interface's own, which has none. A dispatch is as sure as
 the least sure edge on its way up, each of several bases that answer alike is one of the candidates, however many, and
-an edge found more than one way is listed once, as sure as its surest finding. Every declaration a reference may be is
-an edge of its own - two or more of `candidates`, none picked and none dropped, however many - through the name index,
-so no reference is counted as naming too many, and a link result counts only what references named outside the
-repository - never a probe that found nothing, since nothing it depends on is missing.
+an edge found more than one way is listed once, as sure as its surest finding - the first kept and put aside only for a
+surer one, never made again. Every declaration a reference may be is one of its targets - two or more of `candidates`,
+none picked and none dropped, however many - through the name index, so no reference is counted as naming too many: the
+reference is one edge of `candidates` to a node standing for the set of them (`CodeNodeKinds.Candidates`,
+`CodeCandidateSet`), one for each kind it makes - a call of a type instantiates - and the set one `exact` edge of that
+kind to each member, at line 0, for it is in no file. A set is named by its kind and the SHA-256 of its members' ids in
+ordinal order (`candidates:<kind>:<digest>`), so the same declarations are one node however many references name them,
+in every view, and a set a declaration joins or leaves is another node; it is made once a link from the ranks of its
+members' ids and its edges to them made once, so the edges grow with the references and the sets' members and never with
+the two multiplied - `Name` read by six thousand references and declared by three hundred is some six thousand three
+hundred edges, not two million. The keys' join makes its sets alike, and a test's call of a set is one `tests` edge to
+the set of `tests` of the same members. Every answer of one hop, a card's counts and a `related` walk read a set as an
+edge to each member, as sure as the edge into it, and a set is no hop of its own; a best-first walk - a context pack's,
+a change's impact, what a change affects - goes through it as a node, once on each side it is come to by and on by that
+side alone: from a member to what names the set, from what names it to each member, so one member reaches another
+through what names them both - the step out carrying the score on whole, as sure as the less sure of its two edges, and
+the node it reaches reached from the one before the set. Of what a change affects, a set is a place of its own
+(`through`, by the way it was come to), what its members make to run where they are called is told once a set, and what
+a change took from one view is kept by the view before it as it keeps a set of files'. Every node's id is one string in
+a link, made once and named by every edge from or to the node and by the link made from it, which keeps what this one
+found. The graph's records hold each set as a node with no file whose edges name its members; one whose id is not its
+kind's and members' is refused. A link result counts only what references named outside the repository - never a probe
+that found nothing, since nothing it depends on is missing.
 A linker that answers otherwise raises `CodeGraphLinker.Revision`,
 which every link result names: a graph linked by another revision is linked again, though no file changed and none is
 read again.
@@ -12689,7 +12813,11 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   `DotnetTest.Words`): `dotnet test`'s listing and each application's are given a response file that holds one as the
   words it holds but those, one that holds none as it is named, one that gives no word where it is named - named
   again later, where its words stand - left out there, and a response file after a report's option is never
-  taken for its value. An application that lists another number than `dotnet test` shows
+  taken for its value. But one whose files reach a file named again later is never given as it is named, though it
+  holds none: read so, it gives that file's words again where they do not stand, a report's option among them where
+  they hold one, so it is given as the words that stand under it but those (`ResponseFileWalk.Ordered` says of each
+  argument whether all it gives as it is named stands under it). An application that lists another number than
+  `dotnet test` shows
   of it is refused: its project gives it something the listing does not know. They are given their tests in a file after
   `--`: by class, else by method, where each of them takes that as xUnit v3 does, the command gives neither it nor a
   filter that goes with none of them, and every name is read as itself; else by id. An id is made of a theory's data, so

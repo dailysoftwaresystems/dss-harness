@@ -21,7 +21,7 @@
     },
     "done": {
       "type": "array",
-      "description": "Your item's definition of done, statement by statement: each statement as the item gives it, whether it holds now, and what shows it - the test that pins it, or what you ran. Every statement of the item's is here.",
+      "description": "Your item's definition of done, statement by statement: each statement as the item gives it, whether it holds now, and what shows it - the test that pins it, or the call that showed it. Every statement of the item's is here.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -41,7 +41,7 @@
           },
           "shows": {
             "type": "string",
-            "description": "What shows it: the test that pins it and what it showed, or what you ran; where it does not hold, why."
+            "description": "What shows it: the test that pins it and what it showed, or the call that showed it; where it does not hold, why."
           }
         }
       }
@@ -60,7 +60,7 @@
         },
         "tested": {
           "type": "string",
-          "description": "Each command you ran in this step, word for word, with its exit code and what showed the result; and what you could not run, and why."
+          "description": "Each build_leg, measure and run_runner call you made in this step - its tool, its input and its id - with what it answered; and what you could not run, and why."
         }
       },
       "description": "What you claim of your own work. The engine builds and tests it itself, so say what you saw, not what you expect."
@@ -184,7 +184,7 @@
                 },
                 "via": {
                   "type": "string",
-                  "description": "What ran the search: the graph tool, a command, a reading of files."
+                  "description": "What made the search: the graph, search_files, find_files, git_history's grep, or a reading of files."
                 },
                 "query": {
                   "type": "string",
@@ -192,7 +192,7 @@
                 },
                 "call": {
                   "type": "string",
-                  "description": "The id of the tool call in this item's stored streams that made the search. Every search cites the call that made it - a reading of files is made by a call too - and a search that cites none is refused, for a search that was not made does not count. A call that ran made its search however its program exited - a search that found nothing exits 1 - and one refused, or whose input did not read, made none."
+                  "description": "The id of the tool call in this item's stored streams that made the search. Every search cites the call that made it - a reading of files is made by a call too - and a search that cites none is refused, for a search that was not made does not count. A call whose tool ran made its search however it ended - one that found nothing among them - and one refused, or whose input did not read, made none."
                 }
               }
             }
@@ -305,7 +305,7 @@
           },
           "neighbours": {
             "type": "array",
-            "description": "Each neighbour swept before reporting: the same invariant at the other cells, the opposite direction, and the optimised form of the same source - measured with the measure tool on each leg this run's configuration declares, separately, or named unmeasured with the reason, as a reference that is no declared leg always is.",
+            "description": "Each neighbour swept before reporting: the same invariant at the other cells, the opposite direction, and the optimised form of the same source - measured with measure on each leg this run's configuration declares, separately, or named unmeasured with the reason, as a reference that is no declared leg always is.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -479,7 +479,7 @@
           },
           "evidence": {
             "type": "string",
-            "description": "What you read or ran and saw, quoted: the file and its lines, or the command and what it printed."
+            "description": "What you read or ran and saw, quoted: the file and its lines, or the tool call and what it answered."
           },
           "blocks": {
             "type": "boolean",

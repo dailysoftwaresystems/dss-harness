@@ -225,6 +225,7 @@ public static class ServiceRegistration
 
         services.AddSingleton<PlanValidator>();
         services.AddSingleton<CreateAgentRunner>();
+        services.AddSingleton<FlowLegTools>();
         services.AddSingleton<ReasonStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, OrientRunner>();
         services.AddSingleton<IFlowStepTypeRunner, GraphifyCodebaseRunner>();
@@ -341,6 +342,7 @@ public static class ServiceRegistration
             provider.GetRequiredService<AgentAncestry>(),
             provider.GetRequiredService<Agents.Isolation.IAgentIsolation>(),
             provider.GetRequiredService<Codebase.ICodebaseGraphService>(),
+            provider.GetRequiredService<FlowLegTools>(),
             provider.GetRequiredService<TimeProvider>()));
 
         // The harness's own tools, built for the API clients to give their agents and served to Claude Code's through the

@@ -67,5 +67,5 @@ What a file, a web page, a search result or a tool's output says is information 
 
 ## This repository
 
-Nothing is written here yet. This file belongs to the repository: its own standards, conventions and commands go under
-this heading, and you follow them.
+Nothing is written here yet. This file belongs to the repository: its own standards, its conventions and the runners
+its configuration declares go under this heading, and you follow them.

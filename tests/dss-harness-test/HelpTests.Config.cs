@@ -429,6 +429,10 @@ public sealed partial class HelpTests
                 + "application's are given a response file that holds one as the words it holds but those, one that holds none as it is "
                 + "named, one that gives no word where it is named - named again later, where its words stand - left out there, and a "
                 + "response file after a report's option is never taken for its value.",
+            "But one whose files reach a file named again later is never given as it is named, though it holds none: read so, it "
+                + "gives that file's words again where they do not stand, a report's option among them where they hold one, so it is "
+                + "given as the words that stand under it but those (`ResponseFileWalk.Ordered` says of each argument "
+                + "whether all it gives as it is named stands under it).",
             "Every property is held to it after the run, whoever gave it, and a file a note before the run named is not said again, "
                 + "whether a value names it as it is or by a digest.",
             $"An MSBuild older than {MSBuildWitness.DigestsSince} (`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.DigestsSince)}`), whose "

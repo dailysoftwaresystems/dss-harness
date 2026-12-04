@@ -17,18 +17,18 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="StepDirectory">The step's own directory, where the group of what its legs start bound is recorded while anything is in it.</param>
 /// <param name="Records">
 /// Where the ledger is kept, as the legs' run goes and whole as it ends, with each red leg's failing log where
-/// <paramref name="RedLogs"/> says so: the step's own directory for a leg step, a measure call's own folder in it
-/// (<see cref="Agents.AgentMeasureSupport.RecordsOf"/>) for a measure.
+/// <paramref name="RedLogs"/> says so: the step's own directory for a leg step, a leg tool's call's own folder in it
+/// (<see cref="Agents.AgentLegCalls.RecordsOf"/>) for an agent's call.
 /// </param>
 /// <param name="RedLogs">
 /// Whether the log of each red leg's phase that did not pass is kept beside the ledger, whole - a leg a host ran among
 /// them, whose log its run brought back to this machine: where the step works in an agent's worktree, which goes, with
 /// the run directory in it, when the agent does.
 /// </param>
-/// <param name="Refused">What an isolation's refusal names: <c>'step'</c>, or the measure call and its step.</param>
+/// <param name="Refused">What an isolation's refusal names: <c>'step'</c>, or a leg tool's call and its step or side-task.</param>
 /// <param name="Command">
-/// What a line the step says of its legs' work is said as: the step's type - a leg step's, or <c>reason</c> for a measure
-/// call its agent makes.
+/// What a line the step says of its legs' work is said as: the step's type - a leg step's, or <c>reason</c> for a leg
+/// tool's call its agent makes - or <c>side-task</c> for a side-task's agent's.
 /// </param>
 public sealed record FlowStepLegsRequest(HarnessConfig Config, string MainCheckout, string Tree, string StepDirectory, string Records, bool RedLogs, string Refused, string Command)
 {
@@ -43,7 +43,7 @@ public sealed record FlowStepLegsRequest(HarnessConfig Config, string MainChecko
     /// (<see cref="ResultDigest.Declared"/>), asked by the files of the tree its places name and answering null where
     /// there are none to give (<see cref="FlowGraphSyncs.DeclarationsAsync"/>) - each place joined only where its file
     /// holds what the leg built (<see cref="WorkedTree.Built"/>): a leg step's whose legs run in the tree the step works
-    /// in; none for every other - a sweep on a copy of a commit, which no graph of the run is of, and a measure call -
+    /// in; none for every other - a sweep on a copy of a commit, which no graph of the run is of, and a leg tool's call -
     /// whose digests' places stay with no declaration.
     /// </summary>
     public Func<IReadOnlyList<string>, CancellationToken, Task<Func<string, int, EnclosingDeclaration?>?>>? Declarations { get; init; }
@@ -56,8 +56,8 @@ public sealed record FlowStepLegsRequest(HarnessConfig Config, string MainChecko
 public sealed record FlowStepLegsRan(LegRunResult? Result, string? Refusal, JsonObject Isolation);
 
 /// <summary>
-/// The one way a step of the engine runs legs - a leg step's (<see cref="LegStepRunner"/>) and a measure call a reason
-/// step's agent makes (<see cref="ReasonStepRunner"/>) alike: the operating system's isolation of the agents' work decided
+/// The one way a step of the engine runs legs - a leg step's (<see cref="LegStepRunner"/>) and a leg tool's call an agent
+/// makes (<see cref="FlowLegTools"/>) alike: the operating system's isolation of the agents' work decided
 /// for the tree before anything starts, and where <c>agentPolicy.isolation</c> is <c>required</c> and this machine has
 /// none, nothing run; each leg this machine runs held inside the isolation of its own ground
 /// (<see cref="ExecutionGrounds.OfLeg"/>); the legs run under a process scope whose records are kept in the step's own

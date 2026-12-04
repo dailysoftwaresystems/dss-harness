@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
@@ -1006,6 +1007,46 @@ public sealed class WorktreeDeletionTests
         Assert.Equal(HarnessExit.Refused, outcome.Outcome.ExitCode);
         Assert.Contains("that would be lost: README.md", outcome.Outcome.Message, StringComparison.Ordinal);
         Assert.Equal(before, IndexFiles(gitDirectory));
+    }
+
+    /// <summary>
+    /// The index the tool copies to weigh the edits status cannot see is copied through its directory held
+    /// (<see cref="GitDirectoryFiles"/>): one the work made a pipe once git had listed it is refused, said, and never opened -
+    /// counted by the witness (<see cref="TestLinks.Witnessed(string)"/>), never a time.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task AnIndexThatIsAPipe_WhenTheToolCopiesIt_IsRefusedUnopened()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), "A pipe is made where the system makes one.");
+
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var path = await CreateAsync(harness, temp, "piped");
+        await harness.RunGitAsync(path, ["update-index", "--assume-unchanged", "README.md"], cancellationToken);
+        var gitDirectory = (await harness.RunGitAsync(path, ["rev-parse", "--absolute-git-dir"], cancellationToken)).StandardOutput.Trim();
+        var index = Path.Combine(gitDirectory, "index");
+        TestLinks.Witness? witness = null;
+        var inspector = new WorktreeInspector(
+            new InterceptingGitClient(harness.GitClient)
+            {
+                BeforeGetIndexFile = _ =>
+                {
+                    File.Delete(index);
+                    witness = TestLinks.Witnessed(index);
+                },
+            },
+            harness.FileSystem,
+            harness.Platform,
+            harness.Output);
+        var identity = await inspector.IdentifyAsync(temp.Path, WorktreeAddress.Plain("piped"), path, cancellationToken);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => inspector.FindAsync(temp.Path, path, identity, cancellationToken));
+
+        Assert.NotNull(witness);
+        Assert.Equal(0, witness.Release());
+        Assert.Equal($"Could not copy the index '{index}' to compare the files it marks: '{index}' is a pipe, which is no file to read", refused.Message);
     }
 
     [Fact]

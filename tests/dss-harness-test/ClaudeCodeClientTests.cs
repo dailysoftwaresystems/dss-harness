@@ -690,11 +690,14 @@ public sealed class ClaudeCodeClientTests : IDisposable
     {
         using var kit = new Kit();
         var asked = new List<AgentMeasureCall>();
-        var measure = new AgentMeasureSupport((call, _) =>
+        var measure = new AgentLegs
         {
-            asked.Add(call);
-            return Task.FromResult(new AgentMeasureAnswer(Measured: true, Passed: true, "passed", "the tests passed", Reason: null) { RunDirectory = "/runs/r1" });
-        });
+            Measure = (call, _) =>
+            {
+                asked.Add(call);
+                return Task.FromResult(new AgentMeasureAnswer(Measured: true, Passed: true, "passed", "the tests passed", Reason: null) { RunDirectory = "/runs/r1" });
+            },
+        };
 
         kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject
         {
@@ -706,7 +709,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var result = await kit.Client().RunAsync(kit.Run() with
         {
             Ground = kit.Ground() with { Capabilities = [AgentCapability.Read, AgentCapability.Write, AgentCapability.Run] },
-            Measure = measure,
+            Legs = measure,
         }, sink, Token);
 
         Assert.Equal(AgentRunStatus.Completed, result.Status);
@@ -734,7 +737,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var reviewed = await readOnly.Client().RunAsync(readOnly.Run() with
         {
             Ground = readOnly.Ground() with { Capabilities = [AgentCapability.Read, AgentCapability.Web] },
-            Measure = measure,
+            Legs = measure,
         }, readOnlySink, Token);
 
         Assert.Equal(AgentRunStatus.Completed, reviewed.Status);
