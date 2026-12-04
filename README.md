@@ -2039,7 +2039,8 @@ variable moves, `DSSHARNESS_USER_STATE`, `XDG_CACHE_HOME`, `LOCALAPPDATA` and `H
 service and the user's shell given different state hold one lock for a place and read each other's
 records; `DSSHARNESS_USER_STATE` still moves everything else the tool keeps for its user - the settings
 file, the heavy legs' records, the set-ups' holds and the isolation's caches and temporary directories.
-A process whose account the system keeps no home for launches no isolated work. Each records the trees it pins too, so a git of every other process
+A process whose account the system keeps no home for - none, or one that is not there - launches no
+isolated work, and the tool makes no home, nor anything above one. Each records the trees it pins too, so a git of every other process
 of the tool's - one that launches nothing, the user's own in another terminal among them - meets a
 tree a running launch works over as the launching process's gits do, over its mirror, never as it
 stands. No git of the tool's starts in, or names, a place a running launch's work writes that no

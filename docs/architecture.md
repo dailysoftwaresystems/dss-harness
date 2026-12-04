@@ -10346,8 +10346,12 @@ state, a service's and the user's shell's, hold one lock for a place and read ea
 launch hides that one directory of locks, whichever process launched it. `DSSHARNESS_USER_STATE` still moves
 everything else: the settings file, the heavy legs' records, the set-ups' holds and the isolation's caches,
 temporary directories and outside directories; where no variable moves those, the account's isolation
-directory is the process's own. A process whose account the system keeps no home for launches no isolated
-work (`AgentIsolation.AccountUnnamed`) and keeps no records. The test suite's machines give an account's home
+directory is the process's own. A process whose account the system keeps no home for - names none, or names
+one that is not there (`HostPlatform.Standing`) - launches no isolated work (`AgentIsolation.AccountUnnamed`) and
+keeps no records, and the tool makes no home: nothing is made above an account's home that is there. A launch
+makes the account's isolation directory below it as it records what its work writes, before it pins any tree,
+and a lock's take makes only the directory of locks in it, refused and said where that is not there
+(`MirrorLock.MadeHeld`). The test suite's machines give an account's home
 of the test process's own (`TestHost.AccountHome`); a CLI a test starts reads the real account's, where a
 record of its launches is read no more once it ends and a lock of a place gone is swept at the next launch.
 

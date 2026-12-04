@@ -117,19 +117,26 @@ public sealed class HostPlatform : IHostPlatform
     /// The home the system keeps for the account this process runs as: on Windows the profile folder, which .NET asks
     /// <c>SHGetKnownFolderPath</c> for by <c>FOLDERID_Profile</c> - the account's, whatever <c>USERPROFILE</c> the process
     /// was given; elsewhere the passwd entry's of the process's effective user (<see cref="PasswdHomeOf"/>), where .NET's
-    /// own home reads <c>HOME</c> first.
+    /// own home reads <c>HOME</c> first - and only where it stands (<see cref="Standing"/>).
     /// </summary>
     private static string? ReadAccountHome()
     {
         if (OperatingSystem.IsWindows())
         {
-            return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify) is { Length: > 0 } profile
-                ? profile
-                : null;
+            return Standing(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify));
         }
 
-        return PasswdHomeOf(GetEffectiveUserId());
+        return Standing(PasswdHomeOf(GetEffectiveUserId()));
     }
+
+    /// <summary>
+    /// The home <paramref name="named"/>, where it is a directory that stands; <see langword="null"/> where none is named, or
+    /// the one named is not there - an account made with no home, one whose home was removed or is not mounted - so nothing
+    /// is kept below a home that is not there, nor the home made by the tool: such an account is one the system keeps no
+    /// home for.
+    /// </summary>
+    /// <param name="named">The home the system names; null or empty where it names none.</param>
+    internal static string? Standing(string? named) => named is { Length: > 0 } && Directory.Exists(named) ? named : null;
 
     /// <summary>
     /// The home the passwd entry of the account <paramref name="account"/> names, as <c>getpwuid_r</c> reads it from the

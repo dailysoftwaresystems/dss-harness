@@ -74,9 +74,9 @@ internal sealed class MirrorLock : IDisposable
     private static string Whole(string place) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(place));
 
     /// <summary>
-    /// Takes the lock of <paramref name="place"/>, its file made in <paramref name="locks"/> where neither is there - with every
-    /// directory on the way that is not, an account's whose cache no launch has made yet among them: at once
-    /// where it can be, else said through <paramref name="tell"/> as the wait begins and every so often while it lasts, and
+    /// Takes the lock of <paramref name="place"/>, its file made in <paramref name="locks"/> where neither is there - the
+    /// directory alone, below the one it stands in, which must stand (<see cref="MadeHeld"/>): at once where it can be, else
+    /// said through <paramref name="tell"/> as the wait begins and every so often while it lasts, and
     /// waited for, on a thread of its own, for as long as its holders hold it - a holder that ends lets go by the system's own
     /// hand. The token ends the wait, never a hold taken: one taken after it is let go at once. A file swept between its open
     /// and its hold (<see cref="Sweep"/>) - its name gone, or another file there - is let go once held, and the one the name
@@ -89,6 +89,7 @@ internal sealed class MirrorLock : IDisposable
     /// <param name="tell">Told where a wait for another's hold stands; nothing is told where it is taken at once.</param>
     /// <param name="waiting">Told before it waits, after the wait is said: the seam a test orders holders by; none where null.</param>
     /// <param name="cancellationToken">Ends the wait.</param>
+    /// <exception cref="DirectoryNotFoundException">The directory <paramref name="locks"/> stands in is not there: nothing is made.</exception>
     /// <exception cref="IOException">The directory or the file could not be made or opened, or the lock not taken.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not open the file.</exception>
     /// <exception cref="OperationCanceledException">The wait was ended; nothing is held.</exception>
@@ -237,28 +238,26 @@ internal sealed class MirrorLock : IDisposable
     }
 
     /// <summary>
-    /// The directory <paramref name="locks"/> held, made where it is not there with every directory on its way that is not:
-    /// anchored at the deepest one that stands - the account's home, or its cache, where no launch has made the account's
-    /// isolation directory yet - and each below it made and opened by handle, never through a link.
+    /// The directory <paramref name="locks"/> held, made where it is not there - it alone, opened by handle below the
+    /// directory it stands in, never through a link. That one must stand, and nothing above it is made: the account's
+    /// isolation directory (<see cref="Git.GitWorkRecords.LocksIn"/>), which a launch makes below the account's home - a home
+    /// that is there, the system's answer (<see cref="Platform.IHostPlatform.AccountHome"/>) - as it records what its work
+    /// writes, before it pins any tree a lock is taken for; or a process's own directory of locks in the system's temporary
+    /// directory, where it keeps no records.
     /// </summary>
+    /// <exception cref="DirectoryNotFoundException">The directory it stands in is not there: nothing is made.</exception>
     private static HeldDirectory MadeHeld(IHeldNative native, string locks)
     {
-        var anchor = Path.GetDirectoryName(locks)!;
+        var standing = Path.GetDirectoryName(locks)!;
 
-        while (true)
+        try
         {
-            try
-            {
-                native.OpenAnchor(anchor).Dispose();
-                break;
-            }
-            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException && Path.GetDirectoryName(anchor) is { } above)
-            {
-                anchor = above;
-            }
+            return HeldDirectory.Hold(native, standing, locks, make: true);
         }
-
-        return HeldDirectory.Hold(native, anchor, locks, make: true);
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new DirectoryNotFoundException($"'{standing}', which the mirrors' locks are kept in, is not there: a launch makes it below the account's home, and a lock's take makes nothing above its own directory", ex);
+        }
     }
 
     /// <summary>

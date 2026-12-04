@@ -624,12 +624,15 @@ public sealed class AgentIsolation(
     /// <summary>The variable the user's SSH agent's socket is named by.</summary>
     public const string SshAgentSocketVariable = "SSH_AUTH_SOCK";
 
-    /// <summary>Why no work is isolated where the system keeps no home for the account this process runs as.</summary>
+    /// <summary>
+    /// Why no work is isolated where the system keeps no home for the account this process runs as - names none, or names
+    /// one that is not there (<see cref="IHostPlatform.AccountHome"/>): the tool makes no home, nor anything above one.
+    /// </summary>
     public const string AccountUnnamed =
-        "the lock every git of the tool's over a place holds has nowhere to be kept: the system keeps no home for the account this process runs as, and no variable names it";
+        "the lock every git of the tool's over a place holds has nowhere to be kept: the system keeps no home that is there for the account this process runs as, and the tool takes it from the system alone";
 
     /// <summary>What puts <see cref="AccountUnnamed"/> right.</summary>
-    public const string AccountUnnamedRemedy = "run the tool as an account the system keeps a home for (its passwd entry's on Linux and macOS, its profile on Windows)";
+    public const string AccountUnnamedRemedy = "run the tool as an account the system keeps a home for that is there (its passwd entry's on Linux and macOS, its profile on Windows)";
 
     /// <summary>The directory under a Claude Code directory that holds the shell snapshots its commands source, which stays read.</summary>
     public const string ShellSnapshots = "shell-snapshots";

@@ -87,6 +87,24 @@ public sealed class HostPlatformTests
         Assert.Equal(await KeptHomeAsync("0"), HostPlatform.PasswdHomeOf(0));
     }
 
+    /// <summary>
+    /// A home the system names is the account's only where it stands: one that is not there - an account made with no home,
+    /// or one whose home was removed - or a file in its place, is no home, so nothing is kept below it nor the home made by
+    /// the tool; and none named is none.
+    /// </summary>
+    [Fact]
+    public void AHomeTheSystemNames_IsTheAccountsOnlyWhereItStands()
+    {
+        using var temp = new TempDirectory();
+        var file = temp.Combine("file");
+        File.WriteAllText(file, "not a home");
+
+        Assert.Equal(
+            (temp.Path, (string?)null, (string?)null, (string?)null, (string?)null),
+            (HostPlatform.Standing(temp.Path), HostPlatform.Standing(temp.Combine("gone")), HostPlatform.Standing(file), HostPlatform.Standing(string.Empty), HostPlatform.Standing(null)));
+        Assert.False(Directory.Exists(temp.Combine("gone")));
+    }
+
     /// <summary>The home the system's passwd database keeps for the account <paramref name="account"/>, as its own reader prints the entry.</summary>
     private static async Task<string> KeptHomeAsync(string account)
         => (OperatingSystem.IsMacOS() ? await OutputOfAsync("id", "-P", account) : await OutputOfAsync("getent", "passwd", account)).Trim().Split(':')[^2];
