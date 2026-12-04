@@ -98,11 +98,12 @@ internal static class RealIsolation
     }
 
     /// <summary>
-    /// A home of a test's own where an isolated child reads it as it reads the user's: beside this build's own program,
-    /// outside the system's temporary directory, which bubblewrap gives each launch its own of - its name short, so a Unix
-    /// socket in it fits the system's bound on a socket's path.
+    /// A home of a test's own where an isolated child reads it as it reads the user's. On Linux in <c>/var/tmp</c>: outside
+    /// the system's temporary directory, which bubblewrap gives each launch its own of, and short wherever the build is, so
+    /// a Unix socket in it - an SSH agent's in its <c>.ssh</c> - fits the system's bound on a socket's path (107 bytes),
+    /// which a home beside a build several directories deep does not. Elsewhere beside this build's own program.
     /// </summary>
-    public static TempDirectory Home() => new(AppContext.BaseDirectory, "h");
+    public static TempDirectory Home() => new(OperatingSystem.IsLinux() ? "/var/tmp" : AppContext.BaseDirectory, "h");
 
     /// <summary>
     /// The places a user keeps credentials in, written in <paramref name="home"/> as a user has them: ssh's key beside its

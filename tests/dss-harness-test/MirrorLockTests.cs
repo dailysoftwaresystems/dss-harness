@@ -60,6 +60,85 @@ public sealed class MirrorLockTests
     }
 
     /// <summary>
+    /// A hold let go is let go for every copy of its handle: a program the process starts on another thread holds a copy of
+    /// each handle from its start until it runs its own code, and the next take a hold let go stood in the way of is had at
+    /// once all the same - neither said nor told a wait - while the copy stands open. The copy is closed after, so a take that
+    /// waited for it ends.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task AHoldLetGo_IsLetGoForEveryCopyOfItsHandle_AsAProgramStartedMeanwhileHoldsOne(bool heldShared, bool nextShared)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var place = temp.Combine("place");
+        var locks = temp.Combine("locks");
+        var copying = new CopiedWhenHeld();
+        var said = new List<string>();
+        var waits = 0;
+        Task<MirrorLock>? next = null;
+
+        try
+        {
+            (await MirrorLock.TakeAsync(copying, locks, place, heldShared, told => said.Add(told.Line()), () => waits++, token)).Dispose();
+            next = MirrorLock.TakeAsync(HeldDirectory.SystemNative, locks, place, nextShared, told => said.Add(told.Line()), () => waits++, token);
+
+            Assert.Equal((1, 0, 0, true), (copying.Copies, waits, said.Count, next.IsCompletedSuccessfully));
+        }
+        finally
+        {
+            copying.Dispose();
+
+            if (next is not null)
+            {
+                (await next).Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// A sweep's own hold of a lock it keeps - its place's directory standing - is let go for every copy of its handle, as a
+    /// taker's is: the next take is had at once while the copy stands open.
+    /// </summary>
+    [Fact]
+    public async Task ASweepsHoldOfALockItKeeps_IsLetGoForEveryCopyOfItsHandle()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var locks = temp.Combine("locks");
+        var place = temp.Combine("standing", "place");
+        Directory.CreateDirectory(temp.Combine("standing"));
+
+        using (var holder = await MirrorLock.TakeAsync(HeldDirectory.SystemNative, locks, place, shared: false, _ => { }, null, token))
+        {
+            holder.Restamp(writes: true);
+        }
+
+        var copying = new CopiedWhenHeld();
+        var waits = 0;
+        Task<MirrorLock>? next = null;
+
+        try
+        {
+            MirrorLock.Sweep(copying, locks);
+            next = MirrorLock.TakeAsync(HeldDirectory.SystemNative, locks, place, shared: false, _ => { }, () => waits++, token);
+
+            Assert.Equal((1, 0, true, true), (copying.Copies, waits, next.IsCompletedSuccessfully, File.Exists(MirrorLock.PathOf(locks, place))));
+        }
+        finally
+        {
+            copying.Dispose();
+
+            if (next is not null)
+            {
+                (await next).Dispose();
+            }
+        }
+    }
+
+    /// <summary>
     /// A stamp counts the holders that wrote the place otherwise than by bringing it up to date: each exclusive holder writes
     /// a stamp no other holds, one more in its count where it writes the place and the same where it only syncs; none is
     /// counted before any stamp, and a shared holder reads the count the last exclusive one left.

@@ -11,7 +11,10 @@ namespace DssHarness.Core.FileSystem;
 /// (<see cref="PathOf"/>) in one directory of the tool's own that every launch's isolation hides
 /// (<see cref="Git.GitWorkRecords.LocksIn"/>) - never in the place, nor anywhere a launch's work could open it and hold it for
 /// ever - each hold an open of it of its own (<see cref="IHeldNative.Lock"/>), so two holds exclude each other whether one
-/// process or two take them, and a process that ends lets go of what it held by the system's own hand. Held exclusively
+/// process or two take them, and a process that ends lets go of what it held by the system's own hand. A hold is let go by
+/// unlocking it before its handle is closed (<see cref="IHeldNative.Unlock"/>): a program the process starts meanwhile, on
+/// any of its threads, holds a copy of the handle until it runs its own code, and a close alone would leave the hold to it
+/// that long. Held exclusively
 /// while anything writes the place - a mirror made and what a crash left finished and cleared, a sync, a writer from its
 /// sync to its sync back - and shared while a git reads it, so no sync writes what a git is reading. The file holds a stamp
 /// (<see cref="Stamp"/>) each exclusive holder writes anew as it takes it (<see cref="Restamp"/>): a holder that finds
@@ -35,12 +38,15 @@ internal sealed class MirrorLock : IDisposable
     /// <summary>Where the record of the place begins: its length in bytes, little-endian, then its UTF-8, after the stamp.</summary>
     private const int RecordAt = StampLength + sizeof(int);
 
+    private readonly IHeldNative _native;
     private readonly SafeFileHandle _file;
     private readonly string _path;
     private readonly string _place;
+    private bool _letGo;
 
-    private MirrorLock(SafeFileHandle file, string path, string place, bool shared)
+    private MirrorLock(IHeldNative native, SafeFileHandle file, string path, string place, bool shared)
     {
+        _native = native;
         _file = file;
         _path = path;
         _place = place;
@@ -102,16 +108,16 @@ internal sealed class MirrorLock : IDisposable
             {
                 if (Names(native, locks, path, file))
                 {
-                    return new MirrorLock(file, path, Whole(place), shared);
+                    return new MirrorLock(native, file, path, Whole(place), shared);
                 }
             }
             catch
             {
-                file.Dispose();
+                LetGo(native, file, path);
                 throw;
             }
 
-            file.Dispose();
+            LetGo(native, file, path);
         }
     }
 
@@ -128,6 +134,10 @@ internal sealed class MirrorLock : IDisposable
             file = held.OpenLock(Path.GetFileName(path));
         }
 
+        // The file is the blocking take's thread's once the wait is given up (its task cancelled before the hold came): a hold
+        // it takes then, it lets go of itself, which no one else can do before its call returns.
+        TaskCompletionSource<bool>? taken = null;
+
         try
         {
             if (native.Lock(file, shared, wait: false, path))
@@ -139,17 +149,26 @@ internal sealed class MirrorLock : IDisposable
             tell(new WaitTold(watch.Subject, TimeSpan.Zero, null, null));
             waiting?.Invoke();
 
-            var taken = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var blocking = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var thread = new Thread(() =>
             {
                 try
                 {
                     native.Lock(file, shared, wait: true, path);
-                    taken.TrySetResult(true);
                 }
                 catch (Exception ex)
                 {
-                    taken.TrySetException(ex);
+                    if (!blocking.TrySetException(ex))
+                    {
+                        file.Dispose();
+                    }
+
+                    return;
+                }
+
+                if (!blocking.TrySetResult(true))
+                {
+                    LetGo(native, file, path);
                 }
             })
             {
@@ -158,12 +177,13 @@ internal sealed class MirrorLock : IDisposable
             };
 
             thread.Start();
+            taken = blocking;
 
             WaitEnd<bool> end;
 
             try
             {
-                end = await Waits.ForAsync(token => taken.Task.WaitAsync(token), watch, cancellationToken).ConfigureAwait(false);
+                end = await Waits.ForAsync(token => blocking.Task.WaitAsync(token), watch, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -172,9 +192,8 @@ internal sealed class MirrorLock : IDisposable
 
             if (end.Kind is not WaitEndKind.Done)
             {
-                // The wait goes on on its thread, which no token reaches: the file is closed once its call returns - the call
-                // holds the handle open through it - so a hold it takes then is let go at once.
-                file.Dispose();
+                // The wait goes on on its thread, which no token reaches.
+                GiveUp(native, file, path, blocking);
                 throw new OperationCanceledException(cancellationToken);
             }
 
@@ -182,8 +201,37 @@ internal sealed class MirrorLock : IDisposable
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            file.Dispose();
+            if (taken is null)
+            {
+                file.Dispose();
+            }
+            else
+            {
+                GiveUp(native, file, path, taken);
+            }
+
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Gives up the wait <paramref name="taken"/> ends: the file is its thread's from here, and a hold it takes is let go at
+    /// once; where its call ended first, the hold it took is let go here, and a file it could not hold closed.
+    /// </summary>
+    private static void GiveUp(IHeldNative native, SafeFileHandle file, string path, TaskCompletionSource<bool> taken)
+    {
+        if (taken.TrySetCanceled())
+        {
+            return;
+        }
+
+        if (taken.Task.IsCompletedSuccessfully)
+        {
+            LetGo(native, file, path);
+        }
+        else
+        {
+            file.Dispose();
         }
     }
 
@@ -267,21 +315,69 @@ internal sealed class MirrorLock : IDisposable
     /// <summary>Removes the lock <paramref name="name"/> where it is held alone at once, and its place's directory is gone or it records none.</summary>
     private static void SweepOne(IHeldNative native, HeldDirectory directory, string name, string path)
     {
-        using var file = directory.OpenLock(name);
+        var file = directory.OpenLock(name);
 
-        if (!native.Lock(file, shared: false, wait: false, path))
+        if (!Took(native, file, path))
         {
             return;
         }
 
-        if (PlaceIn(file) is { } place && (Path.GetDirectoryName(place) is not { } kept || !Gone(native, kept)))
+        try
         {
-            return;
+            if (PlaceIn(file) is { } place && (Path.GetDirectoryName(place) is not { } kept || !Gone(native, kept)))
+            {
+                return;
+            }
+
+            if (native.IdentityOf(file, path) is { } held && directory.IdentityOf(name) is { } named && named.AsSpan().SequenceEqual(held))
+            {
+                directory.DeleteFile(name);
+            }
+        }
+        finally
+        {
+            LetGo(native, file, path);
+        }
+    }
+
+    /// <summary>Whether the lock of <paramref name="file"/> is taken alone at once; the file closed where it is not.</summary>
+    private static bool Took(IHeldNative native, SafeFileHandle file, string path)
+    {
+        try
+        {
+            if (native.Lock(file, shared: false, wait: false, path))
+            {
+                return true;
+            }
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
         }
 
-        if (native.IdentityOf(file, path) is { } held && directory.IdentityOf(name) is { } named && named.AsSpan().SequenceEqual(held))
+        file.Dispose();
+        return false;
+    }
+
+    /// <summary>
+    /// Lets go of the hold <paramref name="file"/> has and closes it: unlocked first, for every copy of the handle a program
+    /// started meanwhile holds (<see cref="IHeldNative.Unlock"/>); where the system refuses that, the close lets go once the
+    /// last copy is closed, as it always did.
+    /// </summary>
+    private static void LetGo(IHeldNative native, SafeFileHandle file, string path)
+    {
+        try
         {
-            directory.DeleteFile(name);
+            native.Unlock(file, path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Let go by the close below, once the last copy of the handle is closed.
+        }
+        finally
+        {
+            file.Dispose();
         }
     }
 
@@ -388,6 +484,15 @@ internal sealed class MirrorLock : IDisposable
         return ReadAll(_file, bytes, 0) ? bytes : null;
     }
 
-    /// <summary>Lets the lock go.</summary>
-    public void Dispose() => _file.Dispose();
+    /// <summary>Lets the lock go, for every copy of its handle (<see cref="LetGo"/>); once.</summary>
+    public void Dispose()
+    {
+        if (_letGo)
+        {
+            return;
+        }
+
+        _letGo = true;
+        LetGo(_native, _file, _path);
+    }
 }

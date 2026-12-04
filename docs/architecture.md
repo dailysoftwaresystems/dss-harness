@@ -5002,7 +5002,10 @@ where the system folds it (`HeldDirectory.KeyOf`), the one rule the pins, the mi
 `GitDirectoryPins.Locks`: the account's `mirror-locks`, which every launch hides, or, for pins no records keep, as a
 test makes them, one of the process's own under the system's temporary directory; `flock` on Linux and macOS,
 `LockFileEx` on Windows, each hold an open of the file of its own, so two holds in one process exclude each other as two
-processes' do, and a process that ends lets go of what it held by the system's own hand). A launch's place's lock holds
+processes' do, and a process that ends lets go of what it held by the system's own hand; a hold is let go by unlocking
+it before its file is closed - `LOCK_UN`, `UnlockFileEx` (`IHeldNative.Unlock`) - since a program the process starts
+on another thread holds a copy of every handle from its start until it runs its own code, and a close alone would leave
+the hold to that copy until then). A launch's place's lock holds
 every mirror kept in it - the nested mirrors of repositories of their own among them, each held under its own tree's lock
 beside it, the one a pin of that repository as a launch's tree takes, so no two gits carry what they did into one tree
 under two locks - and a submodule's or a linked worktree's place has its own, whichever pin led there: one met below a

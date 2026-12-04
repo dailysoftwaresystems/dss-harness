@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using DssHarness.Core.FileSystem;
 using Microsoft.Win32.SafeHandles;
 
@@ -71,6 +72,8 @@ internal class PassThroughNative(IHeldNative? system = null) : IHeldNative
     public virtual SafeFileHandle OpenLock(SafeFileHandle parent, string name, string path) => _system.OpenLock(parent, name, path);
 
     public virtual bool Lock(SafeFileHandle file, bool shared, bool wait, string path) => _system.Lock(file, shared, wait, path);
+
+    public virtual void Unlock(SafeFileHandle file, string path) => _system.Unlock(file, path);
 
     public virtual void Link(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path) => _system.Link(parent, name, into, newName, path);
 
@@ -314,4 +317,71 @@ internal sealed class ReadCounting(IFileSystem inner) : PassThroughFileSystem(in
 
         return base.OpenRead(path);
     }
+}
+
+/// <summary>
+/// This system's own way, a copy of each handle made as its lock is taken (<see cref="IHeldNative.Lock"/>) and kept open
+/// until this is disposed: what a program the process starts holds from its start until it runs its own code - on Linux and
+/// macOS a duplicate of the descriptor (<c>dup</c>, as a fork's is), on Windows a duplicate of the handle.
+/// </summary>
+internal sealed class CopiedWhenHeld : PassThroughNative, IDisposable
+{
+    private readonly List<SafeFileHandle> _copies = [];
+
+    /// <summary>How many copies were made.</summary>
+    public int Copies => _copies.Count;
+
+    public override bool Lock(SafeFileHandle file, bool shared, bool wait, string path)
+    {
+        var taken = base.Lock(file, shared, wait, path);
+
+        if (taken)
+        {
+            _copies.Add(CopyOf(file));
+        }
+
+        return taken;
+    }
+
+    /// <summary>Closes every copy.</summary>
+    public void Dispose()
+    {
+        foreach (var copy in _copies)
+        {
+            copy.Dispose();
+        }
+    }
+
+    private static SafeFileHandle CopyOf(SafeFileHandle file)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var self = GetCurrentProcess();
+
+            return DuplicateHandle(self, file, self, out var copy, 0, false, SameAccess)
+                ? copy
+                : throw new IOException($"the handle was not copied: {Marshal.GetLastPInvokeError()}");
+        }
+
+        var descriptor = dup((int)file.DangerousGetHandle());
+
+        return descriptor >= 0
+            ? new SafeFileHandle(descriptor, ownsHandle: true)
+            : throw new IOException($"the descriptor was not copied: {Marshal.GetLastPInvokeError()}");
+    }
+
+    /// <summary>DUPLICATE_SAME_ACCESS.</summary>
+    private const uint SameAccess = 2;
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int dup(int descriptor);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DuplicateHandle(IntPtr sourceProcess, SafeFileHandle source, IntPtr targetProcess, out SafeFileHandle target, uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint options);
 }

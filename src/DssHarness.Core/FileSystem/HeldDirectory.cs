@@ -1401,14 +1401,23 @@ internal interface IHeldNative
     SafeFileHandle OpenLock(SafeFileHandle parent, string name, string path);
 
     /// <summary>
-    /// Takes the lock of the file <paramref name="file"/> holds, <paramref name="shared"/> or exclusive, for as long as that
-    /// handle is open: each handle opened of the file is a holder of its own, in this process as in another, so two opens
-    /// exclude each other as two processes do; and a process that ends lets go of what it held by the system's own hand.
+    /// Takes the lock of the file <paramref name="file"/> holds, <paramref name="shared"/> or exclusive, until it is let go
+    /// (<see cref="Unlock"/>) or the handle and every copy of it are closed: each handle opened of the file is a holder of
+    /// its own, in this process as in another, so two opens exclude each other as two processes do; and a process that ends
+    /// lets go of what it held by the system's own hand.
     /// Where <paramref name="wait"/>, it waits for the holders it cannot be held beside; else it answers false at once where one
     /// holds the file so.
     /// </summary>
     /// <exception cref="IOException">The system could not take the lock.</exception>
     bool Lock(SafeFileHandle file, bool shared, bool wait, string path);
+
+    /// <summary>
+    /// Lets go of the lock <see cref="Lock"/> took through <paramref name="file"/>, for every copy of the handle at once: a
+    /// program this process starts holds a copy of each handle it has open from its start until it runs its own code (on Linux
+    /// and macOS, from its fork to its exec), and closing the handle alone lets go only once the last copy is closed.
+    /// </summary>
+    /// <exception cref="IOException">The system could not let it go.</exception>
+    void Unlock(SafeFileHandle file, string path);
 
     /// <summary>Renames an entry as itself from one held directory into another, replacing only where asked.</summary>
     void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, string from, string to);
