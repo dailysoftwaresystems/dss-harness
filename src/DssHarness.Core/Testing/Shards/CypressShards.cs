@@ -1503,7 +1503,7 @@ public sealed class CypressShards : ITestShardStrategy
         /// <summary>
         /// The path from where the tests start of <paramref name="entry"/>, which the read of the directory whose path is
         /// <paramref name="path"/> gave: by its name as the read gave it, never made whole, which would take a name Windows
-        /// takes for another (<see cref="SpeltPath.TakesForAnother"/>) for that other.
+        /// takes for another (<see cref="SpeltPath.TakesForAnother(string)"/>) for that other.
         /// </summary>
         private static string Below(string path, string entry)
         {
@@ -1528,9 +1528,10 @@ public sealed class CypressShards : ITestShardStrategy
         /// where it leads are no UTF-8, which Linux follows as they are (<see cref="LinkPaths.Resolve(string)"/>) - is raised,
         /// never read as one whose stat fails: the leg's system may follow it where this cannot, and what it finds there
         /// cannot be told (<see cref="Unseen"/>). So is an entry the directory read gave that cannot be looked at here by its
-        /// own name: one the system takes for another where it is asked for (<see cref="SpeltPath.TakesForAnother"/>) - on
-        /// Windows one that ends in a dot or a space, or a device's name, which a look here takes for another entry, and
-        /// Node's look, by the whole name, does not - asked of nothing; one this machine hides (<see cref="Unhidden"/>); and
+        /// own name: one the system takes for another where it is asked for (<see cref="SpeltPath.TakesForAnother(string)"/>)
+        /// - on Windows one that ends in a dot or a space, or a device's name, before Windows 11 with any extension, which a
+        /// look here takes for another entry, and Node's look, by the whole name, does not - asked of nothing; one this
+        /// machine hides (<see cref="Unhidden"/>); and
         /// one the one ask of what is there (<see cref="IFileSystem.KindOf(string)"/>) finds nothing at - a name this machine
         /// cannot look at again as it was read, as one whose bytes are no UTF-8 is on Linux, read with each such byte as
         /// U+FFFD, or one gone since: fast-glob lists a file by what the read said of it, stating no file, and walks into a
@@ -1733,8 +1734,8 @@ public sealed class CypressShards : ITestShardStrategy
         /// Node's look through one on the way to a name finds nothing there (asked of the installed Node: ENOENT, and ELOOP
         /// where the look ends) - or, outside Windows, below a file; and why it is not read where what is there, or where a
         /// link there leads, cannot be looked at or followed here (<see cref="Unseen"/>) - a name the system takes for another
-        /// where it is asked for among them (<see cref="SpeltPath.TakesForAnother"/>), which a look here takes for that other,
-        /// and Node's look, by the whole name, does not - or on a Windows leg a link there, or
+        /// where it is asked for among them, told from where the tests start (<see cref="SpeltPath.TakesForAnother(string, string)"/>),
+        /// which a look here takes for that other, and Node's look, by the whole name, does not - or on a Windows leg a link there, or
         /// one it leads through, is of another kind than what it leads to (<see cref="Crossed"/>). Nothing is there only where
         /// the one ask of what is there (<see cref="IFileSystem.KindOf(string)"/>) says so: a path this process may not look at is no
         /// path not there, as fast-glob's error filter lets a path not there alone pass, and nor is one this machine hides, or
@@ -1751,8 +1752,9 @@ public sealed class CypressShards : ITestShardStrategy
 
             var at = Path.Combine(tests.Start, path);
 
-            // A name the system takes for another is looked at here as that other, and by Node's look as itself: asked of nothing.
-            if (SpeltPath.TakesForAnother(at))
+            // A name the system takes for another is looked at here as that other, and by Node's look as itself: asked of
+            // nothing. Told from where the tests start, as Node's look is, and never from where this process is.
+            if (SpeltPath.TakesForAnother(path, tests.Start))
             {
                 return (PathKind.None, Unseen(path));
             }
