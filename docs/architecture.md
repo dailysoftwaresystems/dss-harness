@@ -448,7 +448,9 @@ each writable root written, each place inside it written by nobody; the places r
 hidden one (`Reopened`); a temporary directory of the child's own (`Temp`); the variables set inside
 (`Environment`: `TMPDIR` and each declared tool cache's, and for an agent's launch
 `AgentIsolation.GitVariablesOver` - `safe.bareRepository=explicit` through `GIT_CONFIG_COUNT`, counted after the person's
-own pairs, which the child inherits as they are, as the last of them, so git reads it last; a count git would refuse
+own pairs, which the child inherits as they are, as the last of them, so it stands over each of theirs; git reads
+`GIT_CONFIG_PARAMETERS` - a `git -c` above the launch, inherited - after them all, so a setting there stands over this
+one, as the person's own choice; a count git would refuse
 (read as git's `strtoul` reads it, or a pair it counts unset) refuses the launch, naming it - a default, not a guard,
 as the seal's threat model says); the Unix sockets outside it reaches
 (`Sockets`); and, of the places it names, the anchors (`IsolationProfile.Anchors`: every directory
@@ -4575,10 +4577,11 @@ agent. Its work directory is below the main checkout, which every launch pins, a
 pinned tree. The launch's `safe.bareRepository=explicit` (`AgentIsolation.GitVariablesOver`, counted after the person's
 own pairs) is a cheap default, not a guard: every place git reads that setting from - the system's file, the global
 ones, the variables of its command line - is chosen through the environment of the process that runs git, so no
-isolation makes it one the work cannot undo. Nothing leans on it. An agent has no general command line, in a flow or a
-side-task: it runs no git and sets no environment of its own, and what it writes runs only through the tool's build,
-measure and runner tools, inside the isolation, with the agent's own rights; and no git of the tool's starts in a
-repository the agent made (`GitMirrors.InTheWorks`).
+isolation makes it one the work cannot undo. Nothing leans on it. Once `run_command` is gone an agent has no general
+command line, in a flow or a side-task: it runs no git and sets no environment of its own, and what it writes runs only
+through the tool's build, measure and runner tools, inside the isolation, with the agent's own rights; until then its
+commands run under the words policy (`AgentPolicy`), and the setting is no more than this default for them. No git of
+the tool's starts in a repository the agent made (`GitMirrors.InTheWorks`).
 On Linux and macOS, where an open of a file can wait for ever - a pipe the work put where git reads, a `.gitignore`, a
 `.gitattributes`, a `.gitmodules`, a file it compares - a git of the tool's meets a tree an isolated agent works over by
 its verb's class, every verb a git of the tool's runs listed by what it opens by one owner

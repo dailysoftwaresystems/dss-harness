@@ -1600,8 +1600,8 @@ public sealed class AgentIsolation(
         => [directory.GitDirectory];
 
     /// <summary>
-    /// What every git an agent's launch runs reads as set on its own command line where the person sets none
-    /// (<see cref="GitVariablesOver"/>): a bare repository used only where it is named (<c>safe.bareRepository=explicit</c>) -
+    /// What every git an agent's launch runs reads as set on its own command line, where the person sets nothing of their
+    /// own over it (<see cref="GitVariablesOver"/>): a bare repository used only where it is named (<c>safe.bareRepository=explicit</c>) -
     /// a cheap default, not a guard: a process that runs git chooses every place git reads the setting from through its own
     /// environment, so nothing leans on it (the architecture's threat model of the seal). An execution of the tool's is
     /// given none: it runs what the configuration names, which no rule of an agent's reads.
@@ -1614,8 +1614,10 @@ public sealed class AgentIsolation(
     /// <summary>
     /// What every git an agent's launch runs reads as set on its own command line, given the environment it inherits
     /// (<paramref name="environment"/>): the person's own pairs - <c>GIT_CONFIG_COUNT</c>, each <c>GIT_CONFIG_KEY_i</c> and
-    /// <c>GIT_CONFIG_VALUE_i</c> - inherited as they are, and one more after them, counted with them, so git reads it last of
-    /// all and it stands over one of theirs: <c>safe.bareRepository=explicit</c> (<see cref="GitVariables"/>). A count git
+    /// <c>GIT_CONFIG_VALUE_i</c> - inherited as they are, and one more after them, counted with them, so it stands over each
+    /// of theirs: <c>safe.bareRepository=explicit</c> (<see cref="GitVariables"/>). Git reads <c>GIT_CONFIG_PARAMETERS</c> -
+    /// a <c>git -c</c> above the launch, inherited - after all those pairs, so a setting there stands over this one: the
+    /// person's own choice, as the setting is a default, not a guard. A count git
     /// would refuse - read as git reads it, white space, a sign and decimal digits with nothing after, more than a whole
     /// number holds, a pair it counts missing - is the launch's refusal, naming it: no git of the launch would run.
     /// </summary>

@@ -378,7 +378,8 @@ public sealed partial class HelpTests
         Assert.Contains(
             "An agent's launch runs every git of its commands with a bare repository used only where it is named "
                 + "(safe.bareRepository=explicit, through GIT_CONFIG_COUNT, counted after the user's own pairs, which it keeps, so "
-                + "git reads it last; a count git would refuse refuses the launch) - a cheap default, not a guard, as a process that "
+                + "it stands over theirs; git reads GIT_CONFIG_PARAMETERS - a git -c above the launch, inherited - after it, so a "
+                + "setting there stands over this one; a count git would refuse refuses the launch) - a cheap default, not a guard, as a process that "
                 + "runs git chooses where it reads the setting through its own environment. Hidden - an",
             prose,
             StringComparison.Ordinal);

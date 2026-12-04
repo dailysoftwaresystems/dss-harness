@@ -1844,7 +1844,8 @@ variable names none already), so a browser installed inside fails; everything el
 Face's models, pre-commit's environments - is fetched again into the scope's own. An agent's launch
 runs every git of its commands with a bare repository used only where it is named
 (`safe.bareRepository=explicit`, through `GIT_CONFIG_COUNT`, `AgentIsolation.GitVariablesOver`, counted after the
-user's own pairs, which it keeps, so git reads it last; a count git would refuse refuses the launch) - a cheap default,
+user's own pairs, which it keeps, so it stands over theirs; git reads `GIT_CONFIG_PARAMETERS` - a `git -c` above the
+launch, inherited - after it, so a setting there stands over this one; a count git would refuse refuses the launch) - a cheap default,
 not a guard, as a process that runs git chooses where it reads the setting through its own environment. Hidden - an
 empty place under bubblewrap, refused by macOS's sandbox, denied by MXC's container - are every
 credential slot of the main checkout and every Claude Code directory - `~/.claude`, the tool's own
