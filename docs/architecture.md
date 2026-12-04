@@ -4722,7 +4722,8 @@ the main checkout's origin as git reads it through that include. Where a word on
 other option it knows starts so, the count of the operands from there is not known, and each one from there is weighed;
 so is it after an option one git takes its value for from the next word and another only glued (`pull`'s `-j`,
 `GitRepositoryWords.Unsure`).
-`GitMirrors.Naming` weighs each name against the tree, the input (`-`) none:
+`GitMirrors.Naming` weighs each name against the tree, the input (`-`) a file option names none - a repository named
+`-` is a path, as git's parse-options reads a lone `-`:
 one that leads into the tree from where git is asked meets the mirror's work tree, synced first and listed as a
 writer's, so a tag reads its message as the file stands and the packs a `pack-objects` writes come back, on every
 system - a reader's (`ls-remote`, `rev-parse`) too, git over the mirror's work tree where no open waits as well; one

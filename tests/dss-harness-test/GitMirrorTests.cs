@@ -1873,6 +1873,7 @@ public sealed class GitMirrorTests
         foreach (var (arguments, directory, meets, refused, standing) in systems.Concat(new (string[], string, bool, string?, string?)[]
         {
             (["fetch", "--", "../other"], below, false, other, null),
+            (["fetch", "-"], tree, true, null, Opened("it names '-'")),
             (["ls-remote", escaped], tree, false, Opened($"it names '{escaped}'"), Opened($"it names '{escaped}'")),
             (["ls-remote", slashed], tree, false, Opened($"it names '{slashed}'"), Opened($"it names '{slashed}'")),
             (["ls-remote", "~/written"], tree, false, Opened("it names '~/written'"), Opened("it names '~/written'")),

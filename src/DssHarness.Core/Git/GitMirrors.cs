@@ -1152,10 +1152,11 @@ public sealed class GitMirrors(IFileSystem fileSystem, Func<string, string?>? en
     /// met as it stands, where git meets the tree so: a repository it reaches in a place the work writes, from the tree's
     /// top or whole - the tree among them - said as over a mirror, one at a place the tool cannot work out, or repositories
     /// it reaches that are not known. A name given whole of a place no work writes is git's to open as it stands. The input
-    /// (<c>-</c>) and a word git's grammar reads as no repository - a refspec, a pattern, a subcommand's word
-    /// (<see cref="GitRepositoryWords"/>) - name nothing; the repositories it reaches are the addresses git itself gives its
-    /// remotes (<paramref name="reached"/>, <see cref="GitRemotes"/>), one git reaches by another transport than a path on
-    /// this machine (<see cref="GitTransport.Of"/>) naming none.
+    /// (<c>-</c>) a file option names - a repository named so is a path, as git reads it - and a word git's grammar reads
+    /// as no repository - a refspec, a pattern, a subcommand's word (<see cref="GitRepositoryWords"/>) - name nothing; the
+    /// repositories it reaches are the addresses git itself gives its remotes (<paramref name="reached"/>,
+    /// <see cref="GitRemotes"/>), one git reaches by another transport than a path on this machine
+    /// (<see cref="GitTransport.Of"/>) naming none.
     /// </summary>
     /// <param name="arguments">The command's arguments, as git takes them.</param>
     /// <param name="directory">The directory git is asked in, in the tree.</param>
@@ -1220,7 +1221,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, Func<string, string?>? en
 
         foreach (var (address, said) in reached.Addresses)
         {
-            if (address.Length == 0 || address == "-" || GitTransport.Of(address) != "file")
+            if (address.Length == 0 || GitTransport.Of(address) != "file")
             {
                 continue;
             }
