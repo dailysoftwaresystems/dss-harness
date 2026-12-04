@@ -74,7 +74,8 @@ internal sealed class MirrorLock : IDisposable
     private static string Whole(string place) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(place));
 
     /// <summary>
-    /// Takes the lock of <paramref name="place"/>, its file made in <paramref name="locks"/> where neither is there: at once
+    /// Takes the lock of <paramref name="place"/>, its file made in <paramref name="locks"/> where neither is there - with every
+    /// directory on the way that is not, an account's whose cache no launch has made yet among them: at once
     /// where it can be, else said through <paramref name="tell"/> as the wait begins and every so often while it lasts, and
     /// waited for, on a thread of its own, for as long as its holders hold it - a holder that ends lets go by the system's own
     /// hand. The token ends the wait, never a hold taken: one taken after it is let go at once. A file swept between its open
@@ -129,7 +130,7 @@ internal sealed class MirrorLock : IDisposable
     {
         SafeFileHandle file;
 
-        using (var held = HeldDirectory.Hold(native, Path.GetDirectoryName(locks)!, locks, make: true))
+        using (var held = MadeHeld(native, locks))
         {
             file = held.OpenLock(Path.GetFileName(path));
         }
@@ -233,6 +234,31 @@ internal sealed class MirrorLock : IDisposable
         {
             file.Dispose();
         }
+    }
+
+    /// <summary>
+    /// The directory <paramref name="locks"/> held, made where it is not there with every directory on its way that is not:
+    /// anchored at the deepest one that stands - the account's home, or its cache, where no launch has made the account's
+    /// isolation directory yet - and each below it made and opened by handle, never through a link.
+    /// </summary>
+    private static HeldDirectory MadeHeld(IHeldNative native, string locks)
+    {
+        var anchor = Path.GetDirectoryName(locks)!;
+
+        while (true)
+        {
+            try
+            {
+                native.OpenAnchor(anchor).Dispose();
+                break;
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException && Path.GetDirectoryName(anchor) is { } above)
+            {
+                anchor = above;
+            }
+        }
+
+        return HeldDirectory.Hold(native, anchor, locks, make: true);
     }
 
     /// <summary>

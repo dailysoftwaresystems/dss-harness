@@ -1,4 +1,6 @@
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Tests;
 
@@ -167,6 +169,27 @@ public sealed class MirrorLockTests
         Assert.Equal(3L, reading.Writes);
         Assert.Equal(stamps[^1], reading.Stamp);
         Assert.Equal(stamps.Count, stamps.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    /// <summary>
+    /// A take in an account whose home holds none of the directories on the way to the locks - a fresh account, no cache yet
+    /// - makes every one of them, each below the home, and holds the place's lock there.
+    /// </summary>
+    [Fact]
+    public async Task ATake_InAnAccountWithNoCacheYet_MakesEveryDirectoryOnTheWayToTheLocks()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var home = temp.Combine("home");
+        Directory.CreateDirectory(home);
+        var locks = Path.Combine(home, "cache", UserState.IsolationDirectoryName, GitWorkRecords.LocksName);
+
+        using (var taken = await MirrorLock.TakeAsync(HeldDirectory.SystemNative, locks, temp.Combine("place"), shared: false, _ => { }, null, token))
+        {
+            Assert.False(taken.Shared);
+        }
+
+        Assert.Equal([MirrorLock.PathOf(locks, temp.Combine("place"))], Directory.GetFiles(locks));
     }
 
     /// <summary>One place, one lock: two spellings of a place name one file, and two places two.</summary>

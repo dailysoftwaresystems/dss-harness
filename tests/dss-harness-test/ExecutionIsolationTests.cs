@@ -138,10 +138,9 @@ public sealed class ExecutionIsolationTests
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var ground = ExecutionGrounds.OfLeg(config, kit.Main, worktree, copy, []);
 
-        // The lock an earlier git of the account's left of a place whose git directory is gone, in the directory the launch
-        // it ran in made.
+        // The lock an earlier git of the account's left of a place whose git directory is gone; its take makes the account's
+        // directory of locks, which nothing had made.
         var gone = Path.Combine(temp.Path, "gone", GitMirrors.PlaceName);
-        Directory.CreateDirectory(locks);
 
         using (var left = await MirrorLock.TakeAsync(HeldDirectory.SystemNative, locks, gone, shared: false, _ => { }, null, Token))
         {

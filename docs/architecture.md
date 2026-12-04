@@ -4999,8 +4999,10 @@ whole as the system names it, every link on the way followed (`GitMirrors.LockOf
 where the system folds it (`HeldDirectory.KeyOf`), the one rule the pins, the mirrors and their stamps are keyed by too
 (`HeldDirectory.NamesCompared`), so one place spelt in two cases is one pin, one mirror and one stamp,
 `MirrorLock.PathOf` - in the directory of the mirrors' locks,
-`GitDirectoryPins.Locks`: the account's `mirror-locks`, which every launch hides, or, for pins no records keep, as a
-test makes them, one of the process's own under the system's temporary directory; `flock` on Linux and macOS,
+`GitDirectoryPins.Locks`: the account's `mirror-locks`, which every launch hides - made by whichever take or launch comes
+first, with every directory on its way that is not there, a fresh account's cache among them, each below the deepest that
+stands made by handle - or, for pins no records keep, as a test makes them, one of the process's own under the system's
+temporary directory; `flock` on Linux and macOS,
 `LockFileEx` on Windows, each hold an open of the file of its own, so two holds in one process exclude each other as two
 processes' do, and a process that ends lets go of what it held by the system's own hand; a hold is let go by unlocking
 it before its file is closed - `LOCK_UN`, `UnlockFileEx` (`IHeldNative.Unlock`) - since a program the process starts

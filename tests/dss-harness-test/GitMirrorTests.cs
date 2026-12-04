@@ -3610,6 +3610,25 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// An answer over a mirror names what the mirror stands for in git's own spelling too: where the system's separator is no
+    /// slash, git prints an alternate and a git directory with slashes, and each such mention of a mirror - the mirror of an
+    /// object directory a made alternates names, here - is the directory it stands for, spelt as git spells it; a name that
+    /// merely starts the same is left.
+    /// </summary>
+    [Fact]
+    public void AnAnswerOverAMirror_SpeltAsGitSpellsAPath_NamesWhatTheMirrorStandsFor()
+    {
+        var separator = Path.DirectorySeparatorChar;
+        var mirror = $"{separator}g{separator}m{separator}borrowed{separator}AB";
+        var objects = $"{separator}r{separator}.git{separator}objects";
+        var answered = new GitAnswered([new(mirror, objects)]);
+
+        Assert.Equal(
+            "alternate: /r/.git/objects\nalternate: /g/m/borrowed/ABC\n",
+            answered.Of("alternate: /g/m/borrowed/AB\nalternate: /g/m/borrowed/ABC\n", null));
+    }
+
+    /// <summary>
     /// No git of the tool's opens a name of a pinned tree's git directory, over the real git: a pipe the work put where git
     /// reads - a branch's ref, the packed refs, <c>ORIG_HEAD</c> - is left out of the mirror of the git directory and said,
     /// and a question, a reading of the git directory alone and a commit, each over the mirror, answer without opening it -

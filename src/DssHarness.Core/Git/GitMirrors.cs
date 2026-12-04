@@ -2068,8 +2068,10 @@ internal sealed record GitAnswered(IReadOnlyList<KeyValuePair<string, string>> S
     /// <paramref name="text"/>, an answer of git over the mirror, with each mention of a directory of the mirror by one of
     /// <see cref="Spellings"/> - one that starts no deeper in another path and ends there, or goes on below it, and no name
     /// that merely starts or ends the same - as the directory it stands for, the longest spelling first, so one that holds
-    /// another is taken whole; each spelling as <paramref name="encoding"/> reads its bytes, as the answer was read: linear in
-    /// the answer's length for each spelling.
+    /// another is taken whole; each spelling as <paramref name="encoding"/> reads its bytes, as the answer was read, and also
+    /// as git spells a path where the system's separator is no slash - each separator a slash, as git prints an alternate or
+    /// a git directory on Windows - standing for the directory spelt the same way: linear in the answer's length for each
+    /// spelling.
     /// </summary>
     /// <param name="text">The answer, as read.</param>
     /// <param name="encoding">How the answer was read; UTF-8 where null.</param>
@@ -2077,7 +2079,11 @@ internal sealed record GitAnswered(IReadOnlyList<KeyValuePair<string, string>> S
     {
         ArgumentNullException.ThrowIfNull(text);
 
-        foreach (var (spelled, real) in Spellings.DistinctBy(pair => pair.Key, StringComparer.Ordinal).OrderByDescending(pair => pair.Key.Length))
+        var spellings = Path.DirectorySeparatorChar == '/'
+            ? Spellings
+            : [.. Spellings, .. Spellings.Select(pair => new KeyValuePair<string, string>(Slashed(pair.Key), Slashed(pair.Value)))];
+
+        foreach (var (spelled, real) in spellings.DistinctBy(pair => pair.Key, StringComparer.Ordinal).OrderByDescending(pair => pair.Key.Length))
         {
             var from = encoding is null ? spelled : encoding.GetString(Encoding.UTF8.GetBytes(spelled));
             var into = encoding is null ? real : encoding.GetString(Encoding.UTF8.GetBytes(real));
@@ -2107,6 +2113,9 @@ internal sealed record GitAnswered(IReadOnlyList<KeyValuePair<string, string>> S
 
     /// <summary>Whether <paramref name="character"/> may go on a name past where a spelling of the mirror starts or ends: then it is another name's.</summary>
     private static bool Named(char character) => char.IsLetterOrDigit(character) || character is '.' or '-' or '_';
+
+    /// <summary><paramref name="path"/> as git spells it, each of the system's separators a slash.</summary>
+    private static string Slashed(string path) => path.Replace(Path.DirectorySeparatorChar, '/');
 }
 
 /// <summary>How a command that stages from the work tree runs over a mirror (<see cref="GitMirrors.Staged"/>).</summary>
