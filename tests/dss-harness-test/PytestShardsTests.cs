@@ -27,6 +27,30 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     public void Dispose() => _temp.Dispose();
 
     /// <summary>
+    /// pytest says a failed run's failure is its red tests' alone by its exit code 1, which it ends with only where tests it
+    /// ran failed; every other ending says why its run may have failed beyond them, by what pytest ends with it for.
+    /// </summary>
+    /// <param name="exitCode">What pytest ended with; none where it ended otherwise.</param>
+    /// <param name="beyond">Why its run may have failed beyond its red tests; empty where its failure is theirs alone.</param>
+    [Theory]
+    [InlineData(1, "")]
+    [InlineData(0, "pytest ended 0, which it ends with where no test it ran failed, so what failed its run is none of its tests")]
+    [InlineData(2, "pytest ended 2, which it ends with where its run was interrupted")]
+    [InlineData(3, "pytest ended 3, which it ends with at an internal error")]
+    [InlineData(4, "pytest ended 4, which it ends with at a usage error")]
+    [InlineData(5, "pytest ended 5, which it ends with where it collected no test")]
+    [InlineData(9, "pytest ended 9, none of the codes it ends with of its own")]
+    [InlineData(null, "pytest ended otherwise than with a code of its own")]
+    public void AFailedRun_IsItsRedTestsAlone_OnlyWherePytestEnded1(int? exitCode, string beyond)
+    {
+        Assert.Equal(beyond.Length == 0 ? null : beyond, _strategy.Beyond(exitCode));
+        Assert.Equal(
+            "its exit code 1, which pytest ends with where tests it collected and ran failed, and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test",
+            _strategy.Tells);
+        Assert.Null(_strategy.Untold);
+    }
+
+    /// <summary>
     /// pytest is known by its own program, or by Python given <c>-m pytest</c> after Python's own options alone; by nothing
     /// else - not after a script, whose arguments they are, nor after an option of Python's that prints and ends.
     /// </summary>

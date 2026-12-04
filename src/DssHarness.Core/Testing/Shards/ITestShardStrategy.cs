@@ -116,6 +116,31 @@ public interface ITestShardStrategy
     int? NoTests => null;
 
     /// <summary>
+    /// How its runner says that a run of it that failed failed by the red tests its reports name alone, by what it defines
+    /// itself - an exit code it ends with only so - as help says it; <see langword="null"/> where nothing it defines says so,
+    /// and a failed run of it that names red tests may have failed beyond them (<see cref="Beyond"/>). Null, unless a strategy
+    /// says otherwise: a red is never taken for its named tests' alone on a guess.
+    /// </summary>
+    string? Tells => null;
+
+    /// <summary>
+    /// Why nothing its runner defines tells a failure of a run by its red tests alone from one beside them too, as a clause -
+    /// an exit code it ends with either way, a report's field that says the same of both - read of the runner's own code or of
+    /// what it was measured to write; <see langword="null"/> where its strategy names no such reason, and its runner is only
+    /// known to define nothing that tells them apart.
+    /// </summary>
+    string? Untold => null;
+
+    /// <summary>
+    /// Why a run of its runner that failed, ending with <paramref name="exitCode"/>, and whose reports name red tests, may have
+    /// failed beyond them, as a clause; <see langword="null"/> where what its runner defines says its failure is theirs alone
+    /// (<see cref="Tells"/>). Its <see cref="Untold"/> reason, or that it defines nothing that tells it, unless a strategy says
+    /// otherwise. Read by the one owner of it (<see cref="LegRed.BeyondOf"/>).
+    /// </summary>
+    /// <param name="exitCode">The code the run's program ended with; <see langword="null"/> where it ended otherwise.</param>
+    string? Beyond(int? exitCode) => Untold ?? $"{Runner} defines nothing that tells a run that failed by its red tests alone from one that failed beside them too";
+
+    /// <summary>
     /// Why no two of its runs over one leg may run at once, to follow that they run one at a time: what they share, and
     /// nothing keeps apart. <see langword="null"/> where they may.
     /// </summary>

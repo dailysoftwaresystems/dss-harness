@@ -108,6 +108,58 @@ public sealed class LegRedLedgerTests
         Assert.Equal((LegVerdict.Failed, "test.s1of2 exited 1", (LegRed?)null), (read.Verdict, read.Detail, read.Red));
     }
 
+    /// <summary>
+    /// A part of a run that failed, its reports naming red tests, may have failed beyond them, unless the strategy serving its
+    /// runner says by what it ended with that its failure is theirs alone; one that passed, or named no red test, says nothing
+    /// of it, and one whose runner no one strategy serves reads nothing. The leg's red keeps the first part's, and its line
+    /// says it after the count.
+    /// </summary>
+    [Fact]
+    public void APartThatFailedAndNamedRedTests_MayHaveFailedBeyondThem_UnlessItsRunnerSaysOtherwise()
+    {
+        var pytest = new Core.Testing.Shards.PytestShards();
+        const string Interrupted = "pytest ended 2, which it ends with where its run was interrupted";
+
+        Assert.Null(LegRed.BeyondOf("s1of2", failed: false, namesRed: true, pytest, 2));
+        Assert.Null(LegRed.BeyondOf("s1of2", failed: true, namesRed: false, pytest, 2));
+        Assert.Null(LegRed.BeyondOf("s1of2", failed: true, namesRed: true, pytest, 1));
+        Assert.Equal(new LegRedBeyond("s1of2", Interrupted), LegRed.BeyondOf("s1of2", failed: true, namesRed: true, pytest, 2));
+        Assert.Equal(new LegRedBeyond(null, LegRed.NoStrategy), LegRed.BeyondOf(null, failed: true, namesRed: true, strategy: null, 1));
+        Assert.Equal(
+            $"1 test(s) reported red; s1of2 may have failed beyond the tests its reports name red: {Interrupted}",
+            new LegRed([new LegRedTest("t")]) { Beyond = new LegRedBeyond("s1of2", Interrupted) }.Describe());
+        Assert.Equal(
+            "1 test(s) reported red; its run may have failed beyond the tests its reports name red: no one strategy of this build serves its runner, so nothing it defines is read to say its failure is those tests' alone",
+            new LegRed([new LegRedTest("t")]) { Beyond = new LegRedBeyond(null, LegRed.NoStrategy) }.Describe());
+        Assert.Equal(
+            new LegRedBeyond("s2of2", "second"),
+            LegRed.Of([([new LegRedTest("a")], null, null), ([new LegRedTest("b")], null, new LegRedBeyond("s2of2", "second")), ([], null, new LegRedBeyond("whole", "third"))]).Beyond);
+    }
+
+    /// <summary>
+    /// Why a leg's run may have failed beyond its red tests is carried in the document under red as beyond - its part and
+    /// why, why shown as every other text is - and read back with the tests, why as any text another machine wrote is read.
+    /// </summary>
+    [Fact]
+    public void WhyARunMayHaveFailedBeyondItsRedTests_IsCarriedInTheDocument_AndReadBack()
+    {
+        var red = new LegRed([new LegRedTest("Shop.CartTests.Adds")]) { Beyond = new LegRedBeyond("s1of2", "it was dealt more") };
+        var document = Report(Entry(red)).ToJson(cancelled: false, unfinished: [], shown: text => text.Replace("dealt", "given", StringComparison.Ordinal));
+
+        using (var json = JsonDocument.Parse(document))
+        {
+            Assert.Equal(
+                """{"tests":[{"name":"Shop.CartTests.Adds"}],"beyond":{"part":"s1of2","why":"it was given more"}}""",
+                JsonSerializer.Serialize(json.RootElement.GetProperty("legs")[0].GetProperty("red"), Plain));
+        }
+
+        var read = LedgerDocument.Read(Report(Entry(red)).ToJson(cancelled: false, unfinished: []))!.Legs!.Single();
+
+        Assert.Equal(red.Beyond, read.Entry(text => text).Red!.Beyond);
+        Assert.Equal(new LegRedBeyond("s1of2", "SAID"), read.Entry(_ => "SAID").Red!.Beyond);
+        Assert.Contains("linux: 1 test(s) reported red; s1of2 may have failed beyond the tests its reports name red: it was dealt more", Report(Entry(red)).Render());
+    }
+
     private static LegEntry Entry(LegRed? red) => new()
     {
         Leg = "linux",

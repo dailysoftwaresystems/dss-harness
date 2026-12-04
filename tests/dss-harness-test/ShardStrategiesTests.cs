@@ -12,6 +12,28 @@ public sealed class ShardStrategiesTests : IDisposable
     /// <inheritdoc/>
     public void Dispose() => _temp.Dispose();
 
+    /// <summary>
+    /// A strategy says a failed run's failure is its red tests' alone only by what its runner itself defines - pytest's exit
+    /// code 1, alone of this build's; every other leaves it untold whatever its run ended with, naming why: its own reason, or
+    /// that its runner defines nothing that tells it.
+    /// </summary>
+    [Fact]
+    public void AFailureIsItsRedTestsAlone_OnlyWhereItsRunnersOwnStrategySaysSo()
+    {
+        Assert.Equal(["pytest"], TestShardStrategies.All.Where(strategy => strategy.Tells is not null).Select(strategy => strategy.Runner));
+        Assert.All(
+            TestShardStrategies.All.Where(strategy => strategy.Tells is null),
+            strategy => Assert.All(
+                new int?[] { null, 0, 1, 2, 3, 8, 13, 14 },
+                code => Assert.Equal(strategy.Untold ?? $"{strategy.Runner} defines nothing that tells a run that failed by its red tests alone from one that failed beside them too", strategy.Beyond(code))));
+        Assert.Equal(
+            "Catch2 defines nothing that tells a run that failed by its red tests alone from one that failed beside them too",
+            TestShardStrategies.All.Single(strategy => strategy.Runner == "Catch2").Beyond(2));
+        Assert.Equal(
+            "its runner is known only by the invocation's own shard form, which says nothing of what that runner ends with or reports beside its tests",
+            ((ITestShardStrategy)new ConfiguredShardStrategy()).Beyond(1));
+    }
+
     /// <summary>Each usual way of starting a runner is served by that runner's strategy and by no other; what may start another is served by none.</summary>
     [Theory]
     [InlineData("ctest|--test-dir|build", null, "ctest")]

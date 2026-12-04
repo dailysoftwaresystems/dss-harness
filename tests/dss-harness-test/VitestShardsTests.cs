@@ -21,6 +21,22 @@ public sealed class VitestShardsTests : IDisposable, IListsItsFixture<VitestShar
     public void Dispose() => _temp.Dispose();
 
     /// <summary>
+    /// vitest leaves untold whether a failed run's failure is its red tests' alone, whatever it ended with: it ends 1 where a
+    /// test failed as where a coverage threshold was missed, and its report's success counts failed files and tests alone.
+    /// </summary>
+    /// <param name="exitCode">What vitest ended with; none where it ended otherwise.</param>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)]
+    [InlineData(null)]
+    public void Vitest_LeavesItUntold_WhetherAFailureIsItsRedTestsAlone(int? exitCode)
+    {
+        const string Untold = "vitest ends 1 where a test failed, as it does where a coverage threshold was missed or an error came outside its tests, and its report's success counts failed files and tests alone, so neither tells a run that failed by its red tests alone from one that failed beside them too";
+
+        Assert.Equal((null, Untold, Untold), (_strategy.Tells, _strategy.Untold, ((ITestShardStrategy)_strategy).Beyond(exitCode)));
+    }
+
+    /// <summary>
     /// vitest is asked which it is before it is asked to list, and lists its files alone, by what the command chooses them
     /// by: each is a unit, named from where the tests start and given whole. Files no path chooses together are asked about
     /// no more.

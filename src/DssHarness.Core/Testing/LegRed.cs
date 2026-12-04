@@ -63,6 +63,18 @@ public sealed record LegRedTest(string Name, string? Unit = null, int? Shard = n
 }
 
 /// <summary>
+/// Why a part of a red leg's run that failed, and whose reports name red tests, may have failed beyond them: its runner
+/// defines nothing that says its failure is theirs alone, or what it defines says otherwise (<see cref="LegRed.BeyondOf"/>).
+/// </summary>
+/// <param name="Part">The part, as its line names it - a shard, the whole command its shards are held to; <see langword="null"/> for a leg's one process.</param>
+/// <param name="Why">What its runner says of its failure beside those tests, or why it says nothing, as a clause.</param>
+public sealed record LegRedBeyond(string? Part, string Why)
+{
+    /// <summary>What the leg's line says of it.</summary>
+    public string Describe() => $"{Part ?? "its run"} may have failed beyond the tests its reports name red: {Why}";
+}
+
+/// <summary>
 /// Every test a red leg's run reported red, by its name, however many - unlike the digest, which keeps the first of them for
 /// a model to read - each with the unit of the leg's listing that holds it and the shard that ran it; and why which tests are
 /// red is not known, or not all of it, where it is not. What tells who broke a red test runs these again by name.
@@ -81,6 +93,17 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
     /// </summary>
     public const string NoReport = "its tests write no report of each test that the harness reads, so which of them are red is not known";
 
+    /// <summary>What a part says whose runner no one strategy of this build serves: nothing it defines is read.</summary>
+    public const string NoStrategy = "no one strategy of this build serves its runner, so nothing it defines is read to say its failure is those tests' alone";
+
+    /// <summary>
+    /// The first part of the leg's run that failed, its reports naming red tests, that may have failed beyond them
+    /// (<see cref="BeyondOf"/>); <see langword="null"/> where each such part's failure is known to be its red tests' alone. Where
+    /// it says something, the leg is never proved red before the work item's changes by its named tests: its run's failure
+    /// may be more than they stand for.
+    /// </summary>
+    public LegRedBeyond? Beyond { get; init; }
+
     /// <summary>
     /// Why a part of a leg's run - one process, a shard, the whole command its shards are held to - says what of its red is
     /// not known, where it failed though the reports it wrote, read whole, name no red test: its failure is none of its
@@ -94,6 +117,26 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
     /// <param name="namesRed">Whether a report of it names a red test.</param>
     public static string? Unexplained(string? part, bool failed, bool namesRed)
         => failed && !namesRed ? $"{part ?? "its run"} failed, yet no report of it names a red test, so which of its tests are red, if any, is not known" : null;
+
+    /// <summary>
+    /// Why a part of a leg's run - one process, a shard's, the whole command its shards are held to - that failed, and whose
+    /// reports name red tests, may have failed beyond them: what the one strategy that serves its runner says of a run of it
+    /// that ended with <paramref name="exitCode"/> (<see cref="Shards.ITestShardStrategy.Beyond"/>), by what that runner itself
+    /// defines; and where none serves it, that nothing is read (<see cref="NoStrategy"/>). <see langword="null"/> where it did
+    /// not fail, where its reports name no red test - its failure is none of theirs (<see cref="Unexplained"/>) - and where
+    /// what its runner defines says its failure is theirs alone. The one owner of whether a failed part's red is wholly its
+    /// named tests', read by one process's reader and by each shard's and the whole command's.
+    /// </summary>
+    /// <param name="part">The part, as its line names it; <see langword="null"/> for a leg's one process.</param>
+    /// <param name="failed">Whether it failed.</param>
+    /// <param name="namesRed">Whether a report of it names a red test.</param>
+    /// <param name="strategy">The one strategy that serves the leg's runner; <see langword="null"/> where none does.</param>
+    /// <param name="exitCode">The code its program ended with; <see langword="null"/> where it ended otherwise.</param>
+    public static LegRedBeyond? BeyondOf(string? part, bool failed, bool namesRed, Shards.ITestShardStrategy? strategy, int? exitCode)
+        => !failed || !namesRed ? null
+            : strategy is null ? new LegRedBeyond(part, NoStrategy)
+            : strategy.Beyond(exitCode) is { } why ? new LegRedBeyond(part, why)
+            : null;
 
     /// <summary>
     /// Why which of a leg's tests are red is not known whole for <paramref name="test"/>, as a clause says it: a red word of
@@ -114,33 +157,39 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
             : null;
     }
 
-    /// <summary>What the leg's line says of them: how many are red, and why which are is not known, or not all of it, where it is not.</summary>
+    /// <summary>
+    /// What the leg's line says of them: how many are red, why which are is not known, or not all of it, where it is not, and
+    /// why its run may have failed beyond them where it may.
+    /// </summary>
     public string Describe()
     {
         var named = $"{ReportText.Counted(Tests.Count, "test")} reported red";
+        var known = Unknown is { } unknown ? $"{named}; {unknown}" : named;
 
-        return Unknown is { } unknown ? $"{named}; {unknown}" : named;
+        return Beyond is { } beyond ? $"{known}; {beyond.Describe()}" : known;
     }
 
     /// <summary>
     /// The red tests of a leg's run from the reports of each part of it - each shard's, and the whole command's where its
-    /// shards were held to it - in order, and why which are red is not known where a part's reports could not be read whole:
-    /// the first such reason.
+    /// shards were held to it - in order; why which are red is not known where a part's reports could not be read whole, and
+    /// why a part may have failed beyond the tests it named: the first such reason of each.
     /// </summary>
-    /// <param name="parts">Each part's red tests and why they are not known whole, in the order the parts ran.</param>
-    public static LegRed Of(IEnumerable<(IReadOnlyList<LegRedTest> Red, string? Unread)> parts)
+    /// <param name="parts">Each part's red tests, why they are not known whole, and why it may have failed beyond them, in the order the parts ran.</param>
+    public static LegRed Of(IEnumerable<(IReadOnlyList<LegRedTest> Red, string? Unread, LegRedBeyond? Beyond)> parts)
     {
         ArgumentNullException.ThrowIfNull(parts);
 
         var tests = new List<LegRedTest>();
         string? unknown = null;
+        LegRedBeyond? beyond = null;
 
-        foreach (var (red, unread) in parts)
+        foreach (var (red, unread, more) in parts)
         {
             tests.AddRange(red);
             unknown ??= unread;
+            beyond ??= more;
         }
 
-        return new LegRed(tests, unknown);
+        return new LegRed(tests, unknown) { Beyond = beyond };
     }
 }

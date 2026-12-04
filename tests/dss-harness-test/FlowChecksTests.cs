@@ -256,6 +256,37 @@ public sealed class FlowChecksTests
             FlowChecks.Red([Check("rounds#1.items[0].verify", "test", FlowInstanceState.Done, output, at: 1, worksIn: "a1")]));
     }
 
+    /// <summary>
+    /// A red leg whose run may have failed beyond the red tests it named says why on its line, before each test its proof
+    /// judged: its proof held it red whatever they were proved. One whose entry says nothing of it says nothing more.
+    /// </summary>
+    [Fact]
+    public void ARedLegWhoseRunMayHaveFailedBeyondItsRedTests_SaysWhyOnItsLine()
+    {
+        var output = Legs(passed: false, ("win", "failed"), ("linux", "failed"));
+        const string Before = "red without work item 'one' (rounds#1.items[0])'s own changes too: it was red without them, twice";
+        const string Beyond = "s1of2 may have failed beyond the tests its reports name red: pytest ended 2, which it ends with where its run was interrupted";
+
+        output["red"] = new JsonArray(
+            new JsonObject
+            {
+                ["leg"] = "win",
+                ["verdict"] = "failed",
+                ["phase"] = "test",
+                ["beyond"] = Beyond,
+                ["tests"] = new JsonArray(new JsonObject { ["test"] = "Shop.RateTests.Holds", ["said"] = Before }),
+            },
+            new JsonObject { ["leg"] = "linux", ["verdict"] = "failed", ["phase"] = "test", ["beyond"] = null, ["tests"] = new JsonArray() });
+
+        Assert.Equal(
+            string.Join(
+                "\n",
+                $"rounds#1.items[0].verify (test) in a1's worktree: win failed at test - {Beyond}",
+                $"rounds#1.items[0].verify (test) in a1's worktree: win - Shop.RateTests.Holds: {Before}",
+                "rounds#1.items[0].verify (test) in a1's worktree: linux failed at test"),
+            FlowChecks.Red([Check("rounds#1.items[0].verify", "test", FlowInstanceState.Done, output, at: 1, worksIn: "a1")]));
+    }
+
     private static FlowCheck Check(
         string instance,
         string kind,

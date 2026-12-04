@@ -422,7 +422,8 @@ public static partial class HelpTopics
             + "only with their changes together. Each red entry's tests says each verdict, the step keeps the proof in its "
             + $"directory ({OrchestratorLayout.ProofFileName}, each run's ledger under {OrchestratorLayout.ProofDirectoryName}/), "
             + "and run.red says each after its leg. A leg whose every red test is before fails nothing, as failOn never holds "
-            + "one: the step ends done, its output's passed false, its red said. It costs one more run of what is red in the "
+            + "one: the step ends done, its output's passed false, its red said - unless its run may have failed beyond them, "
+            + "as its entry's beyond says why ('help legs'), and then it fails as any red leg does. It costs one more run of what is red in the "
             + "tree, a build of the copy - incremental after the first - and two runs there, for each other item tried a view, a "
             + "build and two runs, and where items are needed one more of each for their changes alone, and for each other item "
             + "tried for a test they alone do not make red; the step holds its tree until it is done.");

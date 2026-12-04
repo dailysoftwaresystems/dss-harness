@@ -54,6 +54,9 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
     public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("nothing says how the invocation's own runner reads a name given after its filter option");
 
     /// <inheritdoc/>
+    public string? Untold => "its runner is known only by the invocation's own shard form, which says nothing of what that runner ends with or reports beside its tests";
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

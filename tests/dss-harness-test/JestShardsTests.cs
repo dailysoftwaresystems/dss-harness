@@ -17,6 +17,22 @@ public sealed class JestShardsTests : IDisposable
     public void Dispose() => _temp.Dispose();
 
     /// <summary>
+    /// jest leaves untold whether a failed run's failure is its red tests' alone, whatever it ended with: it ends with one
+    /// code wherever its run failed, and its report's success is false wherever a test failed.
+    /// </summary>
+    /// <param name="exitCode">What jest ended with; none where it ended otherwise.</param>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(null)]
+    public void Jest_LeavesItUntold_WhetherAFailureIsItsRedTestsAlone(int? exitCode)
+    {
+        const string Untold = "jest ends with one code wherever its run failed, and its report says that as one success, false wherever a test failed, so neither tells a run that failed by its red tests alone from one that failed beside them too";
+
+        Assert.Equal((null, Untold, Untold), (_strategy.Tells, _strategy.Untold, ((ITestShardStrategy)_strategy).Beyond(exitCode)));
+    }
+
+    /// <summary>
     /// Each file jest lists is a unit, named from where the tests start and given as jest wrote it, whatever its
     /// configuration prints beside the list. What chooses files is asked too, and the command's own report is not written.
     /// </summary>

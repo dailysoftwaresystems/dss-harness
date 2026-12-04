@@ -413,7 +413,8 @@ public static partial class HelpTopics
 
     /// <summary>
     /// What a leg whose tests failed says of each test its run reported red (<see cref="Testing.LegRed"/>): every one, by its
-    /// name, however many, and why which are red is not known where it is not.
+    /// name, however many, why which are red is not known where it is not, and which runners say whether a failure is its red
+    /// tests' alone (<see cref="Testing.Shards.ITestShardStrategy.Tells"/>) and which leave it untold.
     /// </summary>
     private static void AppendRedTests(StringBuilder builder)
     {
@@ -435,6 +436,18 @@ public static partial class HelpTopics
             + "whole, a failure a report names by no test its runner can be given, as Mocha's for a hook that threw, which is no "
             + "red test, or a process, a shard or the whole command that failed though its reports name no red test - never that "
             + "none was. The digest beside them keeps the first failures for a reader; this list cuts none.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A process, a shard or the whole command that failed and whose reports name red tests may have failed beyond them, "
+            + "and --json carries that on the leg as red: beyond - the part, and why - as its line says it. The one strategy that "
+            + "serves its runner says whether that failure is theirs alone, by what the runner itself defines - its exit codes, "
+            + "its report's own fields - and nothing else: "
+            + string.Join("; ", Testing.Shards.TestShardStrategies.All.Where(strategy => strategy.Tells is not null).Select(strategy => $"{strategy.Runner} by {strategy.Tells}"))
+            + ". Every other leaves it untold, naming why: "
+            + string.Join(", ", Testing.Shards.TestShardStrategies.All.Where(strategy => strategy.Tells is null).Select(strategy => strategy.Runner))
+            + "; and where no one strategy serves a runner, nothing it defines is read. A leg whose run may have failed beyond the "
+            + "tests it named is never held as red before a work item's changes ('help workflows').");
         builder.AppendLine();
         AppendWrapped(
             builder,

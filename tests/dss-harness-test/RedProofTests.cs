@@ -911,6 +911,43 @@ public sealed class RedProofTests
     }
 
     /// <summary>
+    /// A leg whose every red test is red before the item's changes is held - unless its run may have failed beyond the tests
+    /// it named, as its line says: then the proof keeps why, the leg fails the step whatever its tests were proved, and the
+    /// step's output says why under its entry.
+    /// </summary>
+    /// <param name="beyond">Whether the leg's line says its run may have failed beyond its red tests.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALegRedBefore_IsHeld_OnlyWhereItsRunsFailureIsKnownToBeItsRedTestsAlone(bool beyond)
+    {
+        using var temp = new TempDirectory();
+        var (kit, items, context) = await ReadyAsync(temp);
+        OrchestrationKit.Write(kit.Main, Rate, "broken\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "a broken rate", Token);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Own, "one's\n");
+        var line = new LegEntry
+        {
+            Leg = Leg,
+            Verdict = LegVerdict.Failed,
+            Red = new LegRed([new LegRedTest(RateTest, RateUnit)]) { Beyond = beyond ? new LegRedBeyond("s1of2", "it ended 1") : null },
+        };
+
+        var proof = (await kit.Harness.RedProof.ProveAsync(Ask(kit, items, context, mine, line), Runs([], Breaks), Token))!;
+
+        var leg = Assert.Single(proof.Legs);
+        string? why = beyond ? "s1of2 may have failed beyond the tests its reports name red: it ended 1" : null;
+        Assert.Equal((FlowProofVerdicts.Before, why, !beyond), (Assert.Single(leg.Tests).Verdict, leg.Beyond, proof.HeldOnly(Leg)));
+
+        var output = new JsonObject { ["red"] = new JsonArray(new JsonObject { ["leg"] = Leg }) };
+
+        RedProof.Tell(output, proof, "proof.json");
+
+        Assert.Equal(why, output["red"]![0]!["beyond"]?.GetValue<string>());
+    }
+
+    /// <summary>
     /// A test step's output says, under each red entry, each red test with its verdict, owner, why and how the run's red
     /// results say it, and counts each verdict with where the proof is kept; one whose red was not proved says no test and
     /// no proof.
@@ -943,7 +980,7 @@ public sealed class RedProofTests
 
         RedProof.Tell(unproved, proof: null, record: null);
 
-        Assert.Equal("""{"red":[{"leg":"local","tests":[]}],"proof":null}""", unproved.ToJsonString());
+        Assert.Equal("""{"red":[{"leg":"local","beyond":null,"tests":[]}],"proof":null}""", unproved.ToJsonString());
     }
 
     /// <summary>The text <paramref name="entry"/> holds under <paramref name="name"/>.</summary>

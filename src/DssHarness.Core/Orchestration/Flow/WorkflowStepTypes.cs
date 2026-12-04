@@ -681,8 +681,8 @@ public static class WorkflowStepTypes
     /// shards, each shard that did not pass, and its whole command where they did and were not shown to run what it does.
     /// A test step's, which <paramref name="proved"/> its red legs, says of each red entry each red test with its verdict, its
     /// owner, why, whether it is red only in the combined code, each work item that selected it with how it came out in its
-    /// own run, and how the run's red results say it, and how many red tests each verdict holds, with where the proof is
-    /// kept (<see cref="RedProof.Tell"/>).
+    /// own run, and how the run's red results say it, and why the leg's run may have failed beyond the tests it named, where
+    /// it may; and how many red tests each verdict holds, with where the proof is kept (<see cref="RedProof.Tell"/>).
     /// </summary>
     private static string LegsOutput(bool arms, bool proved = false) => ObjectOf(
         [
@@ -693,7 +693,7 @@ public static class WorkflowStepTypes
             [
                 ("leg", Text), ("verdict", Text), ("phase", TextOrNull), ("detail", Text), ("tail", ListOf(Text)), ("digest", DigestOutput), ("log", TextOrNull),
                 .. arms ? new[] { ("arm", TextOrNull) } : [("failedUnits", FailedUnitsOutput), ("shards", ShardsOutput), (LegWhole.Name, WholeOutput)],
-                .. proved ? new[] { ("tests", ProvedTestsOutput) } : [],
+                .. proved ? new[] { ("beyond", TextOrNull), ("tests", ProvedTestsOutput) } : [],
             ]))),
             ("runDirectory", TextOrNull),
             ("isolation", IsolationOutput),

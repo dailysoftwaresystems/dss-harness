@@ -181,7 +181,14 @@ public sealed record LedgerDocumentLeg(
             Affected = impossible is null ? Affected?.Through(said) : null,
 
             // A line an earlier release wrote names no red tests, and reads as one that named none, as it did.
-            Red = Red is { } red ? red with { Tests = [.. red.Tests ?? []], Unknown = red.Unknown is { } unknown ? said(unknown) : null } : null,
+            Red = Red is { } red
+                ? red with
+                {
+                    Tests = [.. red.Tests ?? []],
+                    Unknown = red.Unknown is { } unknown ? said(unknown) : null,
+                    Beyond = red.Beyond is { } beyond ? beyond with { Why = said(beyond.Why) } : null,
+                }
+                : null,
 
             // A line an earlier release wrote ran nothing again, and reads as one that did not.
             Again = Again is { } again ? [.. again] : null,

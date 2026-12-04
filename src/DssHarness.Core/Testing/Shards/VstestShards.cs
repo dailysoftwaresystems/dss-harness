@@ -70,6 +70,10 @@ public sealed class VstestShards : ITestShardStrategy
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => DotnetClasses.Holding(listing, test);
 
     /// <inheritdoc/>
+    /// <remarks>Its report's run information repeats what its adapter says, as <c>fixtures/results/trx/output.trx</c> does xUnit's line of each failed test.</remarks>
+    public string? Untold => "dotnet test on VSTest ends 1 wherever its run failed, and its report's run information repeats its adapter's messages, each failed test's among them, so neither tells a run that failed by its red tests alone from one that failed beside them too";
+
+    /// <inheritdoc/>
     public string Reports => "*.trx";
 
     /// <inheritdoc/>

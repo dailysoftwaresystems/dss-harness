@@ -42,6 +42,16 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => DotnetClasses.Holding(listing, test);
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Read of Microsoft.Testing.Platform 2.5.1's own code (<c>TestApplicationResult.GetProcessExitCodeWithoutIgnore</c>):
+    /// it asks in order whether its run stopped at the most failed tests it was given (13), whether its adapter failed the
+    /// session (10), whether a test failed (2), whether the session was aborted (3), whether it stopped at a deadline (15),
+    /// whether fewer tests ran than its minimum (9), whether none ran (8) and whether a coverage threshold was missed (14), and
+    /// asks nothing once it has one. Its report's run information says that code alone.
+    /// </remarks>
+    public string? Untold => "Microsoft.Testing.Platform ends 2 where a test failed, and asks whether its session was aborted, stopped at a deadline, ran fewer tests than its minimum or missed a coverage threshold only of a run no test failed in, so a run that failed by its red tests alone ends as one that failed beside them too";
+
+    /// <inheritdoc/>
     public string Reports => "*.trx";
 
     /// <inheritdoc/>

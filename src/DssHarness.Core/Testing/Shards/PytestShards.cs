@@ -169,6 +169,24 @@ public sealed class PytestShards : ITestShardStrategy
     public int? NoTests => 5;
 
     /// <inheritdoc/>
+    /// <remarks>pytest's own exit codes (its <c>ExitCode</c>): 1 alone says tests it ran failed; 5 was measured (<see cref="NoTests"/>).</remarks>
+    public string? Tells => "its exit code 1, which pytest ends with where tests it collected and ran failed, and with none of its other codes: 2 where its run was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test";
+
+    /// <inheritdoc/>
+    /// <remarks>Its failure is its red tests' alone where pytest ended 1 (<see cref="Tells"/>); any other ending says why not.</remarks>
+    public string? Beyond(int? exitCode) => exitCode switch
+    {
+        1 => null,
+        0 => "pytest ended 0, which it ends with where no test it ran failed, so what failed its run is none of its tests",
+        2 => "pytest ended 2, which it ends with where its run was interrupted",
+        3 => "pytest ended 3, which it ends with at an internal error",
+        4 => "pytest ended 4, which it ends with at a usage error",
+        5 => "pytest ended 5, which it ends with where it collected no test",
+        null => "pytest ended otherwise than with a code of its own",
+        _ => $"pytest ended {exitCode.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}, none of the codes it ends with of its own",
+    };
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

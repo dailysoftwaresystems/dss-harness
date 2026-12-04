@@ -233,6 +233,15 @@ failed though its reports name no red test, so its failure is none of their test
 crashed, by the rule the digest reads that form's failures by where it reads them, so the digest's
 first failures are among them; the digest keeps the first for a reader, and this list cuts none.
 
+Where a process, a shard or the whole command failed and its reports name red tests, `red` carries
+`beyond` - the part, and why - where its run may have failed beyond them. Only the runner's own
+strategy says that failure is theirs alone, by what the runner itself defines: pytest, by its exit
+code 1. Every other runner leaves it untold, naming why - Microsoft.Testing.Platform ends 2 where a
+test failed before it asks whether its session was aborted or missed a coverage threshold, VSTest
+ends 1 wherever its run failed, and jest's and vitest's reports say one success, false wherever a
+test failed - and `dssharness help legs` lists which runners say it. A leg whose run may have failed beyond its named tests is never held as red
+before a work item's changes.
+
 A leg's red tests can be run again, to tell who broke them: the leg lists its tests on its own build
 and runs only the units that hold them, each found by the names its runner lists a test its report
 named by - one no unit holds is absent, never given to the runner - or runs whole where no strategy
@@ -1473,7 +1482,8 @@ each run's ledger under `proof/<n>/`), and `run.red` says each after its leg. `m
 what is `own`, `changing` or `untold`: a leg whose every red test is `before` fails nothing, as
 `failOn: never` holds a red leg - the step ends done, its output's `passed` false, its red said and
 in the item's checkpoint's known red - and the round's gate runs it again on everyone's code
-together, where the self-audit judges it. It costs one more run of what is red in the tree, a build
+together, where the self-audit judges it. A leg whose run may have failed beyond the tests it named
+is never held so: its entry's `beyond` says why, and it fails as any red leg does. It costs one more run of what is red in the tree, a build
 of the copy (incremental after the first) and two runs there, for each other item tried a view, a
 build and two runs, and where items are needed one more of each for their changes alone, and for
 each other item tried for a test they alone do not make red; the step holds its tree until it is

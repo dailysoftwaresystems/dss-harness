@@ -26,6 +26,10 @@ named no test - its `verdict` and `why`:
 - `before`: it was red without your changes too, twice. It is not yours to repair, and it is listed only so you know it
   is there: the round's gate runs it again on everyone's code together.
 
+An entry's `beyond`, where it is not null, says why its leg's run may have failed beyond the tests it names: its runner
+does not say that failure is theirs alone. That leg is yours to look at even where each of its tests is `before`, for
+what else failed it may be your changes'.
+
 How the engine runs the tests, leg by leg: {input.orient.tests}
 
 Every red result the run knows of, those from before its changes among them:

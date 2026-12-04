@@ -716,6 +716,90 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// A part of the leg's run that failed, its reports naming red tests, may have failed beyond them unless its runner says
+    /// by what it ended with that its failure is theirs alone: a shard by the code its own process ended with, and the whole
+    /// command its shards are held to alike.
+    /// </summary>
+    /// <param name="proved">Whether the part is the whole command, its shards passed, rather than a shard.</param>
+    /// <param name="aloneBy">The code its runner ends with only where its red tests alone failed it; none where nothing says so.</param>
+    /// <param name="beyond">The part and why it may have failed beyond them, by a <c>|</c>; empty where its failure is theirs alone.</param>
+    [Theory]
+    [InlineData(false, null, "s1of2|it ended 1")]
+    [InlineData(false, 2, "s1of2|it ended 1")]
+    [InlineData(false, 1, "")]
+    [InlineData(true, null, "the leg's whole command|it ended 1")]
+    [InlineData(true, 1, "")]
+    public async Task APartThatFailedAndNamedRedTests_MayHaveFailedBeyondThem_UnlessItsRunnerSaysOtherwise(bool proved, int? aloneBy, string beyond)
+    {
+        using var kit = new Kit(Units(("A", 3), ("B", 2)));
+        var whole = false;
+
+        kit.Strategy.AloneBy = aloneBy;
+        kit.During = process => whole = process == "whole";
+        kit.Exits = process => (proved ? process == "whole" : process == "s1of2") ? 1 : 0;
+        kit.Fails = test => (!proved || whole) && test == "A.1";
+
+        var result = await kit.RunAsync(new ShardSplit(2, null, Proves: proved));
+
+        Assert.Equal(LegVerdict.Failed, result.Entry.Verdict);
+        Assert.Equal(["A.1"], result.Entry.Red!.Tests.Select(test => test.Name));
+        Assert.Null(result.Entry.Red.Unknown);
+        Assert.Equal(beyond.Length == 0 ? null : new LegRedBeyond(beyond.Split('|')[0], beyond.Split('|')[1]), result.Entry.Red.Beyond);
+    }
+
+    /// <summary>
+    /// A part that reported otherwise than it is held to, beside red tests it named, failed by that too: its run may have
+    /// failed beyond them, though its process ended with the code its runner says its red tests alone end it with - a shard
+    /// that reported a test it was not dealt, and the whole command that ran a test its shards did not.
+    /// </summary>
+    /// <param name="proved">Whether the part is the whole command, its shards passed, rather than a shard.</param>
+    /// <param name="part">The part, as the leg's red names it.</param>
+    /// <param name="why">Why it may have failed beyond its red tests.</param>
+    [Theory]
+    [InlineData(false, "s1of2", "it reported 1 test(s) it was not dealt: Z.1 (never listed)")]
+    [InlineData(true, "the leg's whole command", "the shards did not run 1 test(s) as it did: Z.1")]
+    public async Task APartThatReportedOtherwise_BesideItsRedTests_MayHaveFailedBeyondThem(bool proved, string part, string why)
+    {
+        using var kit = new Kit(Units(("A", 3), ("B", 2)));
+        var whole = false;
+
+        kit.Strategy.AloneBy = 1;
+        kit.During = process => whole = process == "whole";
+        kit.Exits = process => (proved ? process == "whole" : process == "s1of2") ? 1 : 0;
+        kit.Fails = test => (!proved || whole) && test == "A.1";
+        kit.Reports = (process, tests) => process == (proved ? "whole" : "s1of2") ? [.. tests, "Z.1"] : tests;
+
+        var result = await kit.RunAsync(new ShardSplit(2, null, Proves: proved));
+
+        Assert.Equal(["A.1"], result.Entry.Red!.Tests.Select(test => test.Name));
+        Assert.Equal(new LegRedBeyond(part, why), result.Entry.Red.Beyond);
+    }
+
+    /// <summary>
+    /// A shard is judged by each of its processes: one that failed though its reports name no red test leaves which of the
+    /// leg's tests are red not known whole, beside another process of it that named its red test - and that one, ending with
+    /// the code its runner says its red tests alone end it with, failed beyond nothing.
+    /// </summary>
+    [Fact]
+    public async Task AShardsProcessThatFailedNamingNoRedTest_BesideOneThatNamedIt_LeavesWhichAreRedNotKnownWhole()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1)));
+
+        kit.Strategy.Most = 2;
+        kit.Strategy.Together = "one";
+        kit.Strategy.AloneBy = 1;
+        kit.Exits = process => process == "s1of1.2" ? 2 : 1;
+        kit.Fails = test => test == "A.1";
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal(["s1of1: A.1 B.1", "s1of1.2: C.1"], kit.Ran);
+        Assert.Equal(["A.1"], result.Entry.Red!.Tests.Select(test => test.Name));
+        Assert.Equal("s1of1.2 failed, yet no report of it names a red test, so which of its tests are red, if any, is not known", result.Entry.Red.Unknown);
+        Assert.Null(result.Entry.Red.Beyond);
+    }
+
+    /// <summary>
     /// A test the leg's whole command reports red, its shards held to it, is kept with the unit that holds it and no shard:
     /// the command ran every unit.
     /// </summary>
@@ -3044,6 +3128,14 @@ public sealed class ShardedTestsTests
         public Func<ShardRun, ShardRun> Made { get; set; } = run => run;
 
         public int? NoTests { get; set; }
+
+        /// <summary>The code its runner ends with only where its red tests alone failed it; none where nothing it defines says so.</summary>
+        public int? AloneBy { get; set; }
+
+        public string? Tells => AloneBy is null ? null : "its exit code";
+
+        string? ITestShardStrategy.Beyond(int? exitCode)
+            => AloneBy is { } alone && exitCode == alone ? null : $"it ended {exitCode?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "otherwise"}";
 
         /// <summary>Whether its runner's console says its summary, which a success pattern is read from.</summary>
         public bool PrintsItsSummary { get; set; } = true;

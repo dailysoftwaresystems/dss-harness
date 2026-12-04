@@ -437,6 +437,39 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
+    /// A red leg whose tests ran in one process, its report naming red tests, may have failed beyond them unless the one
+    /// strategy that serves its runner says by the code it ended with that its failure is theirs alone: pytest's 1 says so,
+    /// its 2 does not, and a runner no strategy serves says nothing.
+    /// </summary>
+    /// <param name="program">The leg's runner.</param>
+    /// <param name="exitCode">What it ends with.</param>
+    /// <param name="beyond">What the leg's red says of it; empty where its failure is its red tests' alone.</param>
+    [Theory]
+    [InlineData("pytest", 1, "")]
+    [InlineData("pytest", 2, "its run may have failed beyond the tests its reports name red: pytest ended 2, which it ends with where its run was interrupted")]
+    [InlineData("tools/run-tests", 1, "its run may have failed beyond the tests its reports name red: " + LegRed.NoStrategy)]
+    public async Task ARedLegOfOneProcess_MayHaveFailedBeyondItsRedTests_UnlessItsRunnerSaysOtherwise(string program, int exitCode, string beyond)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        temp.WriteFile(Fixture, "fixture");
+
+        var runner = new ScriptedRunner(
+            () => File.WriteAllTextAsync(Path.Combine(ResultsDirectory(temp), "junit.xml"), JUnit("brokenNow", "this run's failure"), TestContext.Current.CancellationToken),
+            exitCode,
+            "boom");
+        var result = await Service(factory, runner).RunAsync(
+            Config(),
+            Request(temp, new TestInvocation { Runner = program, Args = ["tests"], SuccessPattern = "tests passed" }, results: ["{resultsDir}/junit.xml"]),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(LegVerdict.Failed, result.Verdict.Verdict);
+        Assert.Equal(["demo.brokenNow"], result.Entry.Red!.Tests.Select(test => test.Name));
+        Assert.Null(result.Entry.Red.Unknown);
+        Assert.Equal(beyond.Length == 0 ? null : beyond, result.Entry.Red.Beyond?.Describe());
+    }
+
+    /// <summary>
     /// What an earlier run of the phase left in its results directory is gone before the runner starts: a digest names
     /// only what this run wrote, never a test an earlier run failed that this one passed - though the earlier file is
     /// still there when the run is asked for, and matches what the invocation names.

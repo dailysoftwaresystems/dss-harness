@@ -623,9 +623,10 @@ public sealed class LedgerReport
 
     /// <summary>
     /// Each test each red leg's run reported red, as a block below the table: how many under the leg - and why which are red
-    /// is not known, or not all of it, where it is not - then each test by its name, with the unit of the leg's listing that
-    /// holds it and the shard that ran it where it has them: every one, however many, as the leg's line keeps them
-    /// (<see cref="LegEntry.Red"/>). Below rather than in the table, as the units a build failed are.
+    /// is not known, or not all of it, where it is not, and why its run may have failed beyond them, where it may - then each
+    /// test by its name, with the unit of the leg's listing that holds it and the shard that ran it where it has them: every
+    /// one, however many, as the leg's line keeps them (<see cref="LegEntry.Red"/>). Below rather than in the table, as the
+    /// units a build failed are.
     /// </summary>
     private IReadOnlyList<string> RenderRedTests()
     {
@@ -1144,12 +1145,14 @@ public sealed class LedgerReport
 
                 // Only where the leg's tests failed and that is its verdict: every test its run reported red, by its name,
                 // however many, each with the listed unit that holds it and the shard that ran it, and why which are red is
-                // not known, or not all of it, where it is not - shown as every other text is.
+                // not known, or not all of it, where it is not, and why its run may have failed beyond them, where it may -
+                // shown as every other text is.
                 Red = line.Red is { } red
                     ? new
                     {
                         red.Tests,
                         Unknown = red.Unknown is { } unknown ? show(unknown) : null,
+                        Beyond = red.Beyond is { } beyond ? new { beyond.Part, Why = show(beyond.Why) } : null,
                     }
                     : null,
 

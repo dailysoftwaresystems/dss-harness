@@ -72,6 +72,10 @@ public sealed class WorkflowTemplatesTests
         Assert.Contains("- `changing`: its result changed from run to run, in your tree or without your changes. Make it stable.", mend, StringComparison.Ordinal);
         Assert.Contains("- `untold`: it could not be told, and `why` says what stopped it. Look at it as yours; it is never \"not mine\".", mend, StringComparison.Ordinal);
         Assert.Contains("- `before`: it was red without your changes too, twice. It is not yours to repair, and it is listed only so you know it is there: the round's gate runs it again on everyone's code together.", mend, StringComparison.Ordinal);
+        Assert.Contains(
+            "An entry's `beyond`, where it is not null, says why its leg's run may have failed beyond the tests it names: its runner does not say that failure is theirs alone. That leg is yours to look at even where each of its tests is `before`, for what else failed it may be your changes'.",
+            mend,
+            StringComparison.Ordinal);
         Assert.All(FlowProofVerdicts.All.Where(verdict => verdict != FlowProofVerdicts.Red), verdict => Assert.Contains($"- `{verdict}`: ", mend, StringComparison.Ordinal));
         Assert.DoesNotContain($"`{FlowProofVerdicts.Red}`", mend, StringComparison.Ordinal);
 

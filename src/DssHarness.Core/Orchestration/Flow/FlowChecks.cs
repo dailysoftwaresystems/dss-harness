@@ -171,12 +171,15 @@ public static class FlowChecks
         {
             // A red leg whose build its own tool failed says what its line said of the units, which its entry names each of,
             // and whose digest holds an error says it - the first, where the tool met it, so a reader starts there and not
-            // at the tail. Each red test its step proved follows its leg, a line each, as the proof says it: whose it is.
+            // at the tail. Where its run may have failed beyond the red tests it named, its line says why, for its step's proof
+            // held it red whatever they were proved. Each red test its step proved follows its leg, a line each, as the proof
+            // says it: whose it is.
             return red.SelectMany(entry => Enumerable.Repeat(
                     $"{Named(check)}: {Text(entry, "leg") ?? Text(entry, "name")} {Text(entry, "verdict") ?? Text(entry, "conclusion") ?? "red"}"
                     + (Text(entry, "phase") is { } phase ? $" at {phase}" : string.Empty)
                     + (Text((entry as JsonObject)?["failedUnits"], "said") is { } units ? $" - {units}" : string.Empty)
-                    + (Text((entry as JsonObject)?["digest"]?["first"], "said") is { } first ? $" - {first}" : string.Empty),
+                    + (Text((entry as JsonObject)?["digest"]?["first"], "said") is { } first ? $" - {first}" : string.Empty)
+                    + (Text(entry, "beyond") is { } beyond ? $" - {beyond}" : string.Empty),
                     1)
                 .Concat(Each(entry, "tests").Select(test => $"{Named(check)}: {Text(entry, "leg")} - {Text(test, "test")}: {Text(test, "said")}")));
         }

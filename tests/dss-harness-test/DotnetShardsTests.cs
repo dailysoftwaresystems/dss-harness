@@ -25,6 +25,30 @@ public sealed class DotnetShardsTests : IDisposable
     /// <inheritdoc/>
     public void Dispose() => _temp.Dispose();
 
+    /// <summary>
+    /// dotnet test on Microsoft.Testing.Platform and on VSTest leaves untold whether a failed run's failure is its red tests'
+    /// alone, whatever it ended with: the platform ends 2 where a test failed before it asks what else failed its session,
+    /// and VSTest ends 1 wherever its run failed, its report's run information repeating its adapter's word of each.
+    /// </summary>
+    /// <param name="exitCode">What the run ended with; none where it ended otherwise.</param>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(null)]
+    public void TheDotnetRunners_LeaveItUntold_WhetherAFailureIsItsRedTestsAlone(int? exitCode)
+    {
+        ITestShardStrategy platform = new TestingPlatformShards();
+        ITestShardStrategy vstest = new VstestShards();
+
+        Assert.Equal((null, null), (platform.Tells, vstest.Tells));
+        Assert.Equal(
+            "Microsoft.Testing.Platform ends 2 where a test failed, and asks whether its session was aborted, stopped at a deadline, ran fewer tests than its minimum or missed a coverage threshold only of a run no test failed in, so a run that failed by its red tests alone ends as one that failed beside them too",
+            platform.Beyond(exitCode));
+        Assert.Equal(
+            "dotnet test on VSTest ends 1 wherever its run failed, and its report's run information repeats its adapter's messages, each failed test's among them, so neither tells a run that failed by its red tests alone from one that failed beside them too",
+            vstest.Beyond(exitCode));
+    }
+
     // ---- Which strategy serves which tests.
 
     /// <summary>

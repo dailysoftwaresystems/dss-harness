@@ -387,6 +387,72 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// The legs topic says which runners say a failed run's failure is its red tests' alone, by what each defines, and which
+    /// leave it untold - and that a leg whose run may have failed beyond them is never held as red before a work item's
+    /// changes; the README and the architecture say the same, the architecture naming each owner by the type that is it.
+    /// </summary>
+    [Fact]
+    public void LegsTopic_SaysWhichRunnersTellAFailureIsItsRedTestsAlone_AndWhichLeaveItUntold()
+    {
+        var untold = DssHarness.Core.Testing.Shards.TestShardStrategies.All.Where(strategy => strategy.Tells is null).Select(strategy => strategy.Runner).ToList();
+
+        Assert.Contains("dotnet test on Microsoft.Testing.Platform", untold);
+        Assert.DoesNotContain("pytest", untold);
+        Assert.Contains(
+            "A process, a shard or the whole command that failed and whose reports name red tests may have failed beyond them, "
+                + "and --json carries that on the leg as red: beyond - the part, and why - as its line says it. The one strategy that "
+                + "serves its runner says whether that failure is theirs alone, by what the runner itself defines - its exit codes, "
+                + "its report's own fields - and nothing else: pytest by its exit code 1, which pytest ends with where tests it "
+                + "collected and ran failed, and with none of its other codes: 2 where its run was interrupted, 3 at an internal "
+                + "error, 4 at a usage error, 5 where it collected no test. Every other leaves it untold, naming why: "
+                + string.Join(", ", untold)
+                + "; and where no one strategy serves a runner, nothing it defines is read. A leg whose run may have failed beyond the "
+                + "tests it named is never held as red before a work item's changes ('help workflows').",
+            Prose.Words(HelpText.Of("legs").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Where a process, a shard or the whole command failed and its reports name red tests, `red` carries `beyond` - the "
+                + "part, and why - where its run may have failed beyond them. Only the runner's own strategy says that failure is "
+                + "theirs alone, by what the runner itself defines: pytest, by its exit code 1. Every other runner leaves it "
+                + "untold, naming why - Microsoft.Testing.Platform ends 2 where a test failed before it asks whether its session "
+                + "was aborted or missed a coverage threshold, VSTest ends 1 wherever its run failed, and jest's and vitest's "
+                + "reports say one success, false wherever a test failed - and `dssharness help legs` lists which runners say it. "
+                + "A leg whose run may have failed beyond its named tests is never held as red before a work item's changes.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+
+        var architecture = Prose.Document("docs", "architecture.md");
+
+        Assert.Contains(
+            "A part that failed and whose reports name red tests may have failed beyond them, and `LegRed.Beyond` says why where "
+                + "it may (`LegRedBeyond`, the part and why, carried in `--json` as `red.beyond`): a structured entry of the leg's "
+                + "red, never text in its digest.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A leg whose run may have failed beyond its named tests is never held as red before a work item's changes "
+                + "(`FlowProof.HeldOnly`), whatever those tests were proved.",
+            architecture,
+            StringComparison.Ordinal);
+
+        foreach (var owner in new[]
+        {
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.Beyond)}",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.BeyondOf)}",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.NoStrategy)}",
+            nameof(DssHarness.Core.Testing.LegRedBeyond),
+            $"{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy)}.{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy.Tells)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy)}.{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy.Untold)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.TestsRan)}.{nameof(DssHarness.Core.Testing.Shards.TestsRan.RedBeyond)}",
+            $"{nameof(DssHarness.Core.Orchestration.Flow.FlowProof)}.{nameof(DssHarness.Core.Orchestration.Flow.FlowProof.HeldOnly)}",
+            $"{nameof(DssHarness.Core.Orchestration.Flow.FlowProofLeg)}.{nameof(DssHarness.Core.Orchestration.Flow.FlowProofLeg.Beyond)}",
+        })
+        {
+            Assert.Contains($"`{owner}`", architecture, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
     /// The legs topic says that a host's DssHarness failing as a defect is a poisoned leg, that one failing so before
     /// anything ran is started once more for each cause not met before - never a count of starts - how the line, or what
     /// ends the leg with none, says it, and that a WSL distribution's check of a heavy leg before its slot is asked once

@@ -3121,9 +3121,11 @@ tree until its attempt ends - it never says every leg is placed (`LegStepRunner.
 tree its legs ran on. The proof is kept in the step's directory (`proof.json`, `FlowProof`, written through
 `OrchestrationStore.WriteProof` as each run ends and whole once it ended; each run's ledger under `proof/<n>/`), taken away as the next attempt proves; each red entry of the
 step's output says each red test's verdict, owner and why (`tests`, `RedProof.Tell`), the output counts them
-(`proof`), and `{run.red}` says each after its leg as the proof words it (`FlowProofTest.Said`, `FlowChecks.RedLines`).
+(`proof`), and `{run.red}` says each after its leg as the proof words it (`FlowProofTest.Said`, `FlowChecks.RedLines`), the
+leg's line saying why its run may have failed beyond them where it may (each entry's `beyond`).
 The one owner of a step's ending from its legs (`FlowCoordinator.Ends`) reads the proof (`FlowStepResult.Proof`): a leg
-whose every red test is `before` (`FlowProof.HeldOnly`, never of a proof that did not end) fails nothing, as `failOn:
+whose every red test is `before` (`FlowProof.HeldOnly`, never of a proof that did not end, nor of a leg whose run may
+have failed beyond the tests it named, `FlowProofLeg.Beyond`) fails nothing, as `failOn:
 never` holds a red leg - the step ends done, its output's `passed` false, its red in `{run.red}` and the item's
 checkpoint's known red - so `mend` is given only what is `own`, `changing` or `untold`, and the round's gate runs the
 rest again on everyone's code together, where the self-audit judges it and one from before the run goes to the triage.
@@ -15240,6 +15242,26 @@ reports, read whole, name no red test - a coverage bound missed, a failure its r
 alone: beside red tests another part named, the leg's red is more than they stand for, so a proof takes
 the leg whole, never holding it by those tests alone (`LegRed.Unexplained`, the one owner, read by one
 process's reader and by each shard's and the whole command's).
+A part that failed and whose reports name red tests may have failed beyond them, and `LegRed.Beyond` says
+why where it may (`LegRedBeyond`, the part and why, carried in `--json` as `red.beyond`): a structured
+entry of the leg's red, never text in its digest. Only the strategy that serves its runner says that
+failure is theirs alone, by what the runner itself defines (`ITestShardStrategy.Tells`, and its
+`Beyond` given the code the part's program ended with): pytest by its exit code 1, which it ends with
+only where tests it ran failed - 2 where its run was interrupted, 3 at an internal error, 4 at a usage
+error, 5 where it collected no test. Every other strategy leaves it untold, naming why
+(`ITestShardStrategy.Untold`, or that its runner defines nothing that tells it): Microsoft.Testing.Platform
+ends 2 where a test failed before it asks whether its session was aborted, stopped at a deadline, ran
+fewer tests than its minimum or missed a coverage threshold (read of 2.5.1's own code), and its TRX's run
+information says that code alone; VSTest ends 1 wherever its run failed, and its TRX's run information
+repeats its adapter's messages, each failed test's among them; jest's and vitest's reports say one
+success, false wherever a test failed, vitest ending 1 by a coverage threshold and an error outside its
+tests too (read of 4.1.12's code); an invocation's own shard form says nothing of its runner; and where no
+one strategy serves the runner, nothing it defines is read (`LegRed.NoStrategy`). A shard is judged by
+each of its processes, each by its own reports and its own exit, and by what it reported wrongly beside
+its red tests (`TestsRan.RedBeyond`), the whole command alike; the one owner is `LegRed.BeyondOf`, read
+by one process's reader and by each shard's and the whole command's. A leg whose run may have failed
+beyond its named tests is never held as red before a work item's changes (`FlowProof.HeldOnly`), whatever
+those tests were proved.
 The leg's red tests are listed beneath the table, and `--json`
 carries them as `red`: `tests`, each one's `name`, `class`, `source` and `project` as its report named
 it - its source named as its runner names it from where the leg's tests start, so a copy of the tree

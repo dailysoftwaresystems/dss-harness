@@ -104,6 +104,10 @@ public sealed class VitestShards : ITestShardStrategy
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
 
     /// <inheritdoc/>
+    /// <remarks>Read of vitest 4.1.12's code: its report's <c>success</c> is that it found files and none of them, nor of their tests, failed; it ends 1 by that, by a coverage threshold missed, by an error outside its tests and by the bound on its imports.</remarks>
+    public string? Untold => "vitest ends 1 where a test failed, as it does where a coverage threshold was missed or an error came outside its tests, and its report's success counts failed files and tests alone, so neither tells a run that failed by its red tests alone from one that failed beside them too";
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
