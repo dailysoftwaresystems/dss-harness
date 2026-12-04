@@ -634,6 +634,49 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// An init whose way from the tree's root to where it makes the repository holds a link - one the work made, leading
+    /// into the tree's git directory - is refused, said, and runs nowhere, on every system: the way is walked by handles
+    /// held from the root as the system has it, never by its names alone, so no link sends an init into a git directory or
+    /// out of the tree; one asked through the link from where it leads, by names that say nothing of it, among them.
+    /// </summary>
+    [Fact]
+    public async Task AnInit_WhoseWayHoldsALink_IsRefused_AndRunsNowhere()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var git = Path.Combine(tree, ".git");
+        var modules = Directory.CreateDirectory(Path.Combine(git, "modules")).FullName;
+        var linked = Path.Combine(Path.TrimEndingDirectorySeparator(Path.GetFullPath(tree)), "agents");
+        TestLinks.DirectoryLink(linked, modules);
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git);
+        var runner = new Gated(harness.ProcessRunner, verb: null, entered: null, gate: Task.CompletedTask);
+        var output = Substitute.For<IHarnessOutput>();
+        var client = new GitClient(runner, output, localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
+
+        foreach (var (at, arguments, target) in new (string, string[], string)[]
+        {
+            (tree, ["init", "--quiet", "agents/m"], Path.Combine(linked, "m")),
+            (tree, ["init", "--quiet", "agents"], linked),
+        })
+        {
+            var said = $"'git {string.Join(' ', arguments)}' is refused in '{at}', a tree an isolated agent works over: a repository is made there "
+                + $"in the tree's mirror, which the isolation seals, and carried into the tree, and '{linked}', on the way to '{target}', is a link, "
+                + "which git would follow wherever it leads - into a git directory, or out of the tree";
+
+            var refused = await client.RunAsync(at, arguments, cancellationToken: token);
+
+            Assert.Equal((128, said), (refused.ExitCode, refused.StandardError));
+            output.Received(1).Warn("git", said);
+        }
+
+        Assert.DoesNotContain("init", runner.Verbs);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(modules));
+    }
+
+    /// <summary>
     /// Where no open waits, as on Windows, an init is made in the mirror's work tree made anew for it, holding the directories
     /// on the way to where it is asked that the tree holds as directories of its own outside every hidden place: one asked in
     /// a hidden place is refused, said, and runs nowhere, as the mirror holds no way to it.

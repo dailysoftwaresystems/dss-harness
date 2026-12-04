@@ -527,7 +527,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         // holds no repository the tree holds to make again: one that stands where it would make one is refused.
         var target = string.Empty;
 
-        if (makes && (Unmade(arguments, directory, pin.Tree, out target) ?? (waits ? null : Standing(target))) is { } unmade)
+        if (makes && (Unmade(arguments, directory, pin.Tree, out target) ?? Linked(target) ?? (waits ? null : Standing(target))) is { } unmade)
         {
             return new GitMet(
                 null,
@@ -875,6 +875,23 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             => pins.Above(at, fileSystem).Pin is { } there && string.Equals(there.Tree, at, HeldDirectory.NamesCompared)
                 ? $"'{at}' holds a repository already, which no mirror holds where no open waits, so none is made there again"
                 : null;
+
+        // The way from the tree's root to where an init makes its repository, as the system has it - walked by handles held
+        // from the root, never by its names alone (Unmade): a link on it, one the work made, would lead git wherever it leads -
+        // into a git directory, out of the tree - over the mirror, which holds the tree's links as links, as where it stands.
+        string? Linked(string at)
+        {
+            try
+            {
+                return UnfollowedFiles.HeldLinkOnTheWay(fileSystem, pin.Tree, at) is { } link
+                    ? $"'{link}', on the way to '{at}', is a link, which git would follow wherever it leads - into a git directory, or out of the tree"
+                    : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return $"the way to '{at}' could not be held from the tree's root ({ex.Message.TrimEnd('.')})";
+            }
+        }
 
         // A path of the tree from its root, by its names; null where it is no path of the tree.
         string? Below(string path)

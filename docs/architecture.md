@@ -1166,7 +1166,14 @@ checkout. What git itself keeps of the main checkout does not apply in it: its `
 configuration is weighed against the repository. A partial clone's missing objects are fetched into
 the agent's own store. Its own objects go with it, and moving the main checkout breaks it, as it
 breaks a linked worktree. A repository whose making fails part way is taken back whole, its
-directory and its keepalive, and what could not be is said.
+directory and its keepalive, and what could not be is said. Inside the main checkout the way to
+it is walked before anything is made by handles held from the main checkout's root, each entry
+asked of the directory held above it (`UnfollowedFiles.HeldLinkOnTheWay`): a link on it - one a
+work over the main checkout made - refuses the making, naming it, since the directory and git's
+init would follow it wherever it leads, into the main checkout's git directory among it; and the
+directory is made and taken back by the same held handles (`UnfollowedFiles.CreateDirectory`,
+`UnfollowedFiles.DeleteDirectory`), so a link made on the way since the look is never followed
+either - the making fails naming it, and the take-back leaves what is there as it stands.
 
 Work comes back from it as files, never as objects: agents never commit (a HEAD moved off its
 base is refused by every verb), and fold-agent lists what changed from the repository's status
@@ -4820,7 +4827,10 @@ tree's; it is refused, naming the place, where the repository would be made anyw
 the root, whose git directory it would make again, a place outside the tree or named from the root of the file system,
 a place at or below a git directory - the tree's own or a nested repository's - which the way back would carry a
 repository into as that directory's own files, a git directory made elsewhere (`--separate-git-dir`) - from a template other than the empty one, read from a place the
-work could have written, or with a word of none of these (`GitMirrors.Unmade`). Where a `.git` the tool neither made nor
+work could have written, or with a word of none of these (`GitMirrors.Unmade`) - or where a link stands on the way from
+the tree's root to where it makes the repository, walked by handles held from the root as the system has it, each entry
+asked of the directory held above it, never by its names (`UnfollowedFiles.HeldLinkOnTheWay`): git would follow it
+wherever it leads, into a git directory or out of the tree, over the mirror, which holds the tree's links as links. Where a `.git` the tool neither made nor
 pinned stands between, it is refused as a
 question is. Every answer of a git over a
 mirror names the tree and its git directories, never the mirror (`GitAnswered.Of`): each mention of the mirror's work
