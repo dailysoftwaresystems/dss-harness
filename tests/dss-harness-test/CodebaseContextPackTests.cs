@@ -1006,6 +1006,72 @@ public sealed class CodebaseContextPackTests
         Assert.Equal(["A.Inner.Go", "B.Inner.Go"], Assert.IsType<GraphResolve.Candidates>((await QueriesAsync(two)).Resolve("Inner.Go")).Cards.Select(card => card.Qualified));
     }
 
+    /// <summary>
+    /// The walk goes through a set of candidates as no hop of its own, a place on each side it is come to by and on by that
+    /// side alone: a member reaches what names the set from itself, and another member from what names them both - as it
+    /// would had each reference an edge to each candidate, as sure as a candidate - never from the set; and the walk itself
+    /// - each place settled and each step followed - and the pack's walk, which asks a card of each node it reaches, are
+    /// linear in what names a set and what the set holds together (each step counted, by <see cref="LinearWork.Holds"/>),
+    /// never the two multiplied. A set's card names it by its members' names.
+    /// </summary>
+    [Fact]
+    public void TheWalk_GoesThroughASetOfCandidatesOnEachSideAlone_AsAnEdgeToEachWouldLead_NeverTheirProduct()
+    {
+        const string A = "python:shop.a.A.save";
+        const string B = "python:shop.b.B.save";
+        const string Go = "python:shop.use.go";
+        const string Keep = "python:shop.use.keep";
+
+        var tree = AffectedTree.Of(
+            ("shop/a.py", "class A:\n    def save(self):\n        return 1\n"),
+            ("shop/b.py", "class B:\n    def save(self):\n        return 2\n"),
+            ("shop/use.py", "def go(thing):\n    return thing.save()\n\n\ndef keep(thing):\n    return thing.save()\n"));
+        var queries = tree.Queries;
+        var set = queries.Card(CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, [A, B]));
+        Assert.True(queries.IsCandidates(set.Id));
+        Assert.Equal((CodeNodeKinds.Candidates, "save", "save", string.Empty), (set.Kind, set.Name, set.Qualified, set.Path));
+
+        var reached = CodebaseContextPack.BestFirst(queries, [new GraphWalked(A, 1, 0, 0)], CodebaseContextPack.Walked, impact: false, _ => true).ToList();
+
+        Assert.Equal<(string, string?, int, GraphSide?, string?)>(
+            [(A, null, 0, null, null), (Go, A, 1, GraphSide.In, CodeConfidences.Candidates), (Keep, A, 1, GraphSide.In, CodeConfidences.Candidates), (B, Go, 2, GraphSide.Out, CodeConfidences.Candidates)],
+            [.. reached.Where(one => !queries.IsCandidates(one.Id)).Select(one => (one.Id, one.From, one.Hop, one.By?.Side, one.By?.Confidence))]);
+        Assert.Equal([GraphSide.In, GraphSide.Out], reached.Where(one => queries.IsCandidates(one.Id)).Select(one => one.By!.Side));
+        Assert.DoesNotContain(reached, one => one.From is { } from && queries.IsCandidates(from));
+
+        static CodebaseGraphQueries Made(int many)
+            => AffectedTree.Of(
+                ("shop/calls.py", string.Concat(Enumerable.Range(0, many).Select(at => $"class C{at}:\n    def save(self):\n        return {at}\n\n\n"))),
+                ("shop/use.py", string.Concat(Enumerable.Range(0, many).Select(at => $"def go{at}(thing):\n    return thing.save()\n\n\n")))).Queries;
+
+        static List<GraphWalked> Walked(CodebaseGraphQueries queries) => [.. CodebaseContextPack.Walk([new GraphWalked("python:shop.calls.C0.save", 1, 0, 0)], id => queries.StepsWalked(id, CodebaseContextPack.Walked), impact: false, _ => true, queries.IsCandidates)];
+
+        const int Many = 20;
+        var walked = Walked(Made(Many));
+
+        Assert.Equal((Many, Many), (walked.Count(one => one.Id.StartsWith("python:shop.calls.C", StringComparison.Ordinal)), walked.Count(one => one.Id.StartsWith("python:shop.use.go", StringComparison.Ordinal))));
+        LinearWork.Holds(
+            size =>
+            {
+                var made = Made(size);
+                return () => Walked(made);
+            },
+            Many,
+            "as many methods of one name as calls of it");
+        LinearWork.Holds(
+            size =>
+            {
+                var made = Made(size);
+                return () =>
+                {
+                    var reached = CodebaseContextPack.BestFirst(made, [new GraphWalked("python:shop.calls.C0.save", 1, 0, 0)], CodebaseContextPack.Walked, impact: false, _ => true).ToList();
+                    Assert.Equal((size, size), (reached.Count(one => one.Id.StartsWith("python:shop.calls.C", StringComparison.Ordinal)), reached.Count(one => one.Id.StartsWith("python:shop.use.go", StringComparison.Ordinal))));
+                };
+            },
+            Many,
+            "the pack's walk of as many methods of one name as calls of it, a card of each");
+    }
+
     [Fact]
     public void EstimatedTokens_AreTheBytesOverFour_RoundedUp()
     {

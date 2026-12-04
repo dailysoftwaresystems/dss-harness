@@ -3611,7 +3611,7 @@ public sealed class ConfigStoreTests
                 { "name": "zai", "type": "zai", "api": "api.z.ai", "apiKeyNames": ["ZAI_API_KEY"], "client": "glm",
                   "models": [{ "code": "glm-5.3", "name": "GLM 5.3", "tiers": [], "efforts": ["low"], "contextTokens": 1000, "maxOutputTokens": 100 }] }
               ],
-              "agentPolicy": { "restrictions": ["Run(a*b)"] }
+              "agentPolicy": { "restrictions": ["Fly(a*b)"] }
             }
             """);
 
@@ -3619,8 +3619,54 @@ public sealed class ConfigStoreTests
 
         Assert.Equal(
             $"'{path}' could not be read: providers[0] 'zai' api 'api.z.ai' is no absolute https address; an address is the company's own or a gateway's, and http only for localhost "
-                + "agentPolicy.restrictions[0] 'Run(a*b)' does not read: a Run rule's '*' stands for any arguments, at its end",
+                + "agentPolicy.restrictions[0] 'Fly(a*b)' is no rule this tool reads: the verbs are Write, Read and Web",
             exception.Message);
+    }
+
+    /// <summary>
+    /// agentPolicy.commandTimeoutSeconds and maxCommandTimeoutSeconds are retired, for no agent runs a command: a
+    /// configuration that names either is refused, each said - one never hides the other - naming what bounds a leg tool's
+    /// run, and nothing of it is read.
+    /// </summary>
+    [Fact]
+    public void CommandTimeoutSeconds_IsRefusedNamingWhatBoundsALegTool()
+    {
+        var both = LoadInvalid("""{ "agentPolicy": { "commandTimeoutSeconds": 60, "maxCommandTimeoutSeconds": 3600 } }""");
+
+        foreach (var key in new[] { "commandTimeoutSeconds", "maxCommandTimeoutSeconds" })
+        {
+            Assert.Contains(
+                $"agentPolicy.{key} is no longer read: no agent runs a command. A leg tool's run is bounded as a leg step's is - its "
+                    + "legs' own bounds, the step's stallSeconds, timeoutMinutes and budget",
+                both.Message,
+                StringComparison.Ordinal);
+        }
+
+        var one = LoadInvalid("""{ "agentPolicy": { "commandTimeoutSeconds": 60 } }""");
+
+        Assert.Contains("agentPolicy.commandTimeoutSeconds is no longer read: no agent runs a command.", one.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("maxCommandTimeoutSeconds", one.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A Run(...) rule is retired, for no agent runs a command: one the configuration declares is refused by its index,
+    /// whatever its pattern says, saying to delete it - and a rule of another verb beside it reads.
+    /// </summary>
+    [Fact]
+    public void ARunRule_IsRefusedAsRetired()
+    {
+        var exception = LoadInvalid("""{ "agentPolicy": { "restrictions": ["Write(.github/**)", "Run(git push *)", "Run(a*b)"] } }""");
+
+        foreach (var (at, rule) in new[] { (1, "Run(git push *)"), (2, "Run(a*b)") })
+        {
+            Assert.Contains(
+                $"agentPolicy.restrictions[{at}] '{rule}' is no longer read: no agent runs a command - the leg tools run only what "
+                    + "config.json declares; delete the rule",
+                exception.Message,
+                StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain("restrictions[0]", exception.Message, StringComparison.Ordinal);
     }
 
     /// <summary>An unknown key that was never read is refused as unknown, with nothing said to take its place.</summary>

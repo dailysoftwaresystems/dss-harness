@@ -126,7 +126,7 @@ public sealed class AgentStepGroundTests
     public void EveryRestrictionAppliesTogether_FromTheConfigurationTheDefinitionAndTheStep()
     {
         var ground = AgentStepGround.Of(
-            new HarnessConfig { AgentPolicy = new AgentPolicyConfig { Restrictions = ["Run(git push *)"] } },
+            new HarnessConfig { AgentPolicy = new AgentPolicyConfig { Restrictions = ["Web(pastebin.com)"] } },
             Definition(restrictions: ["Write(.github/**)"]),
             Step(restrictions: ["Read(secrets/**)"]),
             Workspace(),
@@ -135,7 +135,7 @@ public sealed class AgentStepGroundTests
 
         Assert.Equal(
             [
-                ("Run(git push *)", AgentPolicySource.Config),
+                ("Web(pastebin.com)", AgentPolicySource.Config),
                 ("Write(.github/**)", AgentPolicySource.Agent),
                 ("Read(secrets/**)", AgentPolicySource.Agent),
             ],

@@ -65,7 +65,7 @@
           },
           "evidence": {
             "type": "string",
-            "description": "What you read or ran and saw, quoted: the file and its lines, or the command and what it printed."
+            "description": "What you read or ran and saw, quoted: the file and its lines, or the tool call and what it answered."
           },
           "blocks": {
             "type": "boolean",

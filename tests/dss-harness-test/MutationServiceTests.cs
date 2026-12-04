@@ -409,6 +409,39 @@ public sealed class MutationServiceTests
     }
 
     /// <summary>
+    /// An arm prove-affected-tests alone reads - its target, runner, cases and diag left out - is refused by a sweep that
+    /// selects it, before the report arguments are asked of, naming what it leaves out and that check-mutations does not
+    /// sweep its leg's language yet; a sweep that selects only others refuses nothing, and a reading that sweeps nothing
+    /// reads it as any arm.
+    /// </summary>
+    [Fact]
+    public async Task AnArmOnlyTheProofReads_IsRefusedByASweepThatSelectsIt_NamingWhatItLeavesOut()
+    {
+        using var temp = new TempDirectory();
+        var (service, context) = Prepare(
+            temp,
+            Sweepable(new MutationSettings { Registry = Registry, TextDirectory = "mutations/texts" }),
+            [
+                .. Arms,
+                "A | proved | src/fixture.cpp | mutations/texts/charge.before | mutations/texts/charge.after | TEST-RED | - | - | - | - | the proof alone reads it",
+                "C | proved | Fixture.Charge | reddens",
+            ]);
+
+        var refusal = await Assert.ThrowsAsync<HarnessException>(() => service.ReadAsync(context, null, TestContext.Current.CancellationToken));
+
+        Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
+        Assert.Equal(
+            "line 5: arm 'proved' leaves out its target, runner, cases and diag, which check-mutations builds, runs and judges an arm by: "
+                + "check-mutations sweeps legs built by CMake with the Ninja generator, and not its leg's language yet. prove-affected-tests "
+                + "runs it, building its legs as each builds and running their tests whole.",
+            refusal.Message);
+        Assert.Equal(["depth"], (await service.ReadAsync(context, ["depth"], TestContext.Current.CancellationToken)).Selected.Select(arm => arm.Id));
+        Assert.Equal(
+            ["charge", "depth", "proved"],
+            (await service.ReadAsync(context, null, TestContext.Current.CancellationToken, sweeps: false)).Selected.Select(arm => arm.Id));
+    }
+
+    /// <summary>
     /// A leg built by anything but CMake with the Ninja generator is refused before anything starts, naming the leg and
     /// the fix - a generator not declared, or another - and a leg that cannot be built at all, as a build refuses it;
     /// every such leg in one refusal.

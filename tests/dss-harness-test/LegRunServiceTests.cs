@@ -1500,7 +1500,7 @@ public sealed partial class LegRunServiceTests
             harness,
             OneLeg(harness),
             SshAndLocal(harness),
-            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy, Together = _ => new AffectedTogether([], null) },
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy, Together = _ => new AffectedTogether([], [], null) },
             work: work =>
             {
                 worked++;
@@ -1521,13 +1521,14 @@ public sealed partial class LegRunServiceTests
             again,
             OneLeg(again),
             SshAndLocal(again),
-            new LegRunRequest(other.Path, null, Json: true) { Workload = LegWorkload.Copy, Together = _ => new AffectedTogether([], why) },
+            new LegRunRequest(other.Path, null, Json: true) { Workload = LegWorkload.Copy, Together = _ => new AffectedTogether([], [], why) },
             work: _ => throw new InvalidOperationException("the leg's tests could not run"));
 
         var line = Assert.Single(LedgerDocument.Read(Assert.Single(whole.Data))!.Legs!).Entry(said => said);
 
         Assert.Equal(("native", LegVerdict.Poisoned), (line.Leg, line.Verdict));
         Assert.Equal((true, why), (line.Affected!.Whole, line.Affected.WholeBecause));
+        Assert.Equal($"ran whole for the run's work items: {why}", line.Affected.Describe());
     }
 
     /// <summary>
@@ -2603,6 +2604,195 @@ public sealed partial class LegRunServiceTests
         {
             Assert.Contains(outcome.Details ?? [], line => line.Contains("admitted at once, memory 12.5% in use (12.5 of 100 by the test)", StringComparison.Ordinal));
         }
+    }
+
+    /// <summary>
+    /// What a run holds of its tree - a side-task's leg tool call's hold of the main tree's write lock - is taken once its
+    /// leg that works in the tree is admitted, and never while the leg waits for its slot: a fold that takes the lock while
+    /// the leg waits behind a busy slot takes it at once, and one that tries while the leg works is held off until the work
+    /// ends. Counted: asked once, and let go with the run.
+    /// </summary>
+    [Fact]
+    public async Task WhatARunHoldsOfItsTree_IsTakenOnceItsLegIsAdmitted_NeverWhileItWaitsForItsSlot()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = AdmissionRecord(temp);
+        var seen = new List<string>();
+        var asked = 0;
+
+        AdmissionKit.Write(record, AdmissionKit.Holder(harness, "other"));
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            Admitting(OneLeg(harness), local: new AdmissionSettings { HeavyLegs = 1 }),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true)
+            {
+                Workload = Heavy,
+                TreeHold = async stop =>
+                {
+                    asked++;
+                    return await MainTreeWriteLock.HoldAsync(temp.Path, stop);
+                },
+            },
+            ran: _ => seen.Add(
+                $"working: asked {asked}, a fold's take {FoldsTake(temp.Path)}, slots held by "
+                + string.Join(", ", AdmissionKit.Read(record).Select(entry => entry.Leg))),
+            admission: AdmissionKit.Admission(
+                harness,
+                record,
+                new ScriptedGauge(10),
+                new ManualClock(),
+                onWait: () =>
+                {
+                    seen.Add($"waiting: asked {asked}, a fold's take {FoldsTake(temp.Path)}");
+
+                    // The busy slot freed: the leg is admitted at its next look.
+                    AdmissionKit.Write(record);
+                }));
+
+        Assert.True(HarnessExit.Success == outcome.ExitCode, $"the run ended {outcome.ExitCode}: {outcome.Message}");
+        Assert.Equal(["waiting: asked 0, a fold's take taken"], seen.SkipLast(1).Distinct());
+        Assert.Equal("working: asked 1, a fold's take held off, slots held by native", seen[^1]);
+        Assert.Equal(1, asked);
+        Assert.Equal("taken", FoldsTake(temp.Path));
+    }
+
+    /// <summary>
+    /// A leg that works in a copy holds nothing of its tree as it works: what its run holds of the tree is held only as the
+    /// tree its copies are made of is read, before any leg waits for its slot, so a copy is made of the tree as it stood at
+    /// one moment, and a fold is held off for that reading alone.
+    /// </summary>
+    [Fact]
+    public async Task ALegInACopy_HoldsWhatItsRunHoldsOfTheTreeOnlyAsTheTreeIsRead_NeverAsItWorks()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var seen = new List<string>();
+        var asked = 0;
+        var config = new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Projects = { new ProjectConfig { Name = "app", Type = "dotnet", Path = "." } },
+            Toolchains = { ["gcc"] = new ToolchainConfig { Platforms = [harness.Platform.PlatformKey] } },
+            Legs = { ["native"] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = "debug", Project = "app", Toolchain = "gcc", LocalCopy = true } },
+            Worktrees = new WorktreeSettings { PathLimit = 1000 },
+        };
+
+        await harness.InitializeHarnessAsync(temp.Path, token, config);
+        temp.WriteFile("src/a.c", "int a;\n");
+        await harness.CommitAllAsync(temp.Path, "initial", token);
+
+        var transports = LocalOnlyTransports(harness);
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true)
+            {
+                Workload = LegWorkload.BuildOnly,
+                TreeHold = async stop =>
+                {
+                    asked++;
+                    return await MainTreeWriteLock.HoldAsync(temp.Path, stop);
+                },
+            },
+            sync: ReadBy(
+                SyncKit.Service(harness, loader: harness.ContextLoader, transports: transports),
+                () => seen.Add($"reading: asked {asked}, a fold's take {FoldsTake(temp.Path)}")),
+            transports: transports,
+            loader: harness.ContextLoader,
+            work: work =>
+            {
+                seen.Add($"working: asked {asked}, a fold's take {FoldsTake(temp.Path)}");
+                return new LegEntry { Leg = work.Leg.Name, Verdict = LegVerdict.Passed };
+            });
+
+        Assert.True(HarnessExit.Success == outcome.ExitCode, $"the run ended {outcome.ExitCode}: {outcome.Message}");
+        Assert.Equal(["reading: asked 1, a fold's take held off", "working: asked 1, a fold's take taken"], seen);
+        Assert.Equal("taken", FoldsTake(temp.Path));
+    }
+
+    /// <summary>
+    /// A build, a test run and a run of a runner each hand their leg run what their caller holds of the tree - a
+    /// side-task's leg tool call the main tree's write lock - asked once their leg is admitted, its slot held; a hold that
+    /// refuses ends the run as the refusal it is, nothing of the leg run, and its slot given back. A runner's check before
+    /// the slot, which runs nothing, is asked before the hold, as every leg's is.
+    /// </summary>
+    [Theory]
+    [InlineData(BuildService.CommandName)]
+    [InlineData(DssHarness.Core.Testing.TestService.CommandName)]
+    [InlineData(RunnerRunService.CommandName)]
+    public async Task EachUseCaseThatRunsLegs_HandsItsRunWhatItsCallerHoldsOfTheTree_ARefusalOfItEndingTheRun(string command)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = AdmissionRecord(temp);
+        var builds = Substitute.For<IBuildService>();
+        var tests = Substitute.For<DssHarness.Core.Testing.ITestService>();
+        var runners = Substitute.For<IRunnerRunService>();
+        var asked = new List<string>();
+        var config = new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Projects = { new ProjectConfig { Name = "app", Type = "dotnet", Path = "." } },
+            Toolchains = { ["gcc"] = new ToolchainConfig { Platforms = [harness.Platform.PlatformKey] } },
+            Legs = { ["native"] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = "debug", Project = "app", Toolchain = "gcc" } },
+            PredefinedRunners = { ["look"] = new RunnerConfig { Heavy = true, Phases = [new RunnerPhase { Name = "look", Command = ["look"] }] } },
+            Hosts = new HostsConfig { Local = new LocalHostConfig { Admission = new AdmissionSettings { HeavyLegs = 1 } } },
+        };
+
+        Task<IDisposable?> Refused(CancellationToken _)
+        {
+            asked.Add(string.Join(", ", AdmissionKit.Read(record).Select(entry => entry.Leg)));
+            throw new HarnessException(HarnessExit.Refused, "the tree is held off. Nothing was run.");
+        }
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            through: (runs, loader, run, stop) => command switch
+            {
+                BuildService.CommandName => new DssHarness.Core.Application.Legs.BuildLegs(builds, runs).RunAsync(
+                    new DssHarness.Core.Application.Legs.BuildLegsRequest { Directory = temp.Path, Json = true, TreeHold = Refused },
+                    run,
+                    stop),
+                DssHarness.Core.Testing.TestService.CommandName => new DssHarness.Core.Application.Legs.TestLegs(builds, tests, new CMakeToolchainReader(harness.FileSystem), runs).RunAsync(
+                    new DssHarness.Core.Application.Legs.TestLegsRequest { Directory = temp.Path, Json = true, TreeHold = Refused },
+                    run,
+                    stop),
+                _ => new DssHarness.Core.Application.Legs.RunnerLegs(
+                        loader,
+                        harness.FileSystem,
+                        harness.Platform,
+                        harness.Output,
+                        new ActionFileParser(harness.FileSystem, harness.Output, harness.Platform),
+                        new ActionValuesReader(harness.FileSystem, harness.Output),
+                        runners,
+                        builds,
+                        new CMakeToolchainReader(harness.FileSystem),
+                        runs)
+                    .RunAsync(
+                        new DssHarness.Core.Application.Legs.RunnerLegsRequest { Directory = temp.Path, Json = true, Runner = "look", TreeHold = Refused },
+                        run,
+                        stop),
+            });
+
+        Assert.Equal((HarnessExit.Refused, "the tree is held off. Nothing was run."), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["native"], asked);
+        Assert.Empty(AdmissionKit.Read(record));
+        Assert.Empty(builds.ReceivedCalls());
+        Assert.Empty(tests.ReceivedCalls());
+        string[] vetted = command == RunnerRunService.CommandName ? [nameof(IRunnerRunService.VetAsync)] : [];
+        Assert.Equal(vetted, runners.ReceivedCalls().Select(call => call.GetMethodInfo().Name));
     }
 
     /// <summary>
@@ -5341,6 +5531,17 @@ public sealed partial class LegRunServiceTests
     /// <summary>The record of the heavy legs a test's admission keeps: never this machine's own.</summary>
     private static string AdmissionRecord(TempDirectory temp) => temp.Combine("state", "admission.json");
 
+    /// <summary>
+    /// Whether a fold of <paramref name="tree"/> - another holder of its write lock - takes the lock at once, as this moment
+    /// finds it: taken, and let go at once, or held off by a holder.
+    /// </summary>
+    private static string FoldsTake(string tree)
+    {
+        using var hold = MachineWideMutex.TryHold(MainTreeWriteLock.NameFor(tree), "a test's fold");
+
+        return hold is null ? "held off" : "taken";
+    }
+
     /// <summary><paramref name="config"/> with admission declared under defaults, or under hosts.local.</summary>
     private static HarnessConfig Admitting(HarnessConfig config, AdmissionSettings? defaults = null, AdmissionSettings? local = null) => new()
     {
@@ -7310,7 +7511,8 @@ public sealed partial class LegRunServiceTests
     /// Runs the command over <paramref name="config"/>, a leg on this machine passing unless
     /// <paramref name="work"/> says otherwise, and returns how it ended - handing <paramref name="reached"/>, where one is
     /// given, what the run reached as a use case answers it. The tree is the repository's root unless
-    /// <paramref name="tree"/> names a worktree of it, and the run is <paramref name="runId"/> where one is given.
+    /// <paramref name="tree"/> names a worktree of it, and the run is <paramref name="runId"/> where one is given; a use
+    /// case <paramref name="through"/> names runs it over the leg run, with its own work, in place of the test's.
     /// </summary>
     private static async Task<CommandOutcome> OutcomeAsync(
         TempDirectory temp,
@@ -7343,7 +7545,8 @@ public sealed partial class LegRunServiceTests
         RunStops? stops = null,
         MachineSettingsFile? machineSettings = null,
         Action<LegRunResult>? reached = null,
-        HostAsks? asks = null)
+        HostAsks? asks = null,
+        Func<LegRunService, IHarnessContextLoader, RunId, CancellationToken, Task<LegRunResult>>? through = null)
     {
         var loading = loader ?? HostDoubles.Loader(config, tree ?? temp.Path, temp.Path);
         var run = runId ?? RunId.New();
@@ -7381,18 +7584,21 @@ public sealed partial class LegRunServiceTests
             setUps,
             asks: asks);
 
-        // What the run reached, as a use case answers it, and the outcome the command makes of it.
-        var result = await service.ExecuteAsync(
-            "test",
-            run,
-            request,
-            (leg, token) =>
-            {
-                ran?.Invoke(leg.Leg);
-                return workAsync?.Invoke(leg, token)
-                    ?? Task.FromResult(work?.Invoke(leg) ?? new LegEntry { Leg = leg.Leg.Name, Verdict = LegVerdict.Passed });
-            },
-            cancellationToken ?? TestContext.Current.CancellationToken);
+        // What the run reached, as a use case answers it - the one the test runs it through, where it names one - and the
+        // outcome the command makes of it.
+        var result = through is not null
+            ? await through(service, loading, run, cancellationToken ?? TestContext.Current.CancellationToken)
+            : await service.ExecuteAsync(
+                "test",
+                run,
+                request,
+                (leg, token) =>
+                {
+                    ran?.Invoke(leg.Leg);
+                    return workAsync?.Invoke(leg, token)
+                        ?? Task.FromResult(work?.Invoke(leg) ?? new LegEntry { Leg = leg.Leg.Name, Verdict = LegVerdict.Passed });
+                },
+                cancellationToken ?? TestContext.Current.CancellationToken);
 
         reached?.Invoke(result);
 

@@ -158,11 +158,102 @@ public sealed record LegRunRequest(
     public ILegIsolation? Isolation { get; init; }
 
     /// <summary>
+    /// What the run holds of the trees its legs read and work in while that part of its work goes on - a side-task's leg
+    /// tool call the main tree's write lock, which the engine's folds and commits wait for - or <see langword="null"/>
+    /// where it holds nothing of them. The one owner of its order is the run (<see cref="SharedTreeHold"/>): taken around
+    /// the reading of the trees its copies are made of, before any leg waits for its slot, and by each leg that works in
+    /// its tree itself once the leg is admitted, for its work - never while a leg waits for its slot, nor while a leg
+    /// works in a copy, whose reading is checked against the tree as every copy's is. Taken once for the legs that hold
+    /// it side by side, and let go as the last of them ends. What it throws ends the run as a refusal of the run does,
+    /// nothing more of the leg run. Never sent to a host: a leg another machine runs works in that machine's copy.
+    /// </summary>
+    public Func<CancellationToken, Task<IDisposable?>>? TreeHold { get; init; }
+
+    /// <summary>
     /// Whether each leg the run builds goes on past the units that fail to build (<see cref="Build.KeepGoing.Option"/>):
     /// refused before any host is measured where the run builds none of its legs, or a leg's build tool has no known way
     /// (<see cref="Build.KeepGoing.Require"/>), and given on to a host for each leg it builds there.
     /// </summary>
     public bool KeepGoing { get; init; }
+}
+
+/// <summary>
+/// One run's hold of the trees its legs read and work in (<see cref="LegRunRequest.TreeHold"/>), shared by every part of
+/// the run that holds it at once: taken by the first to enter while none holds it - the rest that enter meanwhile waiting
+/// on that one take - held while any is inside, and let go as the last leaves. So the legs that work in the tree side by
+/// side work under one take, never each waiting on the other's, and nothing holds it between them.
+/// </summary>
+/// <param name="take">Takes the hold; what it answers is let go as the last part leaves.</param>
+internal sealed class SharedTreeHold(Func<CancellationToken, Task<IDisposable?>> take)
+{
+    private readonly Func<CancellationToken, Task<IDisposable?>> _take = take ?? throw new ArgumentNullException(nameof(take));
+
+    private readonly Lock _gate = new();
+
+    private Task<IDisposable?>? _taking;
+
+    private int _inside;
+
+    /// <summary>Enters the hold - taking it where none is inside - and answers the part's place in it, which leaves it as it is disposed.</summary>
+    /// <param name="cancellationToken">Stops the take this entry begins.</param>
+    /// <exception cref="Results.HarnessException">The hold could not be taken: as its take says.</exception>
+    public async Task<IDisposable> EnterAsync(CancellationToken cancellationToken)
+    {
+        Task<IDisposable?> taking;
+
+        lock (_gate)
+        {
+            taking = _taking ??= TakeAsync(cancellationToken);
+            _inside++;
+        }
+
+        try
+        {
+            await taking.ConfigureAwait(false);
+        }
+        catch
+        {
+            Leave();
+            throw;
+        }
+
+        return new Inside(this);
+    }
+
+    /// <summary>The take, whatever it throws carried by its task: every part waiting on it then leaves as it fails.</summary>
+    /// <param name="cancellationToken">Stops the take.</param>
+    private async Task<IDisposable?> TakeAsync(CancellationToken cancellationToken) => await _take(cancellationToken).ConfigureAwait(false);
+
+    /// <summary>One part leaving: the last to leave lets the hold go, so the next to enter takes it again.</summary>
+    private void Leave()
+    {
+        IDisposable? release = null;
+
+        lock (_gate)
+        {
+            if (--_inside == 0 && _taking is { } taken)
+            {
+                _taking = null;
+                release = taken.IsCompletedSuccessfully ? taken.Result : null;
+            }
+        }
+
+        release?.Dispose();
+    }
+
+    /// <summary>One part's place in the hold, which leaves it once.</summary>
+    private sealed class Inside(SharedTreeHold hold) : IDisposable
+    {
+        private int _left;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _left, 1) == 0)
+            {
+                hold.Leave();
+            }
+        }
+    }
 }
 
 /// <summary>
@@ -640,9 +731,19 @@ public sealed class LegRunService(
             // read for carrying then either.
             Func<string, CancellationToken, Task>? syncTree = null;
 
+            // What the run holds of the trees its legs read and work in, taken once for every part that holds it at once.
+            var treeHold = request.TreeHold is { } take ? new SharedTreeHold(take) : null;
+
             if (!request.UseStaged && placed.Any(leg => leg.Synced))
             {
-                var read = sources = await ReadSourcesAsync(placed, commandName, stopping.Token).ConfigureAwait(false);
+                IReadOnlyDictionary<string, Task<SyncSource>> read;
+
+                // Read while the run holds the trees, before any leg waits for its slot: so a copy is made of the tree as
+                // it stood at one moment, never of one a fold was part way through writing.
+                using (treeHold is null ? null : await treeHold.EnterAsync(stopping.Token).ConfigureAwait(false))
+                {
+                    read = sources = await ReadSourcesAsync(placed, commandName, stopping.Token).ConfigureAwait(false);
+                }
 
                 syncTree = (treeKey, token) => SyncTreeAsync(context, placed, treeKey, runId, request.ForceLock, read, lockedTrees, holders, token);
             }
@@ -660,7 +761,7 @@ public sealed class LegRunService(
                             MaxParallelLegsTotal = context.Config.Defaults.MaxParallelLegsTotal,
                             SyncTree = syncTree,
                             RunLeg = (plan, token) => RunLegAsync(
-                                context, placed, plan, runId, runDirectory, request, work, commandName, ledger, lockedTrees, sources, token),
+                                context, placed, plan, runId, runDirectory, request, work, commandName, ledger, lockedTrees, sources, treeHold, token),
                         },
                         ledger,
                         stopping.Token)
@@ -1036,6 +1137,7 @@ public sealed class LegRunService(
         LegLedger ledger,
         ConcurrentDictionary<string, string> lockedTrees,
         IReadOnlyDictionary<string, Task<SyncSource>>? sources,
+        SharedTreeHold? treeHold,
         CancellationToken cancellationToken)
     {
         var leg = placed.First(candidate => candidate.Name == plan.Name);
@@ -1143,6 +1245,10 @@ public sealed class LegRunService(
                 {
                     return check.Restarts.On(Ended(start.Leg, LegVerdict.NotAdmitted, refusal, started)) with { Admission = admitted.Fact, Tree = tree };
                 }
+
+                // A leg that works in its tree itself holds what the run holds of the tree once it is admitted, for its
+                // work and the reading of what it built - never while it waited for its slot (LegRunRequest.TreeHold).
+                using var held = leg.Synced || treeHold is null ? null : await treeHold.EnterAsync(cancellationToken).ConfigureAwait(false);
 
                 var entry = await RunTakenLegAsync(context, start, runId, runDirectory, request, work, commandName, ledger, started, check.Restarts, cancellationToken).ConfigureAwait(false);
 

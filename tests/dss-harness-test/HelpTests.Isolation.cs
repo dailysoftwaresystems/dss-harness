@@ -39,9 +39,11 @@ public sealed partial class HelpTests
 
         Assert.Contains("What an agent may do is one policy, the same on every client: everything is allowed except", prose, StringComparison.Ordinal);
         Assert.Contains(
-            "A restriction is one string, Run(git push *), Write(.github/**), Read(secrets/**) or Web(pastebin.com): Run a "
-                + "command prefix, its trailing * any arguments and the bare command too; Write and Read path patterns as "
-                + "gitignore reads them",
+            "A restriction is one string, Write(.github/**), Read(secrets/**) or Web(pastebin.com): Write and Read path "
+                + "patterns as gitignore reads them, matched against the path as it stands under each of the agent's roots; Web "
+                + "one domain, the domain and every name under it, or Web(*) the web whole. A Run(...) rule an earlier release "
+                + "read is refused wherever it is written, saying to delete it: no agent runs a command, and the leg tools run "
+                + "only what config.json declares.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains("Declared under agentPolicy.restrictions in config.json", prose, StringComparison.Ordinal);
@@ -632,7 +634,7 @@ public sealed partial class HelpTests
             "A claude-code launch is given no tool of Claude Code's own - --tools names none but a side-task's own web tools - so "
                 + "Claude Code runs no command and opens no file of the agent's in its own process: the engine's tool server serves "
                 + "the tool runtime's in their place (view_file, find_files, search_files, read_result, git_history, harness_read, create_file, replace_in_file, "
-                + "insert_in_file, create_directory, delete_file, delete_directory, move_path, run_command and the rest), each file read "
+                + "insert_in_file, create_directory, delete_file, delete_directory, move_path and the rest), each file read "
                 + "through the file the engine opened, decided again by where the system names it - git_history's by the engine's own git, "
                 + "which reads a link in a work tree as the link it is - and each written, made, moved or "
                 + "deleted relative to its directory held from the writable root it was decided in with no link on the way, so a "
@@ -656,8 +658,7 @@ public sealed partial class HelpTests
                 + "directories read alone, its temporary directory MXC's own inside it: a login whose token has run out is not renewed "
                 + "inside until a claude run outside renews it - written, they would let what runs inside plant what Claude Code runs "
                 + "outside later. Where there is no isolation at all - preferred, on a machine with none - the tool runtime serves the "
-                + "launch all the same, the words policy alone between the agent and the machine. Every client's run_command, Claude "
-                + "Code's among them, starts each command inside it.",
+                + "launch all the same, the tool runtime's decisions alone between the agent and the machine.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -672,12 +673,13 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "agentPolicy.isolation says what happens where this machine has none: required, where nothing is said, starts no agent "
-                + $"that may run a command - its step ends failed ({HarnessExit.ToolMissing}), the advisor gives no advice, run-side-task "
-                + $"exits {HarnessExit.ToolMissing}, each saying why and the remedy (on Ubuntu, where "
+                + $"that may run a command - its step ends failed ({HarnessExit.ToolMissing}), an advisor given run gives no advice - a "
+                + $"repository's own, as the shipped one only reads - run-side-task exits {HarnessExit.ToolMissing}, each saying why and "
+                + "the remedy (on Ubuntu, where "
                 + "/proc/sys/kernel/apparmor_restrict_unprivileged_userns is 1, the bwrap-userns-restrict AppArmor profile; on Windows "
                 + "the builds MXC needs, or WSL 2); preferred "
-                + "runs it on the words policy alone, said at every launch. An agent that may run no command - the reporter - needs "
-                + "none, and none is probed.",
+                + "runs it on the words policy alone, said at every launch. An agent that may run no command - the reporter, an "
+                + "advisor that only reads, the shipped one among them - needs none, and none is probed: it starts on any machine.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(

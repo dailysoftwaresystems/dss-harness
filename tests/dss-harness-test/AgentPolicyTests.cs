@@ -530,8 +530,8 @@ public sealed partial class AgentPolicyTests
 
         Assert.Equal(
         [
-            "agentPolicy.restrictions[0] 'web(pastebin.com)' is no rule this tool reads: the verbs are Run, Write, Read and Web",
-            "agentPolicy.restrictions[1] 'push' is no rule this tool reads: a rule is one string, its verb and its pattern in parentheses - Run(git push *), Write(.github/**), Read(secrets/**)",
+            "agentPolicy.restrictions[0] 'web(pastebin.com)' is no rule this tool reads: the verbs are Write, Read and Web",
+            "agentPolicy.restrictions[1] 'push' is no rule this tool reads: a rule is one string, its verb and its pattern in parentheses - Write(.github/**), Read(secrets/**), Web(pastebin.com)",
         ],
         problems);
     }
@@ -548,8 +548,12 @@ public sealed partial class AgentPolicyTests
         Assert.EndsWith(", a restriction of agentPolicy.restrictions", denied.Reason, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A Run rule declared is refused as retired before its pattern is read: one whose pattern would not read either is
+    /// told to be deleted, never to be mended, for no agent runs a command.
+    /// </summary>
     [Fact]
-    public void ARunRuleWhoseStarStandsBesideOtherCharactersIsRefusedWhereItIsDeclared()
+    public void ADeclaredRunRule_IsRefusedAsRetired_WhateverItsPatternSays()
     {
         var problems = AgentPolicy.RuleProblems(new HarnessConfig
         {
@@ -557,7 +561,7 @@ public sealed partial class AgentPolicyTests
         });
 
         Assert.Equal(
-            ["agentPolicy.restrictions[0] 'Run(git push o*)' does not read: a Run rule's '*' stands for any arguments, at its end"],
+            ["agentPolicy.restrictions[0] 'Run(git push o*)' is no longer read: no agent runs a command - the leg tools run only what config.json declares; delete the rule"],
             problems);
     }
 
@@ -566,13 +570,13 @@ public sealed partial class AgentPolicyTests
     {
         var problems = AgentPolicy.RuleProblems(new HarnessConfig
         {
-            AgentPolicy = new AgentPolicyConfig { Restrictions = ["Write(.git**)", "Run(git * push)"] },
+            AgentPolicy = new AgentPolicyConfig { Restrictions = ["Write(.git**)", "Read(a**)"] },
         });
 
         Assert.Equal(
         [
             "agentPolicy.restrictions[0] 'Write(.git**)' does not read: the pattern '.git**' holds '**' inside a segment; '**' is a segment of its own, standing for any number of segments",
-            "agentPolicy.restrictions[1] 'Run(git * push)' does not read: a Run rule's '*' stands for any arguments, at its end",
+            "agentPolicy.restrictions[1] 'Read(a**)' does not read: the pattern 'a**' holds '**' inside a segment; '**' is a segment of its own, standing for any number of segments",
         ],
         problems);
     }
@@ -584,7 +588,7 @@ public sealed partial class AgentPolicyTests
         Assert.Empty(AgentPolicy.RuleProblems(new HarnessConfig { AgentPolicy = new AgentPolicyConfig() }));
         Assert.Empty(AgentPolicy.RuleProblems(new HarnessConfig
         {
-            AgentPolicy = new AgentPolicyConfig { Restrictions = ["Run(git push *)", "Write(.github/**)", "Read(secrets/**)"] },
+            AgentPolicy = new AgentPolicyConfig { Restrictions = ["Write(.github/**)", "Read(secrets/**)", "Web(pastebin.com)"] },
         }));
     }
 
@@ -1016,7 +1020,7 @@ public sealed partial class AgentPolicyTests
                 "run-orchestrator", "resume-orchestrator", "answer-orchestrator", "amend-orchestrator-request", "pause-orchestrator",
                 "stop-orchestrator", "ask-orchestrator-status", "ask-orchestrator", "analyze-orchestrator-report", "create-agent", "seed-agent", "refresh-agent",
                 "rebase-agent", "fold-agent", "delete-agent", "legs", "install-missing-tools", "update-tool", "sync", "build", "test",
-                "run", "check-mutations", "stop-run", "clean", "host-exec", "up", "down", "host-agent", "sync-serve", "host-hold",
+                "run", "check-mutations", "prove-affected-tests", "stop-run", "clean", "host-exec", "up", "down", "host-agent", "sync-serve", "host-hold",
                 "contain-exec", "isolate-exec", "workflow-cache",
             ],
             AgentPolicy.SlotOrStateVerbs);

@@ -9,6 +9,9 @@ namespace DssHarness.Core.Agents.Runtime;
 /// <summary><c>harness_read</c>: one of this tool's own verbs that read local state alone, run as a child of the tool.</summary>
 public sealed partial class AgentToolRuntime
 {
+    /// <summary>The leg the verb <c>harness_read</c> runs is logged under, as a phase is.</summary>
+    public const string ChildLeg = "agent";
+
     /// <summary>
     /// <c>harness_read</c>: a verb this tool serves (<see cref="HarnessReadVerbs.Served"/>), held to the members it takes,
     /// run as a child of this tool - started as the tool starts itself (<see cref="AgentToolHost.Self"/>) with the verb, its
@@ -54,13 +57,13 @@ public sealed partial class AgentToolRuntime
         var gate = new Lock();
         var request = new PhaseRequest
         {
-            Leg = CommandLeg,
+            Leg = ChildLeg,
             Phase = AgentTools.HarnessRead,
             FileName = program,
             Arguments = [.. prefix, .. line],
             LogFile = log,
             WorkingDirectory = _run.Ground!.WorkingDirectory,
-            Environment = AgentChildEnvironment.Of(_host.Environment().Keys, _run.Withheld, _run.Commands.KeepEnvironment),
+            Environment = AgentChildEnvironment.Of(_host.Environment().Keys, _run.Withheld, _run.Child.KeepEnvironment),
             StallSeconds = _run.Limits.StallSeconds ?? 0,
             Mask = _run.Mask,
             Contained = true,

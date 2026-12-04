@@ -2165,7 +2165,7 @@ public sealed partial class CodebaseGraphToolTests
 
         tree.Write("src/Made.cs", Added.Replace("Added", "Made", StringComparison.Ordinal));
 
-        Assert.NotNull(await AfterWrites.SyncGraphAsync(tree.Service, tree.Request(), AgentGraphWrite.Command("run_command"), comparison, tool, TestContext.Current.CancellationToken));
+        Assert.NotNull(await AfterWrites.SyncGraphAsync(tree.Service, tree.Request(), AgentGraphWrite.Command(DssHarness.Core.Agents.AgentLegCalls.RunRunnerToolName), comparison, tool, TestContext.Current.CancellationToken));
         Assert.Contains(" public static class Made | src/Made.cs:3-9 #", (await AskAsync(tool, """{"op":"find","query":"Made"}""")).Text, StringComparison.Ordinal);
 
         Assert.Null(await AfterWrites.SyncGraphAsync(tree.Service, tree.Request(), AgentGraphWrite.Of("create_file", Path.Combine(Path.GetDirectoryName(tree.Tree)!, "elsewhere.cs")), comparison, tool, TestContext.Current.CancellationToken));

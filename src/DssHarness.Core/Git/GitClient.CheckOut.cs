@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
@@ -132,7 +131,7 @@ public sealed partial class GitClient
 
         if (served.Count > 0)
         {
-            (var plain, run) = await CheckOutOfAsync(directory, index, Without(filters.Values), served, scratch, cancellationToken).ConfigureAwait(false);
+            (var plain, run) = await CheckOutOfAsync(directory, index, GitOwnSettings.NoFilters(filters.Values.Select(filter => filter.Name)), served, scratch, cancellationToken).ConfigureAwait(false);
 
             Ensure(run, what);
 
@@ -201,16 +200,7 @@ public sealed partial class GitClient
         // here before anything is checked out into it.
         Directory.CreateDirectory(written);
 
-        // Given in its environment, where a name holds what it holds: a command line ends one at its first equals sign,
-        // which a filter's may have.
-        var given = new Dictionary<string, string>(StringComparer.Ordinal) { ["GIT_CONFIG_COUNT"] = settings.Count.ToString(CultureInfo.InvariantCulture) };
-
-        for (var at = 0; at < settings.Count; at++)
-        {
-            given[FormattableString.Invariant($"GIT_CONFIG_KEY_{at}")] = settings[at].Name;
-            given[FormattableString.Invariant($"GIT_CONFIG_VALUE_{at}")] = settings[at].Value;
-        }
-
+        // Given in its environment, where a name holds what it holds (GitOwnSettings.Counted).
         var run = await RunCoreAsync(
                 directory,
                 ["checkout-index", $"--prefix={written}", "-z", "--stdin"],
@@ -218,7 +208,7 @@ public sealed partial class GitClient
                 index,
                 string.Concat(paths.Select(path => path + '\0')),
                 cancellationToken,
-                values: given)
+                settings: settings)
             .ConfigureAwait(false);
 
         return (written, run);
@@ -317,16 +307,6 @@ public sealed partial class GitClient
 
         return settings;
     }
-
-    /// <summary>What has git run none of <paramref name="filters"/> and require none.</summary>
-    private static List<(string Name, string Value)> Without(IEnumerable<RequiredFilter> filters)
-        => [.. filters.DistinctBy(filter => filter.Name, StringComparer.Ordinal)
-            .SelectMany(filter => new[]
-            {
-                ($"filter.{filter.Name}.required", "false"),
-                ($"filter.{filter.Name}.smudge", string.Empty),
-                ($"filter.{filter.Name}.process", string.Empty),
-            })];
 
     /// <summary>A filter git requires to end well on each file it is checked out through.</summary>
     /// <param name="Name">Its name.</param>

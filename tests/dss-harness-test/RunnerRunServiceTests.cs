@@ -2350,13 +2350,64 @@ public sealed partial class RunnerRunServiceTests
     }
 
     /// <summary>
+    /// The machine a leg runs on holds an agent's values to more by its own, as the last line of defence: what an agent's
+    /// call gives for an input this machine's .env supplies, or for one named as one of its secrets, is refused before the
+    /// first step, naming each input and who gave it, nothing run - the same values a person gives win, as above.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentsValuesForInputsThisMachinesEnvOrSecretsSupply_AreRefusedBeforeTheFirstStep()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        temp.WriteFile(Path.Combine(".harness-config", "runner", ".env", "ci.env"), "runner=wget\n");
+        WriteSecret(temp);
+
+        await WriteActionAsync(factory, temp, """
+            name: corpus
+            inputs:
+              runner:
+                default: curl
+              harness_token:
+                default: none
+            steps:
+              - name: version
+                run: |
+                  dotnet --version
+            """);
+
+        var config = Config();
+        config.Tools.Add(new ToolConfig { Name = "dotnet" });
+
+        var request = Request(temp, new RunnerConfig { Action = "corpus/corpus.yml" }) with
+        {
+            Inputs = new Dictionary<string, string> { ["runner"] = "dotnet", ["harness_token"] = "typed" },
+            InputsGivenBy = InputsGivenBy.Agent,
+        };
+
+        var refusal = await Assert.ThrowsAsync<HarnessException>(
+            () => Service(factory).RunAsync(config, request, TestContext.Current.CancellationToken));
+        var path = factory.FileSystem.ResolveLinks(temp.Combine(".harness-config", "runner", "actions", "corpus", "corpus.yml"));
+
+        Assert.Equal(HarnessExit.UsageError, refusal.ExitCode);
+        Assert.Equal(
+            $"'{path}' declares what its inputs take, and this run's are not that: input 'runner', given by an agent's call, is "
+                + "one the runner's .env supplies, which an agent's call never overrides: leave it out of the call; input "
+                + "'harness_token', given by an agent's call, is named as one of the runner's secrets, which an agent's call never "
+                + "gives a value in place of: leave it out of the call. Nothing was run.",
+            refusal.Message);
+        Assert.False(Directory.Exists(temp.Combine(".harness-config", "runs", RunId)));
+    }
+
+    /// <summary>
     /// A required input with no value anywhere is refused before the first step, naming every place
-    /// a value could have come from - --input among them - and one given with --input runs.
+    /// a value could have come from - --input among them, or for an agent's call its run_runner call's
+    /// inputs - and one given with --input runs.
     /// </summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ARequiredInput_IsSatisfiedByTheCommandLine_AndRefusedWithoutAnyValue(bool given)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task ARequiredInput_IsSatisfiedByTheCommandLine_AndRefusedWithoutAnyValue(bool given, bool agent)
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
@@ -2378,6 +2429,7 @@ public sealed partial class RunnerRunServiceTests
         var request = Request(temp, new RunnerConfig { Action = "corpus/corpus.yml" }) with
         {
             Inputs = given ? new Dictionary<string, string> { ["runner"] = "dotnet" } : new Dictionary<string, string>(),
+            InputsGivenBy = agent ? InputsGivenBy.Agent : InputsGivenBy.Person,
         };
 
         if (given)
@@ -2394,8 +2446,8 @@ public sealed partial class RunnerRunServiceTests
 
         Assert.Equal(HarnessExit.UsageError, refusal.ExitCode);
         Assert.Contains(
-            $"requires input(s) runner, and none was given with --input, found in {request.Layout.RunnerEnvDirectory} "
-            + "or declared as a default",
+            $"requires input(s) runner, and none was given {(agent ? "in the run_runner call's inputs" : "with --input")}, found in "
+            + $"{request.Layout.RunnerEnvDirectory} or declared as a default",
             refusal.Message,
             StringComparison.Ordinal);
         Assert.False(Directory.Exists(temp.Combine(".harness-config", "runs", RunId)));
@@ -2465,9 +2517,11 @@ public sealed partial class RunnerRunServiceTests
     /// refusal where a leg reaches the runner anyway.
     /// </summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task AnInputNothingDeclares_IsRefused_WithNothingRun(bool action)
+    [InlineData(true, false, "--input names 'corpusRoot'")]
+    [InlineData(false, false, "so --input has nothing to give a value to")]
+    [InlineData(true, true, "the run_runner call's inputs name 'corpusRoot'")]
+    [InlineData(false, true, "so the run_runner call's inputs have nothing to give a value to")]
+    public async Task AnInputNothingDeclares_IsRefused_WithNothingRun(bool action, bool agent, string said)
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
@@ -2489,11 +2543,15 @@ public sealed partial class RunnerRunServiceTests
 
         var refusal = await Assert.ThrowsAsync<HarnessException>(() => Service(factory).RunAsync(
             config,
-            Request(temp, runner) with { Inputs = new Dictionary<string, string> { ["corpusRoot"] = "corpus" } },
+            Request(temp, runner) with
+            {
+                Inputs = new Dictionary<string, string> { ["corpusRoot"] = "corpus" },
+                InputsGivenBy = agent ? InputsGivenBy.Agent : InputsGivenBy.Person,
+            },
             TestContext.Current.CancellationToken));
 
         Assert.Equal(HarnessExit.UsageError, refusal.ExitCode);
-        Assert.Contains(action ? "--input names 'corpusRoot'" : "runs phases of its own", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains(said, refusal.Message, StringComparison.Ordinal);
         Assert.False(Directory.Exists(temp.Combine(".harness-config", "runs", RunId)));
     }
 
@@ -2668,7 +2726,8 @@ public sealed partial class RunnerRunServiceTests
     /// <summary>
     /// A runner a run check starts is given no --input, so its refusal of an input with no value offers
     /// only what reaches it: following an offer of --input, the named runner's command line refuses the
-    /// name, or hands the value to the wrong runner.
+    /// name, or hands the value to the wrong runner. Started by an agent's run, it says so of its
+    /// run_runner call's inputs, which the agent gives.
     /// </summary>
     [Fact]
     public async Task AnInputWithNoValue_OnARunnerARunCheckStarts_IsNotOfferedTheCommandLine()
@@ -2700,6 +2759,15 @@ public sealed partial class RunnerRunServiceTests
             + $"{request.Layout.RunnerEnvDirectory}, or declare a default for it. A run check started this runner, "
             + "and --input reaches only the runner the command line names.",
             refusal.Message);
+
+        var agents = await Assert.ThrowsAsync<HarnessException>(
+            () => Service(factory).RunAsync(config, request with { InputsGivenBy = InputsGivenBy.Agent }, TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            "'stage' run line names '{area}', an input of the action, which has no value: give it one in "
+            + $"{request.Layout.RunnerEnvDirectory}, or declare a default for it. A run check started this runner, "
+            + "and a run_runner call's inputs reach only the runner it names.",
+            agents.Message);
     }
 
     /// <summary>

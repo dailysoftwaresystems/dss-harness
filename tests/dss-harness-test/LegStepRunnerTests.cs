@@ -1039,9 +1039,9 @@ public sealed partial class LegStepRunnerTests : IDisposable
                 strict: true),
             asked => Assert.Equivalent(
                 new RunnerLegsRequest { Directory = repository.Path, Runner = "probe", Inputs = new Dictionary<string, string> { ["target"] = "all" }, KeepGoing = true, Watch = asked.Watch, Isolation = asked.Isolation },
-                asked,
+                (RunnerLegsRequest)asked with { WritesTheTree = null },
                 strict: true),
-            asked => Assert.Equivalent(new RunnerLegsRequest { Directory = repository.Path, Runner = "TIDY", InPlace = true, Watch = asked.Watch, Isolation = asked.Isolation }, asked, strict: true),
+            asked => Assert.Equivalent(new RunnerLegsRequest { Directory = repository.Path, Runner = "TIDY", Watch = asked.Watch, Isolation = asked.Isolation }, (RunnerLegsRequest)asked with { WritesTheTree = null }, strict: true),
             asked => Assert.Equal(new BuildLegsRequest { Directory = repository.Path, KeepGoing = true, Watch = asked.Watch, Isolation = asked.Isolation }, asked),
             asked => Assert.Equivalent(new TestLegsRequest { Directory = repository.Path, KeepGoing = true, Watch = asked.Watch, Isolation = asked.Isolation }, asked, strict: true),
             asked => Assert.Equivalent(new TestLegsRequest { Directory = repository.Path, Split = new ShardSplit(4), ShardsAtOnce = 3, Watch = asked.Watch, Isolation = asked.Isolation }, asked, strict: true),
@@ -1050,6 +1050,17 @@ public sealed partial class LegStepRunnerTests : IDisposable
             asked => Assert.Equivalent(new MutationLegsRequest { Directory = repository.Path, ArmNames = ["A-ONE"], Pending = true, Watch = asked.Watch, Isolation = asked.Isolation }, asked, strict: true));
         Assert.All(legs.Asked, asked => Assert.NotNull(asked.Watch));
         Assert.All(legs.Asked, asked => Assert.NotNull(asked.Isolation));
+
+        // Whether a run step's runner writes the tree is the runner service's to say, by the declaration its legs run with;
+        // the step's rule is what it asks: a writer the run read as one - whose claim holds write on the tree - is let, in the
+        // tree itself; one the run read as writing nothing, whose claim holds none, is refused.
+        var (probe, tidy) = (legs.Asked.OfType<RunnerLegsRequest>().First(), legs.Asked.OfType<RunnerLegsRequest>().Last());
+
+        Assert.Null(tidy.WritesTheTree!("the runner 'TIDY'"));
+        Assert.Equal(
+            "the runner 'probe' writes the tree (writesTree) as the tree its legs run in declares it, and the run read it as one that "
+                + "does not, so 'run' holds no write on the tree. Nothing was run.",
+            probe.WritesTheTree!("the runner 'probe'"));
     }
 
     /// <summary>
@@ -1707,7 +1718,8 @@ public sealed partial class LegStepRunnerTests : IDisposable
         var request = Assert.IsType<TestLegsRequest>(Assert.Single(legs.Asked));
 
         Assert.Empty(request.Filters);
-        Assert.Equal(["Named.1"], request.Together!("native").Units);
+        Assert.Equal(["Named.1"], request.Together!("native").Named);
+        Assert.Empty(request.Together("native").Units);
     }
 
     /// <summary>The test step's runner over <paramref name="legs"/>, asking an item's changes of <paramref name="asks"/>.</summary>

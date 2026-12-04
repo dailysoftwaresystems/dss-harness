@@ -68,15 +68,16 @@ public sealed partial class HelpTests
 
         Assert.Contains(
             "agentPolicy what an agent may do beyond the rules built into the tool: restrictions, each one rule string, that only ever refuse - "
-                + "Run(git push *), Write(.github/**), Read(secrets/**), Web(pastebin.com) - applied to every agent of every run under this "
-                + "configuration, beside a workflow's definitions and steps; webDomains, the allow list of every page an agent reads and every "
+                + "Write(.github/**), Read(secrets/**), Web(pastebin.com) - applied to every agent of every run under this "
+                + "configuration, beside a workflow's definitions and steps, a Run(...) rule retired and refused, for no agent runs a "
+                + "command; webDomains, the allow list of every page an agent reads and every "
                 + "result a search gives - a search source's own requests are held to the Web(...) rules alone (left out, any "
                 + "address); worktreeRules (true where nothing is said) and protectedPaths (true too), the switches of the rule sets "
-                + "'help agent-clients' names; keepEnvironment, the secret-shaped names a command an agent runs keeps; "
-                + "commandTimeoutSeconds, how long one runs where its call names no time - left out, until it ends, stopped where it "
-                + "prints nothing for the step's stallSeconds and by the step's own bounds - and a call names any time to 2147483 s; "
-                + "maxCommandTimeoutSeconds is retired, and refused; isolation, required or preferred (required where nothing is said), whether "
-                + "an agent that may run a command starts where this machine cannot isolate its commands; hiddenPlaces, more places "
+                + "'help agent-clients' names; keepEnvironment, the secret-shaped names the claude child and harness_read's child keep; "
+                + "commandTimeoutSeconds and maxCommandTimeoutSeconds are retired, and refused - a leg tool is bounded as a leg step is, "
+                + "by its legs' own bounds, the step's stallSeconds, timeoutMinutes and budget; isolation, required or preferred "
+                + "(required where nothing is said), whether an agent given run starts where this machine cannot isolate what it runs; "
+                + "hiddenPlaces, more places "
                 + "the user keeps credentials in, each a whole path or one under ~/, hidden beside the declared ones, which it never "
                 + "takes away ('help agent-clients')",
             config,

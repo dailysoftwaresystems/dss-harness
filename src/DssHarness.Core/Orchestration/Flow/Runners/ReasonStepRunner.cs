@@ -478,8 +478,9 @@ public sealed class ReasonStepRunner(
             CodebaseGiven = stepGraph is null ? null : stepGraph.Given,
 
             // The leg tools, where the repository declares legs and the step's agent runs: measure, build_leg and run_runner,
-            // served on every client and each run where the agent works as a leg step's legs are - for an agent that only
-            // reads, in a local copy of the main checkout, so no fold in flight changes what it builds.
+            // served on every client and each run where the agent works as a leg step's legs are - in its own tree, a
+            // reader's among them; for an agent with no tree of its own, in a local copy of the main checkout, so no fold
+            // in flight changes what it builds.
             Legs = legTools.Of(
                 new FlowLegToolsGround(
                     context,

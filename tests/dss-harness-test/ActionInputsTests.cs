@@ -132,20 +132,64 @@ public sealed class ActionInputsTests
     }
 
     /// <summary>
+    /// What an agent's call gives is held to more than what a person gives, by the one rule: never a value over one the
+    /// runner's .env supplies, nor one for an input named as one of its secrets - matched whatever the case - nor one that
+    /// begins with '-', which its program would read as an option, unless the input's pattern takes it; each refused naming
+    /// the input, its step and who gave it, the rest taken. The same values a person gives are each taken, as they always
+    /// were; and for another machine's steps, whose values are its own, the '-' is held here all the same.
+    /// </summary>
+    [Fact]
+    public void AnAgentsValues_NeverStandInForTheRunnersOwn_NorBeginWithADash_UnlessThePatternTakesIt()
+    {
+        var file = File(
+            [
+                new("endpoint", null, false, null),
+                new("filter", null, false, null),
+                new("flag", null, false, null) { Pattern = "-[a-z]+" },
+                new("size", null, false, null),
+            ],
+            [new("api_token", null, false, null)]);
+        var given = Given(("endpoint", "https://elsewhere"), ("filter", "--results-directory=/x"), ("flag", "-v"), ("size", "3"), ("api_token", "typed"));
+        var values = Given(("endpoint", "https://here"));
+        var dash = "which begins with '-', so its program would read it as an option: an agent's call gives none unless the input's pattern takes it";
+
+        var agent = ActionInputs.Resolve(file, given, values, InputsGivenBy.Agent, ["API_TOKEN"]);
+
+        Assert.Equal(
+            [
+                "input 'endpoint', given by an agent's call, is one the runner's .env supplies, which an agent's call never overrides: leave it out of the call",
+                $"input 'filter', given by an agent's call, is '--results-directory=/x', {dash}",
+                "input 'api_token' of step 'build', given by an agent's call, is named as one of the runner's secrets, which an agent's call never gives a value in place of: leave it out of the call",
+            ],
+            agent.Refused);
+        Assert.Equal(Given(("flag", "-v"), ("size", "3")), agent.Action);
+
+        var person = ActionInputs.Resolve(file, given, values, InputsGivenBy.Person, ["API_TOKEN"]);
+
+        Assert.Empty(person.Refused);
+        Assert.Equal(Given(("endpoint", "https://elsewhere"), ("filter", "--results-directory=/x"), ("flag", "-v"), ("size", "3")), person.Action);
+        Assert.Equal(
+            [$"input 'filter', given by an agent's call, is '-q', {dash}"],
+            ActionInputs.Resolve(file, Given(("filter", "-q")), values: null, InputsGivenBy.Agent).Refused);
+    }
+
+    /// <summary>
     /// Every missing input and every refused value is refused in one usage error, the missing first, with where a value
-    /// could have come from, and a secret a quoted value holds masked; with none, nothing is refused.
+    /// could have come from - as its giver gives one: a person with --input, an agent's call in its run_runner call's
+    /// inputs - and a secret a quoted value holds masked; with none, nothing is refused.
     /// </summary>
     [Fact]
     public void MissingAndRefusedInputs_AreRefusedTogether_AsAUsageError()
     {
-        ActionInputs.Require("compile.yml", "/repo/.harness-config/runner/.env", [], [], text => text);
+        ActionInputs.Require("compile.yml", "/repo/.harness-config/runner/.env", [], [], text => text, InputsGivenBy.Person);
 
         var refusal = Assert.Throws<HarnessException>(() => ActionInputs.Require(
             "compile.yml",
             "/repo/.harness-config/runner/.env",
             ["root", "size (step 'build')"],
             ["input 'token', given with --input, is 'hunter2', which its pattern '[0-9]+' does not match", "input 'sources', given with --input, holds 3 item(s) parted by ' ', and it takes at most 2"],
-            text => text.Replace("hunter2", "***", StringComparison.Ordinal)));
+            text => text.Replace("hunter2", "***", StringComparison.Ordinal),
+            InputsGivenBy.Person));
 
         Assert.Equal(HarnessExit.UsageError, refusal.ExitCode);
         Assert.Equal(
@@ -155,6 +199,21 @@ public sealed class ActionInputsTests
                 + "--input, is '***', which its pattern '[0-9]+' does not match; input 'sources', given with --input, holds 3 "
                 + "item(s) parted by ' ', and it takes at most 2. Nothing was run.",
             refusal.Message);
+
+        // An agent's call never types --input: it is told how it gives one.
+        var agents = Assert.Throws<HarnessException>(() => ActionInputs.Require(
+            "compile.yml",
+            "/repo/.harness-config/runner/.env",
+            ["root"],
+            [],
+            text => text,
+            InputsGivenBy.Agent));
+
+        Assert.Equal(
+            "'compile.yml' requires input(s) root, and none was given in the run_runner call's inputs, found in "
+                + "/repo/.harness-config/runner/.env or declared as a default, so its steps would run with nothing where a value "
+                + "belongs. Nothing was run.",
+            agents.Message);
     }
 
     /// <summary>An action whose inputs are <paramref name="inputs"/>, with one step, 'build', declaring <paramref name="own"/>.</summary>

@@ -180,7 +180,7 @@ public sealed class ExitCodeContractTests
         // per-command code from shipping undocumented.
         var result = await CliRunner.RunAsync(["help", "exit-codes"], TestContext.Current.CancellationToken);
 
-        foreach (var expected in new[] { "install-missing-tools", "check-ci-legs", "build, test, run, check-mutations", "legs, sync" })
+        foreach (var expected in new[] { "install-missing-tools", "check-ci-legs", "build, test, run, check-mutations", "legs, sync", AffectedProof.CommandName })
         {
             Assert.Contains(expected, result.StandardOutput, StringComparison.Ordinal);
         }

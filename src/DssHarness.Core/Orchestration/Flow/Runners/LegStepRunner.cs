@@ -783,9 +783,11 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
 
 /// <summary>
 /// The <c>run</c> step: its runner run on its legs through <see cref="IRunnerLegs"/>, as the <c>run</c> command runs it,
-/// with the inputs its keys filled to. A run that writes the tree (<see cref="Configuration.HarnessConfig.WritingRunners"/> names any) works in
-/// the tree itself, as the step's claim of write on it says; the command's refusals of where it would write are the
-/// step's too.
+/// with the inputs its keys filled to. Whether it writes the tree is the runner service's to decide, by the configuration
+/// the legs run with (<see cref="RunnerLegsRequest.WritesTheTree"/>), and the step's claim is what it asks: a run that
+/// writes the tree works in the tree itself where the run read its runner as one that does, which the step's claim of
+/// write on the tree was taken by (<see cref="FlowClaims.Of"/>), and is refused, nothing run, where the run read it as one
+/// that does not, whose claim holds no write; the command's refusals of where it would write are the step's too.
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
 /// <param name="platform">This machine.</param>
@@ -815,7 +817,10 @@ public sealed class RunStepRunner(IHarnessContextLoader contextLoader, IHostPlat
                 LegNames = LegsOf(run.Step),
                 Runner = runner,
                 Inputs = run.Step.Inputs,
-                InPlace = context.Config.WritingRunners(runner).Count > 0,
+                WritesTheTree = who => context.Config.WritingRunners(runner).Count > 0
+                    ? null
+                    : $"{who} writes the tree (writesTree) as the tree its legs run in declares it, and the run read it as one that does not, "
+                        + $"so '{run.Instance}' holds no write on the tree. Nothing was run.",
                 KeepGoing = run.Step.KeepGoing == true,
                 Watch = watch,
                 Isolation = isolation,

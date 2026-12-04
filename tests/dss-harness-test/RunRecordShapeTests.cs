@@ -215,6 +215,46 @@ public sealed class RunRecordShapeTests
     }
 
     /// <summary>
+    /// A definition release 0.7.2 froze holding a step's Run(...) rule - retired, for no agent runs a command - reads with
+    /// the rule dropped and the step's other rules kept in their order: never applied, so the step's policy never reads it.
+    /// So it is the definition this build reads of the same file without the rule, digest for digest, and written again it
+    /// is what this build writes of it, the rule gone.
+    /// </summary>
+    [Fact]
+    public void ARunRuleA0_7_2RunFroze_IsReadAndDropped()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            steps:
+              - name: think
+                type: reason
+                prompt: prompts/plan.md
+                outputs: schemas/plan.schema.json
+                restrictions: [Read(secrets/**), Write(gen/**)]
+            """);
+
+        harness.FileSystem.CreateDirectory(layout.Directory);
+        harness.OrchestrationStore.WriteDefinition(layout, definition);
+
+        var ours = File.ReadAllText(layout.DefinitionFile);
+        var earlier = EarlierRelease.WithRunRule(EarlierRelease.Frozen(layout), "Run(git push *)");
+
+        File.WriteAllText(layout.DefinitionFile, earlier.ToJsonString(JsonStateFile.Options) + "\n");
+
+        var frozen = harness.OrchestrationStore.ReadDefinition(layout)!;
+
+        Assert.Equal(["Read(secrets/**)", "Write(gen/**)"], frozen.Steps.Single().Restrictions);
+        Assert.Equal(FlowRunContext.DigestOf(definition), FlowRunContext.DigestOf(frozen));
+
+        harness.OrchestrationStore.WriteDefinition(layout, frozen);
+
+        Assert.Equal(ours, File.ReadAllText(layout.DefinitionFile));
+    }
+
+    /// <summary>
     /// A reshaped member is read in the shapes a release wrote it in and in no other: a sweep's arms given as one text and
     /// a test step's filter given as a list - a list written out is this build's record of one - are each refused, the
     /// filter at the line it stands on, and never read as nothing.

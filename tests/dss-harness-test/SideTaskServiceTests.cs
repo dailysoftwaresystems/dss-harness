@@ -876,7 +876,8 @@ public sealed class SideTaskServiceTests
         DssHarness.Core.Agents.Isolation.IAgentIsolation? isolation = null,
         TimeProvider? runnerClock = null,
         Func<HarnessFactory, DssHarness.Core.Codebase.ICodebaseGraphService>? graphs = null,
-        AskedLegs? legs = null)
+        AskedLegs? legs = null,
+        Func<HarnessFactory, DssHarness.Core.Orchestration.ChildSessions>? children = null)
     {
         var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -961,6 +962,7 @@ public sealed class SideTaskServiceTests
             legs is null
                 ? new FlowLegTools(harness.FileSystem, harness.Output, harness.ChildSessions, isolation ?? new TestIsolation(), NoLegs.One, NoLegs.One, NoLegs.One)
                 : new FlowLegTools(harness.FileSystem, harness.Output, harness.ChildSessions, isolation ?? new TestIsolation(), legs, legs, legs),
+            children?.Invoke(harness) ?? harness.ChildSessions,
             clock,
             environment ?? (_ => null));
 
@@ -1285,6 +1287,119 @@ public sealed class SideTaskServiceTests
 
         Assert.NotNull(during);
         Assert.Equal(("early", SideTaskStatus.Open, 0, new SideTaskRunsOn(Model: "glm-5.4")), (during!.Name, during.Status, during.Turns.Count, during.RunsOn));
+    }
+
+    /// <summary>
+    /// What an earlier process of a side-task left running - a group its leg tools' work led, recorded in the side-task's
+    /// own children/ - once that process has gone is ended by the next run-side-task of that name before anything of it
+    /// runs, as every command over an orchestrator ends what its steps left: said as a line of the command, kept for its
+    /// document's ended - the side-task named in place of an orchestrator's step - and its record gone before the agent's
+    /// first turn; and by list-side-tasks over every side-task it lists. Windows ends nothing a record names, for none is
+    /// ever written there: the record is said as one that system never writes, by the same command, and left. Nothing is
+    /// signalled: the group a record names is no process's, and the table that would name its members cannot be read.
+    /// </summary>
+    [Fact]
+    public async Task WhatAGoneProcessOfASideTaskLeftRunning_IsEndedByItsNextRun_BeforeAnythingRuns_AndByTheListing()
+    {
+        var said = new StringWriter();
+        var ended = new DssHarness.Core.Orchestration.EndedChildSessions();
+        var (harness, temp, service, stored, _) = await RepoAsync(children: made => new DssHarness.Core.Orchestration.ChildSessions(
+            made.FileSystem,
+            made.Identity,
+            new LeftSessions(made.Platform, new ChildSessionsTests.WithheldTable()),
+            new DssHarness.Core.Output.ConsoleHarnessOutput(said, said, verbose: false),
+            ended));
+        using var tree = temp;
+        const int Owner = ChildSessionsTests.NoProcess - 1;
+        const int Listed = ChildSessionsTests.NoProcess - 4;
+
+        _ = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "first", Model: "glm-5.4", Name: "kept"), Token);
+
+        var layout = LayoutOf(temp, "kept");
+        var record = Left(ChildSessionsTests.NoProcess);
+        bool? leftAtTheTurn = null;
+
+        stored.Script = (run, events, _) =>
+        {
+            leftAtTheTurn = File.Exists(record);
+            return StoredClient.Answered(run, events, "the answer");
+        };
+
+        var again = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "again", Model: "glm-5.4", Resume: "kept"), Token);
+
+        Assert.Equal(HarnessExit.Success, again.ExitCode);
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(
+                [
+                    $"run-side-task: WARN - '{record}' is {DssHarness.Core.Orchestration.ChildSessions.RecordKind}, which this system never writes: session "
+                        + $"{ChildSessionsTests.NoProcess} cannot be ended on Windows, whose bound and contained children are held in a job that ends them with "
+                        + "the process that held it, so none is ever left running for a sweep to end. It was left as it is.",
+                ],
+                ChildSessionsTests.Lines(said).Where(line => line.Length > 0));
+            Assert.Equal(((bool?)true, true), (leftAtTheTurn, File.Exists(record)));
+            Assert.Empty(ended.All);
+            return;
+        }
+
+        var unreached = "the process table could not be read to end the contained child's session (the table is withheld): its group had "
+            + "already ended, and what it started outside the group was not reached";
+        var first = new DssHarness.Core.Orchestration.EndedChildSession(null, null, null, ChildSessionsTests.NoProcess, "p", Owner, unreached, Group: false, SideTask: "kept");
+
+        Assert.Equal(
+            [
+                $"run-side-task: the side-task 'kept' left session {ChildSessionsTests.NoProcess} ('p') running, and the process that started it "
+                    + $"(pid {Owner}) has gone; it was ended, and {unreached}",
+            ],
+            ChildSessionsTests.Lines(said).Where(line => line.Length > 0));
+        Assert.Equal([first], ended.All);
+        Assert.Equal(((bool?)false, false), (leftAtTheTurn, File.Exists(record)));
+
+        var document = new JsonObject();
+        ended.WriteInto(document);
+
+        Assert.True(
+            JsonNode.DeepEquals(
+                new JsonArray(new JsonObject
+                {
+                    ["sideTask"] = "kept",
+                    ["session"] = ChildSessionsTests.NoProcess,
+                    ["group"] = false,
+                    ["program"] = "p",
+                    ["owner"] = Owner,
+                    ["unreached"] = unreached,
+                }),
+                document["ended"]),
+            document.ToJsonString());
+
+        var listedRecord = Left(Listed);
+        var listing = await service.ListAsync(temp.Path, json: false, Token);
+
+        Assert.Equal(HarnessExit.Success, listing.ExitCode);
+        Assert.Equal([first, first with { Session = Listed }], ended.All);
+        Assert.False(File.Exists(listedRecord));
+        Assert.Equal(
+            $"list-side-tasks: the side-task 'kept' left session {Listed} ('p') running, and the process that started it (pid {Owner}) has gone; it was "
+                + $"ended, and {unreached}",
+            ChildSessionsTests.Lines(said).Where(line => line.Length > 0).Last());
+
+        // A record the side-task's process left behind it, as a killed one leaves it: its leader no process, its owner gone.
+        string Left(int session)
+        {
+            var file = DssHarness.Core.Orchestration.OrchestratorLayout.ChildFile(layout.Directory, session);
+
+            Directory.CreateDirectory(DssHarness.Core.Orchestration.OrchestratorLayout.ChildrenDirectory(layout.Directory));
+            File.WriteAllText(file, new JsonObject
+            {
+                ["session"] = session,
+                ["started"] = "a start",
+                ["program"] = "p",
+                ["owner"] = new JsonObject { ["machine"] = harness.Identity.CurrentMachine, ["processId"] = Owner },
+            }.ToJsonString());
+
+            return file;
+        }
     }
 
     /// <summary>
@@ -2463,75 +2578,6 @@ public sealed class SideTaskServiceTests
         Assert.Equal((false, HarnessExit.ToolMissing, finder.Message), (finder.Ready, refused.ExitCode, refused.Message));
         Assert.Empty(rendered.Runs);
         Assert.False(Directory.Exists(LayoutOf(temp, "claude-first").Directory));
-    }
-
-    /// <summary>
-    /// While a run's owner is live over the main tree - the record the engine writes, read where the side-task asks -
-    /// the side-task's agent is refused a command that writes the git state the run works over, the refusal naming the
-    /// run and nothing committed; once the owner is released, the same command runs and commits.
-    /// </summary>
-    [Fact]
-    public async Task ASideTasksCommit_IsRefusedWhileARunsOwnerIsLive_NamingTheRun_AndRunsOnceItIsReleased()
-    {
-        var endpoint = new ApiEndpoint();
-        var opened = new List<IDisposable>();
-
-        try
-        {
-            var (harness, temp, service, _, _) = await RepoAsync(apis: ApiClients(endpoint, opened));
-            using var tree = temp;
-            await harness.CommitAllAsync(temp.Path, "base", Token);
-            temp.WriteFile("file.txt", "changed\n");
-
-            var run = DssHarness.Core.Orchestration.OrchestratorLayout.Of(new DssHarness.Core.Repository.HarnessLayout(temp.Path, temp.Path), "r1");
-            harness.OrchestrationStore.WriteOrchestrator(run, new DssHarness.Core.Orchestration.OrchestratorRecord { Kind = DssHarness.Core.Orchestration.OrchestratorRecord.KindName, Name = "r1", Model = "flow-engine", Parallel = 1, CreatedAt = DateTimeOffset.UnixEpoch });
-            var owner = new FlowRunOwner(harness.OrchestrationStore, harness.Identity);
-            _ = owner.Claim(run);
-
-            async Task<string> SubjectAsync() => (await harness.RunGitAsync(temp.Path, ["log", "-1", "--format=%s"], Token)).StandardOutput.Trim();
-
-            // The agent asks to commit, then answers once it is told what came of it.
-            void Scripted()
-                => endpoint
-                    .Then(ApiReply.Stream(ClaudeApiFixtures.Events(
-                    [
-                        ClaudeApiFixtures.Start("claude-sonnet-5-5"),
-                        ("content_block_start", """{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_000000000000000000000001","name":"run_command","input":{}}}"""),
-                        ("content_block_delta", """{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"program\":\"git\",\"args\":[\"commit\",\"-am\",\"x\"]}"}}"""),
-                        ("content_block_stop", """{"type":"content_block_stop","index":0}"""),
-                        .. ClaudeApiFixtures.End("tool_use"),
-                    ])))
-                    .Then(ApiReply.Stream(ClaudeApiFixtures.Events(
-                    [
-                        ClaudeApiFixtures.Start("claude-sonnet-5-5"),
-                        ("content_block_start", """{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"""),
-                        ("content_block_delta", """{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"told"}}"""),
-                        ("content_block_stop", """{"type":"content_block_stop","index":0}"""),
-                        .. ClaudeApiFixtures.End("end_turn"),
-                    ])));
-
-            Scripted();
-            var held = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "commit it", Model: "claude-sonnet-5-5", Client: ClaudeApiClient.ClientName, Name: "held"), Token);
-
-            Assert.Equal(HarnessExit.Success, held.ExitCode);
-            var denied = Assert.Single(harness.OrchestrationStore.ReadStepStream(LayoutOf(temp, "held").Directory).OfType<PermissionDenied>());
-            Assert.Equal(
-                (AgentTools.RunCommand, DssHarness.Core.Agents.Policy.AgentPolicy.LiveRunRule, "run 'r1' is working over this tree, and 'git commit -am x' writes the git state it works over - its HEAD, index, refs, stash, configuration or worktrees; ask again when it ends, or pause it yourself"),
-                (denied.Tool, denied.Rule, denied.Reason));
-            Assert.Equal("base", await SubjectAsync());
-
-            owner.Release(run);
-            Scripted();
-            var free = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "commit it", Model: "claude-sonnet-5-5", Client: ClaudeApiClient.ClientName, Name: "free"), Token);
-
-            Assert.Equal(HarnessExit.Success, free.ExitCode);
-            Assert.Empty(harness.OrchestrationStore.ReadStepStream(LayoutOf(temp, "free").Directory).OfType<PermissionDenied>());
-            Assert.Equal("x", await SubjectAsync());
-        }
-        finally
-        {
-            opened.ForEach(each => each.Dispose());
-        }
     }
 
     /// <summary>

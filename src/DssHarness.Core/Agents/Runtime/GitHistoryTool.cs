@@ -24,14 +24,14 @@ public static class GitHistoryTool
     /// <summary>What the model is told the tool does.</summary>
     public const string Description =
         "Reads the history of the git repository your working directory is in, through this harness's own git - never a shell, never an option you write: "
-        + "log - the commits of from..to (to is HEAD where it is left out; every commit to reaches where from is), or of those that change paths: each its short hash, date, author and subject, or with format full its whole message; "
+        + "log - the commits of from..to (to is HEAD where it is left out; every commit to reaches where from is left out), or of those that change paths: each its short hash, date, author and subject, or with format full its whole message; "
         + "diff - the unified diff from the commit from to the commit to, or to your tree's tracked files as they stand where to is left out, of paths where they are given, or with names_only each changed path and how (A added, D deleted, M modified, T its type changed); "
         + "show - a commit's message and its change against its first parent (against nothing for a first commit), of paths where they are given; "
         + "file - a file as a commit holds it, each line as '<line>\\t<text>', from start_line to end_line where they are given; "
         + "grep - every line of a commit's files a .NET regular expression matches, as search_files gives them ('path:line: text', context lines as 'path-line- text'), glob narrowing the files, the pattern matched in time linear in each line; "
         + "blame - each line of a file at a commit (HEAD where it is left out) with the commit that last changed it, its date and author, then each of those commits' subject; "
         + "status - your tree's changes: staged, changed and untracked, each by path. "
-        + "A commit is named by its hash, a branch, a tag or HEAD (HEAD~2 and the like among them), never by a word that begins with '-'. "
+        + $"A commit is named by {Git.GitRefName.CommitNamed}, never by another form of git's revision grammar - a search of the messages (:/text), a reflog's entry (@{{...}}), a range - nor by a word that begins with '-'. "
         + "A path you give is relative to your working directory, or absolute within your roots; every path an answer gives is from the repository's root, as git names it. A file you may not read is left out of every answer and counted. "
         + AgentTools.PagedAnswer;
 

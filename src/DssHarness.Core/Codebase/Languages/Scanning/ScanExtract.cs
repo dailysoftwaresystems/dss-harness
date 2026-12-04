@@ -40,6 +40,9 @@ internal sealed class ScanExtract
     /// <summary>Whether what the file publishes holds what its own imports that take a file's published names take (<see cref="FileExtract.PublishesTaken"/>).</summary>
     public bool PublishesTaken { get; set; }
 
+    /// <summary>The roots a test runner's configuration gives that the reader reads (<see cref="FileExtract.LoadRoots"/>); <see langword="null"/> where it gives none.</summary>
+    public IReadOnlyList<string>? LoadRoots { get; set; }
+
     /// <summary>
     /// Whether the references added now are made around their node rather than in its body (<see cref="ExtractReference.Around"/>):
     /// set while a reader reads a declaration's header - a Python function's decorators, annotations and defaults, a class's decorators,
@@ -186,6 +189,7 @@ internal sealed class ScanExtract
             BoundWithin = BoundWithin,
             FolderUnit = FolderUnit,
             PublishesTaken = PublishesTaken,
+            LoadRoots = LoadRoots,
         }.Renamed(key => given[key]);
     }
 

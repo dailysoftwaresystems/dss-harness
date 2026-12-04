@@ -43,7 +43,10 @@ public sealed partial class AgentToolRuntimeTests
         Assert.DoesNotContain(AgentLegCalls.RunRunnerToolName, Open(legs: legs with { Runners = [] }).Tools.Select(tool => tool.Name));
         Assert.DoesNotContain(AgentLegCalls.BuildToolName, Open(legs: legs with { Build = null }).Tools.Select(tool => tool.Name));
         Assert.True(runtime.Alone(new AgentToolCallRequest("call_9", AgentLegCalls.BuildToolName, """{"legs":["windows"]}""")));
-        Assert.True(runtime.Locks(new AgentToolCallRequest("call_9", AgentLegCalls.RunRunnerToolName, """{"runner":"bench"}""")));
+        Assert.True(runtime.Alone(new AgentToolCallRequest("call_9", AgentLegCalls.RunRunnerToolName, """{"runner":"bench"}""")));
+
+        // Its legs hold the main tree themselves, once admitted: the call holds none of it as it is served.
+        Assert.False(runtime.Locks(new AgentToolCallRequest("call_9", AgentLegCalls.RunRunnerToolName, """{"runner":"bench"}""")));
 
         var green = await Call(runtime, AgentLegCalls.BuildToolName, "toolu_01:B", ("legs", new[] { "windows" }), ("keep_going", true));
         var records = AgentLegCalls.RecordsOf(_step, AgentLegCalls.BuildToolName, "toolu_01:B");

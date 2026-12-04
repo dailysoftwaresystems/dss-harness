@@ -246,7 +246,7 @@ public sealed class HeavyCommandsTests : IDisposable
     public void AStrategyThatCannotReadItsTree_MakesTheProgramHeavyByItsName()
     {
         var unreadable = new Unreadable(_harness.FileSystem, "global.json");
-        var place = new CommandPlace(_temp.Path, _temp.Path, _harness.Platform.PlatformKey, unreadable, _ => null);
+        var place = new CommandPlace(_temp.Path, _temp.Path, _harness.Platform.PlatformKey, unreadable, _ => null, () => []);
 
         Assert.Equal("dotnet", HeavyCommands.Of(["dotnet", "test"], place));
         Assert.Equal(new CommandsRun("dotnet", null), HeavyCommands.Read(["sh", "-c", "dotnet test"], place));
@@ -405,7 +405,7 @@ public sealed class HeavyCommandsTests : IDisposable
 
     public void Dispose() => _temp.Dispose();
 
-    private CommandPlace Place(string start) => new(start, _temp.Path, _harness.Platform.PlatformKey, _harness.FileSystem, _ => null);
+    private CommandPlace Place(string start) => new(start, _temp.Path, _harness.Platform.PlatformKey, _harness.FileSystem, _ => null, () => []);
 
     /// <summary>The real file system, but that every file named <paramref name="name"/> cannot be read.</summary>
     private sealed class Unreadable(IFileSystem inner, string name) : PassThroughFileSystem(inner)

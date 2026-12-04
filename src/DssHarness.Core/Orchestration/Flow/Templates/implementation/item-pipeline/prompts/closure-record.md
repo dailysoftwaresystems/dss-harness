@@ -6,7 +6,7 @@ it right.
 {source.problems}
 
 Nothing is folded without a record that closes its classes. The check reads no words alone: every search it names was
-made as a tool call of your stored streams, every neighbour was measured by the measure tool or reasoned why not, every
+made as a tool call of your stored streams, every neighbour was measured by `measure` or reasoned why not, every
 site the plan holds is accounted for, and the pin's tests are declared. A record cannot be completed by writing a
 sentence: do the work the problems name.
 
@@ -31,8 +31,8 @@ one of its sites is left.
    the home, a universe that leaves out an axis the planned class's universe says applies, a claim that names no
    universe.
 2. Do the work: search the data where the record says it was searched, by the tool, so the call is made and its id is
-   yours to cite - every search cites the call that made it; measure the neighbours the claim rests on, with the
-   measure tool, or write the reason one was not; consolidate a site the plan holds as reads-home into the home and
+   yours to cite - every search cites the call that made it; measure the neighbours the claim rests on, with
+   `measure`, or write the reason one was not; consolidate a site the plan holds as reads-home into the home and
    delete what it replaced; arm the class where the repository keeps arms - its arm in the registry your worktree holds
    - or say in the arm's why that the class has nothing to mutate.
 3. Keep to the paths your task allows; where the fix lies outside them, change nothing and name the problem and the

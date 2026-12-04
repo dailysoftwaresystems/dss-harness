@@ -5,8 +5,8 @@ using DssHarness.Core.Results;
 namespace DssHarness.Core.Agents.Runtime;
 
 /// <summary>
-/// What an agent wrote, as what follows its writes reads it: the paths a tool of its wrote, moved or deleted, or a command,
-/// which may have written anything in the tree.
+/// What an agent wrote, as what follows its writes reads it: the paths a tool of its wrote, moved or deleted, or a runner
+/// it ran that writes the tree, which may have written anything in it.
 /// </summary>
 public sealed record AgentGraphWrite
 {
@@ -18,12 +18,12 @@ public sealed record AgentGraphWrite
         Paths = paths;
     }
 
-    /// <summary>The tool that wrote or ran, as the agent called it: <c>create_file</c>, <c>Edit</c>, <c>Bash</c>.</summary>
+    /// <summary>The tool that wrote or ran, as the agent called it: <c>create_file</c>, <c>graph</c>, <c>run_runner</c>.</summary>
     public string Tool { get; }
 
     /// <summary>
     /// The paths it wrote, absolute - a file written, moved or deleted, or a directory moved or deleted whole, at both ends of
-    /// a move; null for a command, which may have written anything in the tree.
+    /// a move; null for a runner that writes the tree, which may have written anything in it.
     /// </summary>
     public IReadOnlyList<string>? Paths { get; }
 
@@ -37,20 +37,20 @@ public sealed record AgentGraphWrite
         return new(tool, paths);
     }
 
-    /// <summary>A command <paramref name="tool"/> ran, which may have written anything in the tree.</summary>
+    /// <summary>A runner <paramref name="tool"/> ran that writes the tree, which may have written anything in it.</summary>
     /// <param name="tool">The tool, as the agent called it.</param>
     public static AgentGraphWrite Command(string tool) => new(tool, null);
 }
 
 /// <summary>
-/// What follows each write and each command of an agent's run, on every client alike - the runtime's own file tools and
-/// <c>run_command</c>, and Claude Code's own <c>Write</c>, <c>Edit</c>, <c>NotebookEdit</c> and <c>Bash</c>: the run's codebase
-/// graph synced by what it wrote, and a side-task's edit of the configuration said where a run is working over the tree.
+/// What follows each write of an agent's run, on every client alike - the runtime's own file tools, the graph's edit and
+/// a runner <c>run_runner</c> ran that writes the tree: the run's codebase graph synced by what it wrote, and a side-task's
+/// edit of the configuration said where a run is working over the tree.
 /// </summary>
 public static class AfterWrites
 {
     /// <summary>
-    /// Follows <paramref name="write"/>, a write or a command of <paramref name="run"/>'s that ran: the run's graph synced by
+    /// Follows <paramref name="write"/>, a write or a writing runner of <paramref name="run"/>'s that ran: the run's graph synced by
     /// it where the run is given one (<see cref="AgentGraphSupport.AfterWriteAsync"/>), never stopped part way, and - for a
     /// side-task's write of <c>config.json</c> while a run is working over the tree - the chat told where the edit reaches.
     /// </summary>

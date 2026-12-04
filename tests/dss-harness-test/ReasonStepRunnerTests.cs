@@ -308,7 +308,7 @@ public sealed class ReasonStepRunnerTests
         var config = Path.Combine(kit.Main, ".harness-config", "config.json");
         File.WriteAllText(config, File.ReadAllText(config).Replace("\"worktrees\":", "\"agentPolicy\": { \"restrictions\": [\"Read(secrets/**)\"] },\n  \"worktrees\":", StringComparison.Ordinal));
         var run = Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")) with { WorksIn = "a9" };
-        run = run with { Step = run.Step with { Restrictions = ["Run(rm *)"] } };
+        run = run with { Step = run.Step with { Restrictions = ["Write(gen/**)"] } };
 
         var result = await Runner(kit, agents).RunAsync(run, Token);
 
@@ -326,7 +326,7 @@ public sealed class ReasonStepRunnerTests
         // the policy as resolved, the configuration's own defaults among it.
         Assert.True(policy["agentPolicy"]!["worktreeRules"]!.GetValue<bool>());
         Assert.True(policy["agentPolicy"]!["protectedPaths"]!.GetValue<bool>());
-        Assert.Equal(["Read(secrets/**) (config)", "Run(rm *) (agent)"], policy["agentPolicy"]!["restrictions"]!.AsArray().Select(one => one!.GetValue<string>()).Order(StringComparer.Ordinal));
+        Assert.Equal(["Read(secrets/**) (config)", "Write(gen/**) (agent)"], policy["agentPolicy"]!["restrictions"]!.AsArray().Select(one => one!.GetValue<string>()).Order(StringComparer.Ordinal));
 
         // The search the step asks, as its search names it: with none named, every source the configuration holds on.
         Assert.Equal(
@@ -599,7 +599,7 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>
-    /// What the step's agent is handed is never written where its commands write: a link one of them planted in its work
+    /// What the step's agent is handed is never written where it writes: a link planted in its work
     /// directory, where a skill's copy would go, leads no write of the tool's out of the places it writes - the copy is in
     /// the step's own directory, which the agent reads, and what the link leads to is untouched.
     /// </summary>
@@ -653,16 +653,16 @@ public sealed class ReasonStepRunnerTests
         Assert.Equal((false, HarnessExit.ConfigInvalid), (unnamed.Passed, unnamed.Exit));
         Assert.Equal("'think' prompt names {skill} alone: name one - {skill.<name>} names it by its folder's name", unnamed.Error);
 
-        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "skills", "searching", "SKILL.md"), "---\ndescription: how to search\nallowed-tools: Bash\n---\nSearch.\n");
-        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "agents", "narrow.md"), "---\nname: narrow\ndescription: narrow\ncapabilities: [read, write]\n---\nYou work without the web.\n");
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "skills", "searching", "SKILL.md"), "---\ndescription: how to search\nallowed-tools: Edit\n---\nSearch.\n");
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "agents", "narrow.md"), "---\nname: narrow\ndescription: narrow\ncapabilities: [read]\n---\nYou work without the web.\n");
         var narrow = new WorkflowStep { Name = "think", Type = "reason", Agent = "narrow", Prompt = "prompts/plan.md", Outputs = "schemas/plan.schema.json" };
 
-        var withoutRun = await Runner(kit, agents).RunAsync(Run(kit, prompt: "Plan with {skill.searching}.", agent: "reader") with { Step = narrow }, Token);
+        var withoutWrite = await Runner(kit, agents).RunAsync(Run(kit, prompt: "Plan with {skill.searching}.", agent: "reader") with { Step = narrow }, Token);
 
-        Assert.Equal((false, HarnessExit.ConfigInvalid), (withoutRun.Passed, withoutRun.Exit));
+        Assert.Equal((false, HarnessExit.ConfigInvalid), (withoutWrite.Passed, withoutWrite.Exit));
         Assert.Equal(
-            $"skill 'searching' ('{Path.Combine(kit.Main, ".harness-config", "skills", "searching", "SKILL.md")}') cannot be used by step 'think': it asks for the tool 'Bash', and agent 'narrow' has no 'run' capability",
-            withoutRun.Error);
+            $"skill 'searching' ('{Path.Combine(kit.Main, ".harness-config", "skills", "searching", "SKILL.md")}') cannot be used by step 'think': it asks for the tool 'Edit', and agent 'narrow' has no 'write' capability",
+            withoutWrite.Error);
         Assert.Empty(agents.Asked);
     }
 
@@ -1436,9 +1436,9 @@ public sealed class ReasonStepRunnerTests
         await stream.EmitAsync(new RunStarted(2));
         await stream.EmitAsync(new ToolCallStarted("c2", AgentTools.CreateFile, AgentToolRunner.Harness));
         await stream.EmitAsync(new ToolCallFinished("c2", Ok: true, TimeSpan.FromSeconds(1), "{\"path\": \"src/two.cs\", \"content\": \"two\"}", "written"));
-        await stream.EmitAsync(new ToolCallStarted("c3", AgentTools.RunCommand, AgentToolRunner.Harness));
-        await stream.EmitAsync(new ToolCallFinished("c3", Ok: false, TimeSpan.FromSeconds(2), "{\"program\": \"dotnet\", \"args\": [\"test\"]}", "2 tests failed"));
-        await stream.EmitAsync(new AssistantMessage("I wrote the file.", [new AgentToolCall("c2", AgentTools.CreateFile), new AgentToolCall("c3", AgentTools.RunCommand)]));
+        await stream.EmitAsync(new ToolCallStarted("c3", AgentMeasureSupport.ToolName, AgentToolRunner.Harness));
+        await stream.EmitAsync(new ToolCallFinished("c3", Ok: false, TimeSpan.FromSeconds(2), "{\"leg\": \"windows\", \"filter\": \"Shape\"}", "2 tests failed"));
+        await stream.EmitAsync(new AssistantMessage("I wrote the file.", [new AgentToolCall("c2", AgentTools.CreateFile), new AgentToolCall("c3", AgentMeasureSupport.ToolName)]));
         await stream.EmitAsync(new AssistantMessage("The tests failed.", []));
         stream.Dispose();
 
@@ -1449,7 +1449,7 @@ public sealed class ReasonStepRunnerTests
         Assert.Contains("The files the attempt wrote:", account, StringComparison.Ordinal);
         Assert.Contains("- src/two.cs (create_file)", account, StringComparison.Ordinal);
         Assert.Contains("What it ran and how each ended, in order:", account, StringComparison.Ordinal);
-        Assert.Contains("- dotnet test (failed)", account, StringComparison.Ordinal);
+        Assert.Contains("""- measure {"leg":"windows","filter":"Shape"} (failed)""", account, StringComparison.Ordinal);
         Assert.Contains("The agent's last messages, word for word:", account, StringComparison.Ordinal);
         Assert.Contains("I wrote the file.", account, StringComparison.Ordinal);
         Assert.Contains("The tests failed.", account, StringComparison.Ordinal);
@@ -2795,7 +2795,9 @@ public sealed class ReasonStepRunnerTests
     /// entry as a leg step hands it - the lines it printed among it; every
     /// other verdict that is no pass measured nothing of the cell - a leg another run's lock refused, one skipped as
     /// unavailable or for a missing tool, one not admitted, stopped, whose inputs moved, or one whose filter matched no test
-    /// - and is answered unmeasured, the leg's own words as why and the verdict spelt as the ledger spells it.
+    /// - and is answered unmeasured, the leg's own words as why and the verdict spelt as the ledger spells it, with what
+    /// it showed as unpassed: the same entry a red leg's is, by its one owner - the leg's last lines among it - kept in the
+    /// call's answer as the agent is given it.
     /// </summary>
     [Theory]
     [InlineData(DssHarness.Core.Execution.LegVerdict.Failed, "test failed: 2 of 9 failed", true)]
@@ -2820,8 +2822,15 @@ public sealed class ReasonStepRunnerTests
         var display = DssHarness.Core.Execution.Verdicts.Display(verdict);
 
         Assert.Equal((measured, false, display, detail), (answer.Measured, answer.Passed, answer.Verdict, answer.Detail));
-        Assert.Equal(measured ? ["last line of the run"] : null, answer.Red?["tail"]!.AsArray().Select(line => line!.GetValue<string>()).ToList());
-        Assert.Equal(measured ? detail : null, answer.Red?["detail"]!.GetValue<string>());
+        Assert.Equal((measured, !measured), (answer.Red is not null, answer.Unpassed is not null));
+
+        var entry = (answer.Red ?? answer.Unpassed)!;
+
+        Assert.Equal(["last line of the run"], entry["tail"]!.AsArray().Select(line => line!.GetValue<string>()));
+        Assert.Equal(("windows", display, detail), (entry["leg"]!.GetValue<string>(), entry["verdict"]!.GetValue<string>(), entry["detail"]!.GetValue<string>()));
+        Assert.Equal(
+            answer.Unpassed?.ToJsonString(),
+            AgentMeasureSupport.Said(new AgentMeasureCall("toolu_1", "windows", "debug", "Shape", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), answer)["unpassed"]?.ToJsonString());
         Assert.Equal(measured ? "failed" : "unmeasured", answer.Result);
         Assert.Equal(measured ? null : $"the leg 'windows' came to {display}, which measures nothing of the cell: {detail}", answer.Reason);
         Assert.StartsWith("/runs/", answer.RunDirectory, StringComparison.Ordinal);

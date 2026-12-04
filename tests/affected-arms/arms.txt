@@ -1,0 +1,55 @@
+# This repository's arms, which prove-affected-tests alone runs: each arm's change is made in a leg's own copy, its tests
+# selected as a work item's changes select them, and every test it reddens held to have run in that selection. Each
+# leaves out its target, runner, cases and diag, which only check-mutations reads, until check-mutations knows every
+# language the codebase graph reads. Nothing runs them in an ordinary test run; AffectedArmsRecordTests holds each arm's
+# C and G rows to the units its change selects, with no test run. One or two arms of each kind of change a work item
+# makes here; each C row names a test the change reddens, each G row a neighbour that stays green.
+#
+# A | arm | site | before | after | red-kind | target | runner | cases | diag | why
+A | help-gate-note | src/DssHarness.Core/Help/HelpTopics.Workflows.cs | tests/affected-arms/texts/help-gate-note.before | tests/affected-arms/texts/help-gate-note.after | TEST-RED | - | - | - | - | a help topic a pin reads: the gate note's words
+C | help-gate-note | DssHarness.Tests.HelpTests.WorkflowsTopic_SaysHowATestStepsUnitsAreRead_Kept_AndJoined | pins the gate note
+G | help-gate-note | DssHarness.Tests.HelpTests.WorkflowsTopic_SaysWhatARedLegsEntryCarriesOfItsUnits | pins another paragraph of the topic
+
+A | proof-help-miss | src/DssHarness.Core/Help/HelpTopics.Mutations.cs | tests/affected-arms/texts/proof-help-miss.before | tests/affected-arms/texts/proof-help-miss.after | TEST-RED | - | - | - | - | a help topic a pin reads: how a miss is fixed
+C | proof-help-miss | DssHarness.Tests.HelpTests.TheMutationsTopic_SaysHowTheProofOfAffectedTestsJudgesAnArm_AndWhoseArmsItAloneRuns | pins how a miss is fixed
+G | proof-help-miss | DssHarness.Tests.HelpTests.TheMutationsTopic_SaysWhatAListingReads_WhatItCannot_AndWhatItExitsWith | pins the listing's paragraphs
+
+A | gate-no-tests | src/DssHarness.Core/Orchestration/Flow/Templates/implementation/implementation.yml | tests/affected-arms/texts/gate-no-tests.before | tests/affected-arms/texts/gate-no-tests.after | TEST-RED | - | - | - | - | a template a flow test reads: what the gate says when it is skipped
+C | gate-no-tests | DssHarness.Tests.WorkflowTemplatesTests.TheShippedFlow_TestsEachItemAsItsAffectedFromSays_AndItsGateRunsWhatTheItemsKept | pins the gate's noTests
+G | gate-no-tests | DssHarness.Tests.WorkflowTemplatesTests.TheItemPipeline_IsOneWorkflow_UsedWhereverAnItemIsBuilt | reads the template's pipeline
+
+A | anchor-example | src/DssHarness.Core/Anchors/Templates/anchor-registry.md | tests/affected-arms/texts/anchor-example.before | tests/affected-arms/texts/anchor-example.after | TEST-RED | - | - | - | - | a template the tool embeds and a test reads: the skeleton's example id
+C | anchor-example | DssHarness.Tests.AnchorRegistryDocumentTests.TheSkeleton_SpellsItsExampleWithTheConfiguredRule | pins the example as code
+G | anchor-example | DssHarness.Tests.AnchorRegistryDocumentTests.TwoIdlessRowsSharingEightyCharacters_StayTwo | parses rows, and reads no skeleton
+
+A | anchor-resource | src/DssHarness.Core/DssHarness.Core.csproj | tests/affected-arms/texts/anchor-resource.before | tests/affected-arms/texts/anchor-resource.after | TEST-RED | - | - | - | - | a project file: the name the skeleton is embedded under
+C | anchor-resource | DssHarness.Tests.AnchorRegistryDocumentTests.TheSkeleton_SpellsItsExampleWithTheConfiguredRule | reads the skeleton by that name
+G | anchor-resource | DssHarness.Tests.AnchorRegistryDocumentTests.Parse_ReadsEveryRowOfTheAnchorTable | parses rows, and reads no skeleton
+
+A | sweep-refusal | src/DssHarness.Core/Mutations/ArmListingReader.cs | tests/affected-arms/texts/sweep-refusal.before | tests/affected-arms/texts/sweep-refusal.after | TEST-RED | - | - | - | - | a service a composed one reaches: what a sweep says of an arm the proof alone reads
+C | sweep-refusal | DssHarness.Tests.MutationServiceTests.AnArmOnlyTheProofReads_IsRefusedByASweepThatSelectsIt_NamingWhatItLeavesOut | pins the refusal
+G | sweep-refusal | DssHarness.Tests.MutationServiceTests.ALegNoSweepCanRead_IsRefused_NamingEachAndItsFix | pins another refusal of the sweep
+
+A | proof-only-arm | src/DssHarness.Core/Mutations/MutationRegistryParser.cs | tests/affected-arms/texts/proof-only-arm.before | tests/affected-arms/texts/proof-only-arm.after | TEST-RED | - | - | - | - | a service a composed one reaches: an arm that leaves out its four fields is one the proof alone reads
+C | proof-only-arm | DssHarness.Tests.MutationRegistryParserTests.AnArmThatLeavesOutItsTargetRunnerCasesAndDiag_IsOneTheProofAloneReads | pins the reading
+G | proof-only-arm | DssHarness.Tests.MutationRegistryParserTests.EveryRowItReads_IsReadWhole_UnderItsArm | reads an arm a sweep runs
+
+A | jest-red | src/DssHarness.Core/Results/ResultFiles.Tests.cs | tests/affected-arms/texts/jest-red.before | tests/affected-arms/texts/jest-red.after | TEST-RED | - | - | - | - | a report reader: which of jest's tests reddened
+C | jest-red | DssHarness.Tests.ReportedTestsTests.A_jest_report_names_each_test_and_each_file | pins a red test of jest's
+G | jest-red | DssHarness.Tests.ReportedTestsTests.A_ctest_report_names_each_test_once | reads another report
+
+A | gtest-disabled | src/DssHarness.Core/Testing/Shards/GoogleTestShards.cs | tests/affected-arms/texts/gtest-disabled.before | tests/affected-arms/texts/gtest-disabled.after | TEST-RED | - | - | - | - | a shard strategy: a test disabled after a prefix of its name
+C | gtest-disabled | DssHarness.Tests.GoogleTestShardsTests.Each_test_is_a_unit | pins each disabled test
+G | gtest-disabled | DssHarness.Tests.GoogleTestShardsTests.A_list_that_breaks_off_is_refused | reads a list with no disabled test
+
+A | exit-codes-heading | src/DssHarness.Core/Help/HelpTopics.Overview.cs | tests/affected-arms/texts/exit-codes-heading.before | tests/affected-arms/texts/exit-codes-heading.after | TEST-RED | - | - | - | - | a test that runs the built tool: a heading of the exit codes
+C | exit-codes-heading | DssHarness.Tests.ExitCodeContractTests.ExitCodeTopic_ListsNoCodeTwiceUnderOneHeading_AndASweepsOwnUnderCheckMutations | reads the block under that heading
+G | exit-codes-heading | DssHarness.Tests.ExitCodeContractTests.ANotInitialisedRepository_SaysToTypeTheCommandAsInstalled | reads another exit's words
+
+A | update-tool-path | src/DssHarness.Cli/Commands/UpdateToolCommand.cs | tests/affected-arms/texts/update-tool-path.before | tests/affected-arms/texts/update-tool-path.after | TEST-RED | - | - | - | - | a command a test runs the built tool for: the name its option's value is shown by
+C | update-tool-path | DssHarness.Tests.CliEndToEndTests.UpdateTool_OffersItsWaitAndItsToolPath_AndSaysTheLineThatUpdatesFromBeside | pins the option as shown
+G | update-tool-path | DssHarness.Tests.CliEndToEndTests.Help_ListsEveryCommand | reads the tool's own help
+
+A | docs-start-times | docs/architecture.md | tests/affected-arms/texts/docs-start-times.before | tests/affected-arms/texts/docs-start-times.after | TEST-RED | - | - | - | - | a document a test reads: a limit of the sampling, in its own words
+C | docs-start-times | DssHarness.Tests.SamplingLimitsTests.TheArchitecture_NamesTheFourLimits_InTheirOwnWords | finds each limit in the document
+G | docs-start-times | DssHarness.Tests.SamplingLimitsTests.TheTwoThatAlwaysHold_AreTheRelativeToolAndTheHiddenCommandLine | reads no document

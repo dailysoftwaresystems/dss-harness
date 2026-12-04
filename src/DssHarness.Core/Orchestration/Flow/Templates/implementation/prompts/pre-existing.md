@@ -36,8 +36,10 @@ repeats it.
 ## What to do
 
 1. Reproduce it on `{orient.startCommit}`, read-only. Your tree is that commit: read and search it as it stands - the
-   lines you need of a file, a search of the tree, the graph - and quote what you read, or keep a command that reads
-   the commit's history and what it printed. Reading a file through `git show` is never needed.
+   lines you need of a file, a search of the tree, the graph - and quote what you read; `git_history`'s `file` is never
+   needed for it. Where the commit's history is the proof, `git_history` reads it - its `log`, its `grep` - and you
+   keep the call and what it answered; where the issue is a build that breaks or a test that fails, `build_leg` or
+   `measure` shows it in your tree, and you keep the call and what it answered the same way.
 2. Choose the course: `unproven` where you could not reproduce it; `duplicate` where the issues given hold it,
    whatever became of it - what becomes of that one settles yours, the step yours stops running again once its fix
    ends - save one whose fix was done before yours was met, which did not hold: yours is then `fix`; `join` where it is

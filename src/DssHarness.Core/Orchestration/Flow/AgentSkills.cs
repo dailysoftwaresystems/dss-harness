@@ -118,7 +118,15 @@ public static class AgentSkillFileParser
 
             if (key == "allowed-tools")
             {
-                tools.AddRange(ToolsOf(valueNode));
+                var named = ToolsOf(valueNode).ToList();
+                tools.AddRange(named);
+
+                // A tool that runs a command - Claude Code's shell, in any of its forms - is one no agent is given.
+                foreach (var shell in named.Where(RunsACommand))
+                {
+                    problems.Add($"line {line} names '{shell}' in allowed-tools, {NoCommandTool}. Put a copy without it in .harness-config/skills/{folder}");
+                }
+
                 continue;
             }
 
@@ -374,6 +382,21 @@ public static class AgentSkillFileParser
         "disallowed-tools" => "takes tools away in Claude Code, and a skill grants nothing and takes nothing: what an agent may do is its definition's and the policy's",
         _ => null,
     };
+
+    /// <summary>
+    /// Why a skill whose <c>allowed-tools</c> names a tool that runs a command is refused, after the tool's name: no agent
+    /// runs one, and what does its work.
+    /// </summary>
+    public static string NoCommandTool { get; } =
+        $"which runs a command, and no agent runs one: the leg tools - {Agents.AgentMeasureSupport.ToolName}, "
+        + $"{Agents.AgentLegCalls.BuildToolName} and {Agents.AgentLegCalls.RunRunnerToolName} - build, test and run what config.json declares";
+
+    /// <summary>
+    /// Whether <paramref name="tool"/>, as <c>allowed-tools</c> names it, is a tool of Claude Code's that runs a command:
+    /// its shell, bare or with the commands it is narrowed to (<c>Bash(git status:*)</c>).
+    /// </summary>
+    private static bool RunsACommand(string tool)
+        => ClaudeCodeTools.Find(tool.Split('(', 2)[0].Trim())?.Capability == Agents.AgentCapability.Run;
 
     /// <summary>The tools an <c>allowed-tools</c> value names: a comma-separated string, as Claude Code writes it, or a list.</summary>
     private static IEnumerable<string> ToolsOf(YamlNode node)

@@ -48,8 +48,7 @@ public sealed record HarnessReadVerb(string Name, bool Json, IReadOnlyList<Harne
 /// <c>harness_read</c>'s one table: this tool's own verbs that read local state alone, each with the members it takes -
 /// written from each command's own options, a test holding the two equal - and every other verb of the tool's with why it
 /// is not served. The runtime runs a served verb as a child of this tool, with <c>--json</c> where the verb answers in a
-/// document (<see cref="AgentToolRuntime"/>). Also what a command of an agent's may run of the tool's verbs beside the
-/// refused ones (<see cref="Policy.AgentPolicy.SlotOrStateVerbs"/>): the served and the <see cref="LeftOut"/>.
+/// document (<see cref="AgentToolRuntime"/>).
 /// </summary>
 public static class HarnessReadVerbs
 {
@@ -133,8 +132,7 @@ public static class HarnessReadVerbs
     ];
 
     /// <summary>
-    /// The tool's verbs that read no credential slot and write none of its own state, left out all the same, each with why:
-    /// with the served, what a command of an agent's may run of the tool's verbs.
+    /// The tool's verbs that read no credential slot and write none of its own state, left out all the same, each with why.
     /// </summary>
     public static IReadOnlyList<(string Verb, string Why)> LeftOut { get; } =
     [

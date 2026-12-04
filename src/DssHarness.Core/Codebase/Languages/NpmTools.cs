@@ -127,7 +127,7 @@ internal static class NpmTools
             .. Each("jest.config", [.. Code, "json"]),
             .. Each("vitest.config", Code), .. Each("vitest.workspace", [.. Code, "json"]), .. Each("vite.config", Code),
             .. Each("playwright.config", Code),
-            .. Each("cypress.config", "js", "cjs", "mjs", "ts"), "cypress.json",
+            .. CodeTestFrameworks.CypressConfigurations, "cypress.json",
             .. Each(".mocharc", "js", "cjs", "mjs", "json", "jsonc", "yaml", "yml"),
             .. Each("spec/support/jasmine", "json", "js", "mjs"), .. Each("spec/support/jasmine-browser", "json", "js", "mjs"),
             .. Each("karma.conf", "js", "cjs", "mjs", "ts", "coffee"), .. Each(".config/karma.conf", "js", "cjs", "mjs", "ts", "coffee"),
@@ -181,14 +181,17 @@ internal static class NpmTools
 
     /// <summary>
     /// The directory a root a configuration gives (<see cref="RootOf"/>) names its loads from, its value a string written
-    /// <paramref name="text"/>: the string, from the configuration's directory; <see cref="RunnerRoot.NoneGiven"/> where it is blank,
-    /// which each runner takes as none given; <see cref="RunnerRoot.Untold"/> where it is no string - <see langword="null"/> - or
-    /// one written from the root of a disk, which names no directory the tree's paths are from.
+    /// <paramref name="text"/>: the string, from the configuration's directory - one that begins with Jest's
+    /// <c>&lt;rootDir&gt;</c>, the configuration's directory, what follows it from there, the directory itself where nothing does
+    /// (jest-config's <c>replaceRootDirInPath</c>, by which it reads a project's <c>rootDir</c>); <see cref="RunnerRoot.NoneGiven"/>
+    /// where it is blank, which each runner takes as none given; <see cref="RunnerRoot.Untold"/> where it is no string -
+    /// <see langword="null"/> - or one written from the root of a disk, which names no directory the tree's paths are from.
     /// </summary>
     /// <param name="text">The root's string; <see langword="null"/> where its value is none.</param>
     public static RunnerRoot Root(string? text)
         => text is null ? RunnerRoot.Untold
             : string.IsNullOrWhiteSpace(text) ? RunnerRoot.NoneGiven
+            : text.StartsWith(RootDirectory[..^1], StringComparison.Ordinal) ? new RunnerRoot(text[(RootDirectory.Length - 1)..].TrimStart('/', '\\') is { Length: > 0 } rest ? rest : ".", false)
             : text[0] is '/' or '\\' || (text.Length > 1 && text[1] == ':') ? RunnerRoot.Untold
             : new RunnerRoot(text, false);
 

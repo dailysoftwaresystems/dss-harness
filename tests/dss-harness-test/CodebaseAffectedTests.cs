@@ -889,6 +889,204 @@ public sealed class CodebaseAffectedTests
     }
 
     /// <summary>
+    /// A call that may be any of several methods reaches each through one node standing for them (<see cref="CodeCandidateSet"/>):
+    /// a change of either is followed to the test that makes the call; and where a change takes one of them away, the steps
+    /// the view before it said through the set it left are kept, so the test is still reached though no view after it holds
+    /// the set or the method.
+    /// </summary>
+    [Fact]
+    public void ACallOfCandidates_IsFollowedThroughTheirSet_AndASetAChangeTakesAwayKeepsItsSteps()
+    {
+        const string A = "shop/a.py";
+        const string B = "shop/b.py";
+        string[] test = ["python:tests.test_save.test_saves"];
+
+        var before = AffectedTree.Of(
+            (A, """
+                class A:
+                    def save(self):
+                        return 1
+                """),
+            (B, """
+                class B:
+                    def save(self):
+                        return 2
+                """),
+            ("tests/test_save.py", """
+                def test_saves(thing):
+                    assert thing.save()
+                """));
+        var after = before.With((B, """
+            class B:
+                def keep(self):
+                    return 2
+            """));
+
+        Assert.True(before.Queries.IsCandidates(CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["python:shop.a.A.save", "python:shop.b.B.save"])));
+        Assert.Equal(test, AffectedTree.Named(before.Affected(A, "python:shop.a.A.save").Tests));
+        Assert.Equal(test, AffectedTree.Named(before.Affected(B, "python:shop.b.B.save").Tests));
+        Assert.Equal(test, AffectedTree.Named(before.AffectedWithout(after, B, "python:shop.b.B.save").Tests));
+    }
+
+    /// <summary>
+    /// A place is a set's by its own id, whether or not a view holds the set: where a change takes away one of the methods
+    /// a call may be, what it reaches is named from the method on to the function that makes the call - never by the set it
+    /// left, which the view after it holds no more - and a place of a set of files no view holds is of no node either.
+    /// </summary>
+    [Fact]
+    public void ASetAChangeTookAMemberFrom_IsNoNodeOfWhatTheChangeReaches()
+    {
+        const string B = "shop/b.py";
+
+        var before = AffectedTree.Of(
+            ("shop/a.py", "class A:\n    def save(self):\n        return 1\n"),
+            (B, "class B:\n    def save(self):\n        return 2\n"),
+            ("shop/use.py", "def go(thing):\n    return thing.save()\n"));
+        var after = before.With((B, "class B:\n    def keep(self):\n        return 2\n"));
+        var change = new GraphAffecting(B) { Id = "python:shop.b.B.save" };
+        var affected = after.AffectedSince(before, change);
+
+        Assert.Equal([change], affected.Untested);
+        Assert.Equal(
+            ["shop.use.go calls python:shop.b.B.save", "shop/b.py holds python:shop.b.B.save"],
+            AffectedTree.Said(affected.ReachedBy(change)).Order(StringComparer.Ordinal));
+
+        var gone = CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["python:shop.a.A.save", "python:shop.b.B.save"]);
+        var through = CodebaseAffectedPlaces.Key($"{CodebaseAffectedPlaces.Through}:naming", gone);
+        var files = CodebaseAffectedPlaces.Key(CodebaseAffectedPlaces.Content, new CodeFileSet("gone/**").Id);
+        var places = new CodebaseAffectedPlaces(after.Queries, []);
+
+        Assert.True(before.Queries.IsCandidates(gone));
+        Assert.Null(after.Queries.KindOfNode(gone));
+        Assert.All(new[] { through, files }, place => Assert.Null(places.NodeOf(place)));
+        Assert.Equal([gone, new CodeFileSet("gone/**").Id], new[] { through, files }.Select(CodebaseAffectedPlaces.SetOf));
+    }
+
+    /// <summary>
+    /// A reference bound to a set of candidates is bound to each of them: what the sites of a datum search by text for
+    /// a reference of its name the graph bound to nothing (<see cref="CodebaseGraphQueries.UnboundNaming"/>) holds no file
+    /// whose references of the name are bound through a set, and still the file whose reference is bound to nothing.
+    /// </summary>
+    [Fact]
+    public void AReferenceBoundThroughASetOfCandidates_IsBound_AndOneBoundToNothingIsNot()
+    {
+        var tree = AffectedTree.Of(
+            ("shop/a.py", "class A:\n    def save(self):\n        return 1\n"),
+            ("shop/b.py", "class B:\n    def save(self):\n        return 2\n"),
+            ("shop/use.py", "def go(thing):\n    return thing.save()\n\n\ndef keep(thing):\n    return thing.save()\n"),
+            ("shop/other.py", "def other():\n    return save()\n"));
+
+        Assert.True(tree.Queries.IsCandidates(CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["python:shop.a.A.save", "python:shop.b.B.save"])));
+        Assert.Equal(["shop/other.py"], tree.Queries.UnboundNaming(["save"]));
+    }
+
+    /// <summary>
+    /// A node a related walk reaches by an edge sure of it and through a set of candidates too is sure, and adds no text
+    /// search: the steps to it are merged, the surest kept, before the walk says whether it is sure of it - so a method
+    /// calling its own method and a value's of the same name is that method's sure caller, and the other method's
+    /// candidate one; and its callees the one sure, the other of candidates.
+    /// </summary>
+    [Fact]
+    public void ANodeReachedSurelyAndThroughASetOfCandidates_IsSure()
+    {
+        var queries = AffectedTree.Of(
+            ("shop/a.py", "class A:\n    def save(self):\n        return 1\n\n    def go(self, thing):\n        self.save()\n        return thing.save()\n"),
+            ("shop/b.py", "class B:\n    def save(self):\n        return 2\n")).Queries;
+
+        (string Id, bool Candidates, bool Doubts)[] Related(string id, string relation)
+            => [.. queries.Related(id, relation, 1).Select(reached => (reached.Card.Id, reached.Candidates, queries.Doubts(reached)))];
+
+        Assert.True(queries.IsCandidates(CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["python:shop.a.A.save", "python:shop.b.B.save"])));
+        Assert.Equal([("python:shop.a.A.go", false, false)], Related("python:shop.a.A.save", GraphRelations.Callers));
+        Assert.Equal([("python:shop.a.A.go", true, true)], Related("python:shop.b.B.save", GraphRelations.Callers));
+        Assert.Equal([("python:shop.a.A.save", false, false), ("python:shop.b.B.save", true, true)], Related("python:shop.a.A.go", GraphRelations.Callees));
+
+        // A card counts the caller once, however many ways reach it.
+        Assert.Equal(
+            [(1, 0), (1, 0), (0, 2)],
+            new[] { "python:shop.a.A.save", "python:shop.b.B.save", "python:shop.a.A.go" }.Select(id => (queries.Card(id).Callers, queries.Card(id).Callees)));
+    }
+
+    /// <summary>
+    /// The walk of what changes affect goes through a set of candidates once, a place of its own: from each of the m
+    /// methods a call may be to the n functions that make such a call is one step each and one set between - work linear
+    /// in the methods and the calls together (each step counted, by <see cref="LinearWork.Holds"/>), never the two
+    /// multiplied, as an edge from each function to each method would make it.
+    /// </summary>
+    [Fact]
+    public void TheAffectedWalk_GoesThroughASetOfCandidatesOnce_NeverFromEachMemberToEachCaller()
+    {
+        static (AffectedTree Tree, IReadOnlyList<IReadOnlyList<GraphStep>> Sources) Made(int many)
+            => (AffectedTree.Of(
+                    ("shop/calls.py", string.Concat(Enumerable.Range(0, many).Select(at => $"class C{at}:\n    def save(self):\n        return {at}\n\n\n"))),
+                    ("shop/use.py", string.Concat(Enumerable.Range(0, many).Select(at => $"def go{at}(thing):\n    return thing.save()\n\n\n")))),
+                [.. Enumerable.Range(0, many).Select(at => (IReadOnlyList<GraphStep>)[new GraphStep(CodebaseAffectedPlaces.Key(CodebaseAffectedPlaces.Declaration, $"python:shop.calls.C{at}.save"), GraphSide.In, CodeEdgeKinds.Contains, CodeConfidences.Exact)])]);
+
+        static CodebaseAffectedWalk Walked((AffectedTree Tree, IReadOnlyList<IReadOnlyList<GraphStep>> Sources) made) => new(new CodebaseAffectedPlaces(made.Tree.Queries, []), made.Sources);
+
+        const int Many = 20;
+        var walk = Walked(Made(Many));
+
+        Assert.Equal((1, Many), (walk.Reached.Count(CodebaseAffectedPlaces.IsThrough), walk.Reached.Count(place => CodebaseAffectedPlaces.Parsed(place).Of.StartsWith("python:shop.use.go", StringComparison.Ordinal))));
+
+        // The set's place says the way it was come to, and no side: the way follows a call one way only.
+        Assert.Equal(
+            [CodebaseAffectedPlaces.Key($"{CodebaseAffectedPlaces.Through}:naming", CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, [.. Enumerable.Range(0, Many).Select(at => $"python:shop.calls.C{at}.save").Order(StringComparer.Ordinal)]))],
+            walk.Reached.Where(CodebaseAffectedPlaces.IsThrough));
+        LinearWork.Holds(
+            many =>
+            {
+                var made = Made(many);
+                return () => Walked(made);
+            },
+            Many,
+            "as many methods of one name as calls of it");
+    }
+
+    /// <summary>
+    /// The walk goes through a set of candidates of projects once too: from each of as many projects of one name as
+    /// projects that reference that name is one step each and the set between, a place by the way it was come to - work
+    /// linear in the two together (each step counted, by <see cref="LinearWork.Holds"/>), never the two multiplied, as a
+    /// step from each project of the name to each that references it would make it.
+    /// </summary>
+    [Fact]
+    public void TheAffectedWalk_GoesThroughASetOfProjectsOnce_NeverFromEachToEachThatReferencesIt()
+    {
+        static (CodebaseGraphQueries Queries, IReadOnlyList<IReadOnlyList<GraphStep>> Sources) Made(int many)
+            => (QueriesOf(
+                [
+                    .. Enumerable.Range(0, many).Select(at => new CodeGraphFile($"lib{at}/lib.proj", "t", new FileExtract([new ExtractNode($"t:lib{at}", CodeNodeKinds.Project, "lib", "lib", 1, 1, "lib")]))),
+                    .. Enumerable.Range(0, many).Select(at => new CodeGraphFile(
+                        $"app{at}/app.proj",
+                        "t",
+                        new FileExtract([new ExtractNode($"t:app{at}", CodeNodeKinds.Project, $"app{at}", $"app{at}", 1, 1, $"app{at}")]) { References = [new ExtractReference($"t:app{at}", CodeEdgeKinds.ProjectReference, "lib", 1)] })),
+                ]),
+                [.. Enumerable.Range(0, many).Select(at => (IReadOnlyList<GraphStep>)[new GraphStep(CodebaseAffectedPlaces.Key(CodebaseAffectedPlaces.Project, $"t:lib{at}"), GraphSide.In, CodeEdgeKinds.Contains, CodeConfidences.Exact)])]);
+
+        static CodebaseAffectedWalk Walked((CodebaseGraphQueries Queries, IReadOnlyList<IReadOnlyList<GraphStep>> Sources) made) => new(new CodebaseAffectedPlaces(made.Queries, []), made.Sources);
+
+        const int Many = 20;
+        var walk = Walked(Made(Many));
+
+        Assert.Equal(
+            [CodebaseAffectedPlaces.Key($"{CodebaseAffectedPlaces.Through}:building", CodeCandidateSet.IdOf(CodeEdgeKinds.ProjectReference, [.. Enumerable.Range(0, Many).Select(at => $"t:lib{at}").Order(StringComparer.Ordinal)]))],
+            walk.Reached.Where(CodebaseAffectedPlaces.IsThrough));
+        Assert.All(Enumerable.Range(0, Many), at => Assert.Contains(CodebaseAffectedPlaces.Key(CodebaseAffectedPlaces.Project, $"t:app{at}"), walk.Reached));
+        LinearWork.Holds(
+            many =>
+            {
+                var made = Made(many);
+                return () => Walked(made);
+            },
+            Many,
+            "as many projects of one name as projects that reference it");
+    }
+
+    /// <summary>The queries of a view of <paramref name="files"/> linked in this run, none of them generated.</summary>
+    /// <param name="files">The tree's files, each with its extract.</param>
+    internal static CodebaseGraphQueries QueriesOf(IReadOnlyList<CodeGraphFile> files) => new(Viewed(files, generated: null, kept: true).Read);
+
+    /// <summary>
     /// A view of <paramref name="files"/> as a sync of this run leaves it: linked - a generated file listed and its
     /// declarations left out, its extract kept - with the link's join where <paramref name="kept"/>, as a view read back
     /// from the store has none; its entries count each time they are gone through.
@@ -1344,9 +1542,15 @@ public sealed class CodebaseAffectedTests
     /// What a runner's configuration has it load is named from the root its runner reads there: Vitest's and Vite's root,
     /// test.root before it, a workspace's project's own, a path joined to __dirname among them; Jest's rootDir, of the
     /// configuration or the project that gives it alone - a project that gives none named from the configuration's
-    /// directory, in code, JSON and a package's jest section alike. An object that spreads another in, which may bring a
-    /// root, is named from every root the file gives and its directory. A root given a value the reader does not read, or a
-    /// path from the root of a disk, is a doubt of the project's tests, never the file's directory taken for it.
+    /// directory, and a &lt;rootDir&gt; a project's begins with that directory, in code, JSON and a package's jest section alike.
+    /// An object that spreads another in, which may bring a root, and one no other holds in a file that gives a root, which
+    /// may place it under one by a name, are named from every root the file gives and its directory. A Vitest configuration
+    /// that merges a Vite one in - by mergeConfig or a spread, bound by an import of it - names its loads from that one's root
+    /// first, and from every root besides where the Vite one comes after a root of its own. A root given a value the reader
+    /// does not read - a property of its name written alone among them, a Vite configuration's another merges in - or a path
+    /// from the root of a disk, is a doubt of the project's tests, never the file's directory taken for it; and so is a
+    /// configuration merged in whose root the reader cannot tell - a package's, a file's no runner reads as a configuration, a
+    /// call's - and one a Vite configuration merges in from another file under no root of its own.
     /// </summary>
     [Fact]
     public void WhatARunnersConfigurationLoads_IsNamedFromTheRootItsRunnerReads()
@@ -1382,7 +1586,40 @@ public sealed class CodebaseAffectedTests
             ("pk/package.json", "{ \"name\": \"pk\", \"jest\": { \"rootDir\": \"src\", \"projects\": [{ \"rootDir\": \"other\", \"setupFiles\": [\"<rootDir>/setup.js\"] }] } }\n"),
             ("pk/other/setup.js", "global.ready = true;\n"),
             ("pk/src/setup.js", "global.ready = true;\n"),
-            ("pk/test/pk.test.js", "test('packs', () => {});\n"));
+            ("pk/test/pk.test.js", "test('packs', () => {});\n"),
+            ("rd/package.json", "{ \"name\": \"rd\" }\n"),
+            ("rd/jest.config.js", "module.exports = {\n  projects: [{ displayName: 'client', rootDir: '<rootDir>/client', setupFiles: ['<rootDir>/setup.js'] }],\n};\n"),
+            ("rd/setup.js", "global.ready = true;\n"),
+            ("rd/client/setup.js", "global.ready = true;\n"),
+            ("rd/test/rd.test.js", "test('roots', () => {});\n"),
+            ("rj/package.json", "{ \"name\": \"rj\" }\n"),
+            ("rj/jest.config.json", "{ \"projects\": [{ \"rootDir\": \"<rootDir>/client\", \"setupFiles\": [\"<rootDir>/setup.js\"] }] }\n"),
+            ("rj/setup.js", "global.ready = true;\n"),
+            ("rj/client/setup.js", "global.ready = true;\n"),
+            ("rj/test/rj.test.js", "test('reads', () => {});\n"),
+            ("rp/package.json", "{ \"name\": \"rp\", \"jest\": { \"projects\": [{ \"rootDir\": \"<rootDir>/client\", \"setupFiles\": [\"<rootDir>/setup.js\"] }] } }\n"),
+            ("rp/setup.js", "global.ready = true;\n"),
+            ("rp/client/setup.js", "global.ready = true;\n"),
+            ("rp/test/rp.test.js", "test('sections', () => {});\n"),
+            ("vp/package.json", "{ \"name\": \"vp\" }\n"),
+            ("vp/vitest.config.ts", "const test = { setupFiles: ['./setup.ts'] };\nexport default { root: 'src', test };\n"),
+            ("vp/setup.ts", "export {};\n"),
+            ("vp/src/setup.ts", "export {};\n"),
+            ("vp/src/vp.test.ts", "import { test } from 'vitest';\ntest('placed', () => {});\n"),
+            ("mv/package.json", "{ \"name\": \"mv\" }\n"),
+            ("mv/vite.config.ts", "export default { root: 'src' };\n"),
+            ("mv/vitest.config.ts", "import viteConfig from './vite.config';\nexport default mergeConfig(viteConfig, defineConfig({ test: { setupFiles: ['./setup.ts'] } }));\n"),
+            ("mv/base.ts", "export default {};\n"),
+            ("mv/setup.ts", "export {};\n"),
+            ("mv/lib/setup.ts", "export {};\n"),
+            ("mv/src/setup.ts", "export {};\n"),
+            ("mv/src/mv.test.ts", "import { test } from 'vitest';\ntest('merges', () => {});\n"),
+            ("ms/package.json", "{ \"name\": \"ms\" }\n"),
+            ("ms/vite.config.ts", "export default { root: 'src' };\n"),
+            ("ms/vitest.config.ts", "import viteConfig from './vite.config';\nexport default { ...viteConfig, define: { ...process.env }, test: { exclude: ['e2e', ...configDefaults.exclude], setupFiles: ['./setup.ts'] } };\n"),
+            ("ms/setup.ts", "export {};\n"),
+            ("ms/src/setup.ts", "export {};\n"),
+            ("ms/src/ms.test.ts", "import { test } from 'vitest';\ntest('spreads', () => {});\n"));
 
         (string Changed, string? Test)[] reached =
         [
@@ -1392,6 +1629,12 @@ public sealed class CodebaseAffectedTests
             ("kit/setup.ts", "kit/src/kit.test.ts"), ("kit/src/setup.ts", "kit/src/kit.test.ts"),
             ("ws/pkg/setup.ts", "ws/pkg/one.test.ts"), ("ws/setup.ts", null),
             ("pk/other/setup.js", "pk/test/pk.test.js"), ("pk/src/setup.js", null),
+            ("rd/client/setup.js", "rd/test/rd.test.js"), ("rd/setup.js", null),
+            ("rj/client/setup.js", "rj/test/rj.test.js"), ("rj/setup.js", null),
+            ("rp/client/setup.js", "rp/test/rp.test.js"), ("rp/setup.js", null),
+            ("vp/src/setup.ts", "vp/src/vp.test.ts"), ("vp/setup.ts", "vp/src/vp.test.ts"),
+            ("mv/src/setup.ts", "mv/src/mv.test.ts"), ("mv/setup.ts", null), ("mv/lib/setup.ts", null),
+            ("ms/src/setup.ts", "ms/src/ms.test.ts"), ("ms/setup.ts", null),
         ];
 
         foreach (var (changed, test) in reached)
@@ -1402,12 +1645,31 @@ public sealed class CodebaseAffectedTests
             Assert.Empty(affected.Doubts);
         }
 
+        // A Vite configuration merged in after a root of the file's own may give the root over it: both are read.
+        var after = tree.With(("mv/vitest.config.ts", "import viteConfig from './vite.config';\nexport default mergeConfig(defineConfig({ root: 'lib', test: { setupFiles: ['./setup.ts'] } }), viteConfig);\n"));
+
+        foreach (var (changed, test) in (ReadOnlySpan<(string, string?)>)[("mv/src/setup.ts", "mv/src/mv.test.ts"), ("mv/lib/setup.ts", "mv/src/mv.test.ts")])
+        {
+            var affected = after.Affected(changed);
+
+            Assert.Equal(test is null ? [] : [test], affected.Tests.Select(one => one.Path));
+            Assert.Empty(affected.Doubts);
+        }
+
         // A root the reader cannot tell - a value it does not read, a path from the root of a disk, a jest section's that is no
-        // string - is a doubt of the project's tests, in code, JSON and a package's manifest alike.
+        // string, a property of its name written alone, a Vite configuration's - is a doubt of the project's tests, in code,
+        // JSON and a package's manifest alike; and so is a configuration merged in whose root it cannot tell - a package's, a
+        // file's no runner reads as a configuration, a call's - and one a Vite configuration merges in under no root of its own.
         (string Path, string Text, string Changed, string Test)[] untold =
         [
             ("web/vitest.config.ts", "export default { root: process.env.ROOT, test: { setupFiles: ['./setup.ts'] } };\n", "web/src/setup.ts", "web/src/cart.test.ts"),
             ("web/vitest.config.ts", "export default { root: '/srv/web', test: { setupFiles: ['./setup.ts'] } };\n", "web/src/setup.ts", "web/src/cart.test.ts"),
+            ("web/vitest.config.ts", "const root = 'src';\nexport default { root, test: { setupFiles: ['./setup.ts'] } };\n", "web/src/setup.ts", "web/src/cart.test.ts"),
+            ("web/vite.config.ts", "export default { root: process.env.ROOT };\n", "web/setup.ts", "web/src/cart.test.ts"),
+            ("mv/vitest.config.ts", "import base from '@acme/vitest-config';\nexport default mergeConfig(base, defineConfig({ test: { setupFiles: ['./setup.ts'] } }));\n", "mv/src/setup.ts", "mv/src/mv.test.ts"),
+            ("mv/vitest.config.ts", "import base from './base';\nexport default mergeConfig(base, defineConfig({ test: { setupFiles: ['./setup.ts'] } }));\n", "mv/src/setup.ts", "mv/src/mv.test.ts"),
+            ("mv/vitest.config.ts", "export default mergeConfig(makeBase(), defineConfig({ test: { setupFiles: ['./setup.ts'] } }));\n", "mv/src/setup.ts", "mv/src/mv.test.ts"),
+            ("mv/vite.config.ts", "import shared from '../ms/vite.config';\nexport default mergeConfig(shared, { plugins: [] });\n", "mv/src/setup.ts", "mv/src/mv.test.ts"),
             ("ws/vitest.workspace.json", "[\n  { \"root\": 2, \"test\": { \"setupFiles\": [\"./setup.ts\"] } }\n]\n", "ws/pkg/setup.ts", "ws/pkg/one.test.ts"),
             ("pk/package.json", "{ \"name\": \"pk\", \"jest\": { \"rootDir\": [\"src\"], \"setupFiles\": [\"<rootDir>/setup.js\"] } }\n", "pk/src/setup.js", "pk/test/pk.test.js"),
         ];
@@ -1546,6 +1808,73 @@ public sealed class CodebaseAffectedTests
     }
 
     /// <summary>
+    /// The tests below a folder that testpaths entries outside their configurations' directories name are told once a
+    /// folder, however many configurations name it: as many projects that each name one shared folder of as many tests take
+    /// work linear in them (each step counted, by <see cref="LinearWork.Holds"/>), never the configurations times the tests;
+    /// and a change of one project's test meets its own configuration's doubt alone, of the shared folder's project.
+    /// </summary>
+    [Fact]
+    public void AFolderManyConfigurationsNameOutsideTheirDirectories_IsToldOnce()
+    {
+        static AffectedTree Made(int many)
+            => AffectedTree.Of(
+            [
+                ("e2e/pyproject.toml", "[project]\nname = \"e2e\"\n"),
+                .. Enumerable.Range(0, many).SelectMany(at => new[]
+                {
+                    ($"packages/p{at}/pyproject.toml", $"[project]\nname = \"p{at}\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\", \"../../e2e\"]\n"),
+                    ($"packages/p{at}/tests/test_p.py", "def test_p():\n    assert True\n"),
+                    ($"e2e/test_{at}.py", $"def test_{at}():\n    assert True\n"),
+                }),
+            ]);
+
+        var change = new GraphAffecting("packages/p0/tests/test_p.py");
+
+        const int Many = 20;
+        var affected = Made(Many).Affected(change);
+        var doubt = Assert.Single(affected.Doubts);
+
+        Assert.Equal(["packages/p0/tests/test_p.py"], affected.Tests.Select(one => one.Path));
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "packages/p0/pyproject.toml"), (doubt.Kind, doubt.Path));
+        Assert.Equal(["pyproject:e2e/pyproject.toml"], doubt.Projects);
+        Assert.Equal(Many, affected.DoubtTests.Count);
+        Assert.All(affected.DoubtTests, test => Assert.StartsWith("e2e/test_", test.Path, StringComparison.Ordinal));
+
+        LinearWork.Holds(
+            many =>
+            {
+                var made = Made(many);
+                return () => Assert.Equal(many, made.Affected(change).DoubtTests.Count);
+            },
+            Many,
+            "configurations that each name one folder outside their directories, of as many tests");
+    }
+
+    /// <summary>
+    /// A module a configuration of pytest's loads - a plugin its addopts names, found under its pythonpath - is in doubt for
+    /// the tests below a folder its testpaths names outside its directory wherever the module lives, outside every folder of
+    /// the configuration's projects among them: those tests run with it, as the configuration's own do, which it reaches.
+    /// </summary>
+    [Fact]
+    public void WhatAConfigurationLoadsFromOutsideItsProjects_IsInDoubtForTheTestsOfAFolderItNamesOutside()
+    {
+        var tree = AffectedTree.Of(
+            ("services/api/pyproject.toml", "[project]\nname = \"api\"\n\n[tool.pytest.ini_options]\npythonpath = [\"../../shared\"]\naddopts = \"-p shared_hooks\"\ntestpaths = [\"tests\", \"../../integration/api\"]\n"),
+            ("services/api/tests/test_api.py", "def test_api():\n    assert True\n"),
+            ("shared/shared_hooks.py", "READY = True\n"),
+            ("integration/pyproject.toml", "[project]\nname = \"integration\"\n"),
+            ("integration/api/test_flow.py", "def test_flow():\n    assert True\n"));
+        var affected = tree.Affected("shared/shared_hooks.py");
+        var flow = Assert.Single(affected.Doubts);
+
+        Assert.Equal(["services/api/tests/test_api.py"], affected.Tests.Select(one => one.Path));
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "services/api/pyproject.toml"), (flow.Kind, flow.Path));
+        Assert.Equal(["pyproject:integration/pyproject.toml"], flow.Projects);
+        Assert.Equal(["integration/api/test_flow.py"], affected.DoubtTests.Select(one => one.Path));
+        Assert.Empty(affected.Unbounded);
+    }
+
+    /// <summary>
     /// The Python files below a configuration of pytest's are read with what it says pytest collects tests by - python_files,
     /// python_classes, python_functions - so a change of what such a test calls reaches it, and a test only pytest's defaults
     /// name in a module only the configuration collects is none. pytest takes the first configuration it finds from where a run
@@ -1628,8 +1957,8 @@ public sealed class CodebaseAffectedTests
     /// configuration's run collects, which runs what it inherits by its own naming: so a change of what such a method calls
     /// reaches each test class built on it, though no run of the base's own file names it - a plain class's, or a test class's
     /// whose own runs name only test* - and so does a name such a class binds to a value; the test class itself runs neither, for
-    /// none of its own runs names them. A package's <c>__init__.py</c> is collected whatever python_files says, as pytest
-    /// before 8 took it up: the graph cannot tell which pytest runs.
+    /// none of its own runs names them. A package's <c>__init__.py</c> is collected as any module, where python_files names it
+    /// alone: pytest 7 collected its module so too.
     /// </summary>
     [Fact]
     public void AClassesMethods_AreNamedByEveryRunOfTheTree_ForAClassBuiltOnIt()
@@ -1640,7 +1969,9 @@ public sealed class CodebaseAffectedTests
             ("lib/base.py", "from lib.cart import total\n\n\nclass Base:\n    def check_total(self):\n        assert total()\n\n    check_bound = total\n"),
             ("lib/test_base.py", "from lib.cart import total\n\n\nclass TestBase:\n    def check_more(self):\n        assert total()\n\n    check_also = total\n"),
             ("suite/test_shop.py", "from lib.base import Base\nfrom lib.test_base import TestBase\n\n\nclass TestShop(Base):\n    pass\n\n\nclass TestMore(TestBase):\n    pass\n"),
-            ("pkg/__init__.py", "from lib.cart import total\n\n\ndef test_init():\n    assert total()\n"));
+            ("pkg/pytest.ini", "[pytest]\npython_files = __init__.py\n"),
+            ("pkg/__init__.py", "from lib.cart import total\n\n\ndef test_init():\n    assert total()\n"),
+            ("other/__init__.py", "from lib.cart import total\n\n\ndef test_other():\n    assert total()\n"));
 
         Assert.Equal(
             [
@@ -1935,6 +2266,127 @@ public sealed class CodebaseAffectedTests
     }
 
     /// <summary>
+    /// What a set of candidates makes to run where it is called is told once a set, however many tests call it: with a
+    /// function that makes a test where it is called somewhere in the tree, as many tests as a name has declarations, each
+    /// calling it - a change of one declaration reaches every test - take work linear in the tests and the declarations
+    /// together (each step counted, by <see cref="LinearWork.Holds"/>), never each test asking each declaration.
+    /// </summary>
+    [Fact]
+    public void WhatASetOfCandidatesMakes_IsToldOnce_HoweverManyTestsCallIt()
+    {
+        static AffectedTree Made(int many)
+        {
+            var models = new StringBuilder();
+            var tests = new StringBuilder("import { make } from './shared.js';\ndescribe('G', () => {\n  make();\n");
+
+            for (var at = 0; at < many; at++)
+            {
+                models.Append(CultureInfo.InvariantCulture, $"export class C{at} {{\n  save() {{\n    return {at};\n  }}\n}}\n");
+                tests.Append(CultureInfo.InvariantCulture, $"  it('t{at}', () => {{\n    thing.save();\n  }});\n");
+            }
+
+            tests.Append("});\n");
+
+            return AffectedTree.Of(
+                ("package.json", "{ \"name\": \"shop\" }\n"),
+                ("src/models.js", models.ToString()),
+                ("test/shared.js", "export function make() {\n  it('made', () => {});\n}\n"),
+                ("test/g.test.js", tests.ToString()));
+        }
+
+        const int Many = 20;
+        var tree = Made(Many);
+        Assert.True(tree.Queries.IsCandidates(CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, [.. Enumerable.Range(0, Many).Select(at => $"javascript:src/models.js.C{at}.save").Order(StringComparer.Ordinal)])));
+        Assert.Equal(Many, tree.Affected("src/models.js", "javascript:src/models.js.C0.save").Tests.Count);
+
+        LinearWork.Holds(
+            many =>
+            {
+                var made = Made(many);
+                return () => Assert.Equal(many, made.Affected("src/models.js", "javascript:src/models.js.C0.save").Tests.Count);
+            },
+            Many,
+            "tests that each call a set of as many candidates");
+    }
+
+    /// <summary>
+    /// Functions that make a test where they are called, reached through a set of candidates, are told through the set
+    /// once: as many classes whose method of one name makes a test where it is called as groups, each in a file of its own,
+    /// calling that name on a value - what each group calls that makes tests is the set, and every method's test runs in
+    /// every group's file, one set of files shared by all - take work linear in the methods and the groups together (each
+    /// step counted, by <see cref="LinearWork.Holds"/>), never each group each method, nor each method each group.
+    /// </summary>
+    [Fact]
+    public void FunctionsMakingTestsThroughASetOfCandidates_AreToldThroughTheSetOnce()
+    {
+        static (CodebaseAffectedIndex Index, string Set, List<string> Groups, List<string> Tests) Made(int many)
+        {
+            var shared = new StringBuilder();
+            var files = new List<(string Path, string Text)> { ("package.json", "{ \"name\": \"shop\" }\n") };
+
+            for (var at = 0; at < many; at++)
+            {
+                shared.Append(CultureInfo.InvariantCulture, $"export class C{at} {{\n  shared() {{\n    it('made{at}', () => {{}});\n  }}\n}}\n");
+                files.Add(($"test/g{at}.test.js", $"describe('G{at}', () => {{\n  thing.shared();\n}});\n"));
+            }
+
+            files.Add(("test/shared.js", shared.ToString()));
+
+            var queries = AffectedTree.Of([.. files]).Queries;
+            var set = CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, [.. Enumerable.Range(0, many).Select(at => $"javascript:test/shared.js.C{at}.shared").Order(StringComparer.Ordinal)]);
+
+            return (
+                queries.Affecting,
+                set,
+                [.. queries.StepsWalked(set, [(GraphSide.In, CodeEdgeKinds.Calls)]).Select(step => step.To)],
+                [.. Enumerable.Range(0, many).SelectMany(at => queries.Affecting.MadeBy($"javascript:test/shared.js.C{at}.shared"))]);
+        }
+
+        const int Many = 20;
+        var (index, set, groups, made) = Made(Many);
+
+        Assert.Equal((Many, Many), (groups.Count, made.Count));
+        Assert.All(groups, group => Assert.Equal([set], index.MakingCalled(group)));
+        Assert.Equal([.. Enumerable.Range(0, Many).Select(at => $"javascript:test/shared.js.C{at}.shared").Order(StringComparer.Ordinal)], index.MakingCalled(set).Order(StringComparer.Ordinal));
+
+        var files = index.CalledIn(made[0]);
+        Assert.Equal([.. Enumerable.Range(0, Many).Select(at => $"test/g{at}.test.js").Order(StringComparer.Ordinal)], files);
+        Assert.All(made, test => Assert.Same(files, index.CalledIn(test)));
+
+        LinearWork.Holds(
+            many =>
+            {
+                var (each, _, calling, tests) = Made(many);
+                return () =>
+                {
+                    Assert.All(calling, group => Assert.Single(each.MakingCalled(group)));
+                    Assert.All(tests, test => Assert.Equal(many, each.CalledIn(test)!.Count));
+                };
+            },
+            Many,
+            "as many methods of one name making tests where they are called as groups calling it");
+    }
+
+    /// <summary>
+    /// What calls a set of candidates from inside one of its members - a test that member makes - calls every other member,
+    /// which the link cannot tell it from, so their tests run in its file too; and is the own of the one it is inside, as a
+    /// caller a function declares itself is never its caller, so that one's tests run where the rest of the set is called
+    /// alone.
+    /// </summary>
+    [Fact]
+    public void WhatCallsASetFromInsideOneOfItsMembers_CallsEveryOtherMember_NeverTheOneItIsIn()
+    {
+        var index = AffectedTree.Of(
+            ("package.json", "{ \"name\": \"shop\" }\n"),
+            ("test/shared.js", "export class C0 {\n  shared() {\n    it('made0', () => {\n      thing.shared();\n    });\n  }\n}\nexport class C1 {\n  shared() {\n    it('made1', () => {});\n  }\n}\n"),
+            ("test/g.test.js", "describe('G', () => {\n  thing.shared();\n});\n")).Queries.Affecting;
+
+        var (made0, made1) = (Assert.Single(index.MadeBy("javascript:test/shared.js.C0.shared")), Assert.Single(index.MadeBy("javascript:test/shared.js.C1.shared")));
+        Assert.Equal(["test/g.test.js"], index.CalledIn(made0));
+        Assert.Equal(["test/g.test.js", "test/shared.js"], index.CalledIn(made1));
+    }
+
+    /// <summary>
     /// A mark that what its code loads may be any file of its projects is met once a batch of changes, however many changes
     /// stand below its projects' folders: as many runner configurations no project holds that stop reading - each a doubt
     /// of every test, met at the tree's root - and as many changed documents, each in a folder of its own, take work linear
@@ -1965,6 +2417,118 @@ public sealed class CodebaseAffectedTests
         Assert.All(affected.Doubts, doubt => Assert.Equal((GraphAffectedDoubts.Unlinked, 0), (doubt.Kind, doubt.Projects.Count)));
         Assert.All(affected.Doubts, doubt => Assert.Equal(changes, affected.ChangesOf(doubt)));
         Assert.Equal(affected.Doubts, affected.Unbounded);
+    }
+
+    /// <summary>
+    /// What a change met before a batch of the marks that what their code loads may be any file of their projects, and
+    /// meets no more, is kept with it (<see cref="CodebaseAffected.Before"/>): a mark the batch took away, above a file read
+    /// still, and every mark above a file no longer read - but not one the marks above the file then cover: one that names
+    /// no project, or ones that name each of its projects between them. Each folder is told once a batch: as many runner
+    /// configurations no project holds that stop reading, half of them mended by the batch, and as many documents changed in
+    /// folders of their own take work linear in them (each step counted, by <see cref="LinearWork.Holds"/>), never the marks
+    /// times the changes - and so do as many of one project's, its other half naming it still, whose changed marks above its
+    /// folder are told once for every document below it, and as many documents taken out, each in a folder below the last
+    /// one's, whose marks above are told once a folder from the folder above it; and a document changed deep below as many
+    /// marks the batch took away, which the folders between keep whole.
+    /// </summary>
+    [Fact]
+    public void WhatABatchTookAwayOfTheMarksOfAnyFile_IsKeptWithEachChangeThatMetIt_UnlessStillCovered()
+    {
+        const string Stops = "{ \"require\": [\n";
+        const string Mended = "{ \"require\": [] }\n";
+
+        // One configuration mended: each document met it before and meets it no more; one taken out met it, and all it met.
+        var before = AffectedTree.Of(("cfg/.mocharc.json", Stops), ("docs0/a.md", "# A\n"), ("docs1/a.md", "# B\n"));
+        GraphAffecting[] documents = [new("docs0/a.md"), new("docs1/a.md")];
+
+        Assert.All(
+            before.Before(before.With(("cfg/.mocharc.json", Mended)), documents).Changes,
+            was => Assert.Equal([(GraphAffectedDoubts.Unlinked, "cfg/.mocharc.json", 0)], was.Doubts.Select(doubt => (doubt.Kind, doubt.Path, doubt.Projects.Count))));
+        var taken = before.Before(before.Without("docs0/a.md"), documents).Changes;
+
+        Assert.Equal([(GraphAffectedDoubts.Unlinked, "cfg/.mocharc.json")], taken[0].Doubts.Select(doubt => (doubt.Kind, doubt.Path)));
+        Assert.Empty(taken[1].Doubts);
+
+        // Of a project's two, the one left names the project: a change below it is still in doubt for the same tests.
+        var project = AffectedTree.Of(
+            ("web/package.json", "{ \"name\": \"web\" }\n"),
+            ("web/.mocharc.json", Stops),
+            ("web/tools/.mocharc.json", Stops),
+            ("web/docs/a.md", "# A\n"));
+        GraphAffecting[] document = [new("web/docs/a.md")];
+
+        Assert.Empty(Assert.Single(project.Before(project.With(("web/.mocharc.json", Mended)), document).Changes).Doubts);
+        Assert.Equal(
+            ["web/.mocharc.json", "web/tools/.mocharc.json"],
+            Assert.Single(project.Before(project.With(("web/.mocharc.json", Mended), ("web/tools/.mocharc.json", Mended)), document).Changes).Doubts.Select(doubt => doubt.Path).Order(StringComparer.Ordinal));
+
+        static (AffectedTree Before, AffectedTree After, GraphAffecting[] Changes) Made(int many)
+        {
+            var before = AffectedTree.Of([.. Enumerable.Range(0, many).SelectMany(at => new[] { ($"cfg{at}/.mocharc.json", Stops), ($"docs{at}/a.md", $"# A {at}\n") })]);
+            var after = before.With([.. Enumerable.Range(0, many / 2).Select(at => ($"cfg{at}/.mocharc.json", Mended))]);
+
+            return (before, after, [.. Enumerable.Range(0, many).Select(at => new GraphAffecting($"docs{at}/a.md")), .. Enumerable.Range(0, many / 2).Select(at => new GraphAffecting($"cfg{at}/.mocharc.json"))]);
+        }
+
+        LinearWork.Holds(
+            many =>
+            {
+                var (was, now, changes) = Made(many);
+                return () => Assert.All(was.Before(now, changes).Changes.Take(many), one => Assert.Empty(one.Doubts));
+            },
+            20,
+            "runner configurations that stop, half of them mended, and documents changed in folders of their own");
+
+        static (AffectedTree Before, AffectedTree After, GraphAffecting[] Changes) Within(int many)
+        {
+            var before = AffectedTree.Of([("web/package.json", "{ \"name\": \"web\" }\n"), .. Enumerable.Range(0, many).SelectMany(at => new[] { ($"web/cfg{at}/.mocharc.json", Stops), ($"web/docs{at}/a.md", $"# A {at}\n") })]);
+            var after = before.With([.. Enumerable.Range(0, many / 2).Select(at => ($"web/cfg{at}/.mocharc.json", Mended))]);
+
+            return (before, after, [.. Enumerable.Range(0, many).Select(at => new GraphAffecting($"web/docs{at}/a.md"))]);
+        }
+
+        LinearWork.Holds(
+            many =>
+            {
+                var (was, now, changes) = Within(many);
+                return () => Assert.All(was.Before(now, changes).Changes, one => Assert.Empty(one.Doubts));
+            },
+            20,
+            "a project's runner configurations that stop, half of them mended, and documents changed in folders of their own below it");
+
+        static (AffectedTree Before, AffectedTree After, GraphAffecting[] Changes) Deep(int many)
+        {
+            List<string> documents = [.. Enumerable.Range(0, many).Select(at => string.Join('/', Enumerable.Range(0, at + 1).Select(one => $"d{one}")) + "/a.md")];
+            var before = AffectedTree.Of([("cfg/.mocharc.json", Stops), .. documents.Select(path => (path, $"# {path}\n"))]);
+
+            return (before, before.Without([.. documents]), [.. documents.Select(path => new GraphAffecting(path))]);
+        }
+
+        LinearWork.Holds(
+            many =>
+            {
+                var (was, now, changes) = Deep(many);
+                return () => Assert.All(was.Before(now, changes).Changes, one => Assert.Equal(["cfg/.mocharc.json"], one.Doubts.Select(doubt => doubt.Path)));
+            },
+            20,
+            "documents taken out, each in a folder below the last one's, under a runner configuration no project holds");
+
+        static (AffectedTree Before, AffectedTree After, GraphAffecting[] Changes) Below(int many)
+        {
+            var document = string.Join('/', Enumerable.Range(0, many).Select(at => $"d{at}")) + "/a.md";
+            var before = AffectedTree.Of([(document, "# A\n"), .. Enumerable.Range(0, many).Select(at => ($"cfg{at}/.mocharc.json", Stops))]);
+
+            return (before, before.With([.. Enumerable.Range(0, many).Select(at => ($"cfg{at}/.mocharc.json", Mended))]), [new GraphAffecting(document)]);
+        }
+
+        LinearWork.Holds(
+            many =>
+            {
+                var (was, now, changes) = Below(many);
+                return () => Assert.Equal(many, Assert.Single(was.Before(now, changes).Changes).Doubts.Count);
+            },
+            20,
+            "runner configurations that stop, all mended, and a document changed as many folders deep");
     }
 
     /// <summary>

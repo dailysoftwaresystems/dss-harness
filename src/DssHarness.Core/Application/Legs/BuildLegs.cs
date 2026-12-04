@@ -81,6 +81,13 @@ public abstract record LegWorkRequest : LegCommandRequest
 
     /// <summary>Whether <c>--in-place</c> was given.</summary>
     public bool InPlace { get; init; }
+
+    /// <summary>
+    /// What the run holds of the trees its legs read and work in, once each leg that works in its tree itself is admitted
+    /// (<see cref="LegRunRequest.TreeHold"/>), or <see langword="null"/> where it holds nothing of them: no command line
+    /// gives one, and a side-task's leg tool call holds the main tree's write lock by it.
+    /// </summary>
+    public Func<CancellationToken, Task<IDisposable?>>? TreeHold { get; init; }
 }
 
 /// <summary>
@@ -142,6 +149,7 @@ public sealed class BuildLegs(IBuildService builds, LegRunService runs) : IBuild
                 LocalTrees = LegTrees.Asked(request.LocalCopy, request.InPlace),
                 Watch = request.Watch,
                 Isolation = request.Isolation,
+                TreeHold = request.TreeHold,
                 Priority = request.Priority,
                 KeepGoing = request.KeepGoing,
             },

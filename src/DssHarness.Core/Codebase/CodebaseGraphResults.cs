@@ -146,7 +146,10 @@ public sealed record GraphEdges(
 /// <param name="Distance">How many hops from the node asked about, from 1.</param>
 public sealed record GraphReached(GraphCard Card, int Distance)
 {
-    /// <summary>Whether an edge it was reached by is of <c>candidates</c>, and no use: the walk is not sure it goes there.</summary>
+    /// <summary>
+    /// Whether every way it was reached by is of <c>candidates</c> - the surest of them so - and not every one a use: the walk
+    /// is not sure it goes there. A node an edge sure of it reaches is sure, however many sets of candidates reach it too.
+    /// </summary>
     public bool Candidates { get; init; }
 
     /// <summary>

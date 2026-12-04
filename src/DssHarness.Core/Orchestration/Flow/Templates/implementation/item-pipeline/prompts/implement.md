@@ -56,7 +56,7 @@ of several is never done. Your test is table-driven over the universe the class 
 says applies that a test can range over: its kinds, formats, entry points, tiers, forms and directions, and each
 further axis a test can - not over the reported case, so a value added to the vocabulary later is covered the day it
 lands. The targets and the configurations it says apply are no rows of a table: the pin covers them by running on each
-leg and in each configuration, as the gate runs it on the legs and the measure tool on a leg in a variant. Where this
+leg and in each configuration, as the gate runs it on the legs and `measure` on a leg in a variant. Where this
 repository keeps mutation arms, your arm mutates the home. Before you report, sweep the neighbours: the same invariant at the other cells, the opposite direction, and the optimised form
 of the same source as `closure.md` names it, on each leg and on each reference separately; fix every failure in this
 item. A cell you cannot measure is named unmeasured, with the reason. Your report carries the record of each class:
@@ -70,21 +70,24 @@ give again.
 
 ## How you measure
 
-You cannot run `build`, `test` or `check-mutations` yourself: the engine runs them. Measure with the `measure`
-tool: it takes the leg, its variant, the filter and the cell you are measuring, runs those tests of that leg in the
-tree you work in, and answers what they showed. Your record's `measuredBy` cites the id of the call that measured,
-and its `result` is what that call answered for that cell: `passed` where it passed, `failed-fixed` where it failed
-and you fixed it in this item. A fix is shown, never said: after you fix a failed cell, measure it again - the same
-leg, variant, filter and cell - and the check holds the cell to the newest call of that measurement, which must
-answer passed, for `passed` and `failed-fixed` alike; your record may still cite the call that failed.
-Only a leg this run's configuration declares is measured; a reference that is no declared leg - a tool, a service,
-another implementation - is named unmeasured, with the reason, and so is a cell the tool answers unmeasured.
+You run nothing of your own: you build and test through the engine's tools, each run as the engine runs a leg, in the
+tree you work in. `build_leg` builds the legs it names and tests nothing - a proof that what you wrote builds, naming
+each unit that does not. `measure` takes the leg, its variant, the filter and the cell you are measuring, runs those
+tests of that leg, and answers what they showed, a red leg's answer holding the digest of what it printed. `run_runner`
+runs a runner this run's configuration declares, where it declares one, with the values you give its action's inputs.
+The mutation sweep is the engine's: it runs your arms once your work is folded. Your record's `measuredBy` cites the id
+of the call that measured, and its `result` is what that call answered for that cell: `passed` where it passed,
+`failed-fixed` where it failed and you fixed it in this item. A fix is shown, never said: after you fix a failed cell,
+measure it again - the same leg, variant, filter and cell - and the check holds the cell to the newest call of that
+measurement, which must answer passed, for `passed` and `failed-fixed` alike; your record may still cite the call that
+failed. Only a leg this run's configuration declares is measured; a reference that is no declared leg - a tool, a
+service, another implementation - is named unmeasured, with the reason, and so is a cell the tool answers unmeasured.
 
 ## What to do
 
 1. Read the instructions and the code around what you will change.
 2. Build it, with a test for each behaviour that fails when the behaviour is broken.
-3. Build and run your tests as the engine runs them, above. Where you cannot, say why in what you ran.
+3. Build with `build_leg` and run your tests with `measure`, as above. Where you cannot, say why in what you ran.
 4. Work to your item's definition of done: nothing is finished while one of its statements does not hold, and part
    of an item is never reported as the item.
 5. This repository keeps an anchor registry of deferred work: {input.orient.anchors}. Where true and you leave something

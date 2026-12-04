@@ -3086,7 +3086,7 @@ public sealed class GitMirrorTests
     /// <summary>A process of the test's own, by its id, running while <paramref name="running"/> holds it, on this machine.</summary>
     /// <param name="id">Its id.</param>
     /// <param name="running">The ids of the processes that run.</param>
-    private sealed class Launching(int id, HashSet<int> running) : IProcessIdentity
+    internal sealed class Launching(int id, HashSet<int> running) : IProcessIdentity
     {
         public int CurrentId => id;
 

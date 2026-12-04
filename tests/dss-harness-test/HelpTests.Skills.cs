@@ -64,13 +64,23 @@ public sealed partial class HelpTests
         Assert.Contains(
             $"The folder is copied whole into what the step's agent is handed, the step's own {DssHarness.Core.Orchestration.OrchestratorLayout.HandedDirectoryName}/skills/<name>/, in place of any "
                 + $"earlier copy; that path is the directory the text states and what ${{CLAUDE_SKILL_DIR}} becomes. It is a root the agent reads, on every client, which the tool alone "
-                + "writes, through no link - never the agent's work directory, where its commands write. A folder that holds a link, more than "
+                + "writes, through no link - never the agent's work directory, which it writes. A folder that holds a link, more than "
                 + $"{DssHarness.Core.Orchestration.Flow.AgentSkills.FileLimit} files or more than 16 MB is refused.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "It grants nothing: what an agent may do is its definition's and the policy's",
+            "capability (Read: read, Edit: write; an MCP tool, the sub-agent tool and the skill tool are named by none). It grants "
+                + "nothing: what an agent may do is its definition's and the policy's. Bash, bare or narrowed, is refused wherever the "
+                + "skill is read: no agent runs a command - the leg tools, measure, build_leg and run_runner, build, test and run what "
+                + "config.json declares",
             prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "`allowed-tools` is honoured as what the skill needs, each tool it names held to the one table of Claude Code's tools for "
+                + "each capability and the step's agent's - and it grants nothing; `Bash`, bare or narrowed, is refused wherever the skill "
+                + "is read, for no agent runs a command - the leg tools, `measure`, `build_leg` and `run_runner`, build, test and run what "
+                + "`config.json` declares;",
+            Prose.Document("README.md"),
             StringComparison.Ordinal);
         Assert.Contains(
             "refused: each changes what runs the skill in Claude Code, and text put into a prompt runs in the step's own "

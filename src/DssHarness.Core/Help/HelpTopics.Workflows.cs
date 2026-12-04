@@ -362,9 +362,10 @@ public static partial class HelpTopics
         builder.AppendLine("reads no unit runs no test, and the step ends skipped, saying its noTests. Its filterWhen switches the filter: where it");
         builder.AppendLine("reads false every test of its legs runs, as the shipped gate does where the run's input");
         builder.AppendLine("finalTests is all. Its affected keeps the units it runs in the run's affected-tests.json");
-        builder.AppendLine("under the key it fills, before the step runs: a later step under that key replaces them, and");
-        builder.AppendLine("one for a work item a plan update takes back, or one its when skips, removes them.");
-        builder.AppendLine("run.affectedTests reads every unit kept, each once. The shipped verify steps take their");
+        builder.AppendLine("under the key it fills, before the step runs: a later step under that key joins its units to");
+        builder.AppendLine("them - a redo's and an undo's too, for an undo is still its work item's change - and one its");
+        builder.AppendLine("when skips removes them. A work item's test step runs, beside its filter's units, each unit a");
+        builder.AppendLine("check named for the item. run.affectedTests reads every unit kept, each once. The shipped verify steps take their");
         builder.AppendLine("filterFrom from the implementation workflow's input affectedFrom - changes, its default, named");
         builder.AppendLine("or both; a later round's items, a remedy's and a way to split tests' always both - and its");
         builder.AppendLine("gate says filterFrom items.");
@@ -381,11 +382,18 @@ public static partial class HelpTopics
             + $"directory ({OrchestratorLayout.AffectedAskFileName}); it ends skipped, saying its noTests, without building or "
             + "listing, where its item's changes reach no test, leave none in doubt and no unit is named for it - a unit no "
             + "test the graph knows is held by is caught wherever a leg is listed anyway: an item step that runs, the gate, "
-            + "and CI; and what each leg chose is kept under "
+            + "and CI, and where every item's step was skipped the gate holds nothing and only CI catches it; and what each "
+            + "leg chose is kept under "
             + $"its item in {OrchestratorLayout.AffectedTestsFileName}, never smaller - a unit once chosen stays, a leg once run "
-            + "whole stays whole - and a step of no work item runs every test, saying why. items gives no filter and no "
-            + "affected: each leg runs every unit the items kept on it, every test where an item ran it whole or kept no choice "
-            + "on it - its line says which and why - and none where nothing was kept for it. run.affectedTests is names "
+            + "whole stays whole, and a leg the newest visit did not choose on owed again until a later one does - and a step "
+            + "of no work item runs every test, saying why. The test service runs nothing of a leg given an ask that selects "
+            + "nothing, wherever it is asked: a step, the test command, the proof of affected tests. items gives no filter and "
+            + "no affected: each leg runs the units the items kept on it, found by their names in what its runner lists after "
+            + "its build, and the units given every leg - those of a step's filter, those named for an item - listed as an item "
+            + "step lists the units named for it, all of them given as a shard of them is and never as the runner's filter, "
+            + "which reads a unit's name in another language; every test where an item ran it whole, kept no choice on it, or "
+            + "owes it one for its newest changes - its line says which and why - and none where nothing was kept for it; a "
+            + "unit kept that its runner lists no more ran nowhere, which its line says. run.affectedTests is names "
             + "alone, so a filter that reads it is refused in a flow with a step that may choose by changes. "
             + $"run.{WorkflowExpressions.LaterFilterFrom} is {WorkflowStep.FilterFromBoth} past the first iteration of the "
             + "nearest loop it is read in, and absent elsewhere, so a later round's work, given by a check of the round "
@@ -570,7 +578,7 @@ public static partial class HelpTopics
             + "launch rendered where it does not; and its answer, held to the schema its outputs names - one the engine reads, "
             + "refused otherwise where the workflow is checked and again before any client is asked - the step's output. Where the "
             + "repository declares legs, a step whose agent runs (its capabilities hold run) is given the leg tools on every "
-            + "client - a side-task's agent alike, over the main tree - and first the measure tool: one call takes a leg, its "
+            + "client - a side-task's agent alike, over the main tree - among them the measure tool: one call takes a leg, its "
             + "variant - the build configuration the leg's own configuration declares - a test filter and the cell of a universe "
             + "being measured, runs those tests of that leg through the test service as a test step's legs are run, in the agent's worktree "
             + "where it has one - an agent that only reads measures its own tree, at the main checkout's HEAD or the commit its step "
@@ -580,7 +588,8 @@ public static partial class HelpTopics
             + "build or its tests failed, and unmeasured with why for anything else: a leg refused by another run's lock, "
             + "skipped, stopped, a filter that matched no test, a leg not declared - the verdict as the ledger spells it, a failed "
             + "leg's red entry as a leg step hands it - the phase, the digest of what it printed with the lines it does not hold, "
-            + "its log only where the agent may read it - with the run's directory and the call's own records (measures/<call id>/ "
+            + "its log only where the agent may read it - and the same entry of a leg that neither passed nor failed, as unpassed - "
+            + "with the run's directory and the call's own records (measures/<call id>/ "
             + "of the step's directory: the ledger, and what the call answered, which is what class-closure reads of what it "
             + "measured); the call is a tool call of the step's stored stream, its id what a closure record's measuredBy cites. "
             + "Beside it, build_leg builds the legs a call names through the build service as a build step builds them, and - "
@@ -590,7 +599,9 @@ public static partial class HelpTopics
             + "step's writes narrow what it writes, and where it has no tree of its own. Each answers what a leg step of the same "
             + "work answers, with the run's own summary and the isolation it ran under, and keeps its records in builds/<call id>/ "
             + "or runner-runs/<call id>/ of the step's directory; each leg tool's call asks the machine's queue at the run's "
-            + "priority - a side-task's at the least, for it belongs to no run - runs nothing where agentPolicy.isolation is "
+            + "priority - a side-task's at the least, for it belongs to no run, its legs holding the main tree's write lock once "
+            + "each that works in it is admitted, for its work, never while it waits for its slot - runs nothing where "
+            + "agentPolicy.isolation is "
             + "required and this machine has none, and refuses a call "
             + "holding a secret of the run. A failed "
             + "agent is tried again on its model - the step's retries, absent the workflow's maxRetries, waiting its backoffSeconds, "
@@ -760,8 +771,8 @@ public static partial class HelpTopics
             + "site accounted for and the planned home kept or its move said (homeMoved), a deleted site no longer declaring "
             + "its symbol in the worktree (the graph's view of it, synced where the step starts, or its text), a site that "
             + "reads its home among the paths the agent changed (what its fold would write and what its earlier folds of the "
-            + "run changed), every search a tool call of the item's stored streams that ran, however its program exited - a "
-            + "search that found nothing exits 1 - and never one refused or whose input did not read, one of whose input's "
+            + "run changed), every search a tool call of the item's stored streams that ran, whatever it found - a search that "
+            + "found nothing was made all the same - and never one refused or whose input did not read, one of whose input's "
             + "texts holds its query, every neighbour measured by a measure call of the same streams - whichever client called it, whatever it "
             + "answered - whose own record "
             + $"({Agents.AgentMeasureSupport.RecordsDirectoryName}/<call id>/{Agents.AgentMeasureSupport.RecordFileName} of the "

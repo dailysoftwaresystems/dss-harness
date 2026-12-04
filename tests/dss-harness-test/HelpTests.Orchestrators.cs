@@ -657,7 +657,8 @@ public sealed partial class HelpTests
                 + "review sent it back), the classes reopened, the hotspots, the issues carried to a later round, fixed there or "
                 + "left, and what its loops left; the tests each work item affected, each entry of the run's record of affected "
                 + "tests as it reads, each leg's choice counted by what chose each unit, the units named and run nowhere, what the "
-                + "graph missed - each unit a check named that no leg chose for the changes or a doubt, said where every leg chose - "
+                + "graph missed - each unit a check named of which a leg's runner lists a unit no change and no doubt chose, said "
+                + "where every leg chose now and none ran whole - "
                 + "and their totals; and the signals a reader starts from",
             Prose.Words(HelpText.Of("orchestrators").StandardOutput),
             StringComparison.Ordinal);
@@ -696,7 +697,9 @@ public sealed partial class HelpTests
             + "so an owner gone since the command began - one an answer was handed to among them - is swept with the rest, and "
             + "a refusal leaves the owner as it was; one whose id a later process "
             + "carries ends nothing, and its record goes; a record that does not read as one is said and left; a starter on another "
-            + "machine is never taken to have gone. Windows records nothing: a job ends a contained or bound child with the process "
+            + "machine is never taken to have gone. A side-task's leg tool calls are recorded in its own "
+            + $"{OrchestratorLayout.ChildrenDirectoryName}/ and swept the same way, by the next run-side-task of it and by "
+            + "list-side-tasks ('help side-tasks'). Windows records nothing: a job ends a contained or bound child with the process "
             + "that started it.",
             orchestrators,
             StringComparison.Ordinal);

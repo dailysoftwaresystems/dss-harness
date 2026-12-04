@@ -721,9 +721,8 @@ public static class ClassClosureRules
                 continue;
             }
 
-            // A search is made by a call whose tool ran, however it ended: a search that found nothing exits 1 as grep, rg
-            // and git grep do, and is the evidence a class of one site rests on. A call refused, or whose input did not
-            // read, searched nothing.
+            // A search is made by a call whose tool ran, however it ended: a search that found nothing is the evidence a
+            // class of one site rests on. A call refused, or whose input did not read, searched nothing.
             if (!cited.Ran)
             {
                 problems.Add($"class '{entry.Class}': the search for '{data}' cites the call '{call}', which never ran: a call refused, or whose input did not read, searched nothing");

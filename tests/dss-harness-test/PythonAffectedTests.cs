@@ -1193,7 +1193,7 @@ public sealed class PythonAffectedTests
     /// <summary>
     /// What is run before a file's own top is an import of it, on its first line, where the tree holds it: the
     /// <c>__init__.py</c> of its package, and of the one around a package - an empty one's too; and of a file a runner
-    /// collects - a package's <c>__init__.py</c> among them, which pytest before 8 took up whatever python_files say - and a
+    /// collects - a package's <c>__init__.py</c> only where python_files names it, as any module - and a
     /// <c>conftest.py</c>, each <c>conftest.py</c> of its directory and of those above it. Nothing of a stub, and nothing binds
     /// a name by it.
     /// </summary>
@@ -1214,8 +1214,7 @@ public sealed class PythonAffectedTests
 
         Assert.Equal(
             [
-                Before("other/conftest.py", "conftest.py"), Before("shop/__init__.py", "conftest.py"), Before("shop/cart.py", "shop/__init__.py"),
-                Before("shop/deep/__init__.py", "conftest.py"), Before("shop/deep/__init__.py", "shop/__init__.py"),
+                Before("other/conftest.py", "conftest.py"), Before("shop/cart.py", "shop/__init__.py"), Before("shop/deep/__init__.py", "shop/__init__.py"),
                 Before("tests/api/test_api.py", "conftest.py"), Before("tests/api/test_api.py", "tests/conftest.py"),
                 Before("tests/api/tests.py", "conftest.py"), Before("tests/api/tests.py", "tests/conftest.py"), Before("tests/conftest.py", "conftest.py"),
             ],

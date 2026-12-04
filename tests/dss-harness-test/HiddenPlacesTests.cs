@@ -205,7 +205,7 @@ public sealed class HiddenPlacesTests
             Directory.CreateSymbolicLink(temp.Combine("a"), temp.Combine("b"));
             Directory.CreateSymbolicLink(temp.Combine("b"), temp.Combine("a"));
         });
-        Assert.Contains("form a cycle", Assert.Throws<IOException>(() => hidden.Of(temp.Combine("a", "x"), itself: false)).Message, StringComparison.Ordinal);
+        Assert.Contains("form a cycle", Assert.Throws<LinkCycleException>(() => hidden.Of(temp.Combine("a", "x"), itself: false)).Message, StringComparison.Ordinal);
         Assert.False(hidden.Of(temp.Combine("a"), itself: true).Hidden);
     }
 

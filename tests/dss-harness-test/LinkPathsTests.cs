@@ -39,7 +39,7 @@ public sealed class LinkPathsTests
 
         Assert.Equal(
             $"The links along '{asked}' lead back to '{Path.Combine(real, "loop0")}', which is still being followed: they form a cycle.",
-            Assert.Throws<IOException>(() => LinkPaths.Resolve(asked)).Message);
+            Assert.Throws<LinkCycleException>(() => LinkPaths.Resolve(asked)).Message);
     }
 
     /// <summary>

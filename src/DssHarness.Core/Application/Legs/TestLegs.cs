@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using DssHarness.Core.Build;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Hosts;
@@ -60,9 +59,11 @@ public sealed record TestLegsRequest : LegWorkWithSetUpsRequest
 
     /// <summary>
     /// What each leg runs, by its name, where the run's work items are run together (a <c>test</c> step's
-    /// <c>filterFrom: items</c>): its own units as its filter - none where it runs whole, which its line says with why, and
-    /// none for a leg the items kept nothing on, which runs no test (<see cref="AffectedTogether"/>). <see cref="Filters"/>
-    /// is empty then. <see langword="null"/> where every leg is given <see cref="Filters"/>.
+    /// <c>filterFrom: items</c>): the units they kept on it and the units every leg is given, which the test service finds in
+    /// what its runner lists and gives it as a shard of them is given (<see cref="TestRequest.Together"/>) - never as its
+    /// filter; every test of it where it runs whole, which its line says with why; none for a leg the items kept nothing on,
+    /// which runs no test (<see cref="AffectedTogether"/>). Given to a host for each leg it runs as the bytes it is kept as.
+    /// <see cref="Filters"/> is empty then. <see langword="null"/> where every leg is given <see cref="Filters"/>.
     /// </summary>
     public Func<string, AffectedTogether>? Together { get; init; }
 }
@@ -86,7 +87,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
 
         // Read once, for the legs run here and the hosts given theirs alike: which tests run is one
         // choice, and a host told something else would report another suite under the same leg. Where the run's work items
-        // run together, each leg's own units are its filter, given to a host as its own arguments (FiltersOf).
+        // run together, no leg is given a filter: each is given what they kept on it, a host carried it (HostArgumentsFor).
         IReadOnlyList<string> filters = request.Together is null ? request.Filters : [];
         var together = request.Together;
         var hostArguments = request.Affected is not null || together is not null;
@@ -107,7 +108,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                 Split = request.Split,
                 ShardsAtOnce = request.ShardsAtOnce,
 
-                // A host's leg chooses its units by the same ask, after its own build, or is given its own units.
+                // A host's leg chooses its units by the same ask, after its own build, or finds what was kept on it there.
                 RemoteArgumentsOf = hostArguments ? leg => HostArgumentsFor(request, leg.Name) : null,
                 Together = together is null ? null : leg => together(leg.Name),
 
@@ -116,31 +117,20 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                 LocalTrees = LegTrees.Asked(request.LocalCopy, request.InPlace),
                 Watch = request.Watch,
                 Isolation = request.Isolation,
+                TreeHold = request.TreeHold,
                 Priority = request.Priority,
                 KeepGoing = request.KeepGoing,
             },
-            (work, token) => RunLegAsync(_builds, _tests, _toolchains, work, together is null ? filters : FiltersOf(request, work.Leg.Name), request, token),
+            (work, token) => LegTestRun.RunAsync(_builds, _tests, _toolchains, work, filters, request, token),
             cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// The units <paramref name="leg"/> is given as its filter: where the run's work items run together, its own
-    /// (<see cref="TestLegsRequest.Together"/>) - none where it runs whole, which its line says - and otherwise the
-    /// request's filters, every leg's alike.
-    /// </summary>
-    /// <param name="request">The test's request.</param>
-    /// <param name="leg">The leg, as the configuration names it.</param>
-    internal static IReadOnlyList<string> FiltersOf(TestLegsRequest request, string leg)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-
-        return request.Together is { } together ? together(leg).Units : request.Filters;
-    }
-
-    /// <summary>
-    /// What a host that runs <paramref name="leg"/> is given beside the arguments every leg's host is: a work item's ask,
-    /// carried as the bytes it is kept as, which the host's leg chooses its units by after its own build; or, where the
-    /// run's work items run together, the leg's own units as its filter (<see cref="FiltersOf"/>); none otherwise.
+    /// What a host that runs <paramref name="leg"/> is given beside the arguments every leg's host is: a work item's ask, or,
+    /// where the run's work items run together, what they kept on the leg (<see cref="TestLegsRequest.Together"/>) - each
+    /// carried as the bytes it is kept as, which the host's leg chooses or finds its units by after its own build; none
+    /// otherwise. Never a filter: a unit's name is its listing's key, which a runner reads in another language after its
+    /// filter option.
     /// </summary>
     /// <param name="request">The test's request.</param>
     /// <param name="leg">The leg, as the configuration names it.</param>
@@ -149,141 +139,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
         ArgumentNullException.ThrowIfNull(request);
 
         return request.Affected?.Carried() is { } carried ? [AffectedAsk.Option, HostArgument.Carrying(carried)]
-            : request.Together is not null ? [.. TestService.RemoteArguments(FiltersOf(request, leg), [], [], skipBuild: false, time: false).Select(HostArgument.Of)]
+            : request.Together is { } together ? [AffectedTogether.Option, HostArgument.Carrying(together(leg).Carried())]
             : [];
-    }
-
-    /// <summary>
-    /// Builds the leg, then tests it. The order is fixed, and a build that did not pass ends the leg
-    /// there: tests run against whatever the build left behind, so testing after a failed build
-    /// reports on a binary nobody can name.
-    /// </summary>
-    private static async Task<LegEntry> RunLegAsync(
-        IBuildService builds,
-        ITestService tests,
-        CMakeToolchainReader toolchains,
-        LegWork work,
-        IReadOnlyList<string> filters,
-        TestLegsRequest asked,
-        CancellationToken cancellationToken)
-    {
-        var leg = work.Leg;
-        var config = work.Context.Config;
-        var started = Stopwatch.GetTimestamp();
-
-        // Derived once from the placed leg, the same way the runner derives it.
-        var (testProduct, testProductProblem) = leg.ProductFor(leg.BuildDirectory);
-        var (given, givenProblem) = leg.BuildGivenTests(config);
-
-        var request = new TestRequest
-        {
-            Leg = leg.Name,
-            ProgramDirectories = leg.Host.ProgramDirectories,
-            TreeRoot = leg.HostTreeRoot,
-            BuildDirectory = leg.BuildDirectory,
-            RunDirectory = work.RunDirectory,
-            LegSettings = leg.Leg,
-            Project = leg.Project,
-            PlatformKey = leg.Host.Os ?? string.Empty,
-            Beside = leg.Beside,
-            Identity = leg.IdentityFor(work.RunId.Value),
-            Product = testProduct,
-            ProductProblem = testProductProblem,
-            Build = given,
-            BuildProblem = givenProblem,
-
-            // Read only once the leg is built, and only where the invocation names a compiler: under --no-build, from
-            // the build already in its directory, which is what made the binaries it tests.
-            Compilers = toolchains.NamedFor(leg.Project, leg.BuildDirectory),
-            HostTestCores = leg.HostSettings.TestCores,
-            HostEnvironment = leg.Environment,
-            Filters = filters,
-            Excludes = asked.Excludes,
-
-            // By the host the dispatching machine named, where this machine runs a leg for another: a host
-            // reached through a transport runs it in a copy of its own.
-            InCopy = leg.InCopy,
-            Labels = asked.Labels,
-            Emulated = leg.Emulated,
-            Time = work.Time,
-            Split = asked.Split,
-            Affected = asked.Affected,
-            Turns = work.Turns,
-            GrantShards = work.GrantShards,
-            AdmitUnit = work.AdmitUnit,
-            Memory = work.Memory,
-            Progress = work.Progress,
-            Chose = work.Chose,
-        };
-
-        // Refused before the build rather than after it: everything the command is made from is known now.
-        tests.Check(config, request);
-
-        // The compilers the binaries under test were built with: this build's, or - where the leg
-        // tests a build it does not make - what its directory was last configured with.
-        IReadOnlyList<CompilerFact> compilers;
-
-        // What the build says beyond its verdict, which the leg's line carries as the build's own does.
-        IReadOnlyList<string> built = [];
-
-        if (!asked.SkipBuild)
-        {
-            var build = await builds
-                .BuildAsync(config, work.BuildRequest(), cancellationToken)
-                .ConfigureAwait(false);
-
-            compilers = build.Compilers;
-            built = build.Notes;
-
-            if (build.Verdict.Verdict != LegVerdict.Passed)
-            {
-                return build.Line(leg.Name, leg.Emulated, Stopwatch.GetElapsedTime(started));
-            }
-        }
-        else
-        {
-            // Held to the toolchain as the build that made the directory is: binaries a compiler nobody
-            // chose produced are no more tested than they would have been built, and a declared compiler
-            // nothing established is unwitnessed here as there.
-            var reading = toolchains.Configured(leg.Project, leg.BuildDirectory);
-            compilers = reading?.Compilers ?? [];
-
-            if (reading is not null && CompilerFacts.HeldTo(config, leg.Variant.Toolchain, reading) is { } held)
-            {
-                return new LegEntry
-                {
-                    Leg = leg.Name,
-                    Verdict = held.Verdict,
-                    Detail = held.Detail,
-                    Named = held.Named,
-                    Duration = Stopwatch.GetElapsedTime(started),
-                    Emulated = leg.Emulated,
-                    Compilers = compilers,
-                };
-            }
-
-            // Run all the same, so what fails is said, and a pass of them is no proof of the tree.
-            if (leg.Variant.CanBuild(leg.Name, leg.Project, leg.Os, out _))
-            {
-                request = request with { Unproved = await builds.UnprovedAsync(config, work.BuildRequest(), cancellationToken).ConfigureAwait(false) };
-            }
-        }
-
-        // Whoever built it: what it made outside its directory, any other build can have made again since.
-        if (leg.Variant.CanBuild(leg.Name, leg.Project, leg.Os, out _) && builds.NotKept(work.BuildRequest()) is { } notKept)
-        {
-            request = request with { Unproved = request.Unproved is { } unproved ? $"{unproved}; and {notKept}" : notKept };
-        }
-
-        var result = await tests.RunAsync(config, request, cancellationToken).ConfigureAwait(false);
-
-        // The leg's whole duration, not the runner's: the build, the fingerprints and the sampling
-        // are what the ledger reports as overhead, and leaving them out would hide them.
-        return result.Entry with
-        {
-            Duration = Stopwatch.GetElapsedTime(started),
-            TimingNotes = [.. built, .. result.Entry.TimingNotes],
-            Compilers = compilers,
-        };
     }
 }

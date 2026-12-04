@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Lexing;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
@@ -9,7 +10,7 @@ using DssHarness.Core.Text;
 namespace DssHarness.Core.Testing.Shards;
 
 /// <summary>
-/// Cypress's tests in shards, from its official documentation alone - <b>nothing of this was measured: Cypress is not
+/// Cypress's tests in shards, from its official documentation and its source alone - <b>nothing of this was measured: Cypress is not
 /// downloaded</b>: each spec file a unit, found by its name as the configuration's <c>e2e</c> testing type's
 /// <c>specPattern</c> says (its default where that names none), given one run a file through <c>--spec</c>, and read back
 /// from the JUnit report of the <c>junit</c> reporter Cypress bundles.
@@ -19,8 +20,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// Documented, not measured. <c>cypress run</c> runs the end-to-end testing type unless told <c>--component</c>, which is
 /// refused here, and takes <c>--spec</c> as a comma-separated list of spec files, each of which must also match the type's
 /// <c>specPattern</c> to run; the default is <c>cypress/e2e/**/*.cy.{js,jsx,ts,tsx}</c>, and a run reads its project from a
-/// configuration file, <c>cypress.config.js</c>, <c>.mjs</c>, <c>.cjs</c> or <c>.ts</c>, without which it runs none. Cypress
-/// has no way to list its specs without running them, so they are found here by name: from the <c>specPattern</c> and the
+/// configuration file (<see cref="Codebase.CodeTestFrameworks.CypressConfigurations"/>), without which it runs none, and with more than one of which it stops.
+/// Cypress has no way to list its specs without running them, so they are found here by name, as its own search finds them
+/// (<see cref="Glob"/>): from the <c>specPattern</c> and the
 /// <c>excludeSpecPattern</c> the configuration's <c>e2e</c> block writes as a literal - a string or an array of strings - and
 /// from the default where that block writes no <c>specPattern</c>, or the configuration no block; never from its component
 /// block, nor from a comment. Its file is read by JavaScript's and TypeScript's rules (<see cref="JsLexer"/>): the <c>e2e</c>
@@ -28,9 +30,16 @@ namespace DssHarness.Core.Testing.Shards;
 /// <c>defineConfig</c>. Where that object is not written out whole - the configuration exports a name, a call of anything
 /// else, another file's <c>require</c>, or none, or the object spreads another into itself or computes a key - its block may
 /// give a pattern no reading here sees, so the default is never taken for it: the leg is refused, naming why, as it is where
-/// the block or a pattern is computed - a name, a call, a template with a hole, a spread - and where a pattern holds what is
-/// read here as nothing but itself and Cypress's patterns read otherwise (<c>[ ] ( ) !</c>). So a configuration that cannot
-/// be read refuses its leg before it is built, as a command this strategy cannot read does, and is never read as the default.
+/// the block or a pattern is computed - a name, a call, a template with a hole, a spread - and where a pattern holds what
+/// Cypress's search reads in a way not read here (<see cref="Glob"/>). So a configuration that cannot be read refuses its
+/// leg before it is built, as a command this strategy cannot read does, and is never read as the default.
+/// </para>
+/// <para>
+/// Two more things give Cypress its configuration over what the block writes, and each refuses the leg where it may: the
+/// block's <c>setupNodeEvents</c> hook, whose returned object Cypress takes as its configuration (<see cref="E2e.Hook"/>), and
+/// a variable of the environment Cypress reads as the option of its name (<see cref="Overriding"/>). Neither can be told
+/// from the text of the configuration, so such a leg is split by a <c>shard</c> form of its test settings, never by the
+/// default pattern.
 /// </para>
 /// <para>
 /// The documentation shows the <c>junit</c> reporter given its file by <c>--reporter-options mochaFile=</c>, and a JUnit
@@ -53,16 +62,28 @@ public sealed class CypressShards : ITestShardStrategy
 
     private const string ExcludeSpecPattern = "excludeSpecPattern";
 
-    /// <summary>The default pattern of the documented end-to-end testing type.</summary>
+    /// <summary>The e2e block's hook, whose returned object Cypress takes as its configuration.</summary>
+    private const string SetupNodeEvents = "setupNodeEvents";
+
+    /// <summary>What begins, in any case, the name of a variable of the environment Cypress reads as an option of its configuration.</summary>
+    private const string EnvironmentPrefix = "CYPRESS_";
+
+    /// <summary>What begins, in any case of ASCII, every name Cypress may read so; a name beyond ASCII among them is not read here.</summary>
+    private const string PrefixLetters = "cypre";
+
+    /// <summary>What follows a reason the spec files cannot be found from the configuration's text: what splits such a leg.</summary>
+    private const string SplitIt = $"give its test settings a {ConfiguredShardStrategy.Key} form of their own, which says how its tests are split";
+
+    /// <summary>The default pattern of the end-to-end testing type (Cypress 16.5.0's <c>packages/config/src/options.ts</c>, read).</summary>
     private const string DefaultPattern = "cypress/e2e/**/*.cy.{js,jsx,ts,tsx}";
 
-    /// <summary>What a pattern holds that Cypress reads as more than itself, and is read here as nothing but itself.</summary>
-    private const string Unread = "[]()!";
+    /// <summary>
+    /// The default pattern the end-to-end testing type leaves out where its block writes no <c>excludeSpecPattern</c>
+    /// (Cypress 16.5.0's <c>packages/config/src/options.ts</c>, read).
+    /// </summary>
+    private const string DefaultLeftOut = "*.hot-update.js";
 
     private static readonly string[] Modules = ["node_modules/cypress/bin/cypress"];
-
-    /// <summary>The configuration files Cypress reads, in the order it reads them.</summary>
-    private static readonly string[] Configurations = ["cypress.config.js", "cypress.config.mjs", "cypress.config.cjs", "cypress.config.ts"];
 
     /// <summary>Each option by its whole name, of the letters its documentation gives some.</summary>
     private static readonly Dictionary<string, string> Whole = new(StringComparer.Ordinal)
@@ -156,22 +177,21 @@ public sealed class CypressShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        var (patterns, leftOut, unread) = PatternsOf(tests);
+        var (specs, unread) = PatternsOf(tests);
 
         if (unread is not null)
         {
             throw new HarnessException(HarnessExit.CommandFailed, $"Cypress's spec files could not be found: {unread}. No test was run.");
         }
 
-        var pattern = patterns.Select(one => LinearRegex.Compile(Glob.Of(one))).ToList();
-        var exclude = leftOut.Select(one => LinearRegex.Compile(Glob.Of(one))).ToList();
-        var files = tests.Files.EnumerateFiles(tests.Start, recursive: true)
-            .Select(file => Path.GetRelativePath(tests.Start, file).Replace('\\', '/'))
-            .Where(file => !file.Split('/').Any(part => part == "node_modules"))
-            .Where(file => pattern.Any(one => one.IsMatch(file)) && !exclude.Any(one => one.IsMatch(file)))
-            .Order(StringComparer.Ordinal);
+        var (files, unfound) = Glob.Files(tests, specs!);
 
-        return Task.FromResult(new TestListing(new SourceFiles(tests.Files, tests.Start).Units(files)));
+        if (unfound is not null)
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"Cypress's spec files could not be found: {unfound}. No test was run.");
+        }
+
+        return Task.FromResult(new TestListing(new SourceFiles(tests.Files, tests.Start).Units(files!)));
     }
 
     /// <inheritdoc/>
@@ -194,10 +214,10 @@ public sealed class CypressShards : ITestShardStrategy
                 var words = Options.Read(start.Own);
 
                 // Its targets begin with its command, `run`, and come before its options as the command gives them; the
-                // spec is given by its option.
+                // spec is given by its option, written so Cypress finds that file alone (Glob.Spec).
                 return run with
                 {
-                    Command = start.Giving(run.Command, [.. words.Targets, .. words.With([Spec, unit.Given!, "--reporter", "junit", "--reporter-options", $"mochaFile={report}"], [])]),
+                    Command = start.Giving(run.Command, [.. words.Targets, .. words.With([Spec, Glob.Spec(unit.Given!), "--reporter", "junit", "--reporter-options", $"mochaFile={report}"], [])]),
                     Report = ShardReports.At(tests, report, tests.Start),
                     Source = unit.Given,
                 };
@@ -219,31 +239,140 @@ public sealed class CypressShards : ITestShardStrategy
     private static RunnerStart? StartOf(SplitTests tests, TestCommand command) => RunnerStart.OfNode(tests, command, Program, Modules);
 
     /// <summary>
-    /// The patterns the spec files are found by, and those that leave some out, as the configuration Cypress reads below where
-    /// the tests start says; or why they cannot be known, to end a sentence that names the leg's tests.
+    /// The patterns the spec files are found by, and those that leave some out, as the configuration Cypress reads where the
+    /// tests start says and its search reads them; or why they cannot be known, to end a sentence that names the leg's tests.
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
-    private static (IReadOnlyList<string> Patterns, IReadOnlyList<string> LeftOut, string? Unread) PatternsOf(SplitTests tests)
+    private static (Glob.Specs? Specs, string? Unread) PatternsOf(SplitTests tests)
     {
-        if (Configurations.FirstOrDefault(name => tests.Files.FileExists(Path.Combine(tests.Start, name))) is not { } file)
+        var found = Codebase.CodeTestFrameworks.CypressConfigurations.Where(name => tests.Files.FileExists(Path.Combine(tests.Start, name))).ToList();
+
+        if (found.Count != 1)
         {
-            return ([], [], $"no configuration file of Cypress's ({string.Join(", ", Configurations)}) is where its tests start, and Cypress runs none without one");
+            return (null, found.Count == 0
+                ? $"no configuration file of Cypress's ({string.Join(", ", Codebase.CodeTestFrameworks.CypressConfigurations)}) is where its tests start, and Cypress runs none without one"
+                : $"more than one configuration file of Cypress's is where its tests start ({string.Join(", ", found)}), and Cypress stops a run that finds more than one: keep one");
+        }
+
+        var file = found[0];
+
+        if (Overriding(tests) is { } set)
+        {
+            return (null, set);
         }
 
         using var text = CodeText.Of(tests.Files.ReadAllText(Path.Combine(tests.Start, file)));
         var read = E2e.Read(JsLexer.Scan(text, markup: false).Scan);
 
-        if (read.Unread is { } why)
+        return read.Unread is { } why
+            ? (null, $"'{file}' {why}")
+            : Glob.Read(tests, file, read.Patterns ?? [DefaultPattern], read.LeftOut ?? [DefaultLeftOut]);
+    }
+
+    /// <summary>
+    /// Why a variable of the environment the tests start in may set a pattern their spec files are found by over the
+    /// configuration's, naming the first such by its name; null where none does.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// As Cypress's source reads its environment (<c>packages/config</c>: <c>getProcessEnvVars</c>, <c>parseEnv</c>,
+    /// <c>matchesConfigKey</c>) - read, not measured: a variable that holds anything, whose name upper-cased begins with
+    /// <c>CYPRESS_</c>, is read past its first eight characters as the option so named, or else as the one lodash's
+    /// <c>camelCase</c> names its lower-case (<see cref="OptionOf"/>), and an option so found is set over the configuration's.
+    /// Its environment alone is read so: what <c>--env</c> and <c>cypress.env.json</c> set, and the configuration's own
+    /// <c>env</c>, are values of <c>Cypress.env()</c>, never options.
+    /// </para>
+    /// <para>
+    /// A name in ASCII is read here as that source reads it. One that holds a character beyond ASCII is not: JavaScript
+    /// upper-cases it by Unicode's full mappings, and lodash splits it into words and takes the marks off its letters by
+    /// tables of its own. Its upper case begins with <c>CYPRE</c> only where its first five characters are those letters in
+    /// either case: no other character's upper case is one of them, and the one whose full mapping begins with <c>Y</c>,
+    /// U+1E99, has a combining ring after it (Unicode's <c>SpecialCasing.txt</c>, read). So such a name is refused where it
+    /// begins so, and is none of Cypress's otherwise.
+    /// </para>
+    /// </remarks>
+    /// <param name="tests">The leg's tests.</param>
+    private static string? Overriding(SplitTests tests)
+    {
+        string? first = null, why = null;
+
+        foreach (var (name, value) in tests.Variables())
         {
-            return ([], [], $"'{file}' {why}");
+            if (value is not { Length: > 0 } || (first is not null && string.CompareOrdinal(name, first) >= 0)
+                || !name.StartsWith(PrefixLetters, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!System.Text.Ascii.IsValid(name))
+            {
+                (first, why) = (name, $"its environment sets '{name}', a name beyond ASCII that begins as those Cypress reads as options of its configuration do, and is not read here as Cypress reads one, so whether it sets the pattern its spec files are found by is not known: unset it for the leg, or {SplitIt}");
+            }
+            else if (name.StartsWith(EnvironmentPrefix, StringComparison.OrdinalIgnoreCase) && OptionOf(name[EnvironmentPrefix.Length..]) is { } option)
+            {
+                (first, why) = (name, $"its environment sets '{name}', which Cypress reads as its {option} over the one its configuration gives, by which its spec files are found: unset it for the leg, or {SplitIt}");
+            }
         }
 
-        IReadOnlyList<string> patterns = read.Patterns ?? [DefaultPattern];
-        IReadOnlyList<string> leftOut = read.LeftOut ?? [];
+        return why;
+    }
 
-        return patterns.Concat(leftOut).FirstOrDefault(pattern => pattern.AsSpan().IndexOfAny(Unread) >= 0) is { } unread
-            ? ([], [], $"'{file}' writes the pattern '{unread}', whose {string.Join(", ", Unread.Where(character => unread.Contains(character, StringComparison.Ordinal)).Select(character => $"'{character}'"))} Cypress reads as more than a character, and the spec files are found here by '*', '**', '?' and '{{a,b}}' alone: write it with those")
-            : (patterns, leftOut, null);
+    /// <summary>
+    /// The option of the two its spec files are found by that Cypress reads <paramref name="rest"/>, a variable's name in ASCII
+    /// past <c>CYPRESS_</c>, as: that name itself, or what lodash's <c>camelCase</c> makes of it in lower case - its
+    /// apostrophes taken out, its words the runs of its letters and of its digits, each word after the first with its first
+    /// letter upper-cased, joined; null where it is neither.
+    /// </summary>
+    /// <remarks>
+    /// lodash 4.17.21, read: <c>camelCase</c> lower-cases each word of <c>words(deburr(string).replace(reApos, ''))</c> and
+    /// capitalizes each after the first; on ASCII, <c>deburr</c> changes nothing, <c>reApos</c> takes out <c>'</c>, and
+    /// <c>words</c> splits lower-case letters from digits and from every other character. Neither option holds a digit, so a
+    /// name that does is neither.
+    /// </remarks>
+    /// <param name="rest">The name past its prefix.</param>
+    private static string? OptionOf(string rest)
+    {
+        if (rest is SpecPattern or ExcludeSpecPattern)
+        {
+            return rest;
+        }
+
+        var camel = new System.Text.StringBuilder();
+        var words = 0;
+        var inWord = false;
+
+        foreach (var character in rest.ToLowerInvariant())
+        {
+            if (char.IsAsciiDigit(character))
+            {
+                return null;
+            }
+
+            if (character == '\'')
+            {
+                continue;
+            }
+
+            if (!char.IsAsciiLetterLower(character))
+            {
+                inWord = false;
+                continue;
+            }
+
+            if (!inWord)
+            {
+                inWord = true;
+                words++;
+                camel.Append(words > 1 ? char.ToUpperInvariant(character) : character);
+                continue;
+            }
+
+            camel.Append(character);
+        }
+
+        var made = camel.ToString();
+
+        return made is SpecPattern or ExcludeSpecPattern ? made : null;
     }
 
     /// <summary>What a configuration's <c>e2e</c> block writes of the patterns its spec files are found by.</summary>
@@ -466,6 +595,13 @@ public sealed class CypressShards : ITestShardStrategy
                         return (null, null, $"spreads another object into its e2e block, which may give its spec files' pattern{WriteThem}");
                     case EntryKind.ComputedKey:
                         return (null, null, $"computes a key of its e2e block, which may be its spec files' pattern{WriteThem}");
+                    case EntryKind.Computed or EntryKind.Valued when entry.Key == SetupNodeEvents:
+                        if (Hook(scan, entry.Kind, entry.Value, entry.End) is { } hook)
+                        {
+                            return (null, null, $"{hook}, and what such a hook makes of the pattern Cypress finds its spec files by is not read here: {SplitIt}");
+                        }
+
+                        break;
                     case EntryKind.Computed when entry.Key is SpecPattern or ExcludeSpecPattern:
                         return (null, null, $"computes its {entry.Key}{WriteThem}");
                     case EntryKind.Valued when entry.Key is SpecPattern or ExcludeSpecPattern:
@@ -489,6 +625,439 @@ public sealed class CypressShards : ITestShardStrategy
 
             return (patterns, leftOut, null);
         }
+
+        /// <summary>
+        /// Why the e2e block's <c>setupNodeEvents</c>, the entry of <paramref name="kind"/> from <paramref name="at"/> to
+        /// <paramref name="end"/>, may give Cypress another configuration than the one it was given, to end a sentence that
+        /// begins with the configuration file's name; null where it provably gives none.
+        /// </summary>
+        /// <remarks>
+        /// Cypress's documentation of its configuration API says it takes an object the hook returns, or a promise's, as its
+        /// configuration, diffed against the one it gave the hook, and its Usage says: "If you don't return an object, then
+        /// Cypress doesn't modify the configuration." (docs.cypress.io, <c>api/node-events/configuration-api</c>). So the hook
+        /// is read where it is written out in the block - a method, a function or an arrow function with a body, its parameters
+        /// plain names - and gives none where it returns no value of its own, and reads its config, its second parameter, by its
+        /// members alone: it assigns, deletes, updates or calls none of them, hands the config itself to nothing, and names
+        /// neither <c>arguments</c> nor <c>eval</c>, which reach it by no name. A member it hands on - to
+        /// <c>Object.assign(config.env, x)</c>, to <c>plugin(config.env)</c> - is read as a member read (<see cref="MembersRead"/>):
+        /// by that line it changes nothing where the hook returns nothing, and the rule on what it returns carries the reading.
+        /// Anything else is refused, never read as a hook that gives no pattern: a hook given by a name, a call or a
+        /// <c>require</c>, which is not read here, too.
+        /// </remarks>
+        private static string? Hook(ScannedText scan, EntryKind kind, int at, int end)
+        {
+            if (HookParts(scan, kind, at, end) is not { } parts)
+            {
+                return $"gives its e2e block's {SetupNodeEvents} by code not written out there";
+            }
+
+            var (parameters, body) = parts;
+
+            if (ParameterNames(scan, parameters) is not { } names)
+            {
+                return $"has its e2e block's {SetupNodeEvents} take its parameters in a form other than plain names";
+            }
+
+            if (body < 0 || ReturnsAValue(scan, body))
+            {
+                return $"has its e2e block's {SetupNodeEvents} return a value, which Cypress takes as its configuration";
+            }
+
+            return ConfigUse(scan, body, names.Count > 1 ? scan.Text(names[1]) : null) switch
+            {
+                Use.Unnamed => $"has its e2e block's {SetupNodeEvents} name arguments or eval, which reach its config by no name",
+                Use.Handed => $"has its e2e block's {SetupNodeEvents} change its config or hand it on",
+                _ => null,
+            };
+        }
+
+        /// <summary>How a hook's body uses its config.</summary>
+        private enum Use
+        {
+            /// <summary>By reading its members alone.</summary>
+            Read,
+
+            /// <summary>By anything else: a member assigned, deleted, updated or called, or the config itself handed on.</summary>
+            Handed,
+
+            /// <summary>By <c>arguments</c> or <c>eval</c>, which may reach it by no name.</summary>
+            Unnamed,
+        }
+
+        /// <summary>
+        /// Where a hook written out from <paramref name="at"/> to <paramref name="end"/> has its parameters' bracket - -1 of an
+        /// arrow function that takes one name alone, which is no config - and its body's brace - -1 where its body is an
+        /// expression, which returns its value; null where it is not written out: a method, <c>async</c> or not, of an entry of
+        /// <paramref name="kind"/> <see cref="EntryKind.Computed"/>; else a <c>function</c> or an arrow function, <c>async</c>
+        /// or not, the whole value of a <see cref="EntryKind.Valued"/> entry. A type said of what it returns may stand between
+        /// its parameters and its body.
+        /// </summary>
+        private static (int Parameters, int Body)? HookParts(ScannedText scan, EntryKind kind, int at, int end)
+        {
+            if (kind == EntryKind.Computed)
+            {
+                var name = scan.Is(at, "async") && !scan.Is(at + 1, "(") ? at + 1 : at;
+
+                if (!scan.Is(name, SetupNodeEvents) || !scan.Is(name + 1, "(") || BodyAfter(scan, name + 1, end) is not { } method)
+                {
+                    return null;
+                }
+
+                return (name + 1, method);
+            }
+
+            var start = scan.Is(at, "async") && (scan.Is(at + 1, "function") || scan.Is(at + 1, "(") || (scan.IsName(at + 1) && scan.Is(at + 2, "=>"))) ? at + 1 : at;
+
+            if (scan.Is(start, "function"))
+            {
+                var open = scan.IsName(start + 1) ? start + 2 : start + 1;
+
+                if (!scan.Is(open, "(") || BodyAfter(scan, open, end) is not { } function)
+                {
+                    return null;
+                }
+
+                return (open, function);
+            }
+
+            int parameters, arrow;
+
+            if (scan.Is(start, "("))
+            {
+                (parameters, arrow) = (start, ArrowAfter(scan, scan.Past(start), end));
+            }
+            else if (scan.IsName(start) && scan.Is(start + 1, "=>"))
+            {
+                (parameters, arrow) = (-1, start + 1);
+            }
+            else
+            {
+                return null;
+            }
+
+            if (arrow < 0)
+            {
+                return null;
+            }
+
+            if (!scan.Is(arrow + 1, "{"))
+            {
+                return (parameters, -1);
+            }
+
+            if (scan.Past(arrow + 1) != end)
+            {
+                return null;
+            }
+
+            return (parameters, arrow + 1);
+        }
+
+        /// <summary>
+        /// Where the body of a function whose parameters' bracket is at <paramref name="open"/> begins, it being the last of
+        /// what ends at <paramref name="end"/>, right after the parameters or after a type said of what it returns; null where
+        /// anything else stands there.
+        /// </summary>
+        private static int? BodyAfter(ScannedText scan, int open, int end)
+        {
+            var past = scan.Past(open);
+            var body = scan.Match(end - 1);
+
+            if (end - 1 <= past || !scan.Is(end - 1, "}") || body < past || !scan.Is(body, "{"))
+            {
+                return null;
+            }
+
+            if (body != past && !scan.Is(past, ":"))
+            {
+                return null;
+            }
+
+            return body;
+        }
+
+        /// <summary>
+        /// Where the arrow of an arrow function is, whose parameters end before <paramref name="past"/>: right there, or after a
+        /// type said of what it returns, the first at the top level before <paramref name="end"/>; -1 where none is.
+        /// </summary>
+        private static int ArrowAfter(ScannedText scan, int past, int end)
+        {
+            if (scan.Is(past, "=>"))
+            {
+                return past;
+            }
+
+            if (!scan.Is(past, ":"))
+            {
+                return -1;
+            }
+
+            for (var at = past + 1; at < end; at = scan.Opens(at) ? scan.Past(at) : at + 1)
+            {
+                if (scan.Is(at, "=>"))
+                {
+                    return at;
+                }
+            }
+
+            return -1;
+        }
+
+        /// <summary>
+        /// Where each of the parameters in the bracket at <paramref name="open"/> is named, each a plain name with a type said of
+        /// it or not - none where it is -1, of an arrow function that takes one name alone, which is no config; null where any
+        /// is anything else: a pattern, a default, the rest, or a type said of <c>this</c>, after which the config is another.
+        /// </summary>
+        private static List<int>? ParameterNames(ScannedText scan, int open)
+        {
+            if (open < 0)
+            {
+                return [];
+            }
+
+            var names = new List<int>();
+            var close = scan.Past(open) - 1;
+
+            for (var at = open + 1; at < close;)
+            {
+                var next = Next(scan, at, close);
+
+                if (!scan.IsName(at) || scan.Is(at, "this") || !(next == at + 1 || scan.Is(at + 1, ":") || (scan.Is(at + 1, "?") && (next == at + 2 || scan.Is(at + 2, ":")))))
+                {
+                    return null;
+                }
+
+                // A type said of it holds no code; a default after it is code that runs.
+                for (var part = at + 1; part < next; part = scan.Opens(part) ? scan.Past(part) : part + 1)
+                {
+                    if (scan.Is(part, "="))
+                    {
+                        return null;
+                    }
+                }
+
+                names.Add(at);
+                at = next + 1;
+            }
+
+            return names;
+        }
+
+        /// <summary>
+        /// Whether the body whose brace is at <paramref name="body"/> returns a value of its own: a <c>return</c> with anything
+        /// after it but its statement's end, which a function, an arrow function or a method written inside it does not count
+        /// for. A method is known as one only in an object written where an expression is, and anything not known as a
+        /// function's is the body's own, so a return is never passed over that is the body's.
+        /// </summary>
+        private static bool ReturnsAValue(ScannedText scan, int body)
+        {
+            var close = scan.Past(body) - 1;
+            var methods = new HashSet<int>();
+            var objects = new HashSet<int>();
+
+            for (var at = body + 1; at < close;)
+            {
+                if (scan.Is(at, "return") && !Member(scan, at) && !scan.Is(at + 1, ":"))
+                {
+                    if (!scan.Is(at + 1, ";") && !scan.Is(at + 1, "}"))
+                    {
+                        return true;
+                    }
+                }
+                else if (scan.Is(at, "=>") && scan.Is(at + 1, "{"))
+                {
+                    at = scan.Past(at + 1);
+                    continue;
+                }
+                else if (scan.Is(at, "function") && !Member(scan, at) && FunctionBody(scan, at) is { } nested)
+                {
+                    at = scan.Past(nested);
+                    continue;
+                }
+                else if (scan.Is(at, "{") && methods.Contains(at))
+                {
+                    at = scan.Past(at);
+                    continue;
+                }
+                else if (scan.Is(at, "{") && (objects.Contains(at) || IsExpression(scan, at - 1)))
+                {
+                    Methods(scan, at, methods, objects);
+                }
+
+                at++;
+            }
+
+            return false;
+        }
+
+        /// <summary>Whether the name at <paramref name="at"/> is a member's, after <c>.</c> or <c>?.</c>, and no word of the language's.</summary>
+        private static bool Member(ScannedText scan, int at) => scan.Is(at - 1, ".") || scan.Is(at - 1, "?.");
+
+        /// <summary>The brace of the body of the <c>function</c> at <paramref name="at"/>, right after its parameters; null where none is there.</summary>
+        private static int? FunctionBody(ScannedText scan, int at)
+        {
+            var open = at + 1;
+
+            open = scan.Is(open, "*") ? open + 1 : open;
+            open = scan.IsName(open) ? open + 1 : open;
+
+            return scan.Is(open, "(") && scan.Past(open) is var past && scan.Is(past, "{") ? past : null;
+        }
+
+        /// <summary>Whether what follows the token at <paramref name="before"/> is an expression, and a brace there an object's.</summary>
+        private static bool IsExpression(ScannedText scan, int before)
+            => scan.Is(before, "(") || scan.Is(before, "[") || scan.Is(before, ",") || scan.Is(before, "=") || scan.Is(before, "?")
+                || scan.Is(before, "...") || scan.Is(before, "||") || scan.Is(before, "&&") || scan.Is(before, "??");
+
+        /// <summary>
+        /// Adds the brace of each method's body of the object whose brace is at <paramref name="open"/> to
+        /// <paramref name="methods"/>, and the brace of each object an entry of it is to <paramref name="objects"/>.
+        /// </summary>
+        private static void Methods(ScannedText scan, int open, HashSet<int> methods, HashSet<int> objects)
+        {
+            foreach (var entry in Entries(scan, open))
+            {
+                if (entry.Kind == EntryKind.Valued)
+                {
+                    if (scan.Is(entry.Value, "{") && scan.Past(entry.Value) == entry.End)
+                    {
+                        objects.Add(entry.Value);
+                    }
+
+                    continue;
+                }
+
+                // A method: what may stand before its key, its key - a name, a string, a number, or one in brackets - its
+                // parameters, and its body last, a type said of what it returns or not between them.
+                var key = entry.Value;
+
+                while (key + 1 < entry.End && (scan.Is(key, "async") || scan.Is(key, "get") || scan.Is(key, "set") || scan.Is(key, "static") || scan.Is(key, "*")) && !scan.Is(key + 1, "("))
+                {
+                    key++;
+                }
+
+                var parameters = scan.Is(key, "[") ? scan.Past(key) : key + 1;
+
+                if (entry.Kind != EntryKind.Spread && scan.Is(parameters, "(") && BodyAfter(scan, parameters, entry.End) is { } body)
+                {
+                    methods.Add(body);
+                }
+            }
+        }
+
+        /// <summary>
+        /// How the body whose brace is at <paramref name="body"/> uses <paramref name="config"/>, the name of its config, and
+        /// whether it names <c>arguments</c> or <c>eval</c>: read by its members alone - each use of the name a chain of
+        /// <c>.</c> or <c>?.</c> and names, neither assigned, deleted, updated nor called, nor part of what is assigned to as a
+        /// whole, as <c>[config.a] = b</c> is - or anything else. Each token is looked at a bounded number of times.
+        /// </summary>
+        private static Use ConfigUse(ScannedText scan, int body, string? config)
+        {
+            var close = scan.Past(body) - 1;
+
+            // How many uses of the name come before each token of the body, so a bracket asks of those it holds at once.
+            var uses = new int[close - body + 1];
+
+            for (var at = body + 1; at < close; at++)
+            {
+                uses[at - body] = uses[at - body - 1];
+
+                if ((scan.Is(at, "arguments") || scan.Is(at, "eval")) && !Member(scan, at))
+                {
+                    return Use.Unnamed;
+                }
+
+                if (config is null || !scan.Is(at, config) || Member(scan, at))
+                {
+                    continue;
+                }
+
+                if (!MembersRead(scan, at, close))
+                {
+                    return Use.Handed;
+                }
+
+                uses[at - body]++;
+            }
+
+            uses[close - body] = uses[close - body - 1];
+
+            for (var at = body + 1; at < close; at++)
+            {
+                if ((scan.Is(at, "[") || scan.Is(at, "{")) && scan.Past(at) is var past && past <= close
+                    && (scan.Is(past, "=") || scan.Is(past, "of") || scan.Is(past, "in"))
+                    && uses[past - 1 - body] > uses[at - body])
+                {
+                    return Use.Handed;
+                }
+            }
+
+            return Use.Read;
+        }
+
+        /// <summary>
+        /// Whether the use of a config's name at <paramref name="at"/> reads its members alone: the name is followed by one or
+        /// more <c>.</c> or <c>?.</c> and a name, and what follows the chain neither calls, indexes, assigns nor updates it, and
+        /// nothing before it updates or deletes it.
+        /// </summary>
+        private static bool MembersRead(ScannedText scan, int at, int close)
+        {
+            if (scan.Is(at - 1, "delete") || (Adjacent(scan, at - 2, at - 1) && ((scan.Is(at - 1, "+") && scan.Is(at - 2, "+")) || (scan.Is(at - 1, "-") && scan.Is(at - 2, "-")))))
+            {
+                return false;
+            }
+
+            var after = at + 1;
+
+            while ((scan.Is(after, ".") || scan.Is(after, "?.")) && scan.IsName(after + 1))
+            {
+                after += 2;
+            }
+
+            if (after == at + 1 || after >= close)
+            {
+                return after != at + 1;
+            }
+
+            if (scan[after].Kind == ScanTokenKind.Name)
+            {
+                return !scan.Is(after, "in") && !scan.Is(after, "of");
+            }
+
+            if (scan.Is(after, ";") || scan.Is(after, ")") || scan.Is(after, "]") || scan.Is(after, "}") || scan.Is(after, ",") || scan.Is(after, "?")
+                || scan.Is(after, ":") || scan.Is(after, "===") || scan.Is(after, "!==") || scan.Is(after, "==") || scan.Is(after, "!=")
+                || scan.Is(after, "&&") || scan.Is(after, "||") || scan.Is(after, "??") || scan.Is(after, "**"))
+            {
+                return true;
+            }
+
+            // An operator of single characters: written together, they assign where they end with '=' - but '<=' and '>=',
+            // which compare - and update where they begin with '++' or '--'.
+            var run = new System.Text.StringBuilder();
+
+            for (var part = after; part < close && scan[part].Kind == ScanTokenKind.Punctuation && scan[part].Length == 1 && (part == after || Adjacent(scan, part - 1, part)); part++)
+            {
+                var character = scan.Text(part)[0];
+
+                if (!"+-*/%<>&|^=".Contains(character, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                run.Append(character);
+            }
+
+            var written = run.ToString();
+
+            return written.Length > 0
+                && !written.StartsWith("++", StringComparison.Ordinal)
+                && !written.StartsWith("--", StringComparison.Ordinal)
+                && (!written.EndsWith('=') || written is "<=" or ">=");
+        }
+
+        /// <summary>Whether the tokens at <paramref name="first"/> and <paramref name="second"/> are written with nothing between them.</summary>
+        private static bool Adjacent(ScannedText scan, int first, int second)
+            => first >= 0 && second < scan.Count && scan[first].End == scan[second].Start;
 
         /// <summary>Where the entry of the block that begins at <paramref name="at"/> ends: its <c>,</c>, or the block's end.</summary>
         private static int Next(ScannedText scan, int at, int close)
@@ -534,67 +1103,863 @@ public sealed class CypressShards : ITestShardStrategy
     }
 
     /// <summary>
-    /// A pattern as Cypress's documentation writes one, as the regular expression that reads the same paths: <c>**</c> any
-    /// depth of directories, <c>*</c> within a name, <c>?</c> one character of a name, <c>{a,b}</c> one of the two, and every
-    /// other character itself - one Cypress reads otherwise is refused first (<see cref="PatternsOf"/>). Documented shapes
-    /// alone; nothing here was measured.
+    /// Cypress's search for its spec files, as its source reads - nothing of it was measured. Cypress 16.5.0's
+    /// <c>getFilesByGlob</c> (<c>packages/data-context/src/sources/FileDataSource.ts</c>) takes the tests' start, and a
+    /// separator, off a pattern that begins with them, reads a pattern's <c>\</c> as <c>/</c> on Windows, and gives globby
+    /// 11.1.0 the patterns with the start as their <c>cwd</c>, <c>onlyFiles</c>, <c>absolute</c>, and as <c>ignore</c> the
+    /// excluding patterns as written - <c>*.hot-update.js</c> where the e2e block writes none - and
+    /// <c>**/node_modules/**</c>, unless the start or a pattern holds <c>node_modules</c>. globby reads a pattern, of either
+    /// kind, that names a directory as every file below it (dir-glob 3.0.1), and fast-glob 3.3.3 does the rest by its
+    /// defaults, <c>dot</c> false among them: it expands braces first, reads slashes run together as one past the first
+    /// character, looks for a pattern without <c>*</c> or <c>?</c> as a file where it names, and walks for any other from the
+    /// directory its parts before the first glob name (glob-parent 5.1.2) - all of a pattern's choices from the start where
+    /// one of them is walked from there - matching what it walks by picomatch 2.3.1 past a leading <c>./</c>: <c>*</c>,
+    /// <c>?</c> and <c>**</c> are never the first <c>.</c> of a name the pattern does not write, <c>**</c> alone in its part
+    /// is any depth of names, and with anything else there one <c>*</c>. An excluding pattern leaves out the files it
+    /// matches as though <c>dot</c> were true, and, where it ends with <c>/**</c> or its last part names one name, each
+    /// directory it matches below where a walk starts, read with <c>dot</c> false, is not walked into.
     /// </summary>
+    /// <remarks>
+    /// What that search reads in a way not read here is refused, naming why: <c>[ ] ( ) ! | "</c> and <c>\</c> - but in a
+    /// Windows leg's pattern, which Cypress reads as <c>/</c> - braces that are not each a choice parted by <c>,</c> (one
+    /// with none, a range among them, one not closed or not opened) or that stand beside a quote, whose text their expansion
+    /// reads; a path from the root of the file system; and a directory named <c>.</c> or <c>..</c> past a leading
+    /// <c>./</c>, which a walk reads where it stands before its first glob and an excluding pattern never does.
+    /// </remarks>
     private static class Glob
     {
-        /// <summary><paramref name="pattern"/> as a regular expression, anchored at both ends.</summary>
-        /// <param name="pattern">The documented pattern.</param>
-        public static string Of(string pattern)
-        {
-            ArgumentNullException.ThrowIfNull(pattern);
+        /// <summary>A part of a pattern that is any depth of names.</summary>
+        private const string Globstar = "**";
 
-            var text = new System.Text.StringBuilder("^");
+        /// <summary>What a pattern or the tests' start holds where Cypress leaves <see cref="NodeModulesLeftOut"/> out.</summary>
+        private const string NodeModules = "node_modules";
+
+        /// <summary>What Cypress leaves out of every search but one whose start or pattern holds <see cref="NodeModules"/>.</summary>
+        private const string NodeModulesLeftOut = "**/node_modules/**";
+
+        /// <summary>What a pattern holds that Cypress's search reads in a way not read here.</summary>
+        private const string Unread = "[]()!|\"\\";
+
+        /// <summary>What follows a reason a pattern is not read: what is.</summary>
+        private const string WriteWithThose = ", and the spec files are found here by '*', '**', '?' and '{a,b}' alone: write it with those";
+
+        /// <summary>What a spec file's path holds that <see cref="Spec"/> gives Cypress in a class of its own.</summary>
+        private const string Classed = "*?[{()|+\"'`,\\";
+
+        /// <summary>
+        /// What <c>--spec</c> gives Cypress the spec file at <paramref name="path"/> - from where the tests start, with
+        /// <c>/</c> between - as, and no other file: its path with what Cypress's reading of it takes as more than a
+        /// character written so it is that character alone. Read, not measured, in Cypress 16.5.0's source and the glob
+        /// libraries its lock file holds. Its CLI (<c>cli/lib/exec/spawn.ts</c>) gives its server its own working directory,
+        /// which is where the run starts, and the server (<c>packages/server/lib/util/args.ts</c>) takes off quotes that
+        /// begin and end the value, parts it at each <c>,</c> before which as many <c>[</c> and <c>{</c> stand as <c>]</c>
+        /// and <c>}</c> (<c>parseSpecArgv</c>), and resolves each part from that directory; its search takes the directory
+        /// off again (<see cref="Glob"/>), and fast-glob 3.3.3 hands picomatch 2.3.1 the rest with <c>posix</c> true, after
+        /// braces 3.0.3, which reads <c>[...]</c> as text, and a quote outside one as none. So each of
+        /// <c>* ? [ { ( ) | + " ' ` \</c> is written as the class of its one character by a range - <c>[*-*]</c> -
+        /// which picomatch reads as that class alone (a <c>-</c> in it is a sign of a class, so the class is never matched
+        /// as written as well); a <c>,</c> so where as many of those signs stand before it as of their ends, and as itself
+        /// otherwise, so the server never parts the value there; and a <c>!</c> that begins the path, a negation to both
+        /// fast-glob and picomatch, as <c>@(!)</c>, the choice of it alone. A <c>]</c> or a <c>}</c> nothing opened is
+        /// itself to picomatch, and <c>@</c> and <c>!</c> are only before a <c>(</c>, written as its class.
+        /// </summary>
+        /// <param name="path">The spec file, as <see cref="Files"/> names it.</param>
+        public static string Spec(string path)
+        {
+            var spec = new System.Text.StringBuilder(path.Length);
+
+            // The '[' and '{' Cypress's server has counted in the value so far, less its ']' and '}'.
             var open = 0;
 
-            for (var at = 0; at < pattern.Length; at++)
+            for (var at = 0; at < path.Length; at++)
+            {
+                var character = path[at];
+                var written = at == 0 && character == '!' ? "@(!)"
+                    : character == ',' && open != 0 ? ","
+                    : character == '\\' ? @"[\\-\\]"
+                    : Classed.Contains(character, StringComparison.Ordinal) ? $"[{character}-{character}]"
+                    : character.ToString();
+
+                spec.Append(written);
+                open += written.Count(one => one is '[' or '{') - written.Count(one => one is ']' or '}');
+            }
+
+            return spec.ToString();
+        }
+
+        /// <summary>The patterns of a configuration as fast-glob is given them.</summary>
+        /// <param name="Walked">The walks its patterns with a <c>*</c> or a <c>?</c> are walked by, one for each.</param>
+        /// <param name="Named">Each pattern without, a file's path from the start.</param>
+        /// <param name="LeftOut">Each excluding pattern.</param>
+        public sealed record Specs(IReadOnlyList<Walk> Walked, IReadOnlyList<string> Named, IReadOnlyList<string> LeftOut);
+
+        /// <summary>
+        /// One walk of fast-glob's: the choices of one pattern written, each a glob, that part in their last name alone, so
+        /// start in one directory. globby 11.1.0 gives fast-glob a call of its own for each pattern written
+        /// (<c>generateGlobTasks</c>, read), and fast-glob 3.3.3 walks by a deep filter of the patterns it walks together
+        /// (<c>src/providers/provider.ts</c>, read), so no pattern's deep filter takes a directory for another's; choices that
+        /// part in their last name alone take the same directories, walked together or apart. How fast-glob parts a call's
+        /// patterns into walks, and which it looks for as files (<c>src/managers/tasks.ts</c>), was not read, so a pattern
+        /// whose choices could part otherwise is refused (<see cref="Braced"/>).
+        /// </summary>
+        /// <param name="Root">The directory below the tests' start the walk starts in; empty for the start.</param>
+        /// <param name="Patterns">The choices walked.</param>
+        public sealed record Walk(string Root, IReadOnlyList<string> Patterns);
+
+        /// <summary>
+        /// The search <paramref name="patterns"/> and <paramref name="leftOut"/>, as <paramref name="file"/> writes them or as
+        /// their defaults are, give Cypress; or why it is not read here, to end a sentence that names the leg's tests.
+        /// </summary>
+        /// <param name="tests">The leg's tests.</param>
+        /// <param name="file">The configuration's file.</param>
+        /// <param name="patterns">The patterns the spec files are found by.</param>
+        /// <param name="leftOut">The patterns that leave some of them out.</param>
+        public static (Specs? Specs, string? Unread) Read(SplitTests tests, string file, IReadOnlyList<string> patterns, IReadOnlyList<string> leftOut)
+        {
+            var windows = tests.Platform == PlatformNames.Windows;
+            var separator = windows ? '\\' : '/';
+            var start = tests.Start.TrimEnd(separator) + separator;
+            var walked = new List<Walk>();
+            var named = new List<string>();
+            var excluded = new List<string>();
+
+            foreach (var written in patterns)
+            {
+                var pattern = written.StartsWith(start, StringComparison.Ordinal) ? written[start.Length..] : written;
+                var (alternatives, why) = Alternatives(tests, file, written, windows ? pattern.Replace('\\', '/') : pattern, windows);
+
+                if (alternatives is null)
+                {
+                    return (null, why);
+                }
+
+                if (alternatives is [var one] && !IsDynamic(one))
+                {
+                    named.Add(one);
+                }
+                else if (alternatives.Count > 0)
+                {
+                    walked.Add(new Walk(Base(alternatives[0]), alternatives));
+                }
+            }
+
+            IReadOnlyList<string> ignored = tests.Start.Contains(NodeModules, StringComparison.Ordinal) || patterns.Any(pattern => pattern.Contains(NodeModules, StringComparison.Ordinal))
+                ? leftOut
+                : [.. leftOut, NodeModulesLeftOut];
+
+            foreach (var written in ignored)
+            {
+                var (alternatives, why) = Alternatives(tests, file, written, written, windows);
+
+                if (alternatives is null)
+                {
+                    return (null, why);
+                }
+
+                excluded.AddRange(alternatives);
+            }
+
+            return (new Specs(walked, named, excluded), null);
+        }
+
+        /// <summary>
+        /// The spec files <paramref name="specs"/> finds, each by its path from where the tests start, once, in order; or why
+        /// Cypress's search fails where it looks, to end a sentence. fast-glob 3.3.3 follows a link to a directory by its
+        /// default (<c>followSymbolicLinks</c>, its <c>src/settings.ts</c>), as far as its deep filter takes it
+        /// (<see cref="Walked"/>), and lists a link to a file as the file, but one whose stat fails as no file
+        /// (<see cref="Leads"/>); and its error filter lets an error pass where a path is not there alone
+        /// (<c>src/providers/filters/error.ts</c>), so a walk that starts at a file, a path looked for below a file, a link
+        /// looked for or walked from that leads round to itself or below a file (<see cref="Look"/>), a directory walked into
+        /// that cannot be read, and a link that leads back into a directory its walk is in where its deep filter takes every
+        /// directory below, which it follows round until the system stops it, fail the search, and are refused here, naming
+        /// why; as is a search where what it looks at cannot be looked at or followed here (<see cref="Unseen"/>), so what
+        /// Cypress's own does there cannot be told.
+        /// </summary>
+        /// <param name="tests">The leg's tests.</param>
+        /// <param name="specs">What finds them.</param>
+        public static (IReadOnlyCollection<string>? Files, string? Unfound) Files(SplitTests tests, Specs specs)
+        {
+            var leftOut = specs.LeftOut.Select(pattern => LinearRegex.Compile(Expression(pattern, dot: true))).ToList();
+            var notWalked = specs.LeftOut.Where(Deep).Select(pattern => LinearRegex.Compile(Expression(pattern, dot: false))).ToList();
+            var found = new SortedSet<string>(StringComparer.Ordinal);
+
+            foreach (var path in specs.Named)
+            {
+                var (kind, fails) = Look(tests, path);
+
+                if (fails is not null)
+                {
+                    return (null, fails);
+                }
+
+                if (kind == PathKind.File && !leftOut.Exists(pattern => pattern.IsMatch(path)))
+                {
+                    found.Add(path);
+                }
+            }
+
+            foreach (var walk in specs.Walked)
+            {
+                var (kind, fails) = Look(tests, walk.Root);
+
+                if (fails is not null || kind == PathKind.File)
+                {
+                    return (null, fails ?? $"its search walks the file '{walk.Root}' as a directory, and fails there");
+                }
+
+                if (kind == PathKind.Directory && Walked(tests, walk, leftOut, notWalked, found) is { } unfound)
+                {
+                    return (null, unfound);
+                }
+            }
+
+            return (found, null);
+        }
+
+        /// <summary>
+        /// Adds to <paramref name="found"/> the spec files <paramref name="walk"/> finds, walked as fast-glob walks: a
+        /// directory read at a time, from its root, into each directory below that its deep filter takes and no excluding
+        /// pattern it reads leaves out, a link to a directory followed; or why the search fails where it walks, to end a
+        /// sentence. fast-glob reads a directory it walks into whole, so one that cannot be read fails the search there,
+        /// only a path not there passing its error filter, and one it does not walk into is never read.
+        /// </summary>
+        /// <param name="tests">The leg's tests.</param>
+        /// <param name="walk">The walk.</param>
+        /// <param name="leftOut">The excluding patterns, as files are matched by them.</param>
+        /// <param name="notWalked">The excluding patterns fast-glob's deep filter reads, as directories are matched by them.</param>
+        /// <param name="found">The spec files found so far.</param>
+        private static string? Walked(SplitTests tests, Walk walk, List<Regex> leftOut, List<Regex> notWalked, SortedSet<string> found)
+        {
+            var patterns = walk.Patterns.Select(pattern => LinearRegex.Compile(Expression(pattern, dot: false))).ToList();
+            var deep = walk.Patterns.Select(DeepPattern.Of).ToList();
+            var windows = tests.Platform == PlatformNames.Windows;
+            var pending = new Stack<(string Directory, string Path, List<string> Above)>();
+
+            pending.Push((Path.Combine(tests.Start, walk.Root), walk.Root, []));
+
+            while (pending.TryPop(out var at))
+            {
+                List<string> files;
+                List<string> directories;
+
+                try
+                {
+                    files = [.. tests.Files.EnumerateFiles(at.Directory, recursive: false)];
+                    directories = [.. tests.Files.EnumerateDirectories(at.Directory)];
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return $"its search cannot read the directory {(at.Path.Length == 0 ? "where the tests start" : $"'{at.Path}'")}, and fails there";
+                }
+
+                foreach (var file in files)
+                {
+                    var path = Below(at.Path, at.Directory, file);
+
+                    if (!patterns.Exists(pattern => pattern.IsMatch(path)) || leftOut.Exists(pattern => pattern.IsMatch(path)))
+                    {
+                        continue;
+                    }
+
+                    switch (IsFile(tests, file))
+                    {
+                        case null:
+                            return Unseen(path);
+                        case true:
+                            found.Add(path);
+                            break;
+                    }
+                }
+
+                foreach (var directory in directories)
+                {
+                    var path = Below(at.Path, at.Directory, directory);
+
+                    if (Skipped(path + "/", walk.Root.Length, notWalked) || !DeepPattern.Takes(deep, path))
+                    {
+                        continue;
+                    }
+
+                    PathKind kind;
+                    string? target;
+                    List<string> above;
+
+                    try
+                    {
+                        kind = tests.Files.KindOf(directory);
+                        target = kind == PathKind.Link ? Target(tests, directory) : null;
+                        above = target is null ? at.Above : [.. at.Above, Resolved(tests, at.Directory)];
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        return Unseen(path);
+                    }
+
+                    if (kind == PathKind.Link && target is null)
+                    {
+                        continue;
+                    }
+
+                    if (target is not null && above.Exists(one => Holds(target, one, windows)) && DeepPattern.Unbounded(deep, path))
+                    {
+                        return $"the link '{path}' leads back into a directory its search walks through, below which it looks at every depth, and it follows the link round until the system stops it";
+                    }
+
+                    pending.Push((directory, path, above));
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Why a search is not read where what is at <paramref name="path"/> cannot be looked at here, or is a link it looks
+        /// through, or on a Windows leg walks past, that cannot be followed here but for leading round to itself, to end a
+        /// sentence: what the system answers Cypress's own search there is not told by what this machine answers here.
+        /// </summary>
+        private static string Unseen(string path)
+            => $"what is at '{path}' cannot be looked at or followed here, so what Cypress's own search does there cannot be told";
+
+        /// <summary>The path from where the tests start of <paramref name="entry"/>, found below <paramref name="directory"/>, whose path is <paramref name="path"/>.</summary>
+        private static string Below(string path, string directory, string entry)
+        {
+            var below = Path.GetRelativePath(directory, entry).Replace(Path.DirectorySeparatorChar, '/');
+
+            return path.Length == 0 ? below : $"{path}/{below}";
+        }
+
+        /// <summary><paramref name="path"/> with every link along it followed, no separator at its end.</summary>
+        private static string Resolved(SplitTests tests, string path)
+            => Path.TrimEndingDirectorySeparator(tests.Files.ResolveLinks(path));
+
+        /// <summary>
+        /// The directory <paramref name="link"/> leads to, every link on the way followed; <see langword="null"/> where it
+        /// leads to none (<see cref="Leads"/>). A junction is a directory itself on Windows, so where it leads is asked.
+        /// </summary>
+        private static string? Target(SplitTests tests, string link)
+            => tests.Files.DirectoryExists(link) ? Leads(tests, link, tests.Files.DirectoryExists) : null;
+
+        /// <summary>
+        /// Whether <paramref name="file"/>, found among a directory's files, is one fast-glob lists: a file, or a link that
+        /// leads to one (<see cref="Leads"/>); <see langword="null"/> where what it is cannot be looked at here, or it is a link
+        /// that cannot be followed here on a Windows leg (<see cref="Unseen"/>). A link that leads nowhere is among a
+        /// directory's files outside Windows, where it is no directory.
+        /// </summary>
+        private static bool? IsFile(SplitTests tests, string file)
+        {
+            try
+            {
+                return tests.Files.KindOf(file) switch
+                {
+                    PathKind.File => true,
+                    PathKind.Link => Leads(tests, file, tests.Files.FileExists) is not null,
+                    _ => false,
+                };
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// What a look for <paramref name="path"/>, from where the tests start, finds there, each name on the way to it and
+        /// its own looked at as the leg's system follows them (<see cref="Followed"/>); with why the look fails, to end a
+        /// sentence, where the leg's system fails it. fast-glob looks for a named path by @nodelib/fs.stat, which fails where
+        /// a link's stat does, with <c>throwErrorOnBrokenSymbolicLink</c> set as <c>followSymbolicLinks</c> is
+        /// (<c>src/readers/reader.ts</c>, read), and starts a walk by reading its root as a directory; only a path not there
+        /// passes its error filter. A look below a file fails outside Windows (ENOTDIR), and finds nothing on Windows, where
+        /// libuv reads what Windows answers there as ENOENT (<c>src/win/error.c</c>, read; Node's answers there, asked).
+        /// </summary>
+        private static (PathKind Kind, string? Fails) Look(SplitTests tests, string path)
+        {
+            var windows = tests.Platform == PlatformNames.Windows;
+
+            for (var slash = path.IndexOf('/'); ; slash = path.IndexOf('/', slash + 1))
+            {
+                var name = slash < 0 ? path : path[..slash];
+                var (kind, fails) = Followed(tests, name, onTheWay: slash >= 0, windows);
+
+                if (slash < 0 || fails is not null)
+                {
+                    return (kind, fails);
+                }
+
+                if (kind == PathKind.File && !windows)
+                {
+                    return (kind, $"its search looks for '{path}' below the file '{name}', and fails there");
+                }
+
+                if (kind != PathKind.Directory)
+                {
+                    return (PathKind.None, null);
+                }
+            }
+        }
+
+        /// <summary>
+        /// What the leg's system finds at <paramref name="path"/>, from where the tests start, a link there followed: a file,
+        /// a directory, or nothing, which a link that leads nowhere finds and a name this machine cannot hold; with why a look
+        /// fails there, to end a sentence: where a link leads round to itself - on Windows only at the end of the look, as
+        /// Node's look through one on the way to a name finds nothing there (asked of the installed Node: ENOENT, and ELOOP
+        /// where the look ends) - or, outside Windows, below a file; and why it is not read where what is there cannot be
+        /// looked at or followed here (<see cref="Unseen"/>).
+        /// </summary>
+        private static (PathKind Kind, string? Fails) Followed(SplitTests tests, string path, bool onTheWay, bool windows)
+        {
+            var at = Path.Combine(tests.Start, path);
+
+            if (!tests.Files.FileExists(at) && !tests.Files.DirectoryExists(at))
+            {
+                return (PathKind.None, null);
+            }
+
+            string target;
+
+            try
+            {
+                var kind = tests.Files.KindOf(at);
+
+                if (kind != PathKind.Link)
+                {
+                    return (kind, null);
+                }
+
+                target = Resolved(tests, at);
+            }
+            catch (LinkCycleException)
+            {
+                return (PathKind.None, windows && onTheWay ? null : $"the link '{path}' leads round to itself, and its search fails there");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return (PathKind.None, Unseen(path));
+            }
+
+            if (tests.Files.FileExists(target))
+            {
+                return (PathKind.File, null);
+            }
+
+            if (tests.Files.DirectoryExists(target))
+            {
+                return (PathKind.Directory, null);
+            }
+
+            for (var above = Path.GetDirectoryName(target); !windows && above is not null; above = Path.GetDirectoryName(above))
+            {
+                if (tests.Files.FileExists(above))
+                {
+                    return (PathKind.None, $"the link '{path}' leads below a file, and its search fails there");
+                }
+            }
+
+            return (PathKind.None, null);
+        }
+
+        /// <summary>
+        /// Where <paramref name="link"/>, met where a walk reads its directory, leads, every link on the way followed, where
+        /// <paramref name="exists"/> holds there; <see langword="null"/> where it does not, or where the system's stat of the
+        /// link fails, which fast-glob neither walks nor lists: with <c>throwErrorOnBrokenSymbolicLink</c> false, its default,
+        /// @nodelib/fs.scandir keeps a link whose stat fails, whatever the failure, as the link it is, no file and no directory
+        /// (<c>src/providers/async.ts</c>, read), and fast-glob's <c>onlyFiles</c>, its default, lists files alone. That stat
+        /// fails where the link leads round to itself (Windows' Node and Linux's, asked) and, on a leg other than Windows, where
+        /// it cannot be followed here, the system following the links along it a name at a time as this machine's walk of them
+        /// does (<see cref="LinkPaths.Resolve"/>). What it answers on a Windows leg where the link cannot be followed here
+        /// otherwise was not read, and that is raised (<see cref="Unseen"/>).
+        /// </summary>
+        /// <exception cref="IOException">On a Windows leg, the link cannot be followed here, but for leading round to itself.</exception>
+        /// <exception cref="UnauthorizedAccessException">On a Windows leg, this process may not follow it.</exception>
+        private static string? Leads(SplitTests tests, string link, Func<string, bool> exists)
+        {
+            try
+            {
+                var target = Resolved(tests, link);
+
+                return exists(target) ? target : null;
+            }
+            catch (Exception ex) when (ex is LinkCycleException || (tests.Platform != PlatformNames.Windows && ex is IOException or UnauthorizedAccessException))
+            {
+                return null;
+            }
+        }
+
+        /// <summary>Whether the directory <paramref name="directory"/> is <paramref name="holder"/> or below it, both resolved.</summary>
+        private static bool Holds(string holder, string directory, bool windows)
+        {
+            var comparison = windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+            return directory.Equals(holder, comparison)
+                || (directory.StartsWith(holder, comparison) && directory.Length > holder.Length && directory[holder.Length] == Path.DirectorySeparatorChar)
+                || (holder.Length > 0 && holder[^1] == Path.DirectorySeparatorChar && directory.StartsWith(holder, comparison));
+        }
+
+        /// <summary>
+        /// A pattern as fast-glob 3.3.3's deep filter reads it to choose the directories its walk goes into
+        /// (<c>src/providers/matchers/partial.ts</c> and <c>matcher.ts</c>, read): its parts, and how many come before the
+        /// first that holds <c>**</c>, its first section; a pattern with no such part is complete.
+        /// </summary>
+        /// <param name="Parts">Each part as picomatch matches a name by it.</param>
+        /// <param name="Section">How many parts its first section holds.</param>
+        /// <param name="Complete">Whether no part holds <c>**</c>.</param>
+        private sealed record DeepPattern(IReadOnlyList<Regex> Parts, int Section, bool Complete)
+        {
+            /// <summary><paramref name="pattern"/>, one choice of its braces, as the deep filter reads it.</summary>
+            public static DeepPattern Of(string pattern)
+            {
+                var parts = pattern.Split('/');
+                var section = Array.FindIndex(parts, part => part.Contains(Globstar, StringComparison.Ordinal));
+
+                return new([.. parts.Select(part => LinearRegex.Compile("^" + Part(part, dot: false) + "$"))], section < 0 ? parts.Length : section, section < 0);
+            }
+
+            /// <summary>
+            /// Whether the deep filter takes the directory at <paramref name="path"/>: of the patterns that are not complete or
+            /// have more parts than it has levels, one not complete past its first section, or one each of whose first parts
+            /// matches its part.
+            /// </summary>
+            public static bool Takes(List<DeepPattern> deep, string path)
+            {
+                var parts = path.Split('/');
+
+                return deep.Exists(one => (!one.Complete || one.Parts.Count > parts.Length)
+                    && ((!one.Complete && parts.Length > one.Section) || parts.Select((part, at) => one.Parts[at].IsMatch(part)).All(matches => matches)));
+            }
+
+            /// <summary>Whether the deep filter takes every directory at any depth below <paramref name="path"/>: a pattern not complete is past its first section there.</summary>
+            public static bool Unbounded(List<DeepPattern> deep, string path)
+            {
+                var levels = path.Count(character => character == '/') + 1;
+
+                return deep.Exists(one => !one.Complete && levels > one.Section);
+            }
+        }
+
+        /// <summary>
+        /// The choices <paramref name="pattern"/>, as Cypress gives it, comes to as fast-glob reads them - a directory's every
+        /// file below it, its braces expanded, slashes run together read as one, a leading <c>./</c> passed over - or why it
+        /// is not read here, naming it as <paramref name="written"/>. Whether fast-glob expands braces before it parts the
+        /// choices of a pattern into walks and looks for some as files, or walks and matches the pattern as its braces stand
+        /// (<c>src/managers/tasks.ts</c>), was not read, so braces are read only where both come to the same
+        /// (<see cref="Braced"/>), and refused elsewhere.
+        /// </summary>
+        private static (IReadOnlyList<string>? Alternatives, string? Unread) Alternatives(SplitTests tests, string file, string written, string pattern, bool windows)
+        {
+            var writes = $"'{file}' writes the pattern '{written}', ";
+
+            if (pattern.AsSpan().IndexOfAny(Unread) >= 0)
+            {
+                return (null, $"{writes}whose {string.Join(", ", Unread.Where(character => pattern.Contains(character, StringComparison.Ordinal)).Select(character => $"'{character}'"))} Cypress reads as more than a character{WriteWithThose}");
+            }
+
+            // dir-glob: a pattern that names a directory below the start is Node's path.posix.join of it and '**'.
+            if (tests.Files.DirectoryExists(Path.Combine(tests.Start, pattern)))
+            {
+                pattern = Joined(pattern);
+            }
+
+            if (Expanded(pattern) is not { } expanded)
+            {
+                return (null, $"{writes}whose braces are not each a choice parted by ',' that holds no quote{WriteWithThose}");
+            }
+
+            if (expanded.Count > 1 && !Braced(pattern))
+            {
+                return (null, $"{writes}whose braces are not all in its last name after a '*' or '?' there, and how Cypress's search walks and matches braces elsewhere is not read here: write each choice as a pattern of its own");
+            }
+
+            var alternatives = new List<string>();
+
+            foreach (var one in expanded)
+            {
+                var alternative = OneSlash(one);
+
+                alternative = alternative.StartsWith("./", StringComparison.Ordinal) ? alternative[2..] : alternative;
+
+                if (alternative.StartsWith('/') || (windows && alternative.Length > 1 && char.IsAsciiLetter(alternative[0]) && alternative[1] == ':'))
+                {
+                    return (null, $"{writes}whose path begins at the root of the file system, and the spec files are found here by their paths from where the tests start: write it so");
+                }
+
+                if (alternative.Split('/').FirstOrDefault(part => part is "." or "..") is { } place)
+                {
+                    return (null, $"{writes}whose '{place}' names a directory by where it stands, and the spec files are found here by their paths from where the tests start: write it without");
+                }
+
+                if (alternative.Length > 0)
+                {
+                    alternatives.Add(alternative);
+                }
+            }
+
+            return (alternatives, null);
+        }
+
+        /// <summary>
+        /// Whether every brace of <paramref name="pattern"/> stands in its last name after a <c>*</c> or <c>?</c> there: so its
+        /// choices are each a glob of the same directories, walked from one directory by deep filters that take the same
+        /// directories however fast-glob parts them into walks, none looked for as a file, and a name's first <c>.</c> is
+        /// matched by them as by the pattern as its braces stand, the glob that may take it standing before them.
+        /// </summary>
+        private static bool Braced(string pattern)
+        {
+            var name = pattern.LastIndexOf('/') + 1;
+            var glob = pattern.AsSpan(name).IndexOfAny('*', '?');
+
+            return glob >= 0 && !pattern.AsSpan(0, name + glob).Contains('{');
+        }
+
+        /// <summary>
+        /// Node's <c>path.posix.join</c> of <paramref name="directory"/> and <c>**</c>, as dir-glob makes it of a pattern that
+        /// names a directory: its empty parts and <c>.</c> taken out, and each <c>..</c> with the part before it.
+        /// </summary>
+        private static string Joined(string directory)
+        {
+            var rooted = directory.StartsWith('/');
+            var parts = new List<string>();
+
+            foreach (var part in $"{directory}/{Globstar}".Split('/'))
+            {
+                if (part.Length == 0 || part == ".")
+                {
+                    continue;
+                }
+
+                if (part == ".." && parts.Count > 0 && parts[^1] != "..")
+                {
+                    parts.RemoveAt(parts.Count - 1);
+                }
+                else if (part != ".." || !rooted)
+                {
+                    parts.Add(part);
+                }
+            }
+
+            return (rooted ? "/" : string.Empty) + string.Join('/', parts);
+        }
+
+        /// <summary>
+        /// What fast-glob's brace expansion, micromatch's, makes of <paramref name="pattern"/>: each choice of each pair of
+        /// braces in turn, those inside them too; null where a brace is not one of a pair that holds a ',' at its own depth -
+        /// whose text, a range's too, the expansion reads otherwise - or a quote stands beside one, whose text it reads.
+        /// </summary>
+        private static List<string>? Expanded(string pattern)
+        {
+            var open = pattern.IndexOf('{', StringComparison.Ordinal);
+            var close = pattern.IndexOf('}', StringComparison.Ordinal);
+
+            if (open < 0 && close < 0)
+            {
+                return [pattern];
+            }
+
+            if (open < 0 || close < open || pattern.AsSpan().IndexOfAny('\'', '`') >= 0)
+            {
+                return null;
+            }
+
+            var items = new List<string>();
+            var depth = 0;
+            var from = open + 1;
+            var end = -1;
+
+            for (var at = open; at < pattern.Length && end < 0; at++)
             {
                 switch (pattern[at])
                 {
                     case '{':
-                        open++;
-                        text.Append("(?:");
+                        depth++;
                         break;
-                    case ',' when open > 0:
-                        text.Append('|');
-                        break;
-                    case '}' when open > 0:
-                        open--;
-                        text.Append(')');
-                        break;
-                    case '*':
-                        if (at + 1 < pattern.Length && pattern[at + 1] == '*')
+                    case '}':
+                        depth--;
+
+                        if (depth == 0)
                         {
-                            if (at + 2 < pattern.Length && pattern[at + 2] == '/')
-                            {
-                                // "**/" is any depth of directories, and none.
-                                text.Append("(?:.*/)?");
-                                at += 2;
-                            }
-                            else
-                            {
-                                text.Append(".*");
-                                at++;
-                            }
+                            items.Add(pattern[from..at]);
+                            end = at;
                         }
-                        else
-                        {
-                            text.Append("[^/]*");
-                        }
+
                         break;
-                    case '?':
-                        text.Append("[^/]");
-                        break;
-                    default:
-                        text.Append(Regex.Escape(pattern[at].ToString()));
+                    case ',' when depth == 1:
+                        items.Add(pattern[from..at]);
+                        from = at + 1;
                         break;
                 }
             }
 
+            if (end < 0 || items.Count < 2 || Expanded(pattern[(end + 1)..]) is not { } after)
+            {
+                return null;
+            }
+
+            var expanded = new List<string>();
+
+            foreach (var item in items)
+            {
+                if (Expanded(item) is not { } choices)
+                {
+                    return null;
+                }
+
+                expanded.AddRange(choices.SelectMany(choice => after.Select(rest => pattern[..open] + choice + rest)));
+            }
+
+            return expanded;
+        }
+
+        /// <summary><paramref name="pattern"/> with each run of slashes read as one, past its first character, as fast-glob reads it.</summary>
+        private static string OneSlash(string pattern)
+        {
+            var text = new System.Text.StringBuilder(pattern.Length);
+
+            foreach (var character in pattern)
+            {
+                if (character != '/' || text.Length < 2 || text[^1] != '/')
+                {
+                    text.Append(character);
+                }
+            }
+
+            return text.ToString();
+        }
+
+        /// <summary>Whether fast-glob reads <paramref name="pattern"/> as a glob, and walks for it, and not as a file's path.</summary>
+        private static bool IsDynamic(string pattern) => pattern.AsSpan().IndexOfAny('*', '?') >= 0;
+
+        /// <summary>
+        /// Where fast-glob walks from for <paramref name="pattern"/>: glob-parent's parent of it - its parts before its last,
+        /// up to the first that holds a <c>*</c>, or a <c>?</c> after <c>.</c> or <c>+</c>, the only one is-glob 4.0.3 reads as a
+        /// glob there - joined; empty for where the tests start.
+        /// </summary>
+        private static string Base(string pattern)
+        {
+            var parts = pattern.Split('/');
+            var kept = 0;
+
+            while (kept < parts.Length - 1 && !parts[kept].Contains('*', StringComparison.Ordinal) && !parts[kept].Contains(".?", StringComparison.Ordinal) && !parts[kept].Contains("+?", StringComparison.Ordinal))
+            {
+                kept++;
+            }
+
+            return string.Join('/', parts[..kept]);
+        }
+
+        /// <summary>Whether fast-glob's deep filter reads <paramref name="pattern"/>, an excluding one: one that ends with <c>/**</c>, or whose last part is no glob.</summary>
+        private static bool Deep(string pattern)
+            => pattern.EndsWith("/" + Globstar, StringComparison.Ordinal) || !IsDynamic(pattern[(pattern.LastIndexOf('/') + 1)..]);
+
+        /// <summary>
+        /// Whether a directory of <paramref name="path"/> below its first <paramref name="from"/> characters, where its walk
+        /// starts, matches one of <paramref name="notWalked"/>, which fast-glob does not walk into.
+        /// </summary>
+        private static bool Skipped(string path, int from, List<Regex> notWalked)
+        {
+            for (var slash = notWalked.Count == 0 ? -1 : path.IndexOf('/', from + 1); slash > 0; slash = path.IndexOf('/', slash + 1))
+            {
+                if (notWalked.Exists(pattern => pattern.IsMatch(path[..slash])))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// <paramref name="pattern"/>, one choice of its braces, as the regular expression picomatch 2.3.1 matches a path by,
+        /// anchored at both ends: with <paramref name="dot"/> false, no <c>*</c>, <c>?</c> or <c>**</c> is the first <c>.</c>
+        /// of a name (as its <c>test/dotfiles.js</c> holds it); <c>**</c> alone in its part any depth of names, the one it ends
+        /// a pattern with the directory before it too; globstars one after another one.
+        /// </summary>
+        private static string Expression(string pattern, bool dot)
+        {
+            var name = dot ? "[^/]+" : "[^/.][^/]*";
+            var parts = new List<string>();
+
+            foreach (var part in pattern.Split('/'))
+            {
+                if (part != Globstar || parts.Count == 0 || parts[^1] != Globstar)
+                {
+                    parts.Add(part);
+                }
+            }
+
+            var text = new System.Text.StringBuilder("^");
+
+            for (var at = 0; at < parts.Count; at++)
+            {
+                var last = at == parts.Count - 1;
+
+                if (parts[at] != Globstar)
+                {
+                    text.Append(Part(parts[at], dot)).Append(last ? string.Empty : "/");
+                }
+                else if (parts.Count == 1)
+                {
+                    text.Append(name + "(?:/" + name + ")*");
+                }
+                else if (last)
+                {
+                    text.Length--;
+                    text.Append("(?:/" + name + ")*");
+                }
+                else
+                {
+                    text.Append("(?:" + name + "/)*");
+                }
+            }
+
             return text.Append('$').ToString();
+        }
+
+        /// <summary>
+        /// A part of a pattern between its slashes, not <c>**</c> alone, as picomatch reads it: each run of <c>*</c> one, and with
+        /// <paramref name="dot"/> false a <c>*</c> or a <c>?</c> it begins with never a <c>.</c>.
+        /// </summary>
+        private static string Part(string part, bool dot)
+        {
+            var after = part.TrimStart('*');
+            var rest = Characters(after);
+
+            if (after.Length == part.Length)
+            {
+                return !dot && after.StartsWith('?') ? "[^/.]" + Characters(after[1..]) : rest;
+            }
+
+            if (dot)
+            {
+                return after.Length == 0 ? "[^/]+" : "[^/]*" + rest;
+            }
+
+            // The '*' it begins with takes a first character that is no '.', or none, and what follows begins with no '.'.
+            return after.Length == 0 ? "[^/.][^/]*"
+                : after[0] == '.' ? "[^/.][^/]*" + rest
+                : "(?:[^/.][^/]*" + rest + "|" + (after[0] == '?' ? "[^/.]" + Characters(after[1..]) : rest) + ")";
+        }
+
+        /// <summary>The characters of a part: each run of <c>*</c> any run of characters but <c>/</c>, <c>?</c> one, every other itself.</summary>
+        private static string Characters(string part)
+        {
+            var text = new System.Text.StringBuilder();
+
+            for (var at = 0; at < part.Length; at++)
+            {
+                if (part[at] == '*')
+                {
+                    text.Append("[^/]*");
+
+                    while (at + 1 < part.Length && part[at + 1] == '*')
+                    {
+                        at++;
+                    }
+                }
+                else
+                {
+                    text.Append(part[at] == '?' ? "[^/]" : Regex.Escape(part[at].ToString()));
+                }
+            }
+
+            return text.ToString();
         }
     }
 }

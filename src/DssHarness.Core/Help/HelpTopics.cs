@@ -81,7 +81,7 @@ public static partial class HelpTopics
         new("runners", ["runner", "actions"], "Predefined runners, action files and excused failures", RenderRunners),
         new("setups", ["setup", "set-up", "set-ups", "up", "down"], "Set-ups a run brings up around its work, and down after", RenderSetUps),
         new("verdicts", ["verdict"], "What each leg verdict means, and what to do about it", RenderVerdicts),
-        new("mutations", ["mutation", "check-mutations", "arms", "self-test"], "Mutation testing: the registry, its workers, and the self-test", RenderMutations),
+        new("mutations", ["mutation", "check-mutations", "arms", "self-test", "prove-affected-tests"], "Mutation testing: the registry, its workers, the self-test, and the proof of affected tests", RenderMutations),
         new("ci", ["check-ci-legs"], "How check-ci-legs finds a workflow's legs and budgets", RenderCi),
     ];
 

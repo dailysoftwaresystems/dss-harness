@@ -21,7 +21,7 @@ public sealed class AgentToolRegistryTests
             [
                 (AgentTools.ViewFile, false), (AgentTools.FindFiles, false), (AgentTools.SearchFiles, false), (AgentTools.ReadResult, false), (AgentTools.GitHistory, false), (AgentTools.HarnessRead, false),
                 (AgentTools.CreateFile, false), (AgentTools.ReplaceInFile, false), (AgentTools.InsertInFile, false), (AgentTools.CreateDirectory, false),
-                (AgentTools.DeleteFile, false), (AgentTools.DeleteDirectory, false), (AgentTools.MovePath, false), (AgentTools.RunCommand, false),
+                (AgentTools.DeleteFile, false), (AgentTools.DeleteDirectory, false), (AgentTools.MovePath, false),
                 (AgentTools.WebFetch, false), (AgentTools.WebSearch, false), (AgentGraphSupport.ToolName, true), (AgentMeasureSupport.ToolName, true),
                 (AgentLegCalls.BuildToolName, true), (AgentLegCalls.RunRunnerToolName, true),
             ],
@@ -47,6 +47,42 @@ public sealed class AgentToolRegistryTests
         Assert.Equal(
             [AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile, AgentGraphSupport.ToolName],
             AgentTools.Offered(ground with { Capabilities = [AgentCapability.Read] }, every).Select(tool => tool.Name));
+    }
+
+    /// <summary>
+    /// The run's graph is offered wherever the run gives it, whatever the step's capabilities - the operations it is given
+    /// chosen by them already - as before there was one registry; every other tool on a ground of its capability alone.
+    /// </summary>
+    [Fact]
+    public void TheGraph_IsOfferedWhereverTheRunGivesIt_WhateverTheStepsCapabilities()
+    {
+        using var root = new TempDirectory();
+        var graph = new AgentToolOffer { Graph = CodebaseGraphTool.Operations(write: false, narrow: false) };
+
+        foreach (var capability in AgentPolicyGround.EveryCapability)
+        {
+            var ground = PolicyGrounds.Of(root.Path, [root.Path], [root.Path], [], [], [], capabilities: [capability]);
+
+            Assert.Contains(AgentGraphSupport.ToolName, AgentTools.Offered(ground, graph).Select(tool => tool.Name));
+            Assert.DoesNotContain(AgentGraphSupport.ToolName, AgentTools.Offered(ground, new AgentToolOffer()).Select(tool => tool.Name));
+            Assert.All(AgentTools.Offered(ground, graph).Where(tool => !tool.OfTheRun), tool => Assert.Equal(capability, tool.Needs));
+        }
+    }
+
+    /// <summary>
+    /// A step whose reads are held to one root - the run's reporter and its report analyst, which build and test nothing -
+    /// is offered the reads a decision of a path holds alone: never git_history nor harness_read, which read a repository's
+    /// history and this tool's own state past that root.
+    /// </summary>
+    [Fact]
+    public void AStepHeldToOneRoot_IsOfferedNoToolThatReadsPastIt()
+    {
+        using var root = new TempDirectory();
+        var reporter = PolicyGrounds.Of(root.Path, [root.Path], [root.Path], [], [], [], reporterRoot: root.Path);
+
+        Assert.Equal(
+            [AgentTools.FindFiles, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile],
+            AgentTools.Offered(reporter, new AgentToolOffer()).Select(tool => tool.Name));
     }
 
     /// <summary>

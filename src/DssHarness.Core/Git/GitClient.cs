@@ -34,6 +34,11 @@ namespace DssHarness.Core.Git;
 /// The mirrors of the pinned trees, over which a question is asked instead of the tree (<see cref="GitMirrors"/>); the
 /// tool's own where left out.
 /// </param>
+/// <param name="filtersRun">
+/// Whether the filters the configuration names run where the repository's attributes name them: so for every git of the
+/// tool's, but those an agent's tools ask and those of a process an agent's tool started, which run none
+/// (<see cref="GitOwnSettings.NoFilters"/>).
+/// </param>
 public sealed partial class GitClient(
     IProcessRunner processRunner,
     IHarnessOutput output,
@@ -42,7 +47,8 @@ public sealed partial class GitClient(
     IFileSystem? fileSystem = null,
     IHostPlatform? platform = null,
     GitDirectoryPins? pins = null,
-    GitMirrors? mirrors = null) : IGitClient
+    GitMirrors? mirrors = null,
+    bool filtersRun = true) : IGitClient
 {
     private const string GitExecutable = "git";
 
@@ -89,6 +95,9 @@ public sealed partial class GitClient(
 
     /// <summary>The version the git this client runs names itself by, once read (<see cref="InstalledVersionAsync"/>).</summary>
     private string? _installed;
+
+    /// <summary>Whether the filters the configuration names run where the repository's attributes name them.</summary>
+    internal bool FiltersRun => filtersRun;
 
     public bool IsInstalled() => _processRunner.FindExecutable(GitExecutable) is not null;
 
@@ -1993,7 +2002,7 @@ public sealed partial class GitClient(
         var answers = await ReadBatchAsync(directory, [$"{commit}^{{commit}}", .. objects], what, store: null, cancellationToken)
             .ConfigureAwait(false);
 
-        CommitRead(answers[0], what);
+        CommitRead(answers[0]?.Type, what);
 
         return [.. answers.Skip(1).Select(answer => answer is { Type: "blob" } blob ? Decoded(blob.Content) : null)];
     }
@@ -2025,12 +2034,12 @@ public sealed partial class GitClient(
         Ensure(result, what);
 
         using var output = new StringReader(result.StandardOutput);
-        var answers = new BatchAnswers(output);
+        var answers = new GitBatchAnswers(output);
         var read = new List<(string Type, string Content)?>(names.Count);
 
         foreach (var _ in names)
         {
-            read.Add(await answers.NextAsync(cancellationToken).ConfigureAwait(false));
+            read.Add(await answers.NextWholeAsync(cancellationToken).ConfigureAwait(false));
         }
 
         return read;
@@ -2055,53 +2064,14 @@ public sealed partial class GitClient(
     }
 
     /// <summary>
-    /// Reads git's batch answers in order, from <paramref name="output"/> - the answer held whole, or the file git wrote it
-    /// to, read a piece at a time - its bytes carried one to a character: for each object asked about, its header, then as
-    /// many bytes as the header names, then a line break; or one line saying it names nothing. The one reading of them.
-    /// </summary>
-    private sealed class BatchAnswers(TextReader output)
-    {
-        /// <summary>The next object's type and bytes, or <see langword="null"/> when it names nothing.</summary>
-        /// <exception cref="HarnessException">git answered for fewer objects, or with fewer bytes, than it said.</exception>
-        public async ValueTask<(string Type, string Content)?> NextAsync(CancellationToken cancellationToken)
-        {
-            // A header never holds a line break: its name is an id, or a name git was handed on one line.
-            var header = (await output.ReadLineAsync(cancellationToken).ConfigureAwait(false) ?? throw Short()).Split(' ');
-
-            // '<object id> <type> <size>'; anything else - '<name> missing', '<name> ambiguous' -
-            // names nothing, and has no content after it.
-            if (header is not [var id, var type, var bytes]
-                || !id.All(char.IsAsciiHexDigit)
-                || !int.TryParse(bytes, NumberStyles.None, CultureInfo.InvariantCulture, out var size))
-            {
-                return null;
-            }
-
-            var content = new char[size];
-            var read = 0;
-
-            while (read < size)
-            {
-                var got = await output.ReadBlockAsync(content.AsMemory(read), cancellationToken).ConfigureAwait(false);
-                read += got > 0 ? got : throw Short();
-            }
-
-            return output.Read() == '\n' ? (type, new string(content)) : throw Short();
-        }
-
-        private static HarnessException Short()
-            => new(HarnessExit.CommandFailed, "git cat-file answered with less than it said it would.");
-    }
-
-    /// <summary>
     /// Refuses where the first answer of a batch - the commit its files are read at, asked first in the same process - is
     /// no commit: git answers "missing" for a commit it cannot read exactly as it does for a file that was not there, and
     /// an unreadable commit passed off as absent files would pass a check that read nothing.
     /// </summary>
     /// <exception cref="HarnessException">The commit could not be read (<see cref="HarnessExit.CommandFailed"/>).</exception>
-    private static void CommitRead((string Type, string Content)? answer, string what)
+    private static void CommitRead(string? type, string what)
     {
-        if (answer is not { Type: "commit" })
+        if (type != "commit")
         {
             throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: git cannot read that commit.");
         }
@@ -2242,7 +2212,8 @@ public sealed partial class GitClient(
         NestedRepository? nested = null,
         bool fetches = true,
         GitOver? over = null,
-        string? outputLog = null)
+        string? outputLog = null,
+        IReadOnlyList<(string Name, string Value)>? settings = null)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
@@ -2264,6 +2235,32 @@ public sealed partial class GitClient(
             say(theWorks);
 
             return new GitCommandResult(Refused, string.Empty, theWorks, TimedOut: false);
+        }
+
+        // A client that runs no filter gives every git it runs - but the question that reads which drivers the configuration
+        // names - the settings that keep each from running (GitOwnSettings.NoFilters), read of the same repository just
+        // before, so no driver the attributes name runs, whoever wrote them: where they could not be read, what git answered
+        // is the command's answer, and the command is not run.
+        if (!filtersRun && GitHooks.SubcommandAt(arguments) is >= 0 and var named && arguments[named] != "config")
+        {
+            var configured = await RunCoreAsync(
+                    directory,
+                    GitOwnSettings.ConfiguredFilters,
+                    echoOutput: false,
+                    indexFile: null,
+                    standardInput: null,
+                    cancellationToken,
+                    nested: nested,
+                    over: over)
+                .ConfigureAwait(false);
+
+            // 1 says that none is set.
+            if (configured is not { TimedOut: false, ExitCode: 0 or 1 })
+            {
+                return configured;
+            }
+
+            settings = [.. settings ?? [], .. GitOwnSettings.NoFilters(GitOwnSettings.FilterDrivers(configured.StandardOutput))];
         }
 
         // Cleared before every question, not only before every change. Each outranks the repository,
@@ -2389,6 +2386,12 @@ public sealed partial class GitClient(
             foreach (var (name, value) in hooks?.Values ?? values ?? new Dictionary<string, string>())
             {
                 environment[name] = value;
+            }
+
+            // Settings given whole, as git reads them from its environment: a filter's name or command may hold an equals sign.
+            if (settings is { Count: > 0 })
+            {
+                GitOwnSettings.Counted(environment, settings);
             }
 
             var request = new ProcessRequest

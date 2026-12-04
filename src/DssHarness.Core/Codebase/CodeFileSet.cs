@@ -54,6 +54,14 @@ public sealed record CodeFileSet(string Pattern)
     /// <summary>What the id of a set of embedded names begins with: a separator no pattern of paths begins with.</summary>
     private const string EmbeddedPrefix = CodeNodeKinds.Files + ":/";
 
+    /// <summary>Whether <paramref name="id"/> is the id of a set of files (<see cref="Id"/>), whether or not a view holds it.</summary>
+    /// <param name="id">A node's id.</param>
+    public static bool IsId(string id)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        return id.StartsWith(PathsPrefix, StringComparison.Ordinal);
+    }
+
     /// <summary>The set whose node is <paramref name="id"/> (<see cref="Id"/>).</summary>
     /// <param name="id">A set's id, whether or not a view holds it.</param>
     internal static CodeFileSet Of(string id)

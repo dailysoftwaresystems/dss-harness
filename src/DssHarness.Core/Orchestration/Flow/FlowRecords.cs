@@ -1048,7 +1048,7 @@ public sealed record FlowAffectedTestsFile(
         => Schema is not (1 or CurrentSchema) ? $"its schema is {Schema.ToString(CultureInfo.InvariantCulture)}, and this build reads 1 and {CurrentSchema.ToString(CultureInfo.InvariantCulture)}"
             : string.IsNullOrWhiteSpace(Run) ? "it names no run"
             : Entries.Select(entry => entry.Problem()).FirstOrDefault(problem => problem is not null) is { } problem ? problem
-            : Schema == 1 && Entries.FirstOrDefault(entry => entry.Item is not null || entry.Legs is not null || entry.Named.Count > 0 || entry.Untested.Count > 0 || entry.Nowhere.Count > 0) is { } later
+            : Schema == 1 && Entries.FirstOrDefault(entry => entry.Item is not null || entry.Legs is not null || entry.Unasked || entry.Named.Count > 0 || entry.Untested.Count > 0 || entry.Nowhere.Count > 0) is { } later
                 ? $"its schema is 1, and its entry '{later.Key}' says what only a record of schema {CurrentSchema.ToString(CultureInfo.InvariantCulture)} says"
             : Entries.GroupBy(entry => entry.Key, StringComparer.Ordinal).FirstOrDefault(key => key.Count() > 1) is { } twice
                 ? $"it holds the key '{twice.Key}' twice, and a key holds one entry"
@@ -1067,11 +1067,12 @@ public sealed record FlowAffectedTestsFile(
 
     /// <summary>
     /// What a step that runs the run's work items together runs, leg by leg: the one owner of how the entries of the record
-    /// join. Every leg is given every entry's names for every leg (<see cref="FlowAffectedTests.Everywhere"/>) and each
-    /// entry's choice on it; a leg any entry ran whole runs whole, and so does one an entry that chose leg by leg holds no
-    /// choice for - its step's leg ended before it chose, or never ran - for what that entry needed there is not known: the
-    /// union of a whole leg with anything is the whole leg, more tests and never fewer. Each such leg says which entries
-    /// leave it whole, and why.
+    /// join. Every leg is given every entry's names for every leg (<see cref="FlowAffectedTests.Everywhere"/>) and the units
+    /// of its listing each entry chose on it, each visit's joined; a leg any entry ran whole runs whole, and so does one an
+    /// entry that chose leg by leg holds no choice for now - its step's leg ended before it chose, or never ran, or the
+    /// newest visit of its steps owes it one (<see cref="Testing.Affected.AffectedLeg.Owed"/>) - for what that entry needs
+    /// there is not known: the union of a whole leg with anything is the whole leg, more tests and never fewer. Each such
+    /// leg says which entries leave it whole, and why.
     /// </summary>
     /// <param name="entries">The entries of a record of affected tests, in their order.</param>
     public static FlowAffectedTogether Together(IEnumerable<FlowAffectedTests> entries)
@@ -1093,9 +1094,12 @@ public sealed record FlowAffectedTogether(IReadOnlyList<FlowAffectedTests> Entri
 
     /// <summary>
     /// What <paramref name="leg"/> runs: every test of it, where an entry ran it whole or an entry that owes a choice leg by
-    /// leg holds none for it - its step's leg ended before it chose, ran every test as its filterWhen said, or was never one
-    /// of the step's legs - saying which and why, each entry once in the record's order; else every entry's names for every
-    /// leg and each one's units on it, each once in that order - none where nothing was kept for it.
+    /// leg holds none for it now - its step's leg ended before it chose, ran every test as its filterWhen said, was never one
+    /// of the step's legs, or the newest visit of its steps owes it one - saying which and why, each entry once in the
+    /// record's order; else the units of its listing each entry chose on it - not those its runner listed for a name, which
+    /// come back as the names given every leg - and every entry's names for every leg, each once in that order: two lists,
+    /// for a unit's name is its listing's key and a name given every leg is its runner's filter's, two languages the test
+    /// service holds apart (<see cref="Testing.Affected.AffectedTests.Kept"/>). None where nothing was kept for it.
     /// </summary>
     /// <param name="leg">The leg, as the configuration names it.</param>
     public Testing.Affected.AffectedTogether Of(string leg)
@@ -1104,10 +1108,11 @@ public sealed record FlowAffectedTogether(IReadOnlyList<FlowAffectedTests> Entri
 
         var whole = new List<string>();
         var units = new List<string>();
+        var named = new List<string>();
 
         foreach (var entry in Entries)
         {
-            units.AddRange(entry.Everywhere);
+            named.AddRange(entry.Everywhere);
 
             if (entry.Legs is not { } legs)
             {
@@ -1122,15 +1127,19 @@ public sealed record FlowAffectedTogether(IReadOnlyList<FlowAffectedTests> Entri
             {
                 whole.Add($"{entry.Said} ran it whole: {chosen.WholeBecause}");
             }
+            else if (chosen.Owed)
+            {
+                whole.Add($"{entry.Said} owes it a choice for its newest changes, so what it needs there now is not known");
+            }
             else
             {
-                units.AddRange(chosen.Names);
+                units.AddRange(chosen.Units.Where(unit => unit.Source != Testing.Affected.AffectedSources.Named).Select(unit => unit.Name));
             }
         }
 
         return whole.Count > 0
-            ? new([], string.Join("; ", whole))
-            : new([.. units.Distinct(StringComparer.Ordinal)], null);
+            ? new([], [], string.Join("; ", whole))
+            : new([.. units.Distinct(StringComparer.Ordinal)], [.. named.Distinct(StringComparer.Ordinal)], null);
     }
 }
 
@@ -1153,10 +1162,18 @@ public sealed record FlowAffectedTests(
     [property: JsonConverter(typeof(FlowTimeConverter))] DateTimeOffset At)
 {
     /// <summary>
-    /// The work item whose choice it is - the instance that first carried it, so two items of one name never share an
-    /// entry - or <see langword="null"/> for a step's filter's units kept under its key.
+    /// The work item it is of - the instance that first carried it, so two items of one name never share an entry: the
+    /// item whose choice it is, or the item of the step whose filter's units it keeps under the key that step filled;
+    /// <see langword="null"/> for a step of no work item's, and for a filter's units a record of release 0.7.2 kept.
     /// </summary>
     public string? Item { get; init; }
+
+    /// <summary>
+    /// Whether it is a work item's choice, kept under the item itself (<see cref="Item"/>), rather than a step's filter's
+    /// units kept under the key the step filled: the one owner of which of the two an entry is.
+    /// </summary>
+    [JsonIgnore]
+    public bool Chosen => Item is { } item && string.Equals(Key, item, StringComparison.Ordinal);
 
     /// <summary>The item's name as the step's <c>affected</c> filled it, for a reader; never a key. <see langword="null"/> where none was given.</summary>
     public string? Name { get; init; }
@@ -1170,12 +1187,21 @@ public sealed record FlowAffectedTests(
 
     /// <summary>
     /// What each leg of the item's test steps chose, merged visit by visit and never shrunk - a unit once chosen stays, and a
-    /// leg once run whole stays whole - each leg once, in the order first chosen; <c>[]</c> where the item's step chose on no
-    /// leg yet - kept so as its step starts, so one that ends before it answers leaves every leg owed. <see langword="null"/>
-    /// where no leg owes a choice: a step's filter's units, which are names for every leg, or an item whose changes reach
-    /// nothing on any leg.
+    /// leg once run whole stays whole - each leg once, in the order first chosen, one the newest visit owes a choice marked so
+    /// (<see cref="Testing.Affected.AffectedLeg.Owed"/>) until a later answer chooses on it; <c>[]</c> where the item's step
+    /// chose on no leg yet - kept so as its step starts, so one that ends before it answers leaves every leg owed.
+    /// <see langword="null"/> where no leg owes a choice: a step's filter's units, which are names for every leg; an item
+    /// whose changes reach nothing on any leg; and an item no step has asked of yet (<see cref="Unasked"/>).
     /// </summary>
     public IReadOnlyList<Testing.Affected.AffectedLeg>? Legs { get; init; }
+
+    /// <summary>
+    /// Whether it is a work item's entry no test step of the item has asked of its changes yet: made to keep the units a check
+    /// named for it (<c>KeepNamed</c>) - under <c>filterFrom: named</c>, or before the item's step asks - so it says nothing
+    /// of what its changes reach. The item's first ask makes it false.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Unasked { get; init; }
 
     /// <summary>Each change of the item the graph read in full that reaches no test and meets no doubt, with what it reached, as its newest ask said: what the checks judge.</summary>
     public IReadOnlyList<Testing.Affected.AffectedUntested> Untested { get; init; } = [];
@@ -1192,19 +1218,45 @@ public sealed record FlowAffectedTests(
 
     /// <summary>How a leg's line names it: the work item, by its name where it has one, or the key a step kept units under.</summary>
     [JsonIgnore]
-    public string Said => Item is { } item ? Name is { Length: > 0 } name ? $"work item '{name}' ({item})" : $"work item '{item}'" : $"'{Key}'";
+    public string Said => Chosen ? Name is { Length: > 0 } name ? $"work item '{name}' ({Item})" : $"work item '{Item}'" : $"'{Key}'";
 
     /// <summary>
-    /// The units a check named for the work item that no leg chose for its changes or a doubt, each once in the order
-    /// named - what the codebase graph missed, as the check that named them judged: each runs, named, and nothing the graph
-    /// reached held it. None where no leg chose yet, and none a leg ran whole, for what the graph chose there is not known.
+    /// The units a check named for the work item of which some leg's runner listed a unit that only the name chose - no
+    /// change and no doubt did - each once in the order named: what the codebase graph missed, as the check that named it
+    /// judged. Held like with like: the name to the units of the leg's listing its runner listed for it
+    /// (<see cref="Testing.Affected.AffectedLeg.NamedUnits"/>), and those to what chose them - never a name to a unit's name,
+    /// another language for most runners. A name its runner lists nothing for ran nowhere, and is no miss; one of which
+    /// that is not known is said nowhere here. None where no leg chose yet, a leg ran whole, or the newest visit owes a
+    /// leg a choice, for what the graph chose there is not known. Linear: each leg's units and names read once.
     /// </summary>
     [JsonIgnore]
     public IReadOnlyList<string> Missed
-        => Legs is not [_, ..] legs || legs.Any(leg => leg.Whole)
-            ? []
-            : [.. Named.Where(named => named.By == Testing.Affected.AffectedNamers.Check).Select(named => named.Unit).Distinct(StringComparer.Ordinal)
-                .Where(unit => !legs.Any(leg => leg.Units.Any(chosen => chosen.Name == unit && chosen.Source != Testing.Affected.AffectedSources.Named)))];
+    {
+        get
+        {
+            if (Legs is not [_, ..] legs || legs.Any(leg => leg.Whole || leg.Owed))
+            {
+                return [];
+            }
+
+            var missed = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var leg in legs)
+            {
+                var byNameAlone = leg.Units.Where(unit => unit.Source == Testing.Affected.AffectedSources.Named).Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal);
+
+                foreach (var named in leg.NamedUnits)
+                {
+                    if (named.Chose.Any(byNameAlone.Contains))
+                    {
+                        missed.Add(named.Unit);
+                    }
+                }
+            }
+
+            return [.. Named.Where(named => named.By == Testing.Affected.AffectedNamers.Check).Select(named => named.Unit).Distinct(StringComparer.Ordinal).Where(missed.Contains)];
+        }
+    }
 
     /// <summary>
     /// What it says, whole, for a reader of the run - a review of its work item, the self-audit: the units it gives every
@@ -1227,9 +1279,13 @@ public sealed record FlowAffectedTests(
             said.Add($"named for it: {string.Join(", ", Named.Select(named => $"{named.Unit} (by {named.By})"))}");
         }
 
-        if (Item is not null)
+        if (Chosen)
         {
-            if (Legs is null)
+            if (Unasked)
+            {
+                said.Add("no test step of it has asked what its changes reach, so nothing is said of them");
+            }
+            else if (Legs is null)
             {
                 said.Add("no leg owes it a choice: its changes reach no test and leave none in doubt");
             }
@@ -1240,7 +1296,9 @@ public sealed record FlowAffectedTests(
 
             foreach (var leg in Legs ?? [])
             {
-                said.Add($"leg '{leg.Leg}': {leg.Describe()}");
+                said.Add(leg.Owed
+                    ? $"leg '{leg.Leg}': its newest visit owes it a choice, so what it needs there now is not known and it runs whole at the gate; before, {leg.Describe()}"
+                    : $"leg '{leg.Leg}': {leg.Describe()}");
                 said.AddRange(leg.Doubts.Where(doubt => !doubt.Unbounded).Select(doubt => $"leg '{leg.Leg}' runs more for a doubt, {doubt.Said}"));
             }
         }
@@ -1257,26 +1315,44 @@ public sealed record FlowAffectedTests(
     }
 
     /// <summary>
-    /// It with <paramref name="later"/>, a later visit's of the same entry, joined in: never smaller. Every unit and every
-    /// name stays, each once in the order first kept; each leg's choice is joined to the newest one's
-    /// (<see cref="Joined(Testing.Affected.AffectedLeg, Testing.Affected.AffectedLeg)"/>), a leg only one chose kept as
-    /// that one chose it; and where the later visit owes no leg a choice - its item's changes reach nothing, asked of every
-    /// change the item made - an entry that holds no leg's choice yet owes none either, for nothing chosen is lost. What is
-    /// untested, and what ran nowhere, are the newest's; who kept it and when, the newest's.
+    /// It with <paramref name="later"/>, a later visit's of the same entry, joined in: never smaller, and never narrower than
+    /// what the later visit knows. Every unit and every name stays, each once in the order first kept; each leg the later
+    /// visit chose on is joined to the newest choice (<see cref="Joined(Testing.Affected.AffectedLeg, Testing.Affected.AffectedLeg)"/>),
+    /// and owes nothing; each leg it did not choose on - it owes every leg as its step starts (<c>[]</c>), and a leg that
+    /// ended before it chose is missing from its answer - keeps what earlier visits chose, for the record, and is owed
+    /// (<see cref="Testing.Affected.AffectedLeg.Owed"/>): the item's changes grew since, and what they need there is not
+    /// known, so the run's gate runs it whole until a later answer chooses on it. Where the later visit owes no leg a
+    /// choice - its item's changes reach nothing, asked of every change the item made - no leg is owed, and an entry that
+    /// holds no leg's choice yet owes none either, for nothing chosen is lost. Whether it was ever asked is the asked one's;
+    /// what is untested, and what ran nowhere, are the newest's; who kept it and when, the newest's. Linear in its legs.
     /// </summary>
     /// <param name="later">The same entry as a later visit keeps it.</param>
     public FlowAffectedTests With(FlowAffectedTests later)
     {
         ArgumentNullException.ThrowIfNull(later);
 
-        IReadOnlyList<Testing.Affected.AffectedLeg>? legs = Legs is null && later.Legs is null
-            ? null
-            : [.. (Legs ?? []).Select(earlier => (later.Legs ?? []).FirstOrDefault(newer => string.Equals(newer.Leg, earlier.Leg, StringComparison.Ordinal)) is { } newer ? Joined(earlier, newer) : earlier),
-                .. (later.Legs ?? []).Where(newer => !(Legs ?? []).Any(earlier => string.Equals(earlier.Leg, newer.Leg, StringComparison.Ordinal)))];
+        IReadOnlyList<Testing.Affected.AffectedLeg>? legs = null;
 
-        if (later.Legs is null && legs is [])
+        if (Legs is not null || later.Legs is not null)
         {
-            legs = null;
+            var newer = new Dictionary<string, Testing.Affected.AffectedLeg>(StringComparer.Ordinal);
+
+            foreach (var leg in later.Legs ?? [])
+            {
+                newer.TryAdd(leg.Leg, leg);
+            }
+
+            var earlier = new HashSet<string>(StringComparer.Ordinal);
+            var joined = new List<Testing.Affected.AffectedLeg>();
+
+            foreach (var leg in Legs ?? [])
+            {
+                earlier.Add(leg.Leg);
+                joined.Add(newer.TryGetValue(leg.Leg, out var chosen) ? Joined(leg, chosen) : leg with { Owed = later.Legs is not null });
+            }
+
+            joined.AddRange((later.Legs ?? []).Where(leg => !earlier.Contains(leg.Leg)));
+            legs = later.Legs is null && joined.Count == 0 ? null : joined;
         }
 
         return later with
@@ -1286,6 +1362,7 @@ public sealed record FlowAffectedTests(
             Name = later.Name ?? Name,
             Named = NamedWith(later.Named),
             Legs = legs,
+            Unasked = Unasked && later.Unasked,
         };
     }
 
@@ -1313,8 +1390,9 @@ public sealed record FlowAffectedTests(
     /// <summary>
     /// One leg's choice of an earlier visit joined to a later one's, never smaller: whole where either ran it whole - why
     /// the newest whole one ran it so, the union of a whole leg with anything being the whole leg - and otherwise every unit
-    /// either chose, each once, the newest's own account of each it chose; its doubts each once; what was listed, and the
-    /// rest, the newest's.
+    /// either chose, each once, the newest's own account of each it chose; its doubts each once; what each name named for
+    /// the item chose, each name the newest's; owed no more, for the later one chose; what was listed, and the rest, the
+    /// newest's.
     /// </summary>
     /// <param name="earlier">The earlier visit's choice.</param>
     /// <param name="later">The later visit's choice of the same leg.</param>
@@ -1332,6 +1410,8 @@ public sealed record FlowAffectedTests(
             Whole = whole,
             WholeBecause = !whole ? null : later.Whole ? later.WholeBecause : earlier.WholeBecause,
             Programs = [.. later.Programs.Concat(earlier.Programs).Distinct(StringComparer.Ordinal)],
+            NamedUnits = [.. later.NamedUnits.Concat(earlier.NamedUnits).DistinctBy(named => named.Unit, StringComparer.Ordinal)],
+            Owed = false,
         };
     }
 
@@ -1385,11 +1465,11 @@ public sealed record PreExistingIssue(
 /// <summary>The proof of a pre-existing issue: what the triage read or ran on the base commit.</summary>
 /// <param name="Kind">What the proof is: <c>read</c> or <c>ran</c>.</param>
 /// <param name="At">The commit it was made on.</param>
-/// <param name="File">The file it read; null where it ran a command.</param>
-/// <param name="Lines">The lines it read, as a range; null where it ran a command.</param>
-/// <param name="Quote">What the lines say, whole, however long; null where it ran a command.</param>
-/// <param name="Command">The command it ran; null where it read.</param>
-/// <param name="Output">What the command said, whole, however long; null where it read.</param>
+/// <param name="File">The file it read; null where it ran.</param>
+/// <param name="Lines">The lines it read, as a range; null where it ran.</param>
+/// <param name="Quote">What the lines say, whole, however long; null where it ran.</param>
+/// <param name="Command">The call it made - its tool and its input, a history read or a leg tool's - or, in a record an older tool wrote, the command it ran; null where it read.</param>
+/// <param name="Output">What the call answered, whole, however long; null where it read.</param>
 public sealed record PreExistingProof(string Kind, string At, string? File = null, string? Lines = null, string? Quote = null, string? Command = null, string? Output = null)
 {
     /// <summary>What is wrong with this proof; null when nothing is. A quote or an output is never wrong for its length: a proof is kept whole.</summary>
@@ -1397,7 +1477,7 @@ public sealed record PreExistingProof(string Kind, string At, string? File = nul
         => Kind is not ("read" or "ran") ? $"'{Kind}' is not what a proof is"
             : string.IsNullOrWhiteSpace(At) ? "it says no commit it was made on"
             : Kind == "read" && (string.IsNullOrWhiteSpace(File) || string.IsNullOrWhiteSpace(Lines) || string.IsNullOrWhiteSpace(Quote)) ? "a proof that reads names the file, the lines and what they say"
-            : Kind == "ran" && (string.IsNullOrWhiteSpace(Command) || string.IsNullOrWhiteSpace(Output)) ? "a proof that runs names the command and what it said"
+            : Kind == "ran" && (string.IsNullOrWhiteSpace(Command) || string.IsNullOrWhiteSpace(Output)) ? "a proof that runs names the call and what it answered"
             : null;
 }
 

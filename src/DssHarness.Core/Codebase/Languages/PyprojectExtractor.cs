@@ -239,17 +239,19 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     /// <summary>
     /// The tables a file pytest reads its options from holds them in, by the name <paramref name="claimed"/> the file is claimed by
     /// (in lower case), each by its keys - an INI file's by its section's name - as pytest's <c>config/findpaths.py</c>
-    /// (<c>load_config_dict_from_file</c>) looks for them, by the file's extension: a pyproject.toml's
-    /// <c>[tool.pytest.ini_options]</c> and its native <c>[tool.pytest]</c>; a pytest.toml's and a .pytest.toml's <c>[pytest]</c>,
-    /// and so another TOML file's a workflow's claims give the reader; an INI file's - a pytest.ini's, a .pytest.ini's, a
+    /// (<c>load_config_dict_from_file</c>) looks for them, by the file's name and extension: a pytest.toml's and a .pytest.toml's
+    /// <c>[pytest]</c>, by their names alone; any other TOML file's - a pyproject.toml's, and one of another name a workflow's
+    /// claims give the reader, which a run is handed by <c>-c</c> - <c>[tool.pytest.ini_options]</c> and the native
+    /// <c>[tool.pytest]</c>, read the pyproject way, never <c>[pytest]</c>; an INI file's - a pytest.ini's, a .pytest.ini's, a
     /// tox.ini's - <c>[pytest]</c> alone, never <c>[tool:pytest]</c>; a .cfg file's - a setup.cfg's - <c>[tool:pytest]</c> alone;
     /// and none of a file of any other extension, of which pytest reads nothing.
     /// </summary>
     private static string[][] PytestTables(string claimed) => claimed switch
     {
-        "pyproject.toml" => [["tool", "pytest", "ini_options"], ["tool", "pytest"]],
+        "pytest.toml" or ".pytest.toml" => [["pytest"]],
+        _ when claimed.EndsWith(".toml", StringComparison.Ordinal) => [["tool", "pytest", "ini_options"], ["tool", "pytest"]],
         _ when claimed.EndsWith(".cfg", StringComparison.Ordinal) => [["tool:pytest"]],
-        _ when claimed.EndsWith(".ini", StringComparison.Ordinal) || claimed.EndsWith(".toml", StringComparison.Ordinal) => [["pytest"]],
+        _ when claimed.EndsWith(".ini", StringComparison.Ordinal) => [["pytest"]],
         _ => [],
     };
 

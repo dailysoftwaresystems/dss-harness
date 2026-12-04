@@ -362,7 +362,10 @@ public enum AgentCapability
     /// <summary>Write and edit files.</summary>
     Write,
 
-    /// <summary>Run commands.</summary>
+    /// <summary>
+    /// Build, test and run what the repository declares, through the harness's leg tools: no agent runs a command of its
+    /// own.
+    /// </summary>
     Run,
 
     /// <summary>Search the web and fetch its pages.</summary>
@@ -618,9 +621,9 @@ public sealed record AgentStepRequest(
 
     /// <summary>
     /// The run's leg tools, where it is given them - a repository that declares legs gives them to each reason step and
-    /// each side-task whose agent runs (<see cref="AgentLegs.OfferedOn"/>): <c>measure</c>, <c>build_leg</c> and, where it
-    /// declares runners too, <c>run_runner</c>, which the runtime offers among the harness's own, each run as a leg step's
-    /// legs are, where the agent works. Null where none is given.
+    /// each side-task whose ground their rows of the registry give them to (<see cref="Runtime.AgentTools.GivenOn(Policy.AgentPolicyGround, string)"/>):
+    /// <c>measure</c>, <c>build_leg</c> and, where it declares runners too, <c>run_runner</c>, which the runtime offers
+    /// among the harness's own, each run as a leg step's legs are, where the agent works. Null where none is given.
     /// </summary>
     public AgentLegs? Legs { get; init; }
 
@@ -693,10 +696,10 @@ public sealed record AgentStepRequest(
     public IReadOnlyList<string> Withheld { get; init; } = [];
 
     /// <summary>
-    /// What the configuration says of the agent's commands - the names a child is given back, and their times - as the step's
-    /// ground carries it (<see cref="Policy.AgentPolicyGround.Commands"/>); the defaults where the step has none.
+    /// What the configuration says of the agent's children - the names a child is given back - as the step's ground carries
+    /// it (<see cref="Policy.AgentPolicyGround.Child"/>); the defaults where the step has none.
     /// </summary>
-    public AgentCommandSettings Commands => Ground?.Commands ?? AgentCommandSettings.Default;
+    public AgentChildSettings Child => Ground?.Child ?? AgentChildSettings.Default;
 
     /// <summary>
     /// How many times a failed agent is asked again on its model before the step moves to the next model of its order,
@@ -889,9 +892,10 @@ public sealed record AgentRun(
 
     /// <summary>
     /// The run's leg tools, where it is given them - a repository that declares legs gives them to each reason step and
-    /// each side-task whose agent runs: <c>measure</c>, <c>build_leg</c> and, where it declares runners too,
-    /// <c>run_runner</c>, which the runtime offers among the harness's own, and the Claude Code client serves from it, on a ground that runs alone
-    /// (<see cref="AgentLegs.OfferedOn"/>), each run as a leg step's legs are, where the agent works. Null where none is given.
+    /// each side-task whose ground their rows of the registry give them to (<see cref="Runtime.AgentTools.GivenOn(Policy.AgentPolicyGround, string)"/>):
+    /// <c>measure</c>, <c>build_leg</c> and, where it declares runners too, <c>run_runner</c>, which the runtime offers
+    /// among the harness's own and the Claude Code client serves from it, each run as a leg step's legs are, where the
+    /// agent works. Null where none is given.
     /// </summary>
     public AgentLegs? Legs { get; init; }
 
@@ -920,8 +924,8 @@ public sealed record AgentRun(
     /// </summary>
     public string? CodebaseChanges { get; init; }
 
-    /// <summary>What the configuration says of the agent's commands: the names a child is given back, and their times.</summary>
-    public AgentCommandSettings Commands { get; init; } = AgentCommandSettings.Default;
+    /// <summary>What the configuration says of the agent's children: the names a child is given back.</summary>
+    public AgentChildSettings Child { get; init; } = AgentChildSettings.Default;
 
     /// <summary>The web search the agent is given: its sources, bounds and keys; <see langword="null"/> where it searches none.</summary>
     public AgentWebSearch? WebSearch { get; init; }
@@ -1034,7 +1038,7 @@ public sealed record AgentEntries(Configuration.AgentProviderConfig Provider, Co
 /// <summary>
 /// The codebase graph a run is given with: its <see cref="Runtime.CodebaseGraphTool">graph tool</see>, offered by the
 /// tool runtime among the harness's own tools on every client, each of its calls recorded where the run's graph lines
-/// are kept, and its graph synced after each of the run's writes and commands, on every client
+/// are kept, and its graph synced after each of the run's writes and writing runners, on every client
 /// (<see cref="Runtime.AfterWrites.FollowAsync"/>) - a side-task's own under its records, unlimited (every operation the
 /// client serves, no narrowing), a reason step's the run's own, scoped to its view, its operations and its narrowing of
 /// reads said by its step (<c>graph</c> and <c>graphReads</c>).
@@ -1045,7 +1049,7 @@ public sealed record AgentEntries(Configuration.AgentProviderConfig Provider, Co
 /// </param>
 /// <param name="Recorded">Told of each line the graph leaves - a call, an escape, a whole read answered with the file's outline - where the run keeps them; null where it keeps none.</param>
 /// <param name="AfterWriteAsync">
-/// Syncs the graph by what a write or a command of the run's wrote, and makes <paramref name="Tool"/> answer from the view
+/// Syncs the graph by what a write or a writing runner of the run's wrote, and makes <paramref name="Tool"/> answer from the view
 /// it leaves (<see cref="Runtime.AfterWrites.SyncGraphAsync"/>); null where nothing syncs.
 /// </param>
 /// <param name="Operations">The operations the run's step is given; null where it is given every one (a side-task's).</param>
@@ -1067,7 +1071,7 @@ public sealed record AgentGraphSupport(
 /// <summary>
 /// The run's measure tool: how an agent measures a neighbour of a class it closes - one cell of the universe, on one of
 /// the run's legs - through the test service, as a leg step's legs are run, where the agent works; one of the run's leg
-/// tools (<see cref="AgentLegs.Measure"/>), given by their one rule (<see cref="AgentLegs.OfferedOn"/>). Each call is a
+/// tools (<see cref="AgentLegs.Measure"/>), given where its row of the registry gives it (<see cref="Runtime.AgentTools.GivenOn(Policy.AgentPolicyGround, string)"/>). Each call is a
 /// tool call of the run's stored stream, kept under the call's own id in the step's directory (<see cref="RecordsOf"/>)
 /// with what it answered (<see cref="RecordOf"/>) - and that id is what a closure record's <c>measuredBy</c> cites, on
 /// every client alike.
@@ -1090,7 +1094,8 @@ public static class AgentMeasureSupport
         + "passed where the leg passed, failed where its build or its tests failed. Anything else is answered unmeasured, with the reason - "
         + "a leg that is not declared, a configuration the leg does not build, a leg refused, skipped or stopped, a filter that matched no test - "
         + "for nothing of the cell was measured. A failed leg's answer holds red: the phase that did not pass, the digest of what it printed with the "
-        + "lines it does not hold, and its log where you may read it. The answer names where the run's records are. The id of the call is what your record's measuredBy cites.";
+        + "lines it does not hold, and its log where you may read it; a leg that neither passed nor failed holds the same as unpassed. "
+        + "The answer names where the run's records are. The id of the call is what your record's measuredBy cites.";
 
     /// <summary>What the tool asks, as its input schema says it.</summary>
     public const string Asked =
@@ -1126,7 +1131,8 @@ public static class AgentMeasureSupport
     /// <summary>
     /// What <paramref name="call"/> answered, as the agent is given it and its records keep it: the call's leg, variant,
     /// filter and cell said back with its result (<see cref="AgentMeasureAnswer.Result"/>), the verdict, detail and reason
-    /// where there are any, a red leg's entry as a leg step hands it (<see cref="AgentMeasureAnswer.Red"/>), where the run's
+    /// where there are any, a red leg's entry as a leg step hands it (<see cref="AgentMeasureAnswer.Red"/>) or the same entry
+    /// of a leg that neither passed nor is red (<see cref="AgentMeasureAnswer.Unpassed"/>), where the run's
     /// records are where a run was made, and where the call's own are.
     /// </summary>
     /// <param name="call">The call, as the agent made it.</param>
@@ -1163,6 +1169,11 @@ public static class AgentMeasureSupport
         if (answer.Red is { } red)
         {
             said["red"] = red.DeepClone();
+        }
+
+        if (answer.Unpassed is { } unpassed)
+        {
+            said["unpassed"] = unpassed.DeepClone();
         }
 
         if (answer.RunDirectory is { Length: > 0 } run)
@@ -1223,6 +1234,13 @@ public sealed record AgentMeasureCall(string Id, string Leg, string Variant, str
 {
     /// <summary>Whether the agent may read a file, by its path: a red leg's log is named in the answer only where it may - none where no reader is given (<see cref="AgentLegCalls.ReadsNothing"/>).</summary>
     public Func<string, bool> Reads { get; init; } = AgentLegCalls.ReadsNothing;
+
+    /// <summary>
+    /// What the call's legs hold of the main tree once each that works in it is admitted, for its work - a side-task's
+    /// hold of the main tree's write lock, handed by its runtime (<see cref="Runs.LegRunRequest.TreeHold"/>) - or
+    /// <see langword="null"/> where they hold nothing of it: a step's agent's legs work in its own tree.
+    /// </summary>
+    public Func<CancellationToken, Task<IDisposable?>>? HoldTree { get; init; }
 }
 
 /// <summary>
@@ -1248,6 +1266,14 @@ public sealed record AgentMeasureAnswer(bool Measured, bool Passed, string Verdi
     /// the leg is not red.
     /// </summary>
     public System.Text.Json.Nodes.JsonObject? Red { get; init; }
+
+    /// <summary>
+    /// What the leg showed where it neither passed nor is red - it reached no verdict of its own, or it failed in a way that
+    /// is no finding about the code - by the owner of a red leg's entry (<see cref="Orchestration.Flow.LegRedEntry.Unpassed"/>):
+    /// the phase it ended in, the digest of what it printed with the lines it does not hold, and its log where the agent may
+    /// read it; null where the leg passed, is red, or no leg ran.
+    /// </summary>
+    public System.Text.Json.Nodes.JsonObject? Unpassed { get; init; }
 
     /// <summary>The call's result, as its answer and its record spell it: <c>unmeasured</c>, <c>passed</c> or <c>failed</c>.</summary>
     public string Result => !Measured ? Results[2] : Passed ? Results[0] : Results[1];

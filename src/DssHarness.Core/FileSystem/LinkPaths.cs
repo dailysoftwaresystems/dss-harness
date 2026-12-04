@@ -26,10 +26,8 @@ public static class LinkPaths
     /// Where the system itself is asked to follow the path, its own bound on a chain of links is its fact, met there.
     /// </remarks>
     /// <param name="path">The path.</param>
-    /// <exception cref="IOException">
-    /// A link could not be read, or leads to no place that can be followed, or the links along the path lead back to one of
-    /// themselves.
-    /// </exception>
+    /// <exception cref="IOException">A link could not be read, or leads to no place that can be followed.</exception>
+    /// <exception cref="LinkCycleException">The links along the path lead back to one of themselves.</exception>
     public static string Resolve(string path) => new LinkWalk(new Dictionary<string, LinkWalk.Place>(StringComparer.Ordinal)).To(path).Path;
 
     /// <summary>What the link at <paramref name="path"/> says it leads to: the one reader of it. Null where no link is there.</summary>

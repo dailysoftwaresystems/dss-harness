@@ -80,7 +80,7 @@ public static partial class HelpTopics
         builder.AppendLine($"The folder is copied whole into what the step's agent is handed, the step's own {OrchestratorLayout.HandedDirectoryName}/skills/<name>/,");
         builder.AppendLine("in place of any earlier copy; that path is the directory the text states and what");
         builder.AppendLine("${CLAUDE_SKILL_DIR} becomes. It is a root the agent reads, on every client, which the tool alone");
-        builder.AppendLine("writes, through no link - never the agent's work directory, where its commands write.");
+        builder.AppendLine("writes, through no link - never the agent's work directory, which it writes.");
         builder.AppendLine($"A folder that holds a link, more than {AgentSkills.FileLimit} files or more than 16 MB is");
         builder.AppendLine("refused. The step's record names every skill it was given, each once over its attempts - its");
         builder.AppendLine("step.json skills[], and its stream's sessionStarted event - with each one's place, its");
@@ -97,9 +97,12 @@ public static partial class HelpTopics
         builder.AppendLine("                  offers a skill, and a placeholder names it outright");
         builder.AppendLine("  allowed-tools   honoured as what the skill needs: each tool it names must be one the");
         builder.AppendLine("                  step's agent has, by the one table of Claude Code's tools for each");
-        builder.AppendLine("                  capability (Read: read, Edit: write, Bash: run; an MCP tool, the sub-agent");
-        builder.AppendLine("                  tool and the skill tool are named by none). It grants nothing: what an");
-        builder.AppendLine("                  agent may do is its definition's and the policy's");
+        builder.AppendLine("                  capability (Read: read, Edit: write; an MCP tool, the sub-agent tool and");
+        builder.AppendLine("                  the skill tool are named by none). It grants nothing: what an agent may");
+        builder.AppendLine("                  do is its definition's and the policy's. Bash, bare or narrowed, is");
+        builder.AppendLine("                  refused wherever the skill is read: no agent runs a command - the leg");
+        builder.AppendLine($"                  tools, {Agents.AgentMeasureSupport.ToolName}, {Agents.AgentLegCalls.BuildToolName} and {Agents.AgentLegCalls.RunRunnerToolName}, build, test and run what");
+        builder.AppendLine("                  config.json declares");
         builder.AppendLine("  shell           nothing to do: it chooses the shell of a command run when a skill is");
         builder.AppendLine("                  loaded, which is refused in itself");
         builder.AppendLine("  model, effort, context, agent, background, hooks, disallowed-tools");
