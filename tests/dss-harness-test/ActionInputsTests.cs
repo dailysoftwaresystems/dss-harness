@@ -485,6 +485,136 @@ public sealed class ActionInputsTests
     }
 
     /// <summary>
+    /// An agent's value never stands in a place that chooses what runs past the program and the script: (1) a variable's
+    /// name, and the value of one the cited table of the variables that choose what runs names - one of a family a program
+    /// reads as its own that the table does not name refused as unread, the table's own value of such a family and a
+    /// variable of no family taken; (2) each package an install takes, npm's, pip's and Python's pip module's; (3) where an
+    /// interpreter takes the code it runs from, php -c's and node --env-file's; (4) the categories python -W imports; (5)
+    /// each file a test runner runs, deno test's after its first and each node --test runs; (6) what a program a package
+    /// runner runs by its name runs in turn, npx env's program and the variables it gives it; (7) fish's script and script
+    /// file, tcsh's script file, and a script file a runner's shell runs. Each unless the input declares a pattern; every
+    /// value a person gives is taken.
+    /// </summary>
+    [Fact]
+    public void AnAgentsValueInEachPlaceThatChoosesWhatRuns_IsRefusedNamingThePlace_UnlessTheInputDeclaresAPattern()
+    {
+        var file = ActionKit.Parse("probe.yml", """
+            inputs:
+              libs:
+                description: a value
+              nodefoo:
+                description: a value
+              varname:
+                description: a value
+              unbuffered:
+                description: a value
+              greeting:
+                description: a value
+              npmpkg:
+                description: a package
+              pippkg:
+                description: a package
+              pymodpkg:
+                description: a package
+              ini:
+                description: a file
+              envfile:
+                description: a file
+              warn:
+                description: a category
+              testfile:
+                description: a file
+              nodetest:
+                description: a file
+              wrapped:
+                description: a program
+              preload:
+                description: a library
+              fishcode:
+                description: a script
+              fishfile:
+                description: a script
+              cshfile:
+                description: a script
+              runfile:
+                description: a script
+              pinned:
+                pattern: '[a-z]+'
+            steps:
+              - name: pick
+                run: |
+                  env LD_LIBRARY_PATH={libs} prog
+                  env NODE_FOO={nodefoo} node app.js
+                  env {varname}=1 prog
+                  env PYTHONUNBUFFERED={unbuffered} GREETING={greeting} python3 app.py
+                  npm install {npmpkg}
+                  pip install -U {pippkg}
+                  python3 -m pip install {pymodpkg}
+                  php -c {ini} x.php
+                  node --env-file={envfile} app.js
+                  python3 -W {warn} x.py
+                  deno test a.ts {testfile}
+                  node --test a.test.js {nodetest}
+                  npx env {wrapped}
+                  npx env LD_PRELOAD={preload} x
+                  fish -c {fishcode}
+                  fish {fishfile}
+                  tcsh {cshfile}
+                  setsid bash {runfile}
+                  npm install {pinned}
+            """);
+        string[] inputs = ["libs", "nodefoo", "varname", "unbuffered", "greeting", "npmpkg", "pippkg", "pymodpkg", "ini", "envfile", "warn", "testfile", "nodetest", "wrapped", "preload", "fishcode", "fishfile", "cshfile", "runfile", "pinned"];
+        var given = Given([.. inputs.Select(name => (name, "x"))]);
+        const string Unless = "an agent's call gives none there unless the input declares a pattern";
+
+        static string Names(string input, string named, string line)
+            => $"input '{input}', given by an agent's call, stands where step 'pick' names {named} in '{line}', so the value would choose what runs: {Unless}";
+
+        static string Unread(string input, string named, string line, string why)
+            => $"input '{input}', given by an agent's call, stands where step 'pick' names {named} in '{line}', which cannot be read - {why} - so what the "
+                + $"value would be read as cannot be told: {Unless}";
+
+        static string Script(string input, string line)
+            => $"input '{input}', given by an agent's call, is spliced into the script step 'pick' hands a shell in '{line}', where it is read as commands, "
+                + $"not as a value: {Unless}";
+
+        var agent = ActionInputs.Resolve(file, given, Given(), InputsGivenBy.Agent);
+
+        Assert.Equal(
+            [
+                Names("libs", "where every program the command starts loads its libraries from by the variable 'LD_LIBRARY_PATH'", "env LD_LIBRARY_PATH={libs} prog"),
+                Unread(
+                    "nodefoo",
+                    "what the variable 'NODE_FOO' says to Node",
+                    "env NODE_FOO={nodefoo} node app.js",
+                    "'NODE_FOO' is one of the names Node reads as its own (NODE_*, Node 24, Command-line API, Environment variables), which the table of "
+                        + "the variables that choose what runs does not name"),
+                Names("varname", "which variable is set", "env {varname}=1 prog"),
+                Names("npmpkg", "the package 'npm install' installs", "npm install {npmpkg}"),
+                Names("pippkg", "the package 'pip install' installs", "pip install -U {pippkg}"),
+                Names("pymodpkg", "the package 'pip install' installs", "python3 -m pip install {pymodpkg}"),
+                Names("ini", "where 'php' takes the code it runs from by '-c'", "php -c {ini} x.php"),
+                Names("envfile", "where 'node' takes the code it runs from by '--env-file'", "node --env-file={envfile} app.js"),
+                Names("warn", "what 'python3' loads by '-W'", "python3 -W {warn} x.py"),
+                Names("testfile", "the script 'deno test' runs", "deno test a.ts {testfile}"),
+                Names("nodetest", "the script 'node' runs", "node --test a.test.js {nodetest}"),
+                Names("wrapped", "the program the command runs", "npx env {wrapped}"),
+                Names("preload", "a library every program the command starts loads by the variable 'LD_PRELOAD'", "npx env LD_PRELOAD={preload} x"),
+                Script("fishcode", "fish -c {fishcode}"),
+                Names("fishfile", "the script 'fish' runs", "fish {fishfile}"),
+                Names("cshfile", "the script 'tcsh' runs", "tcsh {cshfile}"),
+                Names("runfile", "the script 'bash' runs", "setsid bash {runfile}"),
+            ],
+            agent.Refused);
+        Assert.Equal(Given(("unbuffered", "x"), ("greeting", "x"), ("pinned", "x")), agent.Action);
+
+        var person = ActionInputs.Resolve(file, given, Given(), InputsGivenBy.Person);
+
+        Assert.Empty(person.Refused);
+        Assert.Equal(given, person.Action);
+    }
+
+    /// <summary>
     /// Every missing input and every refused value is refused in one usage error, the missing first, with where a value
     /// could have come from - as its giver gives one: a person with --input, an agent's call in its run_runner call's
     /// inputs - and a secret a quoted value holds masked; with none, nothing is refused.

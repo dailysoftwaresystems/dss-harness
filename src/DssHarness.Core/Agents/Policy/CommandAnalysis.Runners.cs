@@ -436,13 +436,15 @@ public static partial class CommandAnalysis
 
     /// <summary>
     /// How a wrapper or a runner reads its own words before the command it runs - and an interpreter or a package runner its
-    /// own before what it runs, the code and the names of what it runs or loads they may give it among them
+    /// own before what it runs, the code and the names of what it runs, installs or loads they may give it among them
     /// (<see cref="InterpreterReadings"/>). Most read them as getopt_long does, up to
     /// the first word that is no option of their own, or past a <c>--</c>: short options clustered in a word, one that takes
     /// a value taking the rest of its word or the next, one that takes one glued alone the rest of its word (xargs'
     /// <c>-i</c>), and long options named by their whole name or by any start of it that names one alone, taking the next
     /// word where no <c>=</c> gives them a value, or a value after an <c>=</c> alone (xargs' <c>--replace</c>). Others read
-    /// each option as one word (<paramref name="OneWord"/>), or by its exact spelling alone (<paramref name="Exact"/>); and
+    /// each option as one word (<paramref name="OneWord"/>), or by its exact spelling alone (<paramref name="Exact"/>) - as Go's
+    /// flag package does, with one dash or two (<paramref name="OneDash"/>), or with MSBuild's value after a <c>:</c>
+    /// (<paramref name="ColonValue"/>); and
     /// some, as GNU getopt does unless told otherwise, read their options among the command's words too
     /// (<paramref name="Permutes"/>). Then the words it reads past its options before the command; the options with which it
     /// runs none of them - a process's settings by its id, a shell's command line, its help - and the option it runs a
@@ -498,6 +500,14 @@ public static partial class CommandAnalysis
     /// Whether, reading each option by its exact spelling (<paramref name="Exact"/>), it takes a long one's value after an
     /// <c>=</c> in its word too: Node's, Deno's and Bun's.
     /// </param>
+    /// <param name="OneDash">
+    /// Whether, reading each option by its exact spelling (<paramref name="Exact"/>), it reads each as Go's flag package
+    /// does: a long one spelled with one dash or two, and any one's value after an <c>=</c> in its word or the next word's.
+    /// </param>
+    /// <param name="ColonValue">
+    /// Whether, reading each option by its exact spelling (<paramref name="Exact"/>), it takes an option's value after a
+    /// <c>:</c> in its word too, as MSBuild's switches take theirs (<c>-p:Name=Value</c>): dotnet's.
+    /// </param>
     private sealed record WrapperReading(
         string Valued,
         string[] LongValued,
@@ -520,7 +530,9 @@ public static partial class CommandAnalysis
         bool BeforeMayRun = false,
         string Digits = "",
         string Ends = "",
-        bool EqualsValue = false)
+        bool EqualsValue = false,
+        bool OneDash = false,
+        bool ColonValue = false)
     {
         /// <summary>
         /// Where the command begins among <paramref name="words"/>, the program's name first - their count where they end
@@ -528,18 +540,22 @@ public static partial class CommandAnalysis
         /// the command null where it runs none of them, by an option or without the option it needs.
         /// </summary>
         /// <param name="words">The program and its words.</param>
+        /// <param name="named">
+        /// What a refusal calls the program, where the first word is not its name - a subcommand's, or a word its options
+        /// stand after (<c>npm install</c>); the first word's program where null.
+        /// </param>
         /// <exception cref="NotSupportedException">
         /// A word names no option of it alone - none of them, or the start of more than one - which the program refuses, or
         /// another of its name may take as one of its own; one that begins with a dash stands where it runs its command past
         /// the words it reads first, or among the command's words of one that reads its options there too.
         /// </exception>
-        public WrapperRead Read(IReadOnlyList<string> words)
+        public WrapperRead Read(IReadOnlyList<string> words, string? named = null)
         {
             var given = new List<(string Option, string? Value)>();
             var needed = Needs is null;
             var ended = false;
             var at = 1;
-            var name = Name(words[0]);
+            var name = named ?? Name(words[0]);
 
             for (; at < words.Count; at++)
             {
@@ -580,9 +596,21 @@ public static partial class CommandAnalysis
 
                 if (Exact)
                 {
-                    // A long option's value after an '=' in its word, where it takes one so; else the word is the option whole.
-                    var equals = EqualsValue && word.StartsWith("--", StringComparison.Ordinal) ? word.IndexOf('=', StringComparison.Ordinal) : -1;
-                    var spelled = equals < 0 ? word : word[..equals];
+                    // Go's flag package reads '--name' as '-name'.
+                    var written = OneDash && word.StartsWith("--", StringComparison.Ordinal) ? word[1..] : word;
+
+                    // A long option's value after an '=' in its word, where it takes one so - any option's, as Go's flag package
+                    // reads them - or after a ':', as MSBuild's switches take theirs, whichever comes first; else the word is the
+                    // option whole.
+                    var equals = (EqualsValue && written.StartsWith("--", StringComparison.Ordinal)) || OneDash ? written.IndexOf('=', StringComparison.Ordinal) : -1;
+                    var colon = ColonValue ? written.IndexOf(':', StringComparison.Ordinal) : -1;
+
+                    if (colon > 0 && (equals < 0 || colon < equals))
+                    {
+                        equals = colon;
+                    }
+
+                    var spelled = equals < 0 ? written : written[..equals];
                     var letter = spelled.Length == 2 && spelled[1] != '-' ? spelled[1] : (char?)null;
 
                     if (LongWithout?.Contains(spelled, StringComparer.Ordinal) == true || (letter is { } without && Without.Contains(without, StringComparison.Ordinal)))
@@ -600,7 +628,7 @@ public static partial class CommandAnalysis
                     var next = valued && equals < 0;
 
                     needed |= letter == Needs || spelled == LongNeeds;
-                    given.Add((letter?.ToString() ?? spelled, equals >= 0 ? word[(equals + 1)..] : next && at + 1 < words.Count ? words[at + 1] : null));
+                    given.Add((letter?.ToString() ?? spelled, equals >= 0 ? written[(equals + 1)..] : next && at + 1 < words.Count ? words[at + 1] : null));
                     at += next ? 1 : 0;
                     continue;
                 }

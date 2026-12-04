@@ -145,18 +145,37 @@ public static partial class CommandAnalysis
 
     /// <summary>
     /// The answer for a shell whose grammar is no POSIX shell's - csh's and tcsh's, fish's - that runs a script: a command
-    /// line, a file, its input. Refused where the words are a command's own; none read where they are another program's
-    /// data. One answer for both readers (<see cref="ShellScripts"/>, <see cref="FishScripts"/>): a reading of part of such a
-    /// grammar is a way past it, so none is made.
+    /// line, a file, its input. Refused where the words are a command's own, each place its words hand it a script named
+    /// with the refusal (<see cref="GrammarUnreadException"/>), so what a command hands on is told even where what the script
+    /// runs is not; none read where they are another program's data. One answer for both readers
+    /// (<see cref="ShellScripts"/>, <see cref="FishScripts"/>): a reading of part of such a grammar is a way past it, so none
+    /// is made.
     /// </summary>
     /// <param name="name">The shell's name, as <see cref="Name"/> reads it.</param>
     /// <param name="grammar">The grammar it runs its script by, as the refusal names it.</param>
     /// <param name="program">Whether the words are a command's own, its program first.</param>
+    /// <param name="places">
+    /// Each word that hands it its script: a command line and the words after it, which the script may run, each a script;
+    /// a script file, named so.
+    /// </param>
     /// <exception cref="NotSupportedException">The words are a command's own.</exception>
-    private static IReadOnlyList<string>? UnreadGrammar(string name, string grammar, bool program)
+    private static IReadOnlyList<string>? UnreadGrammar(string name, string grammar, bool program, IReadOnlyList<HandedRun> places)
         => program
-            ? throw new NotSupportedException($"'{name}' runs its script by {grammar}'s own grammar, which is no POSIX shell's and which this does not read")
+            ? throw new GrammarUnreadException($"'{name}' runs its script by {grammar}'s own grammar, which is no POSIX shell's and which this does not read", places)
             : null;
+
+    /// <summary>
+    /// A shell runs a script by a grammar this does not read (<see cref="UnreadGrammar"/>): refused for what the command
+    /// runs, and read for what it hands on - each word that hands the shell its script, a place a value would be read as
+    /// what runs (<see cref="Handed"/>).
+    /// </summary>
+    /// <param name="message">The refusal.</param>
+    /// <param name="places">Each word that hands the shell its script.</param>
+    private sealed class GrammarUnreadException(string message, IReadOnlyList<HandedRun> places) : NotSupportedException(message)
+    {
+        /// <summary>Each word that hands the shell its script: a command line and the words after it, or a script file.</summary>
+        public IReadOnlyList<HandedRun> Places { get; } = places;
+    }
 
     /// <summary>
     /// What a shell's words before its script say, read by its grammar (<see cref="ShellGrammars"/>).
@@ -350,7 +369,13 @@ public static partial class CommandAnalysis
         // csh's grammar is no POSIX shell's: a script it runs - a command line, a file, its input - is never read as one.
         if ((read.Command || fromFile || fromInput) && !ShellGrammars[name].Posix)
         {
-            return UnreadGrammar(name, "csh", program);
+            return UnreadGrammar(
+                name,
+                "csh",
+                program,
+                read.Command ? [.. words.Skip(read.At).Select(word => new HandedRun(word))]
+                    : fromFile ? [new HandedRun(words[read.At], name, $"the script '{name}' runs")]
+                    : []);
         }
 
         if (program && read.Interactive && (fromFile || fromInput) && ShellGrammars[name].History)

@@ -462,8 +462,9 @@ public static class ActionInputs
         /// An agent's call never overrides what the runner's <c>.env</c> supplies here - the match a value is supplied by,
         /// exact - or names one of its secrets - matched as the environment a secret is handed in may match it, whatever
         /// the case - never gives one that a step's line lets choose what runs: a shell's commands, an interpreter's
-        /// code, or a word where a program, a script, a module, a package or what an interpreter loads goes, or one
-        /// after a program another input's value names, or one in a line read by an option nothing reads
+        /// code, or a word where a program, a script, a module, a package, what an interpreter installs or loads or where it
+        /// takes it from, or a variable that chooses what runs goes, or one after a program another input's value names,
+        /// or one in a line read by an option nothing reads, or where what it is to its program cannot be told
         /// (<see cref="Spliced"/>) - unless the input
         /// declares a pattern, the person's own word on what its value may be, and never one that begins with <c>-</c>,
         /// which its program would read as an option, unless the input's pattern takes it.
@@ -504,16 +505,19 @@ public static class ActionInputs
     /// <summary>
     /// Each name a run line of <paramref name="file"/> holds where what runs would read it as what runs, with why - its step
     /// and its line named: in a script the line hands a shell - <c>sh -c</c>'s and the words after it, which the script may
-    /// run, <c>bash -c</c>'s, <c>cmd /c</c>'s, <c>pwsh -Command</c>'s, the command line ssh hands the remote shell - in the
-    /// code it hands an interpreter on its command line - <c>python -c</c>'s, <c>node -e</c>'s, <c>perl -e</c>'s - or where
-    /// it names what runs: the program a command runs, a shell's script file, and the script, module, package, command,
-    /// program or loader an interpreter or a package runner runs or loads (<c>node x.js</c>, <c>python -m x</c>,
-    /// <c>node -r x</c>, <c>npx x</c>), each the one table of them names: each the one owner of what a line hands on to run
-    /// reads (<see cref="CommandAnalysis.Handed"/>), the first that holds a name saying why. And, after a program the line
-    /// names by an input's value, each name in the words that program is handed, which it reads by a grammar of its own,
-    /// unknown - or anywhere in a line that reading cannot read whole, where it may be any of these. A value there is
-    /// spliced into the commands a shell runs or the code an interpreter runs, or chooses what runs, so what it holds is a
-    /// command line or a program of its giver's.
+    /// run, <c>bash -c</c>'s, <c>cmd /c</c>'s, <c>pwsh -Command</c>'s, <c>fish -c</c>'s, the command line ssh hands the
+    /// remote shell - in the code it hands an interpreter on its command line - <c>python -c</c>'s, <c>node -e</c>'s,
+    /// <c>perl -e</c>'s - or where it names what runs: the program a command runs, a shell's script file, a variable's name
+    /// and the value of one that chooses what runs (<c>LD_LIBRARY_PATH</c>, <c>NODE_OPTIONS</c>), and the script, module,
+    /// package, command, program or loader an interpreter or a package runner runs, installs or loads, or where it takes it
+    /// from (<c>node x.js</c>, <c>python -m x</c>, <c>node -r x</c>, <c>npm install x</c>, <c>php -c x</c>, <c>npx x</c>),
+    /// each the one table of them names: each the one owner of what a line hands on to run reads
+    /// (<see cref="CommandAnalysis.Handed"/>), the first that holds a name saying why - and where what a word is to the
+    /// program that reads it cannot be told (<see cref="HandedRun.Unread"/>), a variable of a program's own the table does not
+    /// name, why not. And, after a program the line names by an input's value, each name in the words that program is
+    /// handed, which it reads by a grammar of its own, unknown - or anywhere in a line that reading cannot read whole, where
+    /// it may be any of these. A value there is spliced into the commands a shell runs or the code an interpreter runs, or
+    /// chooses what runs, so what it holds is a command line or a program of its giver's.
     /// </summary>
     /// <param name="file">The steps one run runs on one machine.</param>
     /// <remarks>
@@ -578,7 +582,7 @@ public static class ActionInputs
                 }
                 catch (NotSupportedException exception)
                 {
-                    unread = names.Aggregate(exception.Message, (said, name) => said.Replace(filled[name], $"{{{name}}}", StringComparison.Ordinal));
+                    unread = Unmarked(exception.Message, names, filled);
                 }
 
                 for (var at = 0; at < names.Count; at++)
@@ -587,9 +591,13 @@ public static class ActionInputs
                     {
                         yield return (names[at], $"stands in '{command.Line}' of step '{step.Name}', which cannot be read whole - {unread} - so what the value would be read as cannot be told: {Unless}");
                     }
+                    else if (spliced[at] is { Unread: { } why, Names: { } unreadNamed })
+                    {
+                        yield return (names[at], $"stands where step '{step.Name}' names {Unmarked(unreadNamed, names, filled)} in '{command.Line}', which cannot be read - {Unmarked(why, names, filled)} - so what the value would be read as cannot be told: {Unless}");
+                    }
                     else if (spliced[at] is { Names: { } named })
                     {
-                        yield return (names[at], $"stands where step '{step.Name}' names {named} in '{command.Line}', so the value would choose what runs: {Unless}");
+                        yield return (names[at], $"stands where step '{step.Name}' names {Unmarked(named, names, filled)} in '{command.Line}', so the value would choose what runs: {Unless}");
                     }
                     else if (spliced[at] is { Interpreter: { } interpreter })
                     {
@@ -607,6 +615,13 @@ public static class ActionInputs
             }
         }
     }
+
+    /// <summary>
+    /// <paramref name="text"/>, what the reading of a line says, with each mark it holds (<see cref="Marks"/>) said as the
+    /// name it stands for, in braces: <c>{name}</c>.
+    /// </summary>
+    private static string Unmarked(string text, IReadOnlyList<string> names, IReadOnlyDictionary<string, string> filled)
+        => names.Aggregate(text, (said, name) => said.Replace(filled[name], $"{{{name}}}", StringComparison.Ordinal));
 
     /// <summary>
     /// The word each name of a run line stands as while the line is read for where a shell reads it or an interpreter runs it

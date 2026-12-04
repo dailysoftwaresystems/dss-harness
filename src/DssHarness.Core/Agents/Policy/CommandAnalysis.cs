@@ -138,17 +138,21 @@ public static partial class CommandAnalysis
     /// script it hands a shell to read, before any script that one runs in turn - <c>sh -c</c>'s and the words after it,
     /// which the script may run; <c>cmd /c</c>'s, <c>pwsh -Command</c>'s, <c>eval</c>'s; the command line ssh hands the
     /// remote shell, a git setting git runs, a variable naming a program another runs; and each script one of them runs in
-    /// turn - and each script file a shell runs by its name (<c>bash x.sh</c>, <c>source x.sh</c>); then, for each command
-    /// read, each word that may be the program it runs (<see cref="ProgramsAt"/>), with the words after it, and what each
-    /// interpreter and package runner it runs is handed, by the one table of them (<see cref="InterpreterReadings"/>): the
-    /// code it runs (<c>python -c</c>'s, <c>node -e</c>'s), and the script, module, package, command or program it runs or
-    /// what it loads (<c>node x.js</c>, <c>python -m x</c>, <c>node -r x</c>, <c>npx x</c>). What stands in one is what
+    /// turn - and each script file a shell runs by its name (<c>bash x.sh</c>, <c>source x.sh</c>), and each script a shell
+    /// whose grammar this does not read is handed, and its script file (<c>fish -c</c>, <c>csh x.csh</c>), which the reading
+    /// of what runs refuses; each variable a command is given, by its name and, where the name chooses what runs, its value
+    /// (<see cref="VariablesHanded"/>); then, for each command read, each word that may be the program it runs
+    /// (<see cref="ProgramsAt"/>), with the words after it, and what each interpreter and package runner it runs is handed,
+    /// by the one table of them (<see cref="InterpreterReadings"/>): the code it runs (<c>python -c</c>'s, <c>node -e</c>'s),
+    /// and the script, module, package, command or program it runs, installs or loads, or where it takes that from
+    /// (<c>node x.js</c>, <c>python -m x</c>, <c>node -r x</c>, <c>npm install x</c>, <c>php -c x</c>, <c>npx x</c>), and
+    /// what a program one of them runs by its name runs in turn (<c>npx env FOO=1 node x</c>). What stands in one is what
     /// runs, whatever it holds.
     /// </summary>
     /// <param name="argv">The command: a program and its arguments, never a shell string.</param>
     /// <exception cref="NotSupportedException">
     /// The command holds what this does not read, named: a wrapper's, a runner's or an interpreter's option its grammar does
-    /// not name among it.
+    /// not name among it, or a command of a closed one's it does not name.
     /// </exception>
     public static IReadOnlyList<HandedRun> Handed(IReadOnlyList<string> argv)
     {
@@ -160,7 +164,7 @@ public static partial class CommandAnalysis
         {
             Uncut(command.Whole);
             handed.AddRange(ProgramsHanded(command.Words, command.Quoted));
-            handed.AddRange(Interpreted(command.Words, command.Quoted));
+            handed.AddRange(Interpreted(command));
         }
 
         return handed;
@@ -699,7 +703,27 @@ public static partial class CommandAnalysis
             // here-string or here-document a shell reads, cmd /c a & b, powershell -Command and a
             // decoded -EncodedCommand, trap's, watch's, script's and flock's command line, and cross-env-shell's.
             var files = new List<string>();
-            var scripts = Into(name, words, masks, redirects, program: true, inputGiven: inputGiven, files);
+            IReadOnlyList<string>? scripts;
+            GrammarUnreadException? unread = null;
+
+            try
+            {
+                scripts = Into(name, words, masks, redirects, program: true, inputGiven: inputGiven, files);
+            }
+            catch (GrammarUnreadException caught)
+            {
+                scripts = null;
+                unread = caught;
+            }
+
+            // A shell whose grammar this does not read (fish, csh): refused for what runs, each place its words hand it its
+            // script named for what a command hands on.
+            if (unread is not null)
+            {
+                yield return Step.Refusing(unread.Message, unread.Places);
+                yield return Step.Into(ProgramsNamed(given, environment));
+                yield break;
+            }
 
             // A script file it runs by its name, unseen here: the word names what runs.
             foreach (var file in files)
@@ -862,8 +886,33 @@ public static partial class CommandAnalysis
             }
 
             // A shell a program that runs its words starts is a command's own (setsid sh, wsl -e sh): one that reads its
-            // script from its input is refused as the command's own is.
-            if (Into(Name(words[at]), rest, restMasks, redirects, program: RunsAt(words, at), inputGiven: inputGiven) is { } innerScripts)
+            // script from its input is refused as the command's own is, and each script file it runs by its name names what
+            // runs, as the command's own does (setsid bash x.sh).
+            var runs = RunsAt(words, at);
+            var innerFiles = runs ? new List<string>() : null;
+            IReadOnlyList<string>? innerScripts;
+            GrammarUnreadException? innerUnread = null;
+
+            try
+            {
+                innerScripts = Into(Name(words[at]), rest, restMasks, redirects, program: runs, inputGiven: inputGiven, innerFiles);
+            }
+            catch (GrammarUnreadException caught)
+            {
+                innerScripts = null;
+                innerUnread = caught;
+            }
+
+            foreach (var file in innerFiles ?? [])
+            {
+                yield return Step.Naming(new HandedRun(file, Name(words[at]), $"the script '{Name(words[at])}' runs"));
+            }
+
+            if (innerUnread is not null)
+            {
+                yield return Step.Refusing(innerUnread.Message, innerUnread.Places);
+            }
+            else if (innerScripts is not null)
             {
                 yield return Step.Into(GoneInto(innerScripts, environment, scriptsInput));
             }
@@ -986,6 +1035,50 @@ public static partial class CommandAnalysis
     /// <c>BASH_FUNC_name%%</c>, whose value <c>() { ...; }</c> is the function's body, which a command of that name runs.
     /// </summary>
     private const string ExportedFunction = "BASH_FUNC_";
+
+    /// <summary>
+    /// The prefixes of the names git reads its settings from through the environment (git-config(1), ENVIRONMENT):
+    /// <c>GIT_CONFIG_KEY_n</c> and <c>GIT_CONFIG_VALUE_n</c>, as many as <c>GIT_CONFIG_COUNT</c> says, and
+    /// <c>GIT_CONFIG_PARAMETERS</c>, each a setting git may run (<see cref="ProgramsNamed"/>).
+    /// </summary>
+    private static readonly string[] GitSettingsValued = ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"];
+
+    /// <summary>
+    /// What the variable <paramref name="name"/> chooses of what runs, by the shell's own tables of the names whose value
+    /// runs (<see cref="ProgramsNamed"/>), as a refusal says it: a program another runs (<see cref="ProgramValued"/>), a
+    /// prompt's text a shell expands (<see cref="PromptValued"/>), a file a shell runs as it starts
+    /// (<see cref="StartupValued"/>, <see cref="ZshDirectory"/>), the directories a shell loads a function from
+    /// (<see cref="FunctionPath"/>), a library every program loads (<see cref="LibraryValued"/>), bash's options
+    /// (<c>SHELLOPTS</c>), a function bash imports (<see cref="ExportedFunction"/>), and git's settings through the
+    /// environment (<see cref="GitSettingsValued"/>); null for any other name. The one owner of what each of those names
+    /// chooses, which every variable a command is given is read by first (<see cref="VariablesHanded"/>); read in any case,
+    /// as Windows reads a variable's name.
+    /// </summary>
+    private static string? ShellVariableChooses(string name)
+        => ProgramValued.Contains(name, StringComparer.OrdinalIgnoreCase) ? "the program another runs"
+            : PromptValued.Contains(name, StringComparer.OrdinalIgnoreCase) ? "the text a shell expands as a prompt, whose substitutions run"
+            : StartupValued.Contains(name, StringComparer.OrdinalIgnoreCase) || name.Equals(ZshDirectory, StringComparison.OrdinalIgnoreCase) ? "the file a shell runs as it starts"
+            : name.Equals(FunctionPath, StringComparison.OrdinalIgnoreCase) ? "where a shell loads a function's file from"
+            : LibraryValued.Contains(name, StringComparer.OrdinalIgnoreCase) ? "a library every program the command starts loads"
+            : name.Equals("SHELLOPTS", StringComparison.OrdinalIgnoreCase) ? "the options bash starts with"
+            : name.StartsWith(ExportedFunction, StringComparison.OrdinalIgnoreCase) ? "a function bash imports"
+            : GitSettingsValued.Any(prefix => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) ? "a setting git runs by"
+            : null;
+
+    /// <summary>The names whose value the shell's own tables say chooses what runs (<see cref="ShellVariableChooses"/>), as help lists them.</summary>
+    private static string ShellVariablesSaid
+    {
+        get
+        {
+            string[] names =
+            [
+                .. ProgramValued, .. PromptValued, .. StartupValued, ZshDirectory, FunctionPath, .. LibraryValued, "SHELLOPTS", ExportedFunction + "*",
+                .. GitSettingsValued.Select(prefix => prefix.EndsWith('_') ? prefix + "*" : prefix),
+            ];
+
+            return string.Join(", ", names);
+        }
+    }
 
     /// <summary>
     /// bash's and ksh's options that change what a command's words run, which this does not read: <c>keyword</c>
@@ -1155,7 +1248,10 @@ public static partial class CommandAnalysis
             }
         }
 
-        return values.Count == 0 ? [] : GoneInto(values, environment);
+        // Each variable the command is given, named by what it chooses, as the reading meets it (VariablesHanded).
+        var named = VariablesHanded(assignments).Select(Step.Naming);
+
+        return values.Count == 0 ? named : named.Concat(GoneInto(values, environment));
     }
 
     /// <summary>
@@ -2638,7 +2734,24 @@ public static partial class CommandAnalysis
         var fromFile = !commanded && at < words.Count;
         var fromInput = !commanded && !fromFile && (inputGiven || redirects.Any(redirect => redirect.Descriptor == 0));
 
-        return scripts.Count > 0 || fromFile || fromInput ? UnreadGrammar(name, "fish", program) : null;
+        if (scripts.Count == 0 && !fromFile && !fromInput)
+        {
+            return null;
+        }
+
+        // What hands it its script: each -c's and -C's, and the words after them, which the script may run; or its file.
+        List<HandedRun> places = [.. scripts.Select(script => new HandedRun(script))];
+
+        if (commanded)
+        {
+            places.AddRange(words.Skip(at).Select(word => new HandedRun(word)));
+        }
+        else if (fromFile)
+        {
+            places.Add(new HandedRun(words[at], name, $"the script '{name}' runs"));
+        }
+
+        return UnreadGrammar(name, "fish", program, places);
     }
 
     /// <summary>fish's long options, each with the short option it stands for; one with no short option a letter fish has none of.</summary>
@@ -2897,9 +3010,6 @@ public static partial class CommandAnalysis
 
         return WrapperReadings.TryGetValue(Name(name), out var reading) ? reading.Read(words).At : null;
     }
-
-    /// <summary>The options of <c>dotnet tool exec</c> and <c>dnx</c> that take the next word as their value.</summary>
-    private static readonly string[] ToolRunnerValued = ["--version", "--source", "--add-source", "--configfile", "--verbosity", "-v"];
 
     /// <summary>
     /// Where the tool a .NET tool runner runs begins among <paramref name="words"/>, its own name first: <c>dotnet tool run</c>'s
@@ -3222,9 +3332,17 @@ public static partial class CommandAnalysis
     /// One step of reading what a command runs: a command read (<see cref="Command"/>), or what a script or a program
     /// another runs holds, read next as steps of its own (<see cref="Inner"/>) - known by its text where it is a script
     /// (<see cref="Script"/>), and run in the background where the command that runs it is (<see cref="Background"/>) - or
-    /// a word that names what runs, unseen here (<see cref="Named"/>): a script file a shell runs by its name.
+    /// a word that names what runs, unseen here (<see cref="Named"/>): a script file a shell runs by its name, a variable;
+    /// or what this does not read (<see cref="Refused"/>), with the places its words hand on (<see cref="Places"/>).
     /// </summary>
-    private readonly record struct Step(AnalyzedCommand? Command, IEnumerable<Step>? Inner, string? Script, bool Background, HandedRun? Named = null)
+    private readonly record struct Step(
+        AnalyzedCommand? Command,
+        IEnumerable<Step>? Inner,
+        string? Script,
+        bool Background,
+        HandedRun? Named = null,
+        string? Refused = null,
+        IReadOnlyList<HandedRun>? Places = null)
     {
         /// <summary>A command read.</summary>
         public static Step Of(AnalyzedCommand command) => new(command, null, null, false);
@@ -3234,6 +3352,12 @@ public static partial class CommandAnalysis
 
         /// <summary>A word that names what runs, unseen here.</summary>
         public static Step Naming(HandedRun named) => new(null, null, null, false, named);
+
+        /// <summary>
+        /// What this does not read, refused for what runs (<see cref="Flattened"/>), with each place its words hand on,
+        /// which what a command hands on is read for: a shell's script whose grammar is no POSIX shell's.
+        /// </summary>
+        public static Step Refusing(string why, IReadOnlyList<HandedRun> places) => new(null, null, null, false, Refused: why, Places: places);
     }
 
     /// <summary>What a script gone into is known by while it is read (<see cref="Flattened"/>): its text, apart from every words' key.</summary>
@@ -3256,8 +3380,10 @@ public static partial class CommandAnalysis
     /// that runs itself - is not gone into again: the reading in progress reads every command it holds, and what it would
     /// add is that reading's again. What a command in the background runs is in the background with it. Each script gone
     /// into is told to <paramref name="handed"/> as it is, before a command of it is read, and each word a step names what
-    /// runs by (<see cref="Step.Named"/>) as the reading meets it.
+    /// runs by (<see cref="Step.Named"/>) as the reading meets it; a step this does not read (<see cref="Step.Refused"/>) is
+    /// refused where none is given, and where one is, each place it names is told to it.
     /// </summary>
+    /// <exception cref="NotSupportedException">A step this does not read, where <paramref name="handed"/> is null.</exception>
     private static IEnumerable<AnalyzedCommand> Flattened(IEnumerable<Step> steps, Action<HandedRun>? handed = null)
     {
         var reading = new Stack<(IEnumerator<Step> Steps, string? Script, bool Background)>();
@@ -3295,6 +3421,23 @@ public static partial class CommandAnalysis
                 if (step.Named is { } named)
                 {
                     handed?.Invoke(named);
+                    continue;
+                }
+
+                // What this does not read: refused where what runs is read; where what a command hands on is, each place its
+                // words hand on is told, as each word a step names what runs by is.
+                if (step.Refused is { } refused)
+                {
+                    if (handed is null)
+                    {
+                        throw new NotSupportedException(refused);
+                    }
+
+                    foreach (var place in step.Places ?? [])
+                    {
+                        handed(place);
+                    }
+
                     continue;
                 }
 

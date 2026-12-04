@@ -2996,14 +2996,22 @@ as a `build` step builds them, and - where the repository declares runners - `ru
 runs it, on the legs and with the values of its action's inputs the call gives, never a command of the agent's - a
 leg among the runner's own where it names them, and no value standing in for one the runner's `.env` or secrets
 supply, nor one a step's line splices into the script it hands a shell (`sh -c`, `cmd /c`, `pwsh -Command`, `ssh`'s
-remote command) or into the code it hands an interpreter on its command line (`python -c`, `node -e`, `perl -e`,
-`ruby -e`, `php -r`, `Rscript -e`, `deno eval`, `bun -e`), nor one standing where the line names what runs - the
-program a command runs, a shell's script file (`bash x.sh`), and the script, module, package or loaded file an
-interpreter or a package runner is given (`node x.js`, `python -m x`, `node -r x`, `deno run x`, `npx x`,
-`npm run x`), by the one table of interpreters and package runners `help runners` lists - nor one after a program
-another input's value names, which reads it by a grammar of its own, nor one in a line the reader of such scripts
-cannot read whole, an option of a wrapper's, a runner's or an interpreter's that it does not name among what leaves
-one unread, where the input declares no `pattern`, nor one beginning with `-` the input's `pattern` does not take;
+remote command, `fish -c` and `csh -c`, whose grammar it does not read) or into the code it hands an interpreter on its
+command line (`python -c`, `node -e`, `perl -e`, `ruby -e`, `php -r`, `Rscript -e`, `deno eval`, `bun -e`), nor one
+standing where the line names what runs - the program a command runs, a shell's script file (`bash x.sh`,
+`setsid bash x.sh`, `fish x.fish`), a variable's name and the value of each variable that chooses what runs, by the
+shell's own table and a cited table of them, in any case (`LD_LIBRARY_PATH`, `PYTHONPATH`, `NODE_OPTIONS`, `GOFLAGS`;
+one of a family a program reads as its own the table does not name, `NODE_FOO`, refused as unread), and the script,
+module, package or loaded file an interpreter or a package runner is given (`node x.js`, `python -m x`, `node -r x`,
+`deno run x`, `npx x`, `npm run x`), each package an install takes (`npm install x`, `pip install x`,
+`python -m pip install x`, `cargo install x`, `go install x`, `dotnet tool install x`), each file a test runner runs
+(`deno test x`, `node --test x`, `bun test x`), and where it takes the code it runs from (`php -c x`, `php -d x`,
+`node --env-file=x`, `deno --config x`, `python -W x`), by the one table of interpreters and package runners
+`help runners` lists, and what a program a package runner runs by its name runs in turn (`npx env FOO=x node y`) -
+nor one after a program another input's value names, which reads it by a grammar of its own, nor one in a line the
+reader of such scripts cannot read whole, an option of a wrapper's, a runner's or an interpreter's that it does not
+name, or a command it does not name of one whose commands it reads whole, among what leaves one unread, where the
+input declares no `pattern`, nor one beginning with `-` the input's `pattern` does not take;
 what a runner reaches is the same whoever starts it, its `.env`, its secrets and the network as the isolation leaves
 it. A runner that writes the tree
 (`writesTree`, as the configuration the legs run with declares it) runs in the agent's tree itself, and is refused

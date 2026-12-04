@@ -325,14 +325,22 @@ and every member of its input.
   runner's `.env` or its secrets supply; never stands where a shell reads it as commands, an interpreter runs it as
   code or it chooses what runs - spliced by a step's line into the script it hands a shell (`sh -c`'s and the words
   after it, which the script may run, `cmd /c`'s, `pwsh -Command`'s, the command line `ssh` hands the remote shell:
-  each script the reader of heavy commands reads), or into the code it hands an interpreter on its command line
-  (`python -c`'s, `node -e`'s, `perl -e`'s, `ruby -e`'s, `php -r`'s, `Rscript -e`'s, `deno eval`'s, `bun -e`'s), or
-  standing where the line names what runs: the program a command runs, a shell's script file (`bash x.sh`), and the
-  script, module, package or loaded file an interpreter or a package runner is given (`node x.js`, `python -m x`,
-  `node -r x`, `deno run x`, `npx x`, `npm run x`), each place the one table of interpreters and package runners
-  holds, which `help runners` lists; or after a program another input's value names, which reads it by a grammar of
-  its own; or named anywhere in a line that reader cannot read whole, an option of a wrapper's, a runner's or an
-  interpreter's that it does not name among what leaves one unread - unless the input declares a `pattern`, the
+  each script the reader of heavy commands reads; `fish -c`'s and `csh -c`'s, whose grammar it does not read), or into
+  the code it hands an interpreter on its command line (`python -c`'s, `node -e`'s, `perl -e`'s, `ruby -e`'s,
+  `php -r`'s, `Rscript -e`'s, `deno eval`'s, `bun -e`'s), or standing where the line names what runs: the program a
+  command runs, a shell's script file (`bash x.sh`, `setsid bash x.sh`, `fish x.fish`), a variable's name and the value
+  of each variable that chooses what runs - by the shell's own table and a cited table of them, in any case
+  (`LD_LIBRARY_PATH`, `PYTHONPATH`, `NODE_OPTIONS`, `GOFLAGS`), one of a family a program reads as its own the table
+  does not name (`NODE_FOO`) refused as unread - and the script, module, package or loaded file an interpreter or a
+  package runner is given (`node x.js`, `python -m x`, `node -r x`, `deno run x`, `npx x`, `npm run x`), each package
+  an install takes (`npm install x`, `pip install x`, `cargo install x`, `go install x`, `dotnet tool install x`), each
+  file a test runner runs (`deno test x`, `node --test x`, `bun test x`) and where it takes the code it runs from
+  (`php -c x`, `php -d x`, `node --env-file=x`, `deno --config x`, `python -W x`), each place the one table of
+  interpreters and package runners holds, which `help runners` lists, and what a program a package runner runs by its
+  name runs in turn (`npx env FOO=x node y`); or after a program another input's value names, which reads it by a
+  grammar of its own; or named anywhere in a line that reader cannot read whole, an option of a wrapper's, a runner's
+  or an interpreter's that it does not name, or a command it does not name of one whose commands it reads whole, among
+  what leaves one unread - unless the input declares a `pattern`, the
   person's own word on what its value may be; and never begins with `-` - which the program it reaches would read as
   an option - unless the input's declared `pattern` takes it. Each is refused naming the input, and a line that
   splices it with its step; a person's own `run --input` is held to none of these. A refusal of an input with no
