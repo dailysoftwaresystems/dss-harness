@@ -34,6 +34,15 @@ internal static class NpmTools
     public const string RootDirectory = "<rootDir>/";
 
     /// <summary>
+    /// The configuration files Cypress looks for where its project is, in the order it looks: Cypress 16.5.0's
+    /// <c>packages/data-context/src/data/ProjectLifecycleManager.ts</c>, read - it takes the one it finds, and stops a run that
+    /// finds more than one with its <c>CONFIG_FILES_LANGUAGE_CONFLICT</c> error. The one list of them, which the graph looks
+    /// for and Cypress's shards read.
+    /// </summary>
+    public static IReadOnlyList<string> CypressConfigurations { get; } =
+        ["cypress.config.ts", "cypress.config.mjs", "cypress.config.cjs", "cypress.config.js", "cypress.config.mts", "cypress.config.cts"];
+
+    /// <summary>
     /// The runners' configurations, by the name each is written under before its extension, that the runner reads for the
     /// files it loads before or around the tests (<see cref="Loads"/>): Jest's, Vitest's - its own, its workspace's, and
     /// Vite's, which holds its test section - Playwright's, Mocha's and Cypress's.
@@ -127,7 +136,7 @@ internal static class NpmTools
             .. Each("jest.config", [.. Code, "json"]),
             .. Each("vitest.config", Code), .. Each("vitest.workspace", [.. Code, "json"]), .. Each("vite.config", Code),
             .. Each("playwright.config", Code),
-            .. Each("cypress.config", "js", "cjs", "mjs", "ts"), "cypress.json",
+            .. CypressConfigurations, "cypress.json",
             .. Each(".mocharc", "js", "cjs", "mjs", "json", "jsonc", "yaml", "yml"),
             .. Each("spec/support/jasmine", "json", "js", "mjs"), .. Each("spec/support/jasmine-browser", "json", "js", "mjs"),
             .. Each("karma.conf", "js", "cjs", "mjs", "ts", "coffee"), .. Each(".config/karma.conf", "js", "cjs", "mjs", "ts", "coffee"),

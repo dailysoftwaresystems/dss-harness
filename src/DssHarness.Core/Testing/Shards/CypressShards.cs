@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using DssHarness.Core.Codebase;
+using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Codebase.Lexing;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
@@ -20,7 +21,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// Documented, not measured. <c>cypress run</c> runs the end-to-end testing type unless told <c>--component</c>, which is
 /// refused here, and takes <c>--spec</c> as a comma-separated list of spec files, each of which must also match the type's
 /// <c>specPattern</c> to run; the default is <c>cypress/e2e/**/*.cy.{js,jsx,ts,tsx}</c>, and a run reads its project from a
-/// configuration file (<see cref="Configurations"/>), without which it runs none, and with more than one of which it stops.
+/// configuration file (<see cref="NpmTools.CypressConfigurations"/>), without which it runs none, and with more than one of which it stops.
 /// Cypress has no way to list its specs without running them, so they are found here by name, as its own search finds them
 /// (<see cref="Glob"/>): from the <c>specPattern</c> and the
 /// <c>excludeSpecPattern</c> the configuration's <c>e2e</c> block writes as a literal - a string or an array of strings - and
@@ -84,13 +85,6 @@ public sealed class CypressShards : ITestShardStrategy
     private const string DefaultLeftOut = "*.hot-update.js";
 
     private static readonly string[] Modules = ["node_modules/cypress/bin/cypress"];
-
-    /// <summary>
-    /// The configuration files Cypress looks for where its project is, in the order it looks: Cypress 16.5.0's
-    /// <c>packages/data-context/src/data/ProjectLifecycleManager.ts</c>, read - it takes the one it finds, and stops a run that
-    /// finds more than one with its <c>CONFIG_FILES_LANGUAGE_CONFLICT</c> error.
-    /// </summary>
-    private static readonly string[] Configurations = ["cypress.config.ts", "cypress.config.mjs", "cypress.config.cjs", "cypress.config.js", "cypress.config.mts", "cypress.config.cts"];
 
     /// <summary>Each option by its whole name, of the letters its documentation gives some.</summary>
     private static readonly Dictionary<string, string> Whole = new(StringComparer.Ordinal)
@@ -191,7 +185,14 @@ public sealed class CypressShards : ITestShardStrategy
             throw new HarnessException(HarnessExit.CommandFailed, $"Cypress's spec files could not be found: {unread}. No test was run.");
         }
 
-        return Task.FromResult(new TestListing(new SourceFiles(tests.Files, tests.Start).Units(Glob.Files(tests, specs!))));
+        var (files, unfound) = Glob.Files(tests, specs!);
+
+        if (unfound is not null)
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"Cypress's spec files could not be found: {unfound}. No test was run.");
+        }
+
+        return Task.FromResult(new TestListing(new SourceFiles(tests.Files, tests.Start).Units(files!)));
     }
 
     /// <inheritdoc/>
@@ -214,10 +215,10 @@ public sealed class CypressShards : ITestShardStrategy
                 var words = Options.Read(start.Own);
 
                 // Its targets begin with its command, `run`, and come before its options as the command gives them; the
-                // spec is given by its option.
+                // spec is given by its option, written so Cypress finds that file alone (Glob.Spec).
                 return run with
                 {
-                    Command = start.Giving(run.Command, [.. words.Targets, .. words.With([Spec, unit.Given!, "--reporter", "junit", "--reporter-options", $"mochaFile={report}"], [])]),
+                    Command = start.Giving(run.Command, [.. words.Targets, .. words.With([Spec, Glob.Spec(unit.Given!), "--reporter", "junit", "--reporter-options", $"mochaFile={report}"], [])]),
                     Report = ShardReports.At(tests, report, tests.Start),
                     Source = unit.Given,
                 };
@@ -245,12 +246,12 @@ public sealed class CypressShards : ITestShardStrategy
     /// <param name="tests">The leg's tests.</param>
     private static (Glob.Specs? Specs, string? Unread) PatternsOf(SplitTests tests)
     {
-        var found = Configurations.Where(name => tests.Files.FileExists(Path.Combine(tests.Start, name))).ToList();
+        var found = NpmTools.CypressConfigurations.Where(name => tests.Files.FileExists(Path.Combine(tests.Start, name))).ToList();
 
         if (found.Count != 1)
         {
             return (null, found.Count == 0
-                ? $"no configuration file of Cypress's ({string.Join(", ", Configurations)}) is where its tests start, and Cypress runs none without one"
+                ? $"no configuration file of Cypress's ({string.Join(", ", NpmTools.CypressConfigurations)}) is where its tests start, and Cypress runs none without one"
                 : $"more than one configuration file of Cypress's is where its tests start ({string.Join(", ", found)}), and Cypress stops a run that finds more than one: keep one");
         }
 
@@ -1143,6 +1144,50 @@ public sealed class CypressShards : ITestShardStrategy
         /// <summary>What follows a reason a pattern is not read: what is.</summary>
         private const string WriteWithThose = ", and the spec files are found here by '*', '**', '?' and '{a,b}' alone: write it with those";
 
+        /// <summary>What a spec file's path holds that <see cref="Spec"/> gives Cypress in a class of its own.</summary>
+        private const string Classed = "*?[{()|+\"'`,\\";
+
+        /// <summary>
+        /// What <c>--spec</c> gives Cypress the spec file at <paramref name="path"/> - from where the tests start, with
+        /// <c>/</c> between - as, and no other file: its path with what Cypress's reading of it takes as more than a
+        /// character written so it is that character alone. Read, not measured, in Cypress 16.5.0's source and the glob
+        /// libraries its lock file holds. Its CLI (<c>cli/lib/exec/spawn.ts</c>) gives its server its own working directory,
+        /// which is where the run starts, and the server (<c>packages/server/lib/util/args.ts</c>) takes off quotes that
+        /// begin and end the value, parts it at each <c>,</c> before which as many <c>[</c> and <c>{</c> stand as <c>]</c>
+        /// and <c>}</c> (<c>parseSpecArgv</c>), and resolves each part from that directory; its search takes the directory
+        /// off again (<see cref="Glob"/>), and fast-glob 3.3.3 hands picomatch 2.3.1 the rest with <c>posix</c> true, after
+        /// braces 3.0.3, which reads <c>[...]</c> as text, and a quote outside one as none. So each of
+        /// <c>* ? [ { ( ) | + " ' ` \</c> is written as the class of its one character by a range - <c>[*-*]</c> -
+        /// which picomatch reads as that class alone (a <c>-</c> in it is a sign of a class, so the class is never matched
+        /// as written as well); a <c>,</c> so where as many of those signs stand before it as of their ends, and as itself
+        /// otherwise, so the server never parts the value there; and a <c>!</c> that begins the path, a negation to both
+        /// fast-glob and picomatch, as <c>@(!)</c>, the choice of it alone. A <c>]</c> or a <c>}</c> nothing opened is
+        /// itself to picomatch, and <c>@</c> and <c>!</c> are only before a <c>(</c>, written as its class.
+        /// </summary>
+        /// <param name="path">The spec file, as <see cref="Files"/> names it.</param>
+        public static string Spec(string path)
+        {
+            var spec = new System.Text.StringBuilder(path.Length);
+
+            // The '[' and '{' Cypress's server has counted in the value so far, less its ']' and '}'.
+            var open = 0;
+
+            for (var at = 0; at < path.Length; at++)
+            {
+                var character = path[at];
+                var written = at == 0 && character == '!' ? "@(!)"
+                    : character == ',' && open != 0 ? ","
+                    : character == '\\' ? @"[\\-\\]"
+                    : Classed.Contains(character, StringComparison.Ordinal) ? $"[{character}-{character}]"
+                    : character.ToString();
+
+                spec.Append(written);
+                open += written.Count(one => one is '[' or '{') - written.Count(one => one is ']' or '}');
+            }
+
+            return spec.ToString();
+        }
+
         /// <summary>The patterns of a configuration as fast-glob is given them.</summary>
         /// <param name="Walked">Each pattern with a <c>*</c> or a <c>?</c>, and the directory below the tests' start its walk starts in; empty for the start.</param>
         /// <param name="Named">Each pattern without, a file's path from the start.</param>
@@ -1202,10 +1247,19 @@ public sealed class CypressShards : ITestShardStrategy
             return (new Specs(walked, named, excluded), null);
         }
 
-        /// <summary>The spec files <paramref name="specs"/> finds, each by its path from where the tests start, once, in order.</summary>
+        /// <summary>
+        /// The spec files <paramref name="specs"/> finds, each by its path from where the tests start, once, in order; or why
+        /// Cypress's search fails where it looks, to end a sentence. fast-glob 3.3.3 follows a link to a directory by its
+        /// default (<c>followSymbolicLinks</c>, its <c>src/settings.ts</c>), as far as its deep filter takes it
+        /// (<see cref="Reaches"/>), and lists a link to a file as the file, but one that leads nowhere as no file; and its
+        /// error filter lets an error pass where a path is not there alone (<c>src/providers/filters/error.ts</c>), so a walk
+        /// that starts at a file, a file looked for below a file, and a link that leads back into a directory its walk is in
+        /// where its deep filter takes every directory below, which it follows round until the system stops it, fail the
+        /// search, and are refused here, naming why.
+        /// </summary>
         /// <param name="tests">The leg's tests.</param>
         /// <param name="specs">What finds them.</param>
-        public static IEnumerable<string> Files(SplitTests tests, Specs specs)
+        public static (IReadOnlyCollection<string>? Files, string? Unfound) Files(SplitTests tests, Specs specs)
         {
             var leftOut = specs.LeftOut.Select(pattern => LinearRegex.Compile(Expression(pattern, dot: true))).ToList();
             var notWalked = specs.LeftOut.Where(Deep).Select(pattern => LinearRegex.Compile(Expression(pattern, dot: false))).ToList();
@@ -1213,9 +1267,22 @@ public sealed class CypressShards : ITestShardStrategy
 
             foreach (var path in specs.Named)
             {
-                if (tests.Files.FileExists(Path.Combine(tests.Start, path)) && !leftOut.Exists(pattern => pattern.IsMatch(path)))
+                if (tests.Files.FileExists(Path.Combine(tests.Start, path)))
                 {
-                    found.Add(path);
+                    if (!leftOut.Exists(pattern => pattern.IsMatch(path)))
+                    {
+                        found.Add(path);
+                    }
+
+                    continue;
+                }
+
+                for (var slash = path.IndexOf('/'); slash > 0; slash = path.IndexOf('/', slash + 1))
+                {
+                    if (tests.Files.FileExists(Path.Combine(tests.Start, path[..slash])))
+                    {
+                        return (null, $"its search looks for '{path}' below the file '{path[..slash]}', and fails there");
+                    }
                 }
             }
 
@@ -1225,24 +1292,142 @@ public sealed class CypressShards : ITestShardStrategy
 
                 if (!tests.Files.DirectoryExists(root))
                 {
+                    if (tests.Files.FileExists(root))
+                    {
+                        return (null, $"its search walks the file '{walk.Key}' as a directory, and fails there");
+                    }
+
                     continue;
                 }
 
                 var patterns = walk.Select(one => LinearRegex.Compile(Expression(one.Pattern, dot: false))).ToList();
+                var deep = walk.Select(one => DeepPattern.Of(one.Pattern)).ToList();
+                var windows = tests.Platform == PlatformNames.Windows;
+                var pending = new Stack<(string Directory, string Path, List<string> Above)>();
 
-                foreach (var file in tests.Files.EnumerateFiles(root, recursive: true))
+                pending.Push((root, walk.Key, []));
+
+                while (pending.TryPop(out var at))
                 {
-                    var below = Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/');
-                    var path = walk.Key.Length == 0 ? below : $"{walk.Key}/{below}";
-
-                    if (patterns.Exists(pattern => pattern.IsMatch(path)) && !leftOut.Exists(pattern => pattern.IsMatch(path)) && !Skipped(path, walk.Key.Length, notWalked))
+                    foreach (var file in tests.Files.EnumerateFiles(at.Directory, recursive: true))
                     {
-                        found.Add(path);
+                        var path = Below(at.Path, at.Directory, file);
+
+                        if (patterns.Exists(pattern => pattern.IsMatch(path)) && !leftOut.Exists(pattern => pattern.IsMatch(path))
+                            && !Skipped(path, walk.Key.Length, notWalked) && tests.Files.FileExists(file))
+                        {
+                            found.Add(path);
+                        }
+                    }
+
+                    foreach (var link in tests.Files.EnumerateDirectoryLinks(at.Directory))
+                    {
+                        var path = Below(at.Path, at.Directory, link);
+
+                        if (Skipped(path + "/", walk.Key.Length, notWalked) || !tests.Files.DirectoryExists(link) || !Reaches(deep, walk.Key, path))
+                        {
+                            continue;
+                        }
+
+                        var target = Resolved(tests, link);
+                        List<string> above = [.. at.Above, Resolved(tests, Path.GetDirectoryName(link)!)];
+
+                        if (above.Exists(directory => Holds(target, directory, windows)) && DeepPattern.Unbounded(deep, path))
+                        {
+                            return (null, $"the link '{path}' leads back into a directory its search walks through, below which it looks at every depth, and it follows the link round until the system stops it");
+                        }
+
+                        pending.Push((link, path, above));
                     }
                 }
             }
 
-            return found;
+            return (found, null);
+        }
+
+        /// <summary>The path from where the tests start of <paramref name="entry"/>, found below <paramref name="directory"/>, whose path is <paramref name="path"/>.</summary>
+        private static string Below(string path, string directory, string entry)
+        {
+            var below = Path.GetRelativePath(directory, entry).Replace(Path.DirectorySeparatorChar, '/');
+
+            return path.Length == 0 ? below : $"{path}/{below}";
+        }
+
+        /// <summary><paramref name="path"/> with every link along it followed, no separator at its end.</summary>
+        private static string Resolved(SplitTests tests, string path)
+            => Path.TrimEndingDirectorySeparator(tests.Files.ResolveLinks(path));
+
+        /// <summary>Whether the directory <paramref name="directory"/> is <paramref name="holder"/> or below it, both resolved.</summary>
+        private static bool Holds(string holder, string directory, bool windows)
+        {
+            var comparison = windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+            return directory.Equals(holder, comparison)
+                || (directory.StartsWith(holder, comparison) && directory.Length > holder.Length && directory[holder.Length] == Path.DirectorySeparatorChar)
+                || (holder.Length > 0 && holder[^1] == Path.DirectorySeparatorChar && directory.StartsWith(holder, comparison));
+        }
+
+        /// <summary>
+        /// Whether fast-glob's walk from <paramref name="root"/> reaches the directory at <paramref name="path"/>: its deep
+        /// filter takes each directory from the one below the root down to it.
+        /// </summary>
+        private static bool Reaches(List<DeepPattern> deep, string root, string path)
+        {
+            for (var slash = path.IndexOf('/', root.Length == 0 ? 0 : root.Length + 1); ; slash = path.IndexOf('/', slash + 1))
+            {
+                var directory = slash < 0 ? path : path[..slash];
+
+                if (!DeepPattern.Takes(deep, directory))
+                {
+                    return false;
+                }
+
+                if (slash < 0)
+                {
+                    return true;
+                }
+            }
+        }
+
+        /// <summary>
+        /// A pattern as fast-glob 3.3.3's deep filter reads it to choose the directories its walk goes into
+        /// (<c>src/providers/matchers/partial.ts</c> and <c>matcher.ts</c>, read): its parts, and how many come before the
+        /// first that holds <c>**</c>, its first section; a pattern with no such part is complete.
+        /// </summary>
+        /// <param name="Parts">Each part as picomatch matches a name by it.</param>
+        /// <param name="Section">How many parts its first section holds.</param>
+        /// <param name="Complete">Whether no part holds <c>**</c>.</param>
+        private sealed record DeepPattern(IReadOnlyList<Regex> Parts, int Section, bool Complete)
+        {
+            /// <summary><paramref name="pattern"/>, one choice of its braces, as the deep filter reads it.</summary>
+            public static DeepPattern Of(string pattern)
+            {
+                var parts = pattern.Split('/');
+                var section = Array.FindIndex(parts, part => part.Contains(Globstar, StringComparison.Ordinal));
+
+                return new([.. parts.Select(part => LinearRegex.Compile("^" + Part(part, dot: false) + "$"))], section < 0 ? parts.Length : section, section < 0);
+            }
+
+            /// <summary>
+            /// Whether the deep filter takes the directory at <paramref name="path"/>: of the patterns that are not complete or
+            /// have more parts than it has levels, one not complete past its first section, or one each of whose first parts
+            /// matches its part.
+            /// </summary>
+            public static bool Takes(List<DeepPattern> deep, string path)
+            {
+                var parts = path.Split('/');
+
+                return deep.Exists(one => (!one.Complete || one.Parts.Count > parts.Length)
+                    && ((!one.Complete && parts.Length > one.Section) || parts.Select((part, at) => one.Parts[at].IsMatch(part)).All(matches => matches)));
+            }
+
+            /// <summary>Whether the deep filter takes every directory at any depth below <paramref name="path"/>: a pattern not complete is past its first section there.</summary>
+            public static bool Unbounded(List<DeepPattern> deep, string path)
+            {
+                var levels = path.Count(character => character == '/') + 1;
+
+                return deep.Exists(one => !one.Complete && levels > one.Section);
+            }
         }
 
         /// <summary>
