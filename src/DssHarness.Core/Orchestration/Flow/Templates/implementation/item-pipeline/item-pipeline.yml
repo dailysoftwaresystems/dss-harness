@@ -10,8 +10,9 @@
 # the tests its change affects, as its use's affectedFrom says: changes, what its own changes
 # affect, found by the engine from the run's codebase graph, with every test a review names for
 # it, kept under the item in the run's record of affected tests, merged and never smaller; named,
-# the units its plan names (tests) and those its builder adds in its answer, alone, kept under the
-# key its use gives it (testsKey) before they run; both, the two together. The round's gate reads
+# the units its plan names (tests) and those its builder adds in its answer, with every test a review
+# names for it, kept under the key its use gives it (testsKey) before they run, joined to what that
+# key kept - a redo's and an undo's too; both, the two together. The round's gate reads
 # that record. Where nothing is to run - its changes reach no test and leave none in doubt, or it
 # names none (noTests) - its verify is skipped, saying why, and its review is asked to judge each
 # change that reaches no test. The prompt its builder is

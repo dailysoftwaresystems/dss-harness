@@ -190,6 +190,13 @@ public sealed class ArmListingReader(
 
         var selected = ArmSelection.Resolve(validation.Registry, armNames);
 
+        // An arm the proof alone reads leaves out what a sweep builds, runs and judges by: a sweep refuses it, each named,
+        // before it asks anything else of the arms it selected.
+        if (sweeps && selected.Where(arm => arm.OnlyProved).ToList() is { Count: > 0 } proved)
+        {
+            throw new HarnessException(HarnessExit.ConfigInvalid, string.Join(Environment.NewLine, proved.Select(arm => OnlyProvedRefusal(arm, command))));
+        }
+
         if (sweeps && selected.Any(arm => arm.Kind == RedKind.TestRed) && settings.ReportArgs is not { Count: > 0 })
         {
             throw new HarnessException(
@@ -216,6 +223,18 @@ public sealed class ArmListingReader(
 
         return new SweepArms(validation.Registry, selected, validation.Scopes);
     }
+
+    /// <summary>
+    /// Why a sweep refuses <paramref name="arm"/>, which only <c>prove-affected-tests</c> reads: it leaves out the target, the
+    /// runner, the cases and the diag a sweep builds, runs and judges an arm by, and the sweep does not reach its leg's
+    /// language yet.
+    /// </summary>
+    /// <param name="arm">An arm of <see cref="MutationArm.OnlyProved"/>.</param>
+    /// <param name="command">The command refusing it.</param>
+    internal static string OnlyProvedRefusal(MutationArm arm, string command)
+        => $"line {arm.Line}: arm '{arm.Id}' leaves out its target, runner, cases and diag, which {command} builds, runs and judges "
+            + $"an arm by: {command} sweeps legs built by CMake with the Ninja generator, and not its leg's language yet. "
+            + "prove-affected-tests runs it, building its legs as each builds and running their tests whole.";
 
     /// <summary>
     /// Each arm the registry of <paramref name="context"/>'s tree declares, by its id, with the file its own site mutates -

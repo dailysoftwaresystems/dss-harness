@@ -1,0 +1,1 @@
+        builder.AppendLine("  build, test, run and clean");

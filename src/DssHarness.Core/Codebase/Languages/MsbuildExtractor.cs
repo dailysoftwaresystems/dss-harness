@@ -73,7 +73,7 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
     public string Language => "msbuild";
 
     /// <inheritdoc/>
-    public int Version => 7;
+    public int Version => 8;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".csproj", ".slnx");

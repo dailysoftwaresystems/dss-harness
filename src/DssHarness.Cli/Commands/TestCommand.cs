@@ -87,6 +87,19 @@ internal static class TestCommand
         Hidden = true,
     };
 
+    /// <summary>
+    /// The hidden option that carries what the run's work items kept on a leg, as the bytes it is kept as read as their base64
+    /// text: given to a host running one leg of a step that runs them together by the machine that asked, and typed by nobody
+    /// (<see cref="AffectedTogether.Option"/>).
+    /// </summary>
+    private static readonly Option<string?> TogetherOption = new(AffectedTogether.Option)
+    {
+        Hidden = true,
+    };
+
+    /// <summary>What a host's one leg runs: <paramref name="together"/>, whatever leg it is asked of.</summary>
+    private static Func<string, AffectedTogether> EveryLeg(AffectedTogether together) => _ => together;
+
     internal static Command Create()
     {
         var command = new Command(
@@ -109,6 +122,7 @@ internal static class TestCommand
         command.Options.Add(LocalCopyOption);
         command.Options.Add(InPlaceOption);
         command.Options.Add(AffectedOption);
+        command.Options.Add(TogetherOption);
         command.Options.Add(DispatchOptions.KeepGoing);
         command.Options.Add(DispatchOptions.Here);
         command.Options.Add(DispatchOptions.SetUp);
@@ -148,6 +162,7 @@ internal static class TestCommand
                             arguments.GetValue(IsolatedShardsOption),
                             arguments.GetValue(ProveShardsOption)),
                         Affected = arguments.GetValue(AffectedOption) is { } carried ? AffectedAsk.OfCarried(carried) : null,
+                        Together = arguments.GetValue(TogetherOption) is { } kept ? EveryLeg(AffectedTogether.OfCarried(kept)) : null,
                     },
                     run!,
                     cancellationToken)

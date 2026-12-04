@@ -3189,7 +3189,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
     private static CodeGraphFile Py(string path, string text) => new(path, "python", Read(path, text));
 
     private static CodeGraphLinked Link(params (string Path, FileExtract Extract)[] files)
-        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "python", file.Extract))]);
+        => CodeGraphLinkerTests.Stood(CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "python", file.Extract))]));
 
     private static ExtractNode Node(FileExtract extract, string id) => Assert.Single(extract.Nodes, node => node.Id == id);
 

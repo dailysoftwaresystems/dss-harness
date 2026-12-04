@@ -44,7 +44,7 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal(Declared(typeof(CodeQualifierKinds)), CodeQualifierKinds.All.Order(StringComparer.Ordinal));
         Assert.Equal(Declared(typeof(CodeTestFrameworks)), CodeTestFrameworks.All.Order(StringComparer.Ordinal));
         Assert.Equal(Declared(typeof(GraphAffectedDoubts)), GraphAffectedDoubts.All.Order(StringComparer.Ordinal));
-        Assert.Equal(Declared(typeof(CodeNodeKinds)).Where(kind => kind is not (CodeNodeKinds.File or CodeNodeKinds.Files)), CodeNodeKinds.Extracted.Order(StringComparer.Ordinal));
+        Assert.Equal(Declared(typeof(CodeNodeKinds)).Where(kind => kind is not (CodeNodeKinds.File or CodeNodeKinds.Files or CodeNodeKinds.Candidates)), CodeNodeKinds.Extracted.Order(StringComparer.Ordinal));
     }
 
     /// <summary>A sound extract has no problem; each way an extract can be wrong is refused, saying what is.</summary>
@@ -928,7 +928,7 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal($"its schema is {CodeGraphManifest.CurrentSchema + 1}, and this build reads {CodeGraphManifest.CurrentSchema}", (symbols with { Schema = CodeGraphManifest.CurrentSchema + 1 }).Problem());
         Assert.Equal("it names no manifest", (symbols with { Graph = "" }).Problem());
         Assert.Equal("it names no linker's revision", (symbols with { Linker = 0 }).Problem());
-        const string NoNode = "it holds a node with no id, handle or file, or a set of files that names one";
+        const string NoNode = "it holds a node with no id, handle or file, or a set of files or of candidates that names one";
         Assert.Equal(NoNode, (symbols with { Nodes = [new("toy:A", "", CodeNodeKinds.Type, ["a.toy"])] }).Problem());
         Assert.Equal(NoNode, (symbols with { Nodes = [new("toy:A", "123456", CodeNodeKinds.Type, [])] }).Problem());
 
@@ -947,6 +947,19 @@ public sealed class CodebaseGraphRecordsTests
             new CodeFileNames[] { new([], []), new([""], ["App.a"]), new(["a"], [""]), new(null!, ["App.a"]), new(["a"], null!) },
             names => Assert.Equal("its node 'file:a.toy': a name it is copied to or embedded by is empty, or it has neither", (symbols with { Nodes = [file with { Names = names }, symbols.Nodes[1]] }).Problem()));
         Assert.Equal("it holds the node 'toy:A' twice", (symbols with { Nodes = [.. symbols.Nodes, symbols.Nodes[1]] }).Problem());
+
+        // A set of candidates is in no file, and is named by its kind and its members, two or more, each one edge of that kind.
+        var two = symbols with
+        {
+            Nodes = [.. symbols.Nodes, new("toy:B", "654321", CodeNodeKinds.Type, ["a.toy"]), new(CodeCandidateSet.IdOf(CodeEdgeKinds.References, ["toy:A", "toy:B"]), "0a0b0c", CodeNodeKinds.Candidates, [])],
+            Edges = [.. symbols.Edges, new CodeEdge(CodeCandidateSet.IdOf(CodeEdgeKinds.References, ["toy:A", "toy:B"]), "toy:A", CodeEdgeKinds.References, 0, CodeConfidences.Exact), new CodeEdge(CodeCandidateSet.IdOf(CodeEdgeKinds.References, ["toy:A", "toy:B"]), "toy:B", CodeEdgeKinds.References, 0, CodeConfidences.Exact)],
+        };
+        var unnamed = $"its node '{CodeCandidateSet.IdOf(CodeEdgeKinds.References, ["toy:A", "toy:B"])}' is a set of candidates its edges do not name: a set's node is named by its kind and its members, two or more, each one edge of that kind";
+        Assert.Null(two.Problem());
+        Assert.Equal(NoNode, (two with { Nodes = [.. two.Nodes.SkipLast(1), two.Nodes[^1] with { Paths = ["a.toy"] }] }).Problem());
+        Assert.Equal(unnamed, (two with { Edges = [.. two.Edges.SkipLast(1)] }).Problem());
+        Assert.Equal(unnamed, (two with { Edges = [.. two.Edges.SkipLast(1), two.Edges[^1] with { Kind = CodeEdgeKinds.Calls }] }).Problem());
+        Assert.Equal(unnamed, (two with { Edges = [.. two.Edges, new CodeEdge(two.Nodes[^1].Id, "file:a.toy", CodeEdgeKinds.References, 0, CodeConfidences.Exact)] }).Problem());
         Assert.StartsWith("its edge 'file:a.toy' -> 'toy:Z'", (symbols with { Edges = [new CodeEdge("file:a.toy", "toy:Z", CodeEdgeKinds.Contains, 1, CodeConfidences.Exact)] }).Problem(), StringComparison.Ordinal);
         Assert.NotNull((symbols with { Edges = [new CodeEdge("file:a.toy", "toy:A", "owns", 1, CodeConfidences.Exact)] }).Problem());
         Assert.NotNull((symbols with { Edges = [new CodeEdge("file:a.toy", "toy:A", CodeEdgeKinds.Contains, 1, "probably")] }).Problem());
