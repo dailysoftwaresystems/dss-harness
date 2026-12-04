@@ -1265,9 +1265,9 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// where it names a repository, null where it names a file; and each option that lets the input name what the verb
     /// opens (<see cref="GitNamedForm.Unweighed"/>), with an empty name. A form of repositories names, besides its options',
     /// the operands its grammar reads as one (<see cref="GitRepositoryWords"/>) - counted past the values its options take,
-    /// its subcommand read first where it has them - after every option, as git reads its options wherever they stand, each
-    /// a configured remote or group alone where one of them says so; with the grammar its words were read by and the option
-    /// given that reaches every remote. Where a word starts the name of an option that takes a value without being it, which
+    /// its subcommand read first where it has them - after every option, as git reads its options wherever they stand; and
+    /// where one of them, before its operands or after, makes each a configured remote or group alone, every operand, so
+    /// looked up; with the grammar its words were read by and the option given that reaches every remote. Where a word starts the name of an option that takes a value without being it, which
     /// git takes for that option only where no other option it knows starts so, the operands' count from there is not known,
     /// and every operand from there on is weighed as one, whatever its options say. Linear in the words.
     /// </summary>
@@ -1280,7 +1280,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         var configured = false;
         var unsure = false;
         var names = new List<GitNamed>();
-        var repositories = new List<GitNamed>();
+        var repositories = new List<(GitNamed Named, bool Counted)>();
 
         for (var i = at + 1; i < arguments.Count; i++)
         {
@@ -1301,11 +1301,8 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 }
                 else if (grammar is not null)
                 {
-                    if (unsure || counted == grammar.At || (grammar.Every && counted > grammar.At))
-                    {
-                        repositories.Add(new GitNamed(null, word, grammar.Lookup));
-                    }
-
+                    // Each operand, with whether the count makes it one: an option given anywhere may make every one so.
+                    repositories.Add((new GitNamed(null, word, grammar.Lookup), unsure || counted == grammar.At || (grammar.Every && counted > grammar.At)));
                     counted++;
                 }
             }
@@ -1407,7 +1404,9 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             }
         }
 
-        names.AddRange(configured ? repositories.Select(one => one with { Lookup = GitWordLookup.Configured }) : repositories);
+        names.AddRange(configured
+            ? repositories.Select(one => one.Named with { Lookup = GitWordLookup.Configured })
+            : repositories.Where(one => one.Counted).Select(one => one.Named));
 
         return new GitNames(names, grammar, all, configured);
     }

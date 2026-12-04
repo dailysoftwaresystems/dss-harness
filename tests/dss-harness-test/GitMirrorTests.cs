@@ -1994,6 +1994,7 @@ public sealed class GitMirrorTests
                 [("g", "it names 'g', a group that holds 'g'"), ("g", "it names 'g', a group that holds 'h', a group that holds 'g'"), ("h", "it names 'g', a group that holds 'h'")]),
             (a, ["fetch", "--multiple", "x", "a"], "main", [("../a", Of("it names 'a'", "../a"))]),
             (a, ["fetch", "-m", "x"], "main", []),
+            (a, ["fetch", "x", "a", "--multiple"], "main", [("../a", Of("it names 'a'", "../a"))]),
             (skips, ["fetch", "--all"], "main", [("../a", Of("its option '--all' reaches 'a'", "../a")), ("../h", Of("its option '--all' reaches 'h'", "../h")), ("../t", Of("its option '--all' reaches 't'", "../t"))]),
             (skips, ["remote", "update"], "main", [("../a", Of("it names no remote, and git reaches 'a'", "../a")), ("../h", Of("it names no remote, and git reaches 'h'", "../h")), ("../t", Of("it names no remote, and git reaches 't'", "../t"))]),
             (defaults, ["fetch"], "main", [("../u", Of("it names no repository, and git reaches 'up'", "../u"))]),
