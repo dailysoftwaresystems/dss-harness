@@ -107,6 +107,105 @@ public sealed class MirrorLockTests
     }
 
     /// <summary>
+    /// A sweep removes, in one pass that opens each lock once and nothing else, the lock of every place whose directory is
+    /// gone and every lock that records no place; it keeps one whose place's directory stands, one another holds - its
+    /// place's directory gone or not - and every file that is no lock.
+    /// </summary>
+    [Fact]
+    public async Task ASweep_RemovesTheLocksOfPlacesGone_InOnePass_KeepingThoseStandingOrHeld()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var locks = temp.Combine("locks");
+        var native = new LockOpensCounted();
+        var gone = temp.Combine("gone", "place");
+        var standing = temp.Combine("standing", "place");
+        var held = temp.Combine("held", "place");
+        var unrecorded = temp.Combine("unrecorded", "place");
+        Directory.CreateDirectory(temp.Combine("standing"));
+        Directory.CreateDirectory(temp.Combine("unrecorded"));
+
+        foreach (var place in new[] { gone, standing, held })
+        {
+            using var holder = await MirrorLock.TakeAsync(native, locks, place, shared: false, _ => { }, null, token);
+            holder.Restamp(writes: true);
+        }
+
+        (await MirrorLock.TakeAsync(native, locks, unrecorded, shared: false, _ => { }, null, token)).Dispose();
+        var other = temp.WriteFile(Path.Combine("locks", "other.txt"), "no lock");
+        using var holding = await MirrorLock.TakeAsync(native, locks, held, shared: true, _ => { }, null, token);
+        var opened = native.Opened;
+
+        MirrorLock.Sweep(native, locks);
+
+        Assert.Equal(4, native.Opened - opened);
+        Assert.Equal(
+            new[] { MirrorLock.PathOf(locks, standing), MirrorLock.PathOf(locks, held), other }.Order(StringComparer.Ordinal),
+            Directory.GetFiles(locks).Order(StringComparer.Ordinal));
+        Assert.Equal(1L, holding.Writes);
+    }
+
+    /// <summary>
+    /// A taker whose file is swept after it opened it and before it held it lets that file go once it holds it, and holds the
+    /// one its name holds then: the next exclusive take waits for it, and one file stands at the name.
+    /// </summary>
+    [Fact]
+    public async Task ATakerWhoseFileIsSweptBeforeItHoldsIt_HoldsTheOneItsNameHoldsNow()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var locks = temp.Combine("locks");
+        var place = temp.Combine("gone", "place");
+
+        using (var first = await MirrorLock.TakeAsync(HeldDirectory.SystemNative, locks, place, shared: false, _ => { }, null, token))
+        {
+            first.Restamp(writes: true);
+        }
+
+        var sweeping = new SweptBeforeItsFirstHold(locks);
+        var blocking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var taken = await MirrorLock.TakeAsync(sweeping, locks, place, shared: false, _ => { }, null, token);
+        var next = MirrorLock.TakeAsync(new LockWaitReached(blocking), locks, place, shared: false, _ => { }, null, token);
+
+        // The blocking take is reached: one that took the name's file at once would end instead.
+        Assert.Same(blocking.Task, await Task.WhenAny(blocking.Task, next));
+        Assert.Equal(2, sweeping.Locks);
+        Assert.Equal([MirrorLock.PathOf(locks, place)], Directory.GetFiles(locks));
+
+        taken.Dispose();
+        (await next).Dispose();
+    }
+
+    /// <summary>
+    /// A sweep removes only the very file it holds: one made at its name after it opened its own - by another process's
+    /// taker - is kept, and swept by the next sweep, as it records no place.
+    /// </summary>
+    [Fact]
+    public async Task ASweep_RemovesOnlyTheFileItHolds_NeverOneMadeAtItsNameSince()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var locks = temp.Combine("locks");
+        var place = temp.Combine("gone", "place");
+
+        using (var holder = await MirrorLock.TakeAsync(HeldDirectory.SystemNative, locks, place, shared: false, _ => { }, null, token))
+        {
+            holder.Restamp(writes: true);
+        }
+
+        var path = MirrorLock.PathOf(locks, place);
+        var replacing = new ReplacedOnceHeld(locks, Path.GetFileName(path));
+
+        MirrorLock.Sweep(replacing, locks);
+
+        Assert.Equal((1, true), (replacing.Locks, File.Exists(path)));
+
+        MirrorLock.Sweep(HeldDirectory.SystemNative, locks);
+
+        Assert.False(File.Exists(path));
+    }
+
+    /// <summary>
     /// A wait the token ends holds nothing: the take is cancelled, and once the hold it waited for is let go, an exclusive
     /// take is had.
     /// </summary>

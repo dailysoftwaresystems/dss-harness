@@ -310,7 +310,21 @@ public sealed class AgentIsolationTests
             [claude],
             []);
 
+        // The lock an earlier git left of a place whose git directory is gone, and one of a place whose directory stands.
+        var locks = GitWorkRecords.LocksIn(IsolationRoot(home.Path));
+        var gone = Path.Combine(temp.Path, "gone", GitMirrors.PlaceName);
+        var standing = Path.Combine(temp.Path, GitMirrors.PlaceName);
+
+        foreach (var place in new[] { gone, standing })
+        {
+            using var left = await MirrorLock.TakeAsync(HeldDirectory.SystemNative, locks, place, shared: false, _ => { }, null, Token);
+            left.Restamp(writes: true);
+        }
+
         var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, launch, Token);
+
+        // The launch's start swept the one, and kept the other.
+        Assert.Equal((false, true), (File.Exists(MirrorLock.PathOf(locks, gone)), File.Exists(MirrorLock.PathOf(locks, standing))));
 
         var git = Path.Combine(kit.Main, ".git");
         var own = Path.Combine(worktree, ".git");

@@ -235,6 +235,70 @@ internal sealed class LockWaitReached(TaskCompletionSource reached) : PassThroug
     }
 }
 
+/// <summary>This system's own way, counting the lock files it opens (<see cref="IHeldNative.OpenLock"/>).</summary>
+internal sealed class LockOpensCounted : PassThroughNative
+{
+    /// <summary>How many lock files were opened.</summary>
+    public int Opened { get; private set; }
+
+    public override SafeFileHandle OpenLock(SafeFileHandle parent, string name, string path)
+    {
+        Opened++;
+
+        return base.OpenLock(parent, name, path);
+    }
+}
+
+/// <summary>
+/// This system's own way, the locks swept by it before the first lock it takes (<see cref="MirrorLock.Sweep"/>): a file a
+/// taker opened, removed before it holds it, as another process's sweep can. Every lock taken is counted.
+/// </summary>
+/// <param name="locks">The directory of the locks.</param>
+internal sealed class SweptBeforeItsFirstHold(string locks) : PassThroughNative
+{
+    /// <summary>How many locks were taken.</summary>
+    public int Locks { get; private set; }
+
+    public override bool Lock(SafeFileHandle file, bool shared, bool wait, string path)
+    {
+        if (Locks++ == 0)
+        {
+            MirrorLock.Sweep(HeldDirectory.SystemNative, locks);
+        }
+
+        return base.Lock(file, shared, wait, path);
+    }
+}
+
+/// <summary>
+/// This system's own way, the lock file <paramref name="name"/> removed and another made at its name once the first lock
+/// is taken: a file a sweep holds, put away and made again under it by another process's taker. Every lock taken is counted.
+/// </summary>
+/// <param name="locks">The directory of the locks.</param>
+/// <param name="name">The lock's file.</param>
+internal sealed class ReplacedOnceHeld(string locks, string name) : PassThroughNative
+{
+    /// <summary>How many locks were taken.</summary>
+    public int Locks { get; private set; }
+
+    public override bool Lock(SafeFileHandle file, bool shared, bool wait, string path)
+    {
+        var taken = base.Lock(file, shared, wait, path);
+
+        if (Locks++ == 0)
+        {
+            using (var directory = HeldDirectory.Hold(Path.GetDirectoryName(locks)!, locks, make: false))
+            {
+                directory.DeleteFile(name);
+            }
+
+            File.WriteAllBytes(Path.Combine(locks, name), []);
+        }
+
+        return taken;
+    }
+}
+
 /// <summary>A file system that counts how many times each file was opened to read, passing every call on.</summary>
 /// <param name="inner">The file system every call is passed on to.</param>
 internal sealed class ReadCounting(IFileSystem inner) : PassThroughFileSystem(inner)

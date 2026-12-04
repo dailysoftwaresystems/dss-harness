@@ -821,6 +821,11 @@ public sealed class AgentIsolation(
             .Distinct(comparer)
             .ToList();
         IsolationCaches.Sweep(fileSystem, cachesRoot);
+
+        // So is the lock of every mirror's place whose git directory is gone - an agent's repository taken back with its
+        // tree - at the launch's start, before any git of its own holds one: one pass over the locks, each removed only where
+        // it is held alone at once, so a git of another process's that holds one keeps it.
+        MirrorLock.Sweep(HeldDirectory.SystemNative, GitWorkRecords.LocksIn(root));
         var caches = IsolationCaches.Prepared(fileSystem, cachesRoot, written, ground.AgentSocket is { } reached ? [Real(reached)] : []);
 
         // A mechanism that gives the child a temporary directory of its own is named none. A launch of a run's keeps

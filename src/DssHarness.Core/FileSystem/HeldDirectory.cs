@@ -1426,8 +1426,10 @@ internal interface IHeldNative
     bool IsMountedOn(SafeFileHandle parent, SafeFileHandle child, string path);
 
     /// <summary>
-    /// What tells the directory <paramref name="directory"/> holds from every other this machine holds or held, read by its
-    /// handle, so it can be held again as itself once its handle is let go (<see cref="OpenAbove"/>) - on Linux its device,
+    /// What tells the directory <paramref name="directory"/> holds - or the file, as a mirror's lock asks of its own
+    /// (<see cref="MirrorLock"/>) - from every other this machine holds or held, read by its handle, so it can be held again
+    /// as itself once its handle is let go (<see cref="OpenAbove"/>), and told from what an entry's name holds
+    /// (<see cref="EntryIdentityOf(SafeFileHandle, string, string)"/>) - on Linux its device,
     /// its inode and the handle its file system names it by, which tells one given an inode another had; null where this
     /// system cannot tell it, and its handle is then kept.
     /// </summary>

@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
 using DssHarness.Core.Waiting;
 using Microsoft.Win32.SafeHandles;
 
@@ -17,7 +19,10 @@ namespace DssHarness.Core.FileSystem;
 /// counts the holders that wrote the place otherwise than by bringing it up to date (<see cref="Writes"/>) - a mirror made
 /// again, a git that writes - so a git that reads, between its sync and its read, tells a holder that only synced after
 /// it, whose mirror is as fresh as its own, from one whose writes it would read unsynced. A wait for another's hold is said
-/// as it begins and every so often while it lasts (<see cref="Waits.ForAsync"/>).
+/// as it begins and every so often while it lasts (<see cref="Waits.ForAsync"/>). After the stamp the file records the
+/// place it is the lock of, so the lock of a place whose directory is gone is swept (<see cref="Sweep"/>): removed while
+/// held, and a taker that opened it before finds its name gone or another file there once it holds it, lets it go and
+/// takes the one the name holds now - the standard way of removing a lock's file.
 /// </summary>
 internal sealed class MirrorLock : IDisposable
 {
@@ -27,13 +32,18 @@ internal sealed class MirrorLock : IDisposable
     /// <summary>How many bytes a stamp is: its mark, and the count of the holders that wrote the place (<see cref="Writes"/>), little-endian.</summary>
     private const int StampLength = MarkLength + sizeof(long);
 
+    /// <summary>Where the record of the place begins: its length in bytes, little-endian, then its UTF-8, after the stamp.</summary>
+    private const int RecordAt = StampLength + sizeof(int);
+
     private readonly SafeFileHandle _file;
     private readonly string _path;
+    private readonly string _place;
 
-    private MirrorLock(SafeFileHandle file, string path, bool shared)
+    private MirrorLock(SafeFileHandle file, string path, string place, bool shared)
     {
         _file = file;
         _path = path;
+        _place = place;
         Shared = shared;
     }
 
@@ -51,14 +61,19 @@ internal sealed class MirrorLock : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(locks);
         ArgumentException.ThrowIfNullOrWhiteSpace(place);
 
-        return Path.Join(locks, HeldDirectory.NameOf(Path.TrimEndingDirectorySeparator(Path.GetFullPath(place))));
+        return Path.Join(locks, HeldDirectory.NameOf(Whole(place)));
     }
+
+    /// <summary>The place whole, as its lock is named by it and its file records it.</summary>
+    private static string Whole(string place) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(place));
 
     /// <summary>
     /// Takes the lock of <paramref name="place"/>, its file made in <paramref name="locks"/> where neither is there: at once
     /// where it can be, else said through <paramref name="tell"/> as the wait begins and every so often while it lasts, and
     /// waited for, on a thread of its own, for as long as its holders hold it - a holder that ends lets go by the system's own
-    /// hand. The token ends the wait, never a hold taken: one taken after it is let go at once.
+    /// hand. The token ends the wait, never a hold taken: one taken after it is let go at once. A file swept between its open
+    /// and its hold (<see cref="Sweep"/>) - its name gone, or another file there - is let go once held, and the one the name
+    /// holds then taken, as many times as a sweep comes between: each needs the place's directory gone.
     /// </summary>
     /// <param name="native">How the directory and the file are acted on.</param>
     /// <param name="locks">The directory every place's lock is kept in, which the isolation hides from every launch.</param>
@@ -78,6 +93,34 @@ internal sealed class MirrorLock : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
 
         var path = PathOf(locks, place);
+
+        while (true)
+        {
+            var file = await HeldAsync(native, locks, place, path, shared, tell, waiting, cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                if (Names(native, locks, path, file))
+                {
+                    return new MirrorLock(file, path, Whole(place), shared);
+                }
+            }
+            catch
+            {
+                file.Dispose();
+                throw;
+            }
+
+            file.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Opens the file the name <paramref name="path"/> holds, made where none is there, and takes its lock: at once where it
+    /// can be, else waited for as <see cref="TakeAsync"/> says.
+    /// </summary>
+    private static async Task<SafeFileHandle> HeldAsync(IHeldNative native, string locks, string place, string path, bool shared, Action<WaitTold> tell, Action? waiting, CancellationToken cancellationToken)
+    {
         SafeFileHandle file;
 
         using (var held = HeldDirectory.Hold(native, Path.GetDirectoryName(locks)!, locks, make: true))
@@ -89,7 +132,7 @@ internal sealed class MirrorLock : IDisposable
         {
             if (native.Lock(file, shared, wait: false, path))
             {
-                return new MirrorLock(file, path, shared);
+                return file;
             }
 
             var watch = new WaitWatch($"another git of the tool's to let go of the mirror at '{place}'", tell, Bound: null, TimeProvider.System);
@@ -135,13 +178,167 @@ internal sealed class MirrorLock : IDisposable
                 throw new OperationCanceledException(cancellationToken);
             }
 
-            return new MirrorLock(file, path, shared);
+            return file;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             file.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// Whether the name <paramref name="path"/> still holds the very file <paramref name="file"/> is open on, read once its lock
+    /// is held, when no sweep can remove it any more: a sweep removes only a file it holds alone, and one it tells from every
+    /// other. Where the system tells no file from another, none is swept, and the file held is the name's.
+    /// </summary>
+    private static bool Names(IHeldNative native, string locks, string path, SafeFileHandle file)
+    {
+        byte[]? held;
+
+        try
+        {
+            held = native.IdentityOf(file, path);
+        }
+        catch (FileNotFoundException)
+        {
+            // No name holds what it is open on any more.
+            return false;
+        }
+
+        if (held is null)
+        {
+            return true;
+        }
+
+        using var directory = HeldDirectory.Hold(native, Path.GetDirectoryName(locks)!, locks, make: false);
+
+        return directory.IdentityOf(Path.GetFileName(path)) is { } named && named.AsSpan().SequenceEqual(held);
+    }
+
+    /// <summary>
+    /// Removes, in one pass over <paramref name="locks"/>, the lock of every place whose directory is gone - the git
+    /// directory a mirror's place is named in (<see cref="Git.GitMirrors.LockOf"/>), an agent's repository taken back with
+    /// its tree - and every lock that records no place, which holds no stamp either: each file taken alone at once, and left
+    /// where another holds it; removed only while held, where its name still holds the very file held, so a taker that
+    /// opened it before lets it go once it holds it and takes the one the name holds then (<see cref="TakeAsync"/>). A place
+    /// whose directory cannot be told gone is kept, and what cannot be read or removed is left for the next sweep: one lock
+    /// removed while its place stands would cost its holders a whole sync, as a stamp they did not write does.
+    /// </summary>
+    /// <param name="native">How the directory and the files are acted on.</param>
+    /// <param name="locks">The directory every place's lock is kept in (<see cref="Git.GitWorkRecords.LocksIn"/>).</param>
+    public static void Sweep(IHeldNative native, string locks)
+    {
+        ArgumentNullException.ThrowIfNull(native);
+        ArgumentException.ThrowIfNullOrWhiteSpace(locks);
+
+        HeldDirectory directory;
+
+        try
+        {
+            directory = HeldDirectory.Hold(native, Path.GetDirectoryName(locks)!, locks, make: false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // None made yet, or none that can be held: nothing to sweep now.
+            return;
+        }
+
+        using (directory)
+        {
+            // The names the tool gives its locks alone (HeldDirectory.NameOf): whatever else stands here is not one.
+            foreach (var entry in directory.Entries().Where(entry => entry is { Told: true, Kind: PathKind.File } && IsLockName(entry.Name)))
+            {
+                try
+                {
+                    SweepOne(native, directory, entry.Name, Path.Join(locks, entry.Name));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Left for the next sweep, which finds it again.
+                }
+            }
+        }
+    }
+
+    /// <summary>Whether <paramref name="name"/> is one a lock is given: a place's name as <see cref="HeldDirectory.NameOf"/> makes it.</summary>
+    private static bool IsLockName(string name) => name.Length == SHA256.HashSizeInBytes * 2 && name.All(char.IsAsciiHexDigitUpper);
+
+    /// <summary>Removes the lock <paramref name="name"/> where it is held alone at once, and its place's directory is gone or it records none.</summary>
+    private static void SweepOne(IHeldNative native, HeldDirectory directory, string name, string path)
+    {
+        using var file = directory.OpenLock(name);
+
+        if (!native.Lock(file, shared: false, wait: false, path))
+        {
+            return;
+        }
+
+        if (PlaceIn(file) is { } place && (Path.GetDirectoryName(place) is not { } kept || !Gone(native, kept)))
+        {
+            return;
+        }
+
+        if (native.IdentityOf(file, path) is { } held && directory.IdentityOf(name) is { } named && named.AsSpan().SequenceEqual(held))
+        {
+            directory.DeleteFile(name);
+        }
+    }
+
+    /// <summary>
+    /// Whether the directory <paramref name="kept"/> is gone as the system says - nothing there, or a file on the way - never
+    /// where it cannot be told.
+    /// </summary>
+    private static bool Gone(IHeldNative native, string kept)
+    {
+        try
+        {
+            HeldDirectory.Hold(native, kept, kept, make: false).Dispose();
+            return false;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The place the file's last exclusive holder recorded (<see cref="Restamp"/>); null where it records none whole.</summary>
+    private static string? PlaceIn(SafeFileHandle file)
+    {
+        var length = new byte[sizeof(int)];
+
+        if (!ReadAll(file, length, StampLength))
+        {
+            return null;
+        }
+
+        var count = BinaryPrimitives.ReadInt32LittleEndian(length);
+
+        if (count <= 0 || count > RandomAccess.GetLength(file) - RecordAt)
+        {
+            return null;
+        }
+
+        var bytes = new byte[count];
+
+        return ReadAll(file, bytes, RecordAt) ? Encoding.UTF8.GetString(bytes) : null;
+    }
+
+    /// <summary>Reads <paramref name="into"/> whole from <paramref name="at"/>; false where the file ends first.</summary>
+    private static bool ReadAll(SafeFileHandle file, Span<byte> into, long at)
+    {
+        var read = 0;
+
+        while (read < into.Length && RandomAccess.Read(file, into[read..], at + read) is var count and > 0)
+        {
+            read += count;
+        }
+
+        return read == into.Length;
     }
 
     /// <summary>The stamp the file holds - the one the last exclusive holder wrote - as hexadecimal; empty where none was written.</summary>
@@ -159,7 +356,8 @@ internal sealed class MirrorLock : IDisposable
     /// Writes a stamp of its own in the file, as an exclusive holder takes the place, and answers it: a mark no other holder's
     /// stamp holds, and the count of the holders that wrote the place (<see cref="Writes"/>), one more where this one
     /// <paramref name="writes"/> it - makes a mirror of it again, or runs a git that writes it - and the same where it only
-    /// brings the mirror up to date.
+    /// brings the mirror up to date. The place is recorded after it, whole, for a sweep to tell whether its directory is gone
+    /// (<see cref="Sweep"/>).
     /// </summary>
     /// <param name="writes">Whether the holder writes the place otherwise than by bringing its mirror up to date.</param>
     /// <exception cref="InvalidOperationException">The hold is shared: a shared holder writes nothing.</exception>
@@ -171,26 +369,23 @@ internal sealed class MirrorLock : IDisposable
             throw new InvalidOperationException($"'{_path}' is held shared, and only its exclusive holder stamps it");
         }
 
-        var bytes = new byte[StampLength];
+        var place = Encoding.UTF8.GetBytes(_place);
+        var bytes = new byte[RecordAt + place.Length];
         Guid.NewGuid().ToByteArray().CopyTo(bytes, 0);
         BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(MarkLength), Writes + (writes ? 1 : 0));
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(StampLength), place.Length);
+        place.CopyTo(bytes, RecordAt);
         RandomAccess.Write(_file, bytes, 0);
 
-        return Convert.ToHexString(bytes);
+        return Convert.ToHexString(bytes.AsSpan(0, StampLength));
     }
 
     /// <summary>The stamp's bytes, whole; null where the file holds none - none written, or one cut short.</summary>
     private byte[]? Read()
     {
         var bytes = new byte[StampLength];
-        var read = 0;
 
-        while (read < bytes.Length && RandomAccess.Read(_file, bytes.AsSpan(read), read) is var count and > 0)
-        {
-            read += count;
-        }
-
-        return read == StampLength ? bytes : null;
+        return ReadAll(_file, bytes, 0) ? bytes : null;
     }
 
     /// <summary>Lets the lock go.</summary>

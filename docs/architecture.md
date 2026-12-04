@@ -4966,7 +4966,13 @@ question of the same process's, left a mirror as fresh as its own, so questions 
 count moved, a holder wrote the place between the two, and it meets the place again, holding that round's exclusive hold
 through its git: no holder comes between, so a git meets its place twice at most, however many holders come and go. A wait for another's hold is said as it
 begins and every five minutes while it lasts, through the running operation's teller (`Waits.ForAsync`, `Waits.Told`),
-and waited on a thread of its own for as long as that hold stands; no launch's work can open the file to hold it. No
+and waited on a thread of its own for as long as that hold stands; no launch's work can open the file to hold it. After
+the stamp the file records its place, and at each launch's start the lock of every place whose git directory is gone -
+an agent's repository taken back with its tree - is swept (`MirrorLock.Sweep`), as the caches of scopes gone are: one
+pass over the locks, each removed only while it is held alone at once and its name still holds the very file held, so a
+taker that opened it before finds the name gone or another file there once it holds it, lets it go, and takes the one
+the name holds then; a lock that records no place holds no stamp either, and is swept too, and one whose place's
+directory cannot be told gone is kept. No
 hook ever runs over a mirror: the one git of the tool's that runs the repository's hooks, a run's commit and push, runs inside the isolation
 over the tree itself, and every other runs none.
 On Windows no open waits (`IHeldNative.WaitsOnOpens`), and a git of the tool's meets a pinned tree as it stands - below
