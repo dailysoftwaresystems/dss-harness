@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using NSubstitute;
@@ -72,9 +73,11 @@ public sealed class RepositoryLocatorTests
 }
 
 /// <summary>
-/// The mark of an agent's repository is read from its own configuration file by git, and git is asked only where that file
-/// may hold the mark's section: every location of a main checkout asks it, so a file whose values merely spell the
-/// section's name - a user's address, a remote's name, a path naming the tool - is never a program started for nothing.
+/// The mark of an agent's repository is read from its own configuration file by the tool itself, through its <c>.git</c>
+/// held - never by git, which would be handed the file's real name - and parsed only where that file may hold the mark's
+/// section: every location of a main checkout reads it, so a file whose values merely spell the section's name - a user's
+/// address, a remote's name, a path naming the tool - is never parsed for nothing. A pipe the work put there is refused
+/// unopened, and a <c>.git</c> that is a link refused, never followed.
 /// </summary>
 public sealed class AgentRepositoryMarkTests
 {
@@ -91,41 +94,124 @@ public sealed class AgentRepositoryMarkTests
 
     private static PhysicalFileSystem Files() => new(FilePermissionsFactory.Create());
 
-    /// <summary>git asked for the mark's section, answering as it answers <paramref name="output"/> with <paramref name="exitCode"/>.</summary>
-    private void Answers(int exitCode, string output)
-        => _git.RunAsync(Arg.Any<string>(), Arg.Is<IReadOnlyList<string>>(arguments => arguments.Contains("--get-regexp")), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new GitCommandResult(exitCode, output, string.Empty)));
+    /// <summary>No git was started, nor any program asked of git.</summary>
+    private void NoGitAsked() => Assert.Empty(_git.ReceivedCalls());
 
     [Theory]
     [InlineData("[user]\n\temail = harness@test.invalid\n\tname = Harness Test\n")]
     [InlineData("[remote \"origin\"]\n\turl = https://example.invalid/acme/dss-harness.git\n")]
     [InlineData("[core]\n\texcludesFile = /work/.harness-config/excludes\n# [harnessed] is no section of the mark's\n[harnesses]\n\tkey = value\n")]
-    public async Task AConfigurationWhoseValuesOnlySpellTheSectionsName_HoldsNoMark_AndGitIsNeverAsked(string configuration)
+    public void AConfigurationWhoseValuesOnlySpellTheSectionsName_HoldsNoMark_AndGitIsNeverAsked(string configuration)
     {
         using var temp = new TempDirectory();
         var repository = RepositoryHolding(temp, configuration);
-        Answers(1, string.Empty);
 
-        var mark = await AgentRepositoryMark.ReadAsync(_git, Files(), repository, TestContext.Current.CancellationToken);
-
-        Assert.Null(mark);
-        await _git.DidNotReceive().RunAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
+        Assert.Null(AgentRepositoryMark.Read(Files(), repository));
+        NoGitAsked();
     }
 
+    /// <summary>
+    /// A file that opens the section, in any case and wherever its header stands, is read as git reads it: the last value
+    /// of each of the mark's keys, a key given no value naming nothing, and any key of the section - a subsection's among
+    /// them - a mark, whose keys it does not name are empty; and no git is asked.
+    /// </summary>
     [Theory]
-    [InlineData("[harness]\n\tmainCheckout = \"/work/main\"\n\tagent = \"o1/a1\"\n")]
-    [InlineData("[core]\n\tbare = false\n  [HARNESS]\n\tmainCheckout = \"/work/main\"\n\tagent = \"o1/a1\"\n")]
-    [InlineData("[core] [Harness]\n\tmainCheckout = \"/work/main\"\n\tagent = \"o1/a1\"\n")]
-    public async Task AConfigurationThatMayOpenTheSection_InAnyCaseAndWhereverAHeaderStands_IsReadByGit(string configuration)
+    [InlineData("[harness]\n\tmainCheckout = \"/work/main\"\n\tagent = \"o1/a1\"\n", "/work/main", "o1/a1")]
+    [InlineData("[core]\n\tbare = false\n  [HARNESS]\n\tmainCheckout = \"/work/main\"\n\tagent = \"o1/a1\"\n", "/work/main", "o1/a1")]
+    [InlineData("[core] [Harness]\n\tmainCheckout = \"/work/main\"\n\tagent = \"o1/a1\"\n", "/work/main", "o1/a1")]
+    [InlineData("[harness]\n\tmaincheckout = /old\n\tMAINCHECKOUT = \"/work/main\" # kept\n\tagent = o1/a1\n\tagent\n", "/work/main", "o1/a1")]
+    [InlineData("[harness \"sub\"]\n\tagent = o1/a1\n", "", "")]
+    public void AConfigurationThatOpensTheSection_IsReadAsGitReadsIt_ByTheToolItself(string configuration, string mainCheckout, string agent)
     {
         using var temp = new TempDirectory();
         var repository = RepositoryHolding(temp, configuration);
-        Answers(0, $"{AgentRepositoryMark.MainCheckoutKey}\n/work/main\0{AgentRepositoryMark.AgentKey}\no1/a1\0");
 
-        var mark = await AgentRepositoryMark.ReadAsync(_git, Files(), repository, TestContext.Current.CancellationToken);
+        Assert.Equal(new AgentRepositoryMark(mainCheckout, agent), AgentRepositoryMark.Read(Files(), repository));
+        NoGitAsked();
+    }
 
-        Assert.Equal(new AgentRepositoryMark("/work/main", "o1/a1"), mark);
-        await _git.Received(1).RunAsync(repository, Arg.Is<IReadOnlyList<string>>(arguments => arguments.Contains("--get-regexp")), Arg.Any<bool>(), Arg.Any<CancellationToken>());
+    /// <summary>A repository whose <c>.git</c> is nothing, a file - a linked worktree's - or a directory holding no configuration carries no mark.</summary>
+    [Fact]
+    public void ARepositoryWhoseGitIsNoDirectoryOrHoldsNoConfiguration_CarriesNoMark()
+    {
+        using var temp = new TempDirectory();
+        var files = Files();
+
+        Assert.Null(AgentRepositoryMark.Read(files, temp.Path));
+
+        File.WriteAllText(Path.Combine(temp.Path, ".git"), "gitdir: /elsewhere\n");
+        Assert.Null(AgentRepositoryMark.Read(files, temp.Path));
+
+        File.Delete(Path.Combine(temp.Path, ".git"));
+        Directory.CreateDirectory(Path.Combine(temp.Path, ".git"));
+        Assert.Null(AgentRepositoryMark.Read(files, temp.Path));
+        NoGitAsked();
+    }
+
+    /// <summary>A file that opens the section and is none git reads is refused, naming it and why.</summary>
+    [Fact]
+    public void AConfigurationGitWouldNotRead_IsRefused_NamingIt()
+    {
+        using var temp = new TempDirectory();
+        var repository = RepositoryHolding(temp, "[harness]\n\tagent = \"o1/a1\n");
+
+        var refused = Assert.Throws<HarnessException>(() => AgentRepositoryMark.Read(Files(), repository));
+
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(
+            $"The configuration of the repository at '{repository}' could not be read: '{Path.Combine(repository, ".git", "config")}' is none git reads: "
+            + "a value's quote is not closed on its line.",
+            refused.Message);
+        NoGitAsked();
+    }
+
+    /// <summary>
+    /// A <c>.git</c> that is a link - the work's, in a tree it writes - is refused, never followed: read through it, a mark
+    /// the work chose would be read wherever it leads, and taken for none, the tree would be taken for a main checkout.
+    /// </summary>
+    [Fact]
+    public void AGitThatIsALink_IsRefused_NeverFollowed()
+    {
+        using var temp = new TempDirectory();
+        var elsewhere = temp.Combine("elsewhere");
+        var repository = temp.Combine("repository");
+        Directory.CreateDirectory(elsewhere);
+        Directory.CreateDirectory(repository);
+        File.WriteAllText(Path.Combine(elsewhere, "config"), "[harness]\n\tmainCheckout = /work/main\n\tagent = o1/a1\n");
+        var link = Path.Combine(repository, ".git");
+        TestLinks.DirectoryLink(link, elsewhere);
+
+        var refused = Assert.Throws<HarnessException>(() => AgentRepositoryMark.Read(Files(), repository));
+
+        Assert.Equal(
+            $"The configuration of the repository at '{repository}' could not be read: '{link}' is reached through the link '{link}', which the tool "
+            + "never follows in a place an isolated process writes.",
+            refused.Message);
+        NoGitAsked();
+    }
+
+    /// <summary>
+    /// A configuration file the work replaced with a pipe is refused unopened - counted by the witness
+    /// (<see cref="TestLinks.Witnessed(string)"/>), never a time - said, and no git is handed its name: neither the tool's
+    /// own read nor any git waits on it.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void AConfigurationThatIsAPipe_IsRefusedUnopened_AndNoGitIsAsked()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), "An open of a pipe waits for ever on Linux and macOS alone.");
+
+        using var temp = new TempDirectory();
+        Directory.CreateDirectory(Path.Combine(temp.Path, ".git"));
+        var configuration = Path.Combine(temp.Path, ".git", "config");
+        var witness = TestLinks.Witnessed(configuration);
+
+        var refused = Assert.Throws<HarnessException>(() => AgentRepositoryMark.Read(Files(), temp.Path));
+
+        Assert.Equal(0, witness.Release());
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal($"The configuration of the repository at '{temp.Path}' could not be read: '{configuration}' is a pipe, which is no file to read.", refused.Message);
+        NoGitAsked();
     }
 
     [Theory]

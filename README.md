@@ -69,7 +69,7 @@ detected it seeds no legs, and `legs` fails until some are declared.
 | `delete-worktree <name> [--force]` | Remove a worktree and everything under it, its copies on hosts, and the copies kept in each - the mutation workers in `.m` and those an earlier version kept in `.mutations`, and on this machine the leg copies in `.legs`; refuses one holding work that would be lost, a locked one, one whose evidence directories hold measurements, one with a copy in it that a sweep or a run still holds or that cannot be removed, or an orchestrator's live agent's, which `delete-agent` deletes with the agent, without `--force`; an agent's repository of its own is weighed the same way, the commits made in it that no ref of the main checkout's reaches counted as work that would be lost; once the checks pass, git is asked once more what changed - and, in an agent's repository, what was committed - and anything come since refuses it with nothing removed; a linked worktree's removal is then reversible until its files are gone - everything but its `.git` file is deleted by a deletion that reaches any path however long, and only then does git clear its record; an interruption once the checks pass is said and the deletion goes on to its end, told while it lasts, and one the hard stop - a second interruption - ends part way is still a worktree, `git checkout -- .` putting back what its index holds, `git submodule update --init --recursive` its submodules', and `--force` finishing it - and an agent's repository goes with its own `.git` directory last, so one stopped part way still holds its commits; a volume mounted on a directory in either is never gone into, on any system |
 | `list-worktree [--hosts] [--json]` | List existing worktrees with the commit each was made from, the copies hosts keep of them, and the copies left by worktrees that are gone, with the `clean --gone-copies` that removes them by their tree - and, where a worktree here bears a gone one's name now, that worktree; a tree that cannot be looked at here - a drive or a share not mounted, a path spelt for another system - is said with why, never as gone, and nothing here removes its copies; `--hosts` also asks each host what it keeps, and how large each copy is, each recorded copy looked for where it was kept, beside an earlier repositoryPath too, a copy no record here holds said with the tree its marker says it was made from; an agent's repository a deletion takes away while it is listed - the engine deletes an agent that only read once its work is over, beside the run's next steps - is not listed, never a failure of the listing; `--json` says of each whether it is one of git's linked worktrees (`"kind": "worktree"`) or an agent's repository of its own (`"kind": "repository"`) |
 | `create-orchestrator <o> --model <id> [--parallel N]` | Create an orchestrator under `.orchestrators`; `--parallel` (4 unless given) is the most agents with a worktree at once |
-| `create-agent <o> <a> --model <id> [--empty \| --reads-only]` | Create an agent: its record, its worktree at `<worktrees.root>/<o>/<a>` - a git repository of its own that borrows the main checkout's objects, not one of git's linked worktrees, so `git worktree list` in the main checkout does not show it and nothing done in it reaches the main checkout's refs or objects - and its seed, the main tree's uncommitted state handed to it; `--reads-only` makes the engine's own kind, an agent that only reads: its record, two directories and a tree made the same way at the main checkout's HEAD, brought there again - or to the commit its step names - as each of its steps starts, never folded, recording no session - a person has no use for one by hand; `--no-worktree`, which made one with no tree, is retired and refused naming `--reads-only` |
+| `create-agent <o> <a> --model <id> [--empty \| --reads-only]` | Create an agent: its record, its worktree at `<worktrees.root>/<o>/<a>` - a git repository of its own that borrows the main checkout's objects, not one of git's linked worktrees, so `git worktree list` in the main checkout does not show it and nothing done in it reaches the main checkout's refs or objects, made - and taken back where its making fails - through the directories held from the main checkout's root, never by their names, so a link on the way to it inside the main checkout, which would lead it into the main checkout's git directory or out of it, refuses it (13), naming the link, nothing made - and its seed, the main tree's uncommitted state handed to it; `--reads-only` makes the engine's own kind, an agent that only reads: its record, two directories and a tree made the same way at the main checkout's HEAD, brought there again - or to the commit its step names - as each of its steps starts, never folded, recording no session - a person has no use for one by hand; `--no-worktree`, which made one with no tree, is retired and refused naming `--reads-only` |
 | `seed-agent <o> <a> [--empty] [--force]` | Seed a live agent again, with every path the main tree holds otherwise than the agent shares it, committed or not; refused over changes of its own without `--force`; a file written after it was weighed stops it, exit 21, never written over |
 | `refresh-agent <o> <a> [<path>... \| --all] [--except <path>]... [--stale <path>]... [--merge <path>]... [--apply] [--json]` | Copy into a live agent every path under the paths - the anchor registries' directory by default, anywhere in the tree with `--all` - that the main tree holds otherwise than the agent shares it, committed or not, recorded as handed to it; a path the agent already holds as the main tree does is recorded as shared; refused over a path the agent changed, naming each, unless `--except` leaves it as the agent changed it, `--stale` hands it the main tree's copy where the main tree's history holds the agent's very bytes at that path, or `--merge` writes a clean three-way merge of the two into its worktree as its change, the path recorded as handed the main tree's copy; the arm registry both changed is merged by arm, unasked, and taken where the result reads as a registry; a file the agent's session wrote after it was weighed stops it, exit 21, never written over |
 | `rebase-agent <o> <a> [--apply] [--json] [--merge <path>] [--settled <path>]` | Move a live agent's base to the main tree's HEAD: what the main tree committed since comes in as git holds it, its own changes and what it was handed stay; a path both changed is refused with what a three-way merge of it gives, unless `--merge` names it and its merge is clean - written into the worktree as the agent's own change on the new base - or `--settled` keeps the copy reconciled by hand; the arm registry is merged by arm, unasked, and taken where the result reads as a registry; refused over anything of its own what comes in would go over, a file renamed in case alone over the agent's copy at its old name, or its deletion of it, among it; a file the agent's session wrote after it was weighed stops it, exit 21, never written over; run again after one that stopped part way - the command its last words name - it finishes it |
@@ -1913,7 +1913,8 @@ variable names none already), so a browser installed inside fails; everything el
 Face's models, pre-commit's environments - is fetched again into the scope's own. An agent's launch
 runs every git of its commands with a bare repository used only where it is named
 (`safe.bareRepository=explicit`, through `GIT_CONFIG_COUNT`, `AgentIsolation.GitVariablesOver`, counted after the
-user's own pairs, which it keeps, so git reads it last; a count git would refuse refuses the launch) - a cheap default,
+user's own pairs, which it keeps, so it stands over theirs; git reads `GIT_CONFIG_PARAMETERS` - a `git -c` above the
+launch, inherited - after it, so a setting there stands over this one; a count git would refuse refuses the launch) - a cheap default,
 not a guard, as a process that runs git chooses where it reads the setting through its own environment. Hidden - an
 empty place under bubblewrap, refused by macOS's sandbox, denied by MXC's container - are every
 credential slot of the main checkout and every Claude Code directory - `~/.claude`, the tool's own
@@ -1921,9 +1922,10 @@ and the one the slot names for the `claude-code` client's logins (`ClaudeCodeDir
 for a launch and for the tool's executions alike) - with `~/.claude.json` beside each, the shell
 snapshots Claude Code sources read again, each tree's place for its mirror,
 `dssharness-mirror` in its git directory, made first where it is not there - which holds the mirror of
-the tree, of its git directories and of every repository of its own below it - and the directory in
-the isolation's own, `mirror-locks`, that holds the lock every git of the tool's over a mirror holds,
-whatever tree the launch works over, which a command that could open it could hold for ever - and on
+the tree, of its git directories and of every repository of its own below it - and the directory
+`mirror-locks` in the account's isolation directory, below the account's home as the system keeps it,
+that holds the lock every git of the tool's over a mirror holds, whatever tree the launch works over
+and whichever process launched it, which a command that could open it could hold for ever - and on
 Windows a `claude-code` launch's own read, below.
 Hidden too, from every isolated command and every execution of the agents' work alike, are the places
 the user keeps credentials in (`UserCredentials.Declared`, listed by `help agent-clients`): `~/.ssh`
@@ -2004,7 +2006,11 @@ as below, and below the tree's root given the repository it was judged to be in,
 where it would read what the work wrote or write through what it made: in a repository of its own, whose
 configuration is the work's, it runs over a mirror of its git directories, made and classed as below, the tree itself
 its work tree but for a command that writes the tree, which runs over the mirror's work tree too, what it wrote carried
-back through held directories; at a `.git` the tool neither made nor pinned it is refused; and an init runs in the mirror,
+back through held directories; in a tree whose git directories the isolation seals and whose work tree the work
+writes - an agent's linked worktree an earlier version made, a submodule's in it - a command that writes the tree or
+what its command line names, or reads a file of the tree its command line names, runs over its mirror the same way,
+the person's configuration kept whole, one of a verb the tool has not classed refused, and a question reads the tree
+itself with the sealed git directories as they stand; at a `.git` the tool neither made nor pinned it is refused; and an init runs in the mirror,
 made anew for it, and is carried into the tree, refused where a repository stands where it would make one. On Linux
 and macOS no git of the tool's opens a name of such a tree or of its
 git directories, which the work could have written: each runs over a mirror made in the tree's git
@@ -2014,19 +2020,26 @@ in, the tree's links as links that lead no further
 than the mirror, no pipe, socket or device and no link in a git directory - synced before every git,
 so a pipe the work put where git reads, at a `HEAD`, a ref, the packed refs or the index among them,
 holds nothing; a file git may write in place there - a reflog, `FETCH_HEAD`, `ORIG_HEAD`, every one
-but the objects and those git writes only through its lock and a rename - is held as a
-copy, never the git directory's own, and what git writes in it is carried back by git's lock protocol
-as every other write is, weighed against how the file stood when copied, no reflog carried beside a
-ref that was not. A question - a status, a listing, a diff, a log - is asked with a copy of the tree's
+but the objects, the large-file store's and those git writes only through its lock and a rename - is
+held as a copy, never the git directory's own, made again only once either side moved, and what git
+writes in it is carried back by git's lock protocol as every other write is, weighed against how the
+file stood and what it held when copied, no reflog carried where its own ref was not. A question - a status, a listing, a diff, a log - is asked with a copy of the tree's
 index; a reading of the git directory alone - `rev-parse`, `for-each-ref`, `cat-file -p`, `ls-files
 -s` and the like - over the mirror of the git directories alone; in a submodule's or a linked
 worktree's directory over that one's own mirror. A git directory is sealed only where every launch
 that runs seals it, of every process of the tool's on the machine: each records, before its work
 starts, the git directories it seals and the places its work writes - every place, for work run
-without the isolation - in one file of the isolation's own directory (`git-directories.json`),
+without the isolation - in one file of the account's isolation directory (`git-directories.json`),
 changed and read under the machine's lock, a record read no more once its process has ended; one
 no running launch seals, or a file that cannot be read, is the work's, and a launch whose record
-cannot be kept starts no work. Each records the trees it pins too, so a git of every other process
+cannot be kept starts no work. The records and the places' locks are the account's: they are kept in
+`dssharness-isolation` in the cache directory each system keeps below the account's home as the
+system keeps it - the passwd entry's on Linux and macOS, the profile folder on Windows - which no
+variable moves, `DSSHARNESS_USER_STATE`, `XDG_CACHE_HOME`, `LOCALAPPDATA` and `HOME` among them, so a
+service and the user's shell given different state hold one lock for a place and read each other's
+records; `DSSHARNESS_USER_STATE` still moves everything else the tool keeps for its user - the settings
+file, the heavy legs' records, the set-ups' holds and the isolation's caches and temporary directories.
+A process whose account the system keeps no home for launches no isolated work. Each records the trees it pins too, so a git of every other process
 of the tool's - one that launches nothing, the user's own in another terminal among them - meets a
 tree a running launch works over as the launching process's gits do, over its mirror, never as it
 stands. No git of the tool's starts in, or names, a place a running launch's work writes that no
@@ -2040,10 +2053,20 @@ kept with no condition and one it keeps out left out, and each include naming th
 file, made the same way, at every depth git follows - one deeper than git follows (ten) left naming
 the file, so git over the mirror refuses the configuration as git does, and one met through a
 configuration the tool made refusing it, as git counts the depth where it stands; one of a file in a
-place the work writes left out and said, as it is the work's; a `~` in a condition the home's real
-path, as git weighs it, nothing weighed and said where the tool cannot tell that - and its alternates
-kept
-where what they name is a pinned repository's objects or a place the work cannot write. In a
+place the work writes left out and said, as it is the work's; one the tool cannot read as git does -
+none git reads, or no UTF-8 and naming a file to include - left out and said, never handed to git as
+it stands, as what it includes the tool could not weigh, though one no UTF-8 that names no file to
+include is kept as it stands; a `~` in a condition the home's real path, as git weighs it, nothing
+weighed and said where the tool cannot tell that - and its alternates kept
+where what they name is a pinned repository's objects or a place the work cannot write, a pinned
+repository's objects a running launch's work may write named through a mirror of them the tool keeps
+beside the tree's, each file linked by its handle and a pipe left out and said, never the real
+directory - wherever git meets the tree over its mirror. On Windows, where git reads a sealed
+configuration as it stands, every file each configuration git reads for the tree names to include -
+the tree's own, each submodule's at any depth, each linked worktree's - is sealed from the work by
+the launch, whether its condition holds or not, read by the tool itself as git reads it, and one
+among them the tool cannot so read keeps the launch from any isolation, named. Whether the work writes a place is one answer, every running launch's
+of every process's, a place reached through a link weighed as where it leads. In a
 repository whose git directory the work writes - an orchestrator's agent's, a main checkout a
 side-task works over, one the work made below the tree - the mirror's git directory holds a
 configuration made by the tool of the keys that run nothing and name no place and of its remotes
@@ -2061,18 +2084,25 @@ back through held directories - journaled before the first write, so a crash's h
 the next start - the work tree's an entry at a time, the git directory's by git's own lock
 protocol (each file through its `.lock`, so a git of the work's and the tool's way back exclude
 each other; an object linked in once), an entry the work changed meanwhile, a lock held, or what
-the mirror leaves out, left as it is and said; nothing it stages is an entry left out. Each tree's
-mirror is held by one lock, within a process as across processes, the same whatever pin leads there:
-alone by a command that writes it, from its sync to its sync back, and by a git that reads it beside
-the others that read, from its sync to its end - met again where another wrote the mirror in between -
-so nothing syncs into what a git reads and no process clears a mirror under another's git; a wait for
-another's hold is said. A command of
+the mirror leaves out, left as it is and said; nothing it stages is an entry left out. A file or a
+repository at a path a git's command line names - a tag's message, the packs a `pack-objects`
+writes - is met in the mirror's tree, synced first and carried back, and one that leads out of the
+tree from where it is asked, or names whole a place the work writes, is refused. Each tree's
+mirror is held by one lock, within a process as across processes, the same whatever pin leads there -
+a repository of its own met below a launch's tree held under that tree's place's lock and its own
+beside it: alone by a command that writes it, from its sync to its sync back, and by a git that reads
+it beside the others that read, from its sync to its end - met again where another wrote the mirror
+in between otherwise than by a sync, then held alone through its git, so twice at most - so nothing
+syncs into what a git reads and no process clears a mirror under another's git; a wait for another's
+hold is said. A command of
 worktrees that writes their records runs where it is asked with the sealed git directories, and is
 refused where the work writes them. An init runs in the mirror, never in the tree, which the work
 could write, with no git directory given, and the repository it makes is carried into the tree as a
 writer's work is, its git directory's files by git's own lock protocol; it is refused, naming the
 place, where the repository would be made anywhere but below the tree's root - the root itself, a
-place outside the tree, a git directory made elsewhere - or from a template of files.
+place outside the tree, a git directory made elsewhere - from a template of files, or where a link
+stands on the way to it from the tree's root, walked by handles held from the root as the system has
+it, never by its names, which git would follow into a git directory or out of the tree.
 A question there answers no entry the mirror leaves out as gone - git
 leaves each unexamined, as the tree's index holds it - and says what is left out, by name. A git of the tool's whose verb it has not classed by what it opens is
 refused over such a tree, said, and no hook runs over a mirror: the one git of the tool's that runs the repository's
@@ -3254,7 +3284,9 @@ checkout off the branch the run started on, a run that made no commit and starte
 refuses it, 13; no isolation here under `required` fails it, 14; the remote refusing fails it, 20; push steps that name
 two remotes are refused); and
 `pull-request`, which opens the run's branch's pull request against its base - the step's, else the remote's default -
-on the repository the remote's address names - a remote whose address names none refuses it, 13, nothing opened - its
+on the repository the remote's address names - a remote whose address names none refuses it, 13, nothing opened - `gh`
+given that repository by name and started in the step's own directory, never the main checkout, with git told to find
+no repository there, so no git of its reads one a work may have written - its
 body the workflow's file filled where the step starts, and answers an
 open one as it is (`created` false) so a step run again opens no second, and never one from a fork's branch of the same
 name; the run never merges it, and its end leaves each pull request, and each folded path git ignores, for a person. A check that finds red

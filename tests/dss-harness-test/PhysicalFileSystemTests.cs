@@ -737,6 +737,15 @@ public sealed class PhysicalFileSystemTests
     /// handles with the anchor's. Made and removed in a child on a small stack, so a removal that recursed once a level
     /// would end that child, never this run.
     /// </summary>
+    /// <remarks>
+    /// Seconds on Linux, minutes on macOS and Windows - the systems' own, measured by
+    /// <see cref="ADeepTree_HowLongItsMakingAndRemovalTake_IsMeasured"/>: the held directories make the same calls of the
+    /// system at every depth (a listing, an identity, a check for a mount, a directory made, one opened above and one removed
+    /// a level) and take as long as those calls made alone, which there take longer than the depth grows. Made, then removed,
+    /// 2,500 / 5,000 / 10,000 deep, in seconds (2026-12-04): macOS 7.5 + 15.7 / 35.8 + 74.9 / 155 + 323 held, 7.4 + 15.6 /
+    /// 35.7 + 75.0 / 155 + 326 by the calls alone; Windows 5.6 + 4.5 / 24 + 35 / 179 + 149 held, 5.4 + 4.2 / 30 + 35 /
+    /// 171 + 148 by the calls alone. So no time bounds it.
+    /// </remarks>
     [Fact]
     public async Task ATenThousandDeepTree_IsDeletedOneHandleAtATime()
     {
@@ -771,6 +780,115 @@ public sealed class PhysicalFileSystemTests
 
         return $"removed: {anchor.KindOf("tree") == PathKind.None}; the most directories held at once: {native.Most}\n";
     });
+
+    /// <summary>
+    /// A measurement, never an assertion, run only when asked for by name (<c>--explicit on</c>): how long making and then
+    /// removing a tree 2,500, 5,000 and 10,000 directories deep takes on this machine - through the held directories, as
+    /// <see cref="ATenThousandDeepTree_IsDeletedOneHandleAtATime"/> makes and removes one, and through the system's own calls
+    /// alone, made as the held directories make them (each directory made, opened and listed below the one held, the one
+    /// above it opened by <c>..</c>, and each removed by its name from it) with no path spelt - and how many calls of each
+    /// the held directories make of the system a level. Told as the reason it is skipped, so the log of any run shows it:
+    /// what takes four times as long each time the depth doubles through the system's calls alone is the system's; through
+    /// the held directories alone, the tool's.
+    /// </summary>
+    [Fact(Explicit = true)]
+    public void ADeepTree_HowLongItsMakingAndRemovalTake_IsMeasured()
+    {
+        var told = new StringBuilder();
+
+        foreach (var depth in (int[])[2_500, 5_000, 10_000])
+        {
+            var (made, removed, calls) = HeldDeepTree(depth);
+            var (bareMade, bareRemoved) = BareDeepTree(depth);
+            var each = string.Join(", ", calls.OrderBy(call => call.Key, StringComparer.Ordinal).Select(call => FormattableString.Invariant($"{call.Key} {(double)call.Value / depth:F2}")));
+
+            told.Append(FormattableString.Invariant(
+                $"{depth} deep: held, made {made.TotalMilliseconds:F0} ms, removed {removed.TotalMilliseconds:F0} ms; the system's calls alone, made {bareMade.TotalMilliseconds:F0} ms, removed {bareRemoved.TotalMilliseconds:F0} ms; the held directories' calls a level: {each}\n"));
+        }
+
+        Assert.Skip(told.ToString());
+    }
+
+    /// <summary>
+    /// A tree <paramref name="depth"/> directories deep made one directory at a time below a held anchor, then removed whole
+    /// (<see cref="HeldDirectory.DeleteDirectory(string)"/>): how long each took, and every call made of the system counted.
+    /// </summary>
+    private static (TimeSpan Made, TimeSpan Removed, IReadOnlyDictionary<string, int> Calls) HeldDeepTree(int depth)
+    {
+        using var temp = new TempDirectory();
+        var native = System.Reflection.DispatchProxy.Create<IHeldNative, CountedNative>();
+        using var anchor = HeldDirectory.Hold(native, temp.Path, temp.Path, make: false);
+        var clock = Stopwatch.StartNew();
+        var level = anchor.Below("tree", make: true);
+
+        for (var below = 1; below < depth; below++)
+        {
+            var next = level.Below("d", make: true);
+            level.Dispose();
+            level = next;
+        }
+
+        level.Dispose();
+        var made = clock.Elapsed;
+        clock.Restart();
+        anchor.DeleteDirectory("tree");
+        var removed = clock.Elapsed;
+
+        return (made, removed, ((CountedNative)(object)native).Calls);
+    }
+
+    /// <summary>
+    /// A tree <paramref name="depth"/> directories deep made and removed by the system's own calls alone, as the held
+    /// directories make them, with no path spelt: each directory made below the one held; then, from the top, each opened
+    /// below the one held and listed, and once at the bottom, the one above each opened by <c>..</c> and the one below
+    /// removed from it by its name. How long each took.
+    /// </summary>
+    private static (TimeSpan Made, TimeSpan Removed) BareDeepTree(int depth)
+    {
+        const string Said = "a level";
+        using var temp = new TempDirectory();
+        var native = HeldDirectory.SystemNative;
+        using var anchor = native.OpenAnchor(temp.Path);
+        var clock = Stopwatch.StartNew();
+        var held = native.MakeDirectory(anchor, "tree", Said);
+
+        for (var below = 1; below < depth; below++)
+        {
+            var next = native.MakeDirectory(held, "d", Said);
+            held.Dispose();
+            held = next;
+        }
+
+        held.Dispose();
+        var made = clock.Elapsed;
+        clock.Restart();
+        var above = new List<byte[]> { native.IdentityOf(anchor, Said)! };
+        held = native.OpenDirectory(anchor, "tree", Said).Handle!;
+
+        for (var below = 1; below < depth; below++)
+        {
+            _ = native.Entries(held, Said);
+            above.Add(native.IdentityOf(held, Said)!);
+            var next = native.OpenDirectory(held, "d", Said).Handle!;
+            held.Dispose();
+            held = next;
+        }
+
+        _ = native.Entries(held, Said);
+
+        for (var level = depth - 1; level >= 1; level--)
+        {
+            var up = native.OpenAbove(held, above[level], Said);
+            held.Dispose();
+            native.Remove(up, "d", directory: true, Said);
+            held = up;
+        }
+
+        held.Dispose();
+        native.Remove(anchor, "tree", directory: true, Said);
+
+        return (made, clock.Elapsed);
+    }
 
     /// <summary>
     /// What a measure of room is taken at is where the path leads, every link along it followed by the one walk of links
@@ -2107,6 +2225,23 @@ public sealed class PhysicalFileSystemTests
     {
         public override bool IsMountedOn(SafeFileHandle parent, SafeFileHandle child, string path)
             => string.Equals(path, mounted, StringComparison.Ordinal) || base.IsMountedOn(parent, child, path);
+    }
+
+    /// <summary>
+    /// This system's own way of acting on held directories, every call made of it counted by the name of what was asked
+    /// (<see cref="System.Reflection.DispatchProxy"/>, which makes the type that stands in for <see cref="IHeldNative"/>).
+    /// </summary>
+    internal class CountedNative : System.Reflection.DispatchProxy
+    {
+        public Dictionary<string, int> Calls { get; } = new(StringComparer.Ordinal);
+
+        protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args)
+        {
+            ArgumentNullException.ThrowIfNull(targetMethod);
+            Calls[targetMethod.Name] = Calls.GetValueOrDefault(targetMethod.Name) + 1;
+
+            return targetMethod.Invoke(HeldDirectory.SystemNative, System.Reflection.BindingFlags.DoNotWrapExceptions, binder: null, args, culture: null);
+        }
     }
 
     /// <summary>

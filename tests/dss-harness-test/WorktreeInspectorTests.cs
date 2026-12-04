@@ -1,4 +1,5 @@
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Git;
 using DssHarness.Core.Results;
 using DssHarness.Core.Worktrees;
 
@@ -48,18 +49,30 @@ public sealed class WorktreeInspectorTests
         PathAssert.Same(created.Path, moved);
     }
 
-    /// <summary>A <c>.git</c> file that names what no path can be is refused as one that could not be read, and is never taken for none.</summary>
+    /// <summary>
+    /// A <c>.git</c> file is read by the one reading of one (<see cref="GitFile.Followed"/>), on every system: a path that is
+    /// no UTF-8, which no name the tool takes says, is refused as one that could not be read, and is never taken for none;
+    /// one a NUL ends is the path before it, as git hands it on - here no record of a worktree, so none that moved.
+    /// </summary>
     [Fact]
-    public async Task AGitFileThatNamesWhatNoPathCanBe_IsRefused()
+    public async Task AGitFileThatNamesWhatNoNameSays_IsRefused_AndOneANulEnds_IsReadAsGitReadsIt()
     {
         using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
         var harness = new HarnessFactory();
-        var file = temp.WriteFile(".git", "gitdir: a\0b\n");
-        var refused = await Assert.ThrowsAsync<HarnessException>(() => Inspector(harness).MovedFromAsync(temp.Path, temp.Path, TestContext.Current.CancellationToken));
+        var file = temp.Combine(".git");
+        await File.WriteAllBytesAsync(file, [.. "gitdir: a"u8, 0xFF, .. "\n"u8], token);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => Inspector(harness).MovedFromAsync(temp.Path, temp.Path, token));
 
         Assert.Equal(
-            (HarnessExit.CommandFailed, $"Could not read '{file}': what is named from '{temp.Path}' can be no file"),
+            (HarnessExit.CommandFailed, $"Could not read '{file}': the path it names is no UTF-8, which no name the tool takes says"),
             (refused.ExitCode, refused.Message));
+
+        await File.WriteAllTextAsync(file, "gitdir: a\0b\n", token);
+
+        Assert.Equal(temp.Combine("a"), await GitFile.NamedAsync(harness.FileSystem, temp.Path, token));
+        Assert.Null(await Inspector(harness).MovedFromAsync(temp.Path, temp.Path, token));
     }
 
     /// <summary>

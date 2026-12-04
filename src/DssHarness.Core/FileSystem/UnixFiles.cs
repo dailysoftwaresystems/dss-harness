@@ -34,6 +34,21 @@ internal static class UnixFiles
     /// <summary>ENOENT, the same on every system: nothing is there.</summary>
     private const int NoSuchEntry = 2;
 
+    /// <summary>
+    /// EINVAL and ENOTDIR, the same on every system: what a link was read of is none, or a name on the way to it is no
+    /// directory - with <see cref="NoSuchEntry"/>, the system's word that no link is there.
+    /// </summary>
+    private const int NotALink = 22, NotADirectory = 20;
+
+    /// <summary>EACCES, the same on every system, as EPERM (<see cref="NotPermitted"/>) is: this process may not look there.</summary>
+    private const int NoAccess = 13;
+
+    /// <summary>
+    /// ENAMETOOLONG, as each system numbers it: the path, a name in it, or what a link on its way says with the rest of it, is
+    /// longer than the system takes.
+    /// </summary>
+    private static readonly int NameTooLong = OperatingSystem.IsMacOS() ? 63 : 36;
+
     /// <summary>FILESTATUS_FLAGS_HAS_BIRTHTIME: System.Native's status holds a time of birth.</summary>
     private const int HasBirthTime = 1;
 
@@ -76,10 +91,6 @@ internal static class UnixFiles
     /// <summary>PATH_MAX, as each system spells it: the bytes of the longest path a call takes, the one that ends it among them.</summary>
     internal static readonly int LongestPath = OperatingSystem.IsMacOS() ? 1024 : 4096;
 
-    /// <summary>Whether <paramref name="path"/> is longer than a call takes, so that nothing can be asked of what is at it.</summary>
-    /// <param name="path">A path.</param>
-    public static bool IsTooLong(string path) => Encoding.UTF8.GetByteCount(path) >= LongestPath;
-
     /// <summary>
     /// <paramref name="path"/> as the system takes it: one holding a NUL is refused before anything is asked, for the NUL
     /// ends a path for the system and the rest of it would be cut off silently - the system asked for another name. Refused
@@ -93,12 +104,25 @@ internal static class UnixFiles
             : path;
 
     /// <summary>
-    /// What the link at <paramref name="path"/> says, byte for byte as the system keeps it; <see langword="null"/> where no
-    /// link is there, or it could not be read. Linux keeps any bytes there, and .NET reads them as UTF-8, a byte that forms no
-    /// character as U+FFFD: a name that leads elsewhere than the one the system follows.
+    /// What the link at <paramref name="path"/> says, byte for byte as the system keeps it; <see langword="null"/> where the
+    /// system says no link is there: nothing is, what is there is no link, or a name on the way is no directory. Linux keeps
+    /// any bytes there, and .NET reads them as UTF-8, a byte that forms no character as U+FFFD: a name that leads elsewhere
+    /// than the one the system follows.
     /// </summary>
+    /// <remarks>
+    /// Whatever else kept it from being read is raised, never taken for no link, and told by the system's own word, which the
+    /// path's length alone cannot say: macOS counts what a link on the way says with the rest of the path against its bound
+    /// (<see cref="LongestPath"/>), as BSD's lookup does, so a path well under that bound can still be more than it takes;
+    /// Linux bounds the path as given and what each link says, each alone.
+    /// </remarks>
     /// <param name="path">A whole path.</param>
     /// <exception cref="ArgumentException">It holds a NUL.</exception>
+    /// <exception cref="PathTooLongException">
+    /// The system would not look it up at once: it, a name in it, or what a link on its way says with the rest of it is longer
+    /// than the system takes, so whether a link is there cannot be told.
+    /// </exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not look there.</exception>
+    /// <exception cref="IOException">It could not be looked up.</exception>
     public static byte[]? LinkBytesOf(string path)
     {
         Told(path);
@@ -111,7 +135,7 @@ internal static class UnixFiles
 
             if (read < 0)
             {
-                return null;
+                return Unread(Marshal.GetLastPInvokeError(), path);
             }
 
             if (read < buffer.Length)
@@ -119,6 +143,33 @@ internal static class UnixFiles
                 return buffer[..(int)read];
             }
         }
+    }
+
+    /// <summary>
+    /// What a link that could not be read at <paramref name="path"/> says: none where the system says none is there;
+    /// otherwise why it was not read, raised (<see cref="LinkBytesOf"/>).
+    /// </summary>
+    /// <param name="error">The system's error number.</param>
+    /// <param name="path">The path.</param>
+    private static byte[]? Unread(int error, string path)
+    {
+        if (error is NoSuchEntry or NotALink or NotADirectory)
+        {
+            return null;
+        }
+
+        if (error == NameTooLong)
+        {
+            throw new PathTooLongException(
+                $"The system would not look up '{path}' at once: it, a name in it, or what a link on its way says with the rest of it is longer than the system takes, so whether a link is there cannot be told.");
+        }
+
+        if (error is NoAccess or NotPermitted)
+        {
+            throw new UnauthorizedAccessException($"This process may not look up '{path}', so whether a link is there cannot be told.");
+        }
+
+        throw new IOException($"Whether a link is at '{path}' cannot be told: {Marshal.GetPInvokeErrorMessage(error)}", error);
     }
 
     /// <summary>

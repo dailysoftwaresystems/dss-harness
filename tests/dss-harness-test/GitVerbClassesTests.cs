@@ -69,6 +69,66 @@ public sealed class GitVerbClassesTests
             ],
             AgentPolicy.GitTreelessVerbs);
 
+    /// <summary>
+    /// What the command line of each verb that opens no name of the work tree of its own names for it to open, whole: each
+    /// such verb's options whose value is a name, whether its operands are names and repositories, whether every form opens
+    /// the tree, and the options that let its input name what it opens - each verb one that reads the git directory alone or
+    /// may write it.
+    /// </summary>
+    [Fact]
+    public void TheNamingForms_AreTheseForms()
+    {
+        Assert.Empty(AgentPolicy.GitNamingForms.Keys.Except([.. AgentPolicy.GitTreelessReaders, .. AgentPolicy.GitTreelessVerbs], StringComparer.Ordinal));
+        Assert.Equal(
+            [
+                "config: --file -f",
+                "fast-import: --import-marks --import-marks-if-exists --export-marks --export-pack-edges unweighed --allow-unsafe-features",
+                "fetch: operands repositories",
+                "index-pack: -o operands",
+                "init: always",
+                "ls-remote: operands repositories",
+                "maintenance: --config-file",
+                "merge-file: operands",
+                "notes: --file -F",
+                "pack-objects: operands",
+                "push: --repo operands repositories",
+                "remote: operands repositories",
+                "rev-parse: --resolve-git-dir",
+                "tag: --file -F",
+                "unpack-file: always",
+                "worktree: always",
+            ],
+            AgentPolicy.GitNamingForms.OrderBy(form => form.Key, StringComparer.Ordinal).Select(form => Said(form.Key, form.Value)));
+
+        static string Said(string verb, GitNamedForm form)
+        {
+            List<string> parts = [.. form.Options];
+
+            if (form.Operands)
+            {
+                parts.Add("operands");
+            }
+
+            if (form.Repositories)
+            {
+                parts.Add("repositories");
+            }
+
+            if (form.Always)
+            {
+                parts.Add("always");
+            }
+
+            if (form.Unweighed is { } unweighed)
+            {
+                parts.Add("unweighed");
+                parts.AddRange(unweighed);
+            }
+
+            return $"{verb}: {string.Join(' ', parts)}";
+        }
+    }
+
     /// <summary>The forms of a question that read no name of the work tree, whole: each verb's options, every one of them.</summary>
     [Fact]
     public void TheReadingForms_AreTheseOptions()

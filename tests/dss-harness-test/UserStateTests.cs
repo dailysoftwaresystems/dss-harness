@@ -1,4 +1,5 @@
 using DssHarness.Core.Platform;
+using NSubstitute;
 
 namespace DssHarness.Tests;
 
@@ -76,6 +77,36 @@ public sealed class UserStateTests
     }
 
     /// <summary>
+    /// The account's isolation directory - where the lock of every mirror's place and the records of what each launch's
+    /// work writes are kept, which every process of the account shares - is in the cache directory each system keeps by
+    /// default below the account's home as the system keeps it, on every system, whatever home the process was given: no
+    /// variable reaches it, so a process given its own state, cache or home finds the same one. Where the system keeps no
+    /// home for the account, or names one no fully qualified path, there is none.
+    /// </summary>
+    [Fact]
+    public void TheAccountsIsolationDirectory_IsBelowTheAccountsOwnHome_WhateverHomeTheProcessWasGiven()
+    {
+        using var temp = new TempDirectory();
+        var account = temp.Combine("account");
+        var given = temp.Combine("given");
+        var none = Substitute.For<IHostPlatform>();
+        var relative = Substitute.For<IHostPlatform>();
+        none.AccountHome.Returns((string?)null);
+        relative.AccountHome.Returns("account");
+
+        Assert.Equal(
+            [
+                Path.Combine(account, "AppData", "Local", UserState.IsolationDirectoryName),
+                Path.Combine(account, ".cache", UserState.IsolationDirectoryName),
+                Path.Combine(account, "Library", "Caches", UserState.IsolationDirectoryName),
+                null,
+                null,
+            ],
+            Systems.Select(system => UserState.AccountIsolationDirectory(HostDoubles.Platform(system, home: given, account: account)))
+                .Concat([UserState.AccountIsolationDirectory(none), UserState.AccountIsolationDirectory(relative)]));
+    }
+
+    /// <summary>
     /// A variable naming no fully qualified path names no directory, and is refused, naming what it holds - never read as
     /// the system's default, the very place it was set to leave - by the state's directory and the isolation's alike, as
     /// the variable's own refusal, which the settings file tells apart from a process given no home.
@@ -100,8 +131,9 @@ public sealed class UserStateTests
     /// <summary>
     /// The test process keeps this tool's per-user state in its own, below the suite's temporary root, never in the
     /// machine user's: the state's directory, and the isolation's own directory as the registrations name it from this
-    /// process's environment and the machine's own home - so no test reads or writes the settings file, the records or
-    /// the caches the machine's user keeps.
+    /// process's environment and the machine's own home - so no test reads or writes the settings file or the caches the
+    /// machine's user keeps; and the account's isolation directory, as the suite's machines give the account's home -
+    /// so no test keeps a place's lock or a launch's record in the machine user's, which no variable moves.
     /// </summary>
     [Fact]
     public void TheTestProcess_KeepsTheToolsStateInItsOwn_NeverTheMachineUsers()
@@ -114,6 +146,9 @@ public sealed class UserStateTests
             (UserState.Directory, isolation));
         TestHost.IsKeptInTheProcesssOwnState(UserState.Directory);
         TestHost.IsKeptInTheProcesssOwnState(isolation);
+        TestHost.IsKeptInTheProcesssOwnState(UserState.AccountIsolationDirectory(Elevation.User)!);
+        TestHost.IsKeptInTheProcesssOwnState(UserState.AccountIsolationDirectory(new SaidPlatform(platform.Current))!);
+        TestHost.IsKeptInTheProcesssOwnState(UserState.AccountIsolationDirectory(HostDoubles.Platform(platform.Current))!);
     }
 
     /// <summary>

@@ -7,6 +7,7 @@ using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
+using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Tests;
 
@@ -1252,31 +1253,143 @@ public sealed class GitClientTests
     }
 
     /// <summary>
-    /// A lock another git left on the index, and what a staging of this tool's own left when it was
-    /// stopped part way, stop nothing: a sync dropped while it staged left the lock behind, and every
-    /// sync after it that changed a file failed until somebody removed it by hand.
+    /// What a sync of this tool's own left when it was stopped part way stops nothing: its staging, the lock git took on
+    /// that, and - stopped between renaming its staging to the index's lock and the lock over the index - that lock, proved
+    /// its own by the record it wrote first, are let go by the next sync, which puts its index in place; a sync dropped
+    /// while it staged left them behind, and every sync after it that changed a file failed until somebody removed them by
+    /// hand.
     /// </summary>
     [Fact]
-    public async Task IndexExactlyAsync_IsNotStoppedByWhatAStoppedGitLeftBehind()
+    public async Task IndexExactlyAsync_IsNotStoppedByWhatAStoppedSyncOfItsOwnLeftBehind()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
         var cancellationToken = TestContext.Current.CancellationToken;
+        var index = await StoppedBetweenItsRenamesAsync(harness, temp, cancellationToken);
 
-        var created = await harness.GitClient.RunAsync(temp.Path, ["init", "--quiet", "."], cancellationToken: cancellationToken);
-        Assert.True(created.Succeeded, created.FailureMessage);
-        temp.WriteFile("a.c", "a\n");
-
-        var index = await harness.GitClient.GetIndexFileAsync(temp.Path, cancellationToken);
-        await File.WriteAllTextAsync(index + ".lock", string.Empty, cancellationToken);
+        Assert.True(File.Exists(index + ".lock"));
         await File.WriteAllTextAsync(index + ".harness-sync", "not an index", cancellationToken);
         await File.WriteAllTextAsync(index + ".harness-sync.lock", string.Empty, cancellationToken);
 
         await harness.GitClient.IndexExactlyAsync(temp.Path, ["a.c"], cancellationToken);
 
         Assert.Equal(["a.c"], (await harness.GitClient.ListIndexAsync(temp.Path, cancellationToken)).Select(entry => entry.Path));
-        Assert.False(File.Exists(index + ".harness-sync"));
-        Assert.False(File.Exists(index + ".harness-sync.lock"));
+        Assert.Equal(
+            [Path.GetFileName(index)],
+            Directory.EnumerateFiles(Path.GetDirectoryName(index)!, Path.GetFileName(index) + "*").Select(Path.GetFileName));
+    }
+
+    /// <summary>
+    /// A lock on the index that is not provably one a sync of this tool's own left - another git's, which may still be
+    /// writing the index - is never written past, by git's own protocol: the staging is refused, naming the lock and how to
+    /// remove it, the index and the lock as they were and nothing of the staging's left. A lock is this tool's own only
+    /// where it is the very file its record names holding the very bytes: one rewritten in place, or another file holding
+    /// those bytes - git makes its lock a new file - is another git's.
+    /// </summary>
+    /// <param name="inPlace">Whether the lock the stopped sync left is rewritten in place, or another file put in its place holding its bytes.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IndexExactlyAsync_ALockNotProvablyItsOwn_IsRefusedNamingIt_TheIndexAndTheLockAsTheyWere(bool inPlace)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var index = await StoppedBetweenItsRenamesAsync(harness, temp, cancellationToken);
+        var locked = index + ".lock";
+        var left = await File.ReadAllBytesAsync(locked, cancellationToken);
+        var held = inPlace ? "held"u8.ToArray() : left;
+
+        if (inPlace)
+        {
+            await File.WriteAllBytesAsync(locked, held, cancellationToken);
+        }
+        else
+        {
+            await File.WriteAllBytesAsync(locked + ".new", held, cancellationToken);
+            File.Move(locked + ".new", locked, overwrite: true);
+        }
+
+        var before = await File.ReadAllBytesAsync(index, cancellationToken);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => harness.GitClient.IndexExactlyAsync(temp.Path, ["a.c"], cancellationToken));
+
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(
+            $"The index built for '{temp.Path}' could not replace '{index}': '{locked}' is there - a git that may still run there holds the "
+            + $"index's lock - and git's own protocol writes nothing past it. Once no git runs in '{temp.Path}', remove '{locked}' and run again.",
+            refused.Message);
+        Assert.Equal(before, await File.ReadAllBytesAsync(index, cancellationToken));
+        Assert.Equal(held, await File.ReadAllBytesAsync(locked, cancellationToken));
+        Assert.Equal(
+            [Path.GetFileName(index), Path.GetFileName(locked)],
+            Directory.EnumerateFiles(Path.GetDirectoryName(index)!, Path.GetFileName(index) + "*").Select(Path.GetFileName).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A repository at <paramref name="temp"/> holding <c>a.c</c>, its index staged once to hold nothing, whose next staging
+    /// of <c>a.c</c> stopped where it stood between renaming its staging to the index's lock and the lock over the index -
+    /// as a dropped connection stops a sync - leaving that lock and the record of it; the index's path.
+    /// </summary>
+    private static async Task<string> StoppedBetweenItsRenamesAsync(HarnessFactory harness, TempDirectory temp, CancellationToken cancellationToken)
+    {
+        var created = await harness.GitClient.RunAsync(temp.Path, ["init", "--quiet", "."], cancellationToken: cancellationToken);
+        Assert.True(created.Succeeded, created.FailureMessage);
+        temp.WriteFile("a.c", "a\n");
+        await harness.GitClient.IndexExactlyAsync(temp.Path, [], cancellationToken);
+
+        var index = await harness.GitClient.GetIndexFileAsync(temp.Path, cancellationToken);
+        await Assert.ThrowsAsync<StoppedException>(() => FailingAtTheLock(harness, index, () => new StoppedException()).IndexExactlyAsync(temp.Path, ["a.c"], cancellationToken));
+
+        return index;
+    }
+
+    /// <summary>
+    /// A rename of the index's lock over the index the system refuses fails the staging, saying why, and lets go the lock it
+    /// took and the record of it: no git meets a lock nothing holds, and the index is as it was.
+    /// </summary>
+    [Fact]
+    public async Task IndexExactlyAsync_ARenameOverTheIndexRefused_LetsGoTheLockItTook()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var created = await harness.GitClient.RunAsync(temp.Path, ["init", "--quiet", "."], cancellationToken: cancellationToken);
+        Assert.True(created.Succeeded, created.FailureMessage);
+        temp.WriteFile("a.c", "a\n");
+        await harness.GitClient.IndexExactlyAsync(temp.Path, [], cancellationToken);
+        var index = await harness.GitClient.GetIndexFileAsync(temp.Path, cancellationToken);
+        var before = await File.ReadAllBytesAsync(index, cancellationToken);
+
+        var failed = await Assert.ThrowsAsync<HarnessException>(
+            () => FailingAtTheLock(harness, index, () => new IOException("the system refused the rename")).IndexExactlyAsync(temp.Path, ["a.c"], cancellationToken));
+
+        Assert.Equal($"The index built for '{temp.Path}' could not replace '{index}': the system refused the rename", failed.Message);
+        Assert.Equal(before, await File.ReadAllBytesAsync(index, cancellationToken));
+        Assert.Equal(
+            [Path.GetFileName(index)],
+            Directory.EnumerateFiles(Path.GetDirectoryName(index)!, Path.GetFileName(index) + "*").Select(Path.GetFileName));
+    }
+
+    /// <summary>A git client whose rename of the lock on <paramref name="index"/> over it meets what <paramref name="failure"/> makes, before it renames.</summary>
+    private static GitClient FailingAtTheLock(HarnessFactory harness, string index, Func<Exception> failure)
+        => new(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, fileSystem: new HeldThrough(harness.FileSystem, new FailingRename(Path.GetFileName(index) + ".lock", failure)));
+
+    /// <summary>What a sync meets where a test stops it where it stands, as a dropped connection would: nothing of the sync catches it.</summary>
+    private sealed class StoppedException() : Exception("the sync stopped here");
+
+    /// <summary>This system's way of acting on held directories, the rename of <paramref name="at"/> meeting what <paramref name="failure"/> makes, before it renames.</summary>
+    private sealed class FailingRename(string at, Func<Exception> failure) : PassThroughNative
+    {
+        public override void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, string from, string to)
+        {
+            if (string.Equals(fromName, at, StringComparison.Ordinal))
+            {
+                throw failure();
+            }
+
+            base.Rename(fromParent, fromName, toParent, toName, replace, from, to);
+        }
     }
 
     /// <summary>

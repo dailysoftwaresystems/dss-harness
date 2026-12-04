@@ -14,9 +14,10 @@ namespace DssHarness.Core.Git;
 /// </summary>
 /// <remarks>
 /// <para>
-/// One file, in the isolation's own directory beside its other records (<see cref="UserState.IsolationDirectory"/>),
-/// changed and read under the one lock every file processes decide by is changed under (<see cref="MachineWideFile"/>): a
-/// read never meets a rewrite half done, and two launches recording at once each keep the other's record. Each process
+/// One file, in the isolation's own directory as the account places it (<see cref="UserState.AccountIsolationDirectory"/>),
+/// which no variable of a process moves, so every process of the account keeps its record in the same one, whatever
+/// environment each was started with - a service's and the user's shell's alike; changed and read under the one lock
+/// every file processes decide by is changed under (<see cref="MachineWideFile"/>): a read never meets a rewrite half done, and two launches recording at once each keep the other's record. Each process
 /// that launches work keeps one record in it, for its life - what its launches' work wrote stays written once the launch
 /// ends - united over its launches: the places their work writes, and the git directories they seal. A launch whose work
 /// runs without the isolation writes every place. A record whose process has ended is no longer read, and is swept at the
@@ -30,7 +31,7 @@ namespace DssHarness.Core.Git;
 /// </remarks>
 /// <param name="fileSystem">Reads and writes the file, and names each directory whole.</param>
 /// <param name="identity">This process, as its record names it, and whether the process of each other record still runs.</param>
-/// <param name="file">The file; null where the isolation's own directory cannot be named (<see cref="FileIn"/>), and then no launch of this process pins a git directory, nor reads one sealed.</param>
+/// <param name="file">The file; null where the account's isolation directory cannot be named (<see cref="FileIn"/>), and then no launch of this process pins a git directory, nor reads one sealed.</param>
 public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity identity, string? file)
 {
     private readonly Lock _reading = new();
@@ -45,32 +46,24 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
     public const string LocksName = "mirror-locks";
 
     /// <summary>
-    /// The directory the lock of every mirror's place is kept in (<see cref="MirrorLock"/>), in the isolation's own beside
-    /// this file: the tool's own state, which every launch's isolation hides, so no launch's work opens a lock to hold it -
-    /// whichever tree the launch works over. Null where no file can be named, and then no launch of this process pins.
+    /// The directory the lock of every mirror's place is kept in (<see cref="MirrorLock"/>), in the account's isolation
+    /// directory beside this file, so every process of the account holds the same lock for a place: the tool's own state,
+    /// which every launch's isolation hides, so no launch's work opens a lock to hold it - whichever tree the launch works
+    /// over, and whichever process launched it. Null where no file can be named, and then no launch of this process pins.
     /// </summary>
     public string? Locks => file is null ? null : LocksIn(Path.GetDirectoryName(file)!);
 
-    /// <summary>The directory of the mirrors' locks in the isolation's own directory <paramref name="isolationDirectory"/> (<see cref="Locks"/>).</summary>
-    /// <param name="isolationDirectory">The isolation's own directory (<see cref="UserState.IsolationDirectory"/>).</param>
+    /// <summary>The directory of the mirrors' locks in the account's isolation directory <paramref name="isolationDirectory"/> (<see cref="Locks"/>).</summary>
+    /// <param name="isolationDirectory">The account's isolation directory (<see cref="UserState.AccountIsolationDirectory"/>).</param>
     public static string LocksIn(string isolationDirectory) => Path.Combine(isolationDirectory, LocksName);
 
-    /// <summary>The file, as <see cref="UserState.IsolationDirectory"/> places it; null where that names no directory.</summary>
-    /// <param name="host">This machine: its user's home and its system.</param>
-    /// <param name="environment">Reads this process's environment.</param>
-    public static string? FileIn(IHostPlatform host, Func<string, string?> environment)
-    {
-        ArgumentNullException.ThrowIfNull(host);
-
-        try
-        {
-            return Path.Combine(UserState.IsolationDirectory(host.HomeDirectory, host.Current, environment), FileName);
-        }
-        catch (VariableNamesNoDirectoryException)
-        {
-            return null;
-        }
-    }
+    /// <summary>
+    /// The file, as <see cref="UserState.AccountIsolationDirectory"/> places it - by the account's home as the system keeps
+    /// it, never by a variable of this process's; null where the system keeps no home for the account.
+    /// </summary>
+    /// <param name="host">This machine: its account's home and its system.</param>
+    public static string? FileIn(IHostPlatform host)
+        => UserState.AccountIsolationDirectory(host) is { } directory ? Path.Combine(directory, FileName) : null;
 
     /// <summary>
     /// Records, before the launch's work starts, that it seals <paramref name="sealedDirectories"/>, writes
@@ -167,6 +160,24 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
             .SelectMany(record => record.Pins!)];
     }
 
+    /// <summary>
+    /// What the work of each live launch of every process's writes - this process's own record among them - as each record
+    /// names it (<see cref="GitWorkRecord.Writes"/>): a list of whole places, or null where a launch's work writes every
+    /// place, as one without the isolation does. Read as the records stand now, once for each change of them; none where no
+    /// file is, or it cannot be read. What <see cref="GitDirectoryPins.WorkWrites"/> answers from, with every pin.
+    /// </summary>
+    public IReadOnlyList<IReadOnlyList<string>?> Writes()
+    {
+        if (file is not { } path || Current(path) is not { } read)
+        {
+            return [];
+        }
+
+        return [.. read.Records
+            .Where(record => identity.Stands(record.Machine, record.ProcessId, record.ProcessStamp))
+            .Select(record => record.Writes)];
+    }
+
     /// <summary>Whether <paramref name="record"/> is this process's own.</summary>
     private bool Mine(GitWorkRecord record)
         => record.ProcessId == identity.CurrentId && identity.IsHere(record.Machine) && string.Equals(record.ProcessStamp, identity.Current, StringComparison.Ordinal);
@@ -240,24 +251,24 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
     /// </summary>
     private static GitWorkRecord United(GitWorkRecord was, GitWorkRecord now)
     {
-        var pins = new Dictionary<string, GitWorkPin>(StringComparer.Ordinal);
+        var pins = new Dictionary<string, GitWorkPin>(HeldDirectory.NamesComparer);
 
         foreach (var pin in (was.Pins ?? []).Concat(now.Pins ?? []))
         {
             pins[pin.Tree] = pins.TryGetValue(pin.Tree, out var pinnedBefore)
-                && string.Equals(pinnedBefore.GitDirectory, pin.GitDirectory, StringComparison.Ordinal) && string.Equals(pinnedBefore.CommonDirectory, pin.CommonDirectory, StringComparison.Ordinal)
+                && string.Equals(pinnedBefore.GitDirectory, pin.GitDirectory, HeldDirectory.NamesCompared) && string.Equals(pinnedBefore.CommonDirectory, pin.CommonDirectory, HeldDirectory.NamesCompared)
                     ? pin with
                     {
                         WritesGit = pin.WritesGit || pinnedBefore.WritesGit,
-                        Written = pinnedBefore.Written is { } earlier && pin.Written is { } later ? [.. earlier.Union(later, StringComparer.Ordinal)] : null,
+                        Written = pinnedBefore.Written is { } earlier && pin.Written is { } later ? [.. earlier.Union(later, HeldDirectory.NamesComparer)] : null,
                     }
                     : pin;
         }
 
         return now with
         {
-            Sealed = [.. was.Sealed.Union(now.Sealed, StringComparer.Ordinal)],
-            Writes = was.Writes is { } before && now.Writes is { } after ? [.. before.Union(after, StringComparer.Ordinal)] : null,
+            Sealed = [.. was.Sealed.Union(now.Sealed, HeldDirectory.NamesComparer)],
+            Writes = was.Writes is { } before && now.Writes is { } after ? [.. before.Union(after, HeldDirectory.NamesComparer)] : null,
             Pins = was.Pins is null && now.Pins is null ? null : [.. pins.Values],
         };
     }
@@ -266,8 +277,12 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
     private static bool Within(string root, string directory)
         => PathContainment.IsInsideOrSame(Path.TrimEndingDirectorySeparator(root), directory, HeldDirectory.NamesCompared);
 
-    /// <summary><paramref name="directory"/> whole, as the system names it; as given where a link on the way cannot be read.</summary>
-    private string Whole(string directory)
+    /// <summary>
+    /// <paramref name="directory"/> whole, as the system names it - every link on the way followed, as each launch names the
+    /// places its work writes and the git directories it seals; as given where a link on the way cannot be read: the one
+    /// resolution a place is compared to those by (<see cref="GitDirectoryPins.WorkWrites"/>).
+    /// </summary>
+    internal string Whole(string directory)
     {
         try
         {

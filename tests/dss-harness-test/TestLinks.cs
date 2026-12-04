@@ -481,36 +481,63 @@ internal static class TestLinks
 
 /// <summary>
 /// A link that is further down than the system looks up at once, reached by a path through another link, which it does
-/// follow. What is that far down is removed as it was made, as no whole path of it can be.
+/// follow. macOS counts what a link on the way says with the rest of the path against its bound, as BSD's lookup does
+/// (ENAMETOOLONG where the two reach PATH_MAX), and Linux counts no such sum: the link on the way says the short way down
+/// from where it is, which both follow, and <see cref="ThroughWhole"/> goes through one that says the whole way. What is
+/// that far down is made where its whole path is short and moved below, and moved back up to be removed, as no whole path
+/// of it can be asked.
 /// </summary>
 [UnsupportedOSPlatform("windows")]
 internal sealed class DeepLink : IDisposable
 {
-    private readonly string _made;
+    private readonly string _lower;
+    private readonly string _moved;
+    private readonly string _name;
 
-    /// <summary>Makes a link to <paramref name="target"/> there, and in <paramref name="temp"/> one called <c>near</c>.</summary>
+    /// <summary>
+    /// Makes a link to <paramref name="target"/> there, and in <paramref name="temp"/> one called <c>near</c>, and one called
+    /// <c>half</c> to the directory above the deep half.
+    /// </summary>
     /// <param name="temp">Where the directories on the way are made.</param>
     /// <param name="target">What both links lead to.</param>
     public DeepLink(TempDirectory temp, string target)
     {
         // Each half is short enough with what it is in, and both are not.
-        var half = Path.Combine([.. Enumerable.Repeat(new string('n', 99), UnixFiles.LongestPath * 3 / 5 / 100)]);
+        _name = new string('n', 99);
+        var half = Path.Combine([.. Enumerable.Repeat(_name, UnixFiles.LongestPath * 3 / 5 / 100)]);
+        var upper = temp.Combine(half);
 
-        Directory.CreateDirectory(temp.Combine(half));
-        Directory.CreateSymbolicLink(temp.Combine("half"), temp.Combine(half));
-        _made = temp.Combine("half", new string('n', 99));
-        Directory.CreateDirectory(temp.Combine("half", half));
-        Link = temp.Combine("half", half, "link");
+        // The lower half is made where its whole path is short, then moved below the upper one, where no whole path reaches.
+        _lower = temp.Combine("lower");
+        _moved = Path.Combine(upper, _name);
+        Directory.CreateDirectory(Path.Combine(_lower, half));
+        Directory.CreateDirectory(upper);
+        Directory.Move(Path.Combine(_lower, _name), _moved);
+        Directory.CreateSymbolicLink(Path.Combine(upper, "on"), half);
+        Directory.CreateSymbolicLink(temp.Combine("half"), upper);
+        Link = Path.Combine(upper, "on", "link");
+        ThroughWhole = temp.Combine("half", half, "link");
         Whole = temp.Combine(half, half, "link");
         File.CreateSymbolicLink(Link, target);
         File.CreateSymbolicLink(temp.Combine("near"), target);
     }
 
-    /// <summary>The link, by the path the system follows.</summary>
+    /// <summary>The link, through a link that says the short way down from where it is, which both systems follow.</summary>
     public string Link { get; }
+
+    /// <summary>
+    /// The link, through <c>half</c>, which says the whole way to the directory above the deep half: Linux follows it, and
+    /// macOS, counting what it says with the rest of the path, does not.
+    /// </summary>
+    public string ThroughWhole { get; }
 
     /// <summary>The same with no link on the way, which is too long to look up.</summary>
     public string Whole { get; }
 
-    public void Dispose() => Directory.Delete(_made, recursive: true);
+    /// <summary>Moves what is too far down back up, where its whole path is short, and removes it there.</summary>
+    public void Dispose()
+    {
+        Directory.Move(_moved, Path.Combine(_lower, _name));
+        Directory.Delete(_lower, recursive: true);
+    }
 }

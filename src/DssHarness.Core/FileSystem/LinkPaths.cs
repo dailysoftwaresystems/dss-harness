@@ -56,12 +56,13 @@ public static class LinkPaths
     /// reads them, each such byte as U+FFFD, they spell a name the system does not follow, and nothing there would be told
     /// of what it does follow.
     /// </remarks>
-    /// <param name="path">A whole path, with no link on the way to what is at it.</param>
+    /// <param name="path">A whole path; a link on the way to what is at it is followed as the system follows it.</param>
     /// <exception cref="PathTooLongException">
-    /// It is longer than the system looks up at once, though what is there can still be reached by a shorter path, through
-    /// a link.
+    /// The system would not look it up at once - it, a name in it, or what a link on its way says with the rest of it is
+    /// longer than the system takes - though what is there can still be reached by a shorter path, through a link. The
+    /// system's own word tells it, never the path's length alone (<see cref="UnixFiles.LinkBytesOf"/>).
     /// </exception>
-    /// <exception cref="IOException">The link could not be read.</exception>
+    /// <exception cref="IOException">It could not be looked up, or the link could not be read.</exception>
     /// <exception cref="UnauthorizedAccessException">
     /// This process may not look there, though the system may still follow a link that is, as Windows does.
     /// </exception>
@@ -72,15 +73,8 @@ public static class LinkPaths
             return WindowsLinks.TargetOf(path);
         }
 
-        // None is said where the system would not look it up, too.
-        if (UnixFiles.LinkBytesOf(path) is not { } said)
-        {
-            return UnixFiles.IsTooLong(path)
-                ? throw new PathTooLongException($"'{path}' is longer than the system looks up at once, so whether a link is there cannot be told.")
-                : null;
-        }
-
-        return TargetFrom(said);
+        // None is said only where the system says none is there: what it would not look up is raised, never taken for none.
+        return UnixFiles.LinkBytesOf(path) is { } said ? TargetFrom(said) : null;
     }
 
     /// <summary>
@@ -105,7 +99,10 @@ public static class LinkPaths
     /// (<see cref="LinkTarget.Junction"/>), which no commit holds.
     /// </summary>
     /// <param name="path">The path to look at, made whole by what it says alone (<see cref="SpeltPath.ByName"/>).</param>
-    /// <exception cref="PathTooLongException">It is longer than the system looks up at once, so whether a link is there cannot be told.</exception>
+    /// <exception cref="PathTooLongException">
+    /// The system would not look it up at once - it, a name in it, or what a link on its way says with the rest of it is
+    /// longer than the system takes - so whether a link is there cannot be told.
+    /// </exception>
     /// <exception cref="IOException">The link could not be read.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not look there.</exception>
     internal static string? StoredTargetOf(string path)

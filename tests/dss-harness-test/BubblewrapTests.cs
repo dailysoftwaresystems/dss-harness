@@ -408,7 +408,7 @@ public sealed class BubblewrapTests
             {
                 var started = await runner.RunAsync(new ProcessRequest { FileName = "ssh-agent", Arguments = ["-s", "-a", socket], Timeout = TimeSpan.FromSeconds(30) }, Token);
 
-                Assert.Equal(0, started.ExitCode);
+                Assert.True(started.ExitCode == 0, $"ssh-agent -a '{socket}' exited {started.ExitCode}: {started.StandardError}");
                 agents.Add(int.Parse(System.Text.RegularExpressions.Regex.Match(started.StandardOutput, "SSH_AGENT_PID=([0-9]+);").Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
             }
 
@@ -422,10 +422,12 @@ public sealed class BubblewrapTests
                 var key = await RealIsolation.InsideAsync(push.ForProcess!, kit.Main, "/bin/sh", "-c", "cat \"$1\"", "sh", credentials.Key);
                 var unreached = await RealIsolation.InsideAsync(commit.ForProcess!, kit.Main, "/bin/sh", "-c", "SSH_AUTH_SOCK=\"$1\" ssh-add -l", "sh", named);
 
-                Assert.Equal((named, 1, "The agent has no identities."), (named, reached.ExitCode, reached.StandardOutput.Trim()));
+                Assert.True(
+                    reached.ExitCode == 1 && reached.StandardOutput.Trim() == "The agent has no identities.",
+                    $"{named}: ssh-add -l exited {reached.ExitCode}: {reached.StandardOutput}{reached.StandardError}");
                 Assert.Equal((named, 1, string.Empty), (named, key.ExitCode, key.StandardOutput));
                 Assert.Contains("No such file or directory", key.StandardError, StringComparison.Ordinal);
-                Assert.Equal((named, 2), (named, unreached.ExitCode));
+                Assert.True(unreached.ExitCode == 2, $"{named}: ssh-add -l outside the push exited {unreached.ExitCode}: {unreached.StandardError}");
             }
         }
         finally

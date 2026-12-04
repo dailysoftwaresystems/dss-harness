@@ -3,6 +3,7 @@ using DssHarness.Core.Commands;
 using DssHarness.Core.Composition;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
@@ -207,6 +208,28 @@ public sealed class CompositionRootTests
 
         Assert.IsNotType<ConsoleHarnessOutput>(provider.GetRequiredService<IHarnessOutput>());
         Assert.NotNull(provider.GetRequiredService<ISuperuserPrompt>());
+    }
+
+    /// <summary>
+    /// The root keeps the records of what each launch's work writes, and the lock of every mirror's place beside them, by
+    /// the account's home as the system keeps it, never by what the process was given: this test process names a state of
+    /// its own in the tool's variable, and the machine gives a home of its own beside the account's, and the records and
+    /// the locks are the account's all the same - where every other process of the account, whatever it was given, keeps
+    /// and holds them.
+    /// </summary>
+    [Fact]
+    public void TheRoot_KeepsTheRecordsAndThePlacesLocks_ByTheAccountsOwnHome_WhateverTheProcessWasGiven()
+    {
+        using var home = new TempDirectory();
+        using var account = new TempDirectory();
+        var cache = OperatingSystem.IsWindows() ? Path.Combine("AppData", "Local") : OperatingSystem.IsMacOS() ? Path.Combine("Library", "Caches") : ".cache";
+
+        using var provider = Root(new HarnessFactory(), Substitute.For<IProcessRunner>(), new HomedPlatform(home.Path, account.Path));
+
+        Assert.Equal(TestHost.UserStateDirectory, Environment.GetEnvironmentVariable(UserState.Variable));
+        Assert.Equal(
+            Path.Combine(account.Path, cache, UserState.IsolationDirectoryName, GitWorkRecords.LocksName),
+            provider.GetRequiredService<GitDirectoryPins>().Locks);
     }
 
     /// <summary>

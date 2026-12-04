@@ -153,11 +153,12 @@ public static class ServiceRegistration
 
         // The git directories of each tree an isolated agent works over, as git named them before its launch: every later
         // git of this tool's own in that tree is given them; and what every process's launches seal and let their work write,
-        // which says whether a pinned git directory is the work's.
+        // which says whether a pinned git directory is the work's - kept, with every place's lock, by the account's home as
+        // the system keeps it, so every process of the account meets the same records and locks whatever its environment.
         services.AddSingleton(provider => new GitDirectoryPins(new GitWorkRecords(
             provider.GetRequiredService<IFileSystem>(),
             provider.GetRequiredService<IProcessIdentity>(),
-            GitWorkRecords.FileIn(provider.GetRequiredService<IHostPlatform>(), Environment.GetEnvironmentVariable))));
+            GitWorkRecords.FileIn(provider.GetRequiredService<IHostPlatform>()))));
 
         // The mirrors of the pinned trees, one set for the process, whichever client asks over them.
         services.AddSingleton(provider => new GitMirrors(provider.GetRequiredService<IFileSystem>()));

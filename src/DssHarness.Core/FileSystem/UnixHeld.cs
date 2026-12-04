@@ -29,10 +29,11 @@ internal sealed class UnixHeld : IHeldNative
     private const int WriteOnly = 1;
     private const int ReadWrite = 2;
 
-    /// <summary>flock's LOCK_SH, LOCK_EX and LOCK_NB, the same on Linux and macOS.</summary>
+    /// <summary>flock's LOCK_SH, LOCK_EX, LOCK_NB and LOCK_UN, the same on Linux and macOS.</summary>
     private const int LockShared = 1;
     private const int LockExclusive = 2;
     private const int LockAtOnce = 4;
+    private const int LockLetGo = 8;
 
     /// <summary>EINTR, the same on Linux and macOS: a call a signal ended before it was done.</summary>
     private const int Interrupted = 4;
@@ -521,6 +522,24 @@ internal sealed class UnixHeld : IHeldNative
             }
 
             throw Failed(error, path);
+        }
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// flock's lock is the open file's, which every copy of the descriptor - a fork's among them - shares: one LOCK_UN through
+    /// any of them lets it go.
+    /// </remarks>
+    public void Unlock(SafeFileHandle file, string path)
+    {
+        while (Kept(file, descriptor => Flock(descriptor, LockLetGo)) != 0)
+        {
+            var error = Marshal.GetLastPInvokeError();
+
+            if (error != Interrupted)
+            {
+                throw Failed(error, path);
+            }
         }
     }
 

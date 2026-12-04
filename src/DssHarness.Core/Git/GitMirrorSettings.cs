@@ -168,7 +168,7 @@ internal static class GitMirrorSettings
     private const string NotWeighed = "a conditional include on the git directory from another user's home, git's own prefix or a home whose real path the tool cannot tell, which the tool cannot weigh as git does, and git over the mirror weighs against the mirror of the git directory";
 
     /// <summary>Why an include the tool cannot follow as git does is said.</summary>
-    private const string NotFollowed = "an include from another user's home or git's own prefix, which the tool cannot follow as git does: git over the mirror reads that file as it stands, and weighs each condition on the git directory in it against the mirror of the git directory";
+    private const string NotFollowed = "an include from another user's home or git's own prefix, which the tool cannot follow as git does, so cannot weigh what that file includes: left out, never handed to git over the mirror as it stands";
 
     /// <summary>
     /// The person's own configuration of a git directory the isolation seals from the work - or a file it includes - made
@@ -178,35 +178,56 @@ internal static class GitMirrorSettings
     /// (<see cref="GitDirectoryMatches"/>): one that matches kept as an include of its own, with no condition, and one that
     /// does not left out, as git there reads nothing of it; each file an include names - <c>include.path</c>, one a
     /// condition lets in, and one on any other condition - found as git finds it, whole from the root, from the home
-    /// directory after <c>~/</c> or else from <paramref name="directory"/>, and named as <paramref name="included"/> answers
+    /// directory after <c>~/</c> or else from the directory of <paramref name="file"/>, and named as <paramref name="included"/> answers
     /// for it - the tool's copy of it, made whole the same way, or the file itself - or left out where that answers none, as
     /// git passes an include of nothing in silence; and every other key as it is, in order, each written as git reads it back
     /// (<see cref="GitConfigText.Entry"/>). A condition on the remotes (<c>hasconfig:remote.*.url:</c>) in a configuration a
     /// made one carries (<see cref="GitDirectoryNames.RemoteAddresses"/> given) is weighed as git weighs it against every
     /// address the repository's configuration sets, which the made one does not all carry: one an address matches kept with
-    /// no condition, any other kept as it is, as git over the mirror weighs it against the rest of git's configuration, which
+    /// no condition - its file, and each that one includes, read as git reads a file it includes so, one that sets a
+    /// remote's address refused as git refuses it (<paramref name="included"/> told so, <see cref="GitRemoteAddressRefusedException"/>) -
+    /// any other kept as it is, as git over the mirror weighs it against the rest of git's configuration, which
     /// it reads as where it stands. Any other condition is kept, as git over the mirror weighs it as it does where it
     /// stands: <c>onbranch:</c> against the same <c>HEAD</c>, <c>hasconfig:remote.*.url:</c> where no made one carries the file against the same configuration.
-    /// One on the git directory the tool cannot weigh as git does, and an include it cannot follow as git does - from another
-    /// user's home, from git's own prefix - is kept and said. Null where none of these is there - the file is the person's
-    /// as it stands - or where a key stands before any section, which the tool writes none of: git reads that file as it
-    /// stands.
+    /// One on the git directory the tool cannot weigh as git does is kept and said, the file it names copied as every
+    /// included file is; an include the tool cannot follow as git does - from another user's home, from git's own prefix -
+    /// is left out and said, never kept as written, since what that file includes the tool could not weigh. Null where none
+    /// of these is there: the file is the person's as it stands.
     /// </summary>
     /// <param name="entries">Every key the file sets, in the order git reads them; what it includes not read.</param>
-    /// <param name="directory">The directory the file is in, as git names it: what a path of an include is read from.</param>
+    /// <param name="file">The file, as git names it: a path of an include is read from its directory.</param>
     /// <param name="gitDirectory">The git directory the configuration is read for, as git weighs a condition on it, from the directory of this file.</param>
     /// <param name="included">
     /// What an include of the file given - found as git finds it, whole - names in the file made: the tool's copy of it, or
-    /// the file itself; null where git reads nothing of it, as nothing is there.
+    /// the file itself; null where git reads nothing of it, as nothing is there. Told whether git reads that file as one a
+    /// condition on the remotes includes, in which no remote's address is set.
     /// </param>
-    internal static GitMadeConfiguration? Whole(IEnumerable<GitConfigEntry> entries, string directory, GitDirectoryNames gitDirectory, Func<string, string?> included)
+    /// <param name="forbidsRemoteAddresses">
+    /// Whether git reads this file as one a condition on the remotes includes, directly or through other includes: where it
+    /// sets a remote's address, git refuses the configuration whole.
+    /// </param>
+    /// <exception cref="GitRemoteAddressRefusedException">It sets a remote's address, and <paramref name="forbidsRemoteAddresses"/>.</exception>
+    /// <exception cref="FormatException">
+    /// It includes or weighs a condition, and a key stands before any section, which the tool writes none of: what it
+    /// includes cannot be named as git would read it.
+    /// </exception>
+    internal static GitMadeConfiguration? Whole(IEnumerable<GitConfigEntry> entries, string file, GitDirectoryNames gitDirectory, Func<string, bool, string?> included, bool forbidsRemoteAddresses = false)
     {
         ArgumentNullException.ThrowIfNull(entries);
-        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(file);
         ArgumentNullException.ThrowIfNull(gitDirectory);
         ArgumentNullException.ThrowIfNull(included);
 
         List<GitConfigEntry> all = [.. entries];
+
+        // As git reads a file a condition on the remotes includes (its forbid_remote_url): a remote's address there refuses all.
+        if (forbidsRemoteAddresses && all.FirstOrDefault(entry => entry is { Section: "remote", Subsection: not null, Key: "url" }) is { } address)
+        {
+            throw new GitRemoteAddressRefusedException(address.Name, file);
+        }
+
+        var directory = Path.GetDirectoryName(file)!;
+
         var notCarried = new List<string>();
         var kept = new List<GitConfigEntry>(all.Count);
         var made = false;
@@ -214,6 +235,9 @@ internal static class GitMirrorSettings
         foreach (var entry in all)
         {
             var include = entry;
+
+            // Whether git reads the file this includes as one a condition on the remotes includes.
+            var forbids = forbidsRemoteAddresses;
 
             if (entry is { Section: "includeif", Subsection: { } condition, Key: "path" } && OnTheGitDirectory(condition) is (var pattern, var caseFold))
             {
@@ -239,9 +263,10 @@ internal static class GitMirrorSettings
                 && addresses.Any(address => GitWildmatch.Matches(glob, Encoding.UTF8.GetBytes(address), caseFold: false)))
             {
                 include = entry with { Section = "include", Subsection = null };
+                forbids = true;
             }
 
-            if (include is not ({ Section: "include", Subsection: null, Key: "path" } or { Section: "includeif", Subsection: not null, Key: "path" }) || include.Value is not { Length: > 0 } path)
+            if (!GitConfigText.Includes(include) || include.Value is not { Length: > 0 } path)
             {
                 kept.Add(include);
                 continue;
@@ -258,20 +283,24 @@ internal static class GitMirrorSettings
 
             if (Found(path) is not { } whole)
             {
-                kept.Add(include);
                 notCarried.Add($"{entry.Name} '{path}' ({NotFollowed})");
                 continue;
             }
 
-            if (included(whole) is { } named)
+            if (included(whole, forbids) is { } named)
             {
                 kept.Add(include with { Value = named });
             }
         }
 
-        if (!made || all.Any(entry => entry.Section.Length == 0))
+        if (!made)
         {
             return null;
+        }
+
+        if (all.Any(entry => entry.Section.Length == 0))
+        {
+            throw new FormatException("a key stands before any section, which the tool writes none of, so it cannot name what the file includes as git would read it");
         }
 
         var text = new StringBuilder();
@@ -447,6 +476,16 @@ internal static class GitMirrorSettings
 /// <param name="Text">The file, as git reads it.</param>
 /// <param name="NotCarried">Each key of the work's it does not carry that a reader of the repository would miss, by its name and value, and why.</param>
 internal sealed record GitMadeConfiguration(string Text, IReadOnlyList<string> NotCarried);
+
+/// <summary>
+/// A remote's address set in a file a condition on the remotes includes - directly, or through the files it includes - which
+/// git refuses, and the configuration whole with it (its <c>forbid_remote_url</c>): a made configuration that carries such an
+/// include as one of no condition refuses it the same (<see cref="GitMirrorSettings.Whole"/>).
+/// </summary>
+/// <param name="name">The key that sets the address.</param>
+/// <param name="file">The file that sets it.</param>
+internal sealed class GitRemoteAddressRefusedException(string name, string file)
+    : FormatException($"'{name}' is set in '{file}', which includeIf.hasconfig:remote.*.url includes, directly or through other includes, which git refuses: no remote's address is set in a file included so");
 
 /// <summary>A git directory as git weighs a conditional include on it (<see cref="GitMirrorSettings.GitDirectoryMatches"/>).</summary>
 /// <param name="Named">The git directory as git names it, whole.</param>

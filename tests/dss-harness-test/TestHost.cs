@@ -43,6 +43,13 @@ internal static class TestHost
     /// </summary>
     internal static string UserStateDirectory { get; } = Path.Combine(TemporaryRoot, $"u{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}");
 
+    /// <summary>
+    /// The account's home the test doubles of the machine give (<see cref="Core.Platform.IHostPlatform.AccountHome"/>), of this
+    /// test process's own, in its state: what the place locks and the records of what each launch's work writes are kept
+    /// below, which the real machine places by the account the system keeps whatever variable a process is given.
+    /// </summary>
+    internal static string AccountHome => Path.Combine(UserStateDirectory, "account");
+
     /// <summary>The dotnet host running this suite, so children use the same runtime.</summary>
     internal static string DotnetExecutable { get; } = ResolveDotnet();
 
