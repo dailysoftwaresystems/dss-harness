@@ -8,27 +8,25 @@ namespace DssHarness.Core.Agents;
 /// <summary>
 /// The engine's account of a stored stream, written where an agent could not answer for itself: the handoff a safe
 /// pause, a limit or a cut-off leaves holds what the stream shows and no more - the files the newest attempt wrote
-/// over every run of it, every call it ran - a command, a leg tool's - and how each ended, in the order it ran them, and its last messages word
-/// for word, as many as its caller keeps - beside the steps before it that left notes, named by step and never by path.
+/// over every run of it, every call it ran - a leg tool's, or an earlier release's command - and how each ended, in the
+/// order it ran them, and its last messages word for word, as many as its caller keeps - beside the steps before it that
+/// left notes, named by step and never by path.
 /// The account is the handoff's, which the continuation record holds whole, a page at a time. Nothing in it is written or
 /// shortened by a model, and nothing the engine wrote is given out as the model's own account: the first line says
 /// the engine wrote it.
 /// </summary>
 public static class AgentStreamAccount
 {
-    /// <summary>The tools whose call wrote a file or a directory, as the one registry names them.</summary>
-    private static readonly IReadOnlySet<string> WritingTools = new HashSet<string>(
-        Runtime.AgentTools.Registry
-            .Where(tool => tool.Needs == AgentCapability.Write)
-            .Select(tool => tool.Name),
-        StringComparer.Ordinal);
-
-    /// <summary>The tools whose call ran something - a command, a build, a test, a runner - as the one registry names them: those of the run capability.</summary>
-    private static readonly IReadOnlySet<string> RunningTools = new HashSet<string>(
-        Runtime.AgentTools.Registry
-            .Where(tool => tool.Needs == AgentCapability.Run)
-            .Select(tool => tool.Name),
-        StringComparer.Ordinal);
+    /// <summary>
+    /// The capability of each tool a stream may name, as the one registry says it: every tool of the registry, and every one
+    /// an earlier release gave and this one retired (<see cref="Runtime.AgentTools.RetiredTools"/>), which a stream it
+    /// stored still holds. A call of a tool of the write capability wrote a file or a directory, one of the run capability
+    /// ran something - a build, a test, a runner, an earlier release's command.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, AgentCapability> Needs =
+        Runtime.AgentTools.Registry.Select(tool => (tool.Name, tool.Needs))
+            .Concat(Runtime.AgentTools.RetiredTools.Select(tool => (tool.Name, tool.Needs)))
+            .ToDictionary(tool => tool.Name, tool => tool.Needs, StringComparer.Ordinal);
 
     /// <summary>
     /// The account of <paramref name="stream"/> - its newest attempt's events alone - for the engine's own handoff:
@@ -78,11 +76,18 @@ public static class AgentStreamAccount
             // stored tool's name.
             var tool = AgentStreamCalls.ToolOf(started.Tool);
 
-            if (RunningTools.Contains(tool))
+            if (!Needs.TryGetValue(tool, out var needs))
             {
-                ran.Add((tool == Runtime.AgentTools.RunCommand ? Said(answered.Input) : $"{tool} {Typed(answered.Input)}", answered.Ok));
+                continue;
             }
-            else if (WritingTools.Contains(tool) && Paths(answered.Input) is [_, ..] paths)
+
+            // A retired tool's call is said by the members of its input its row names, as the release that gave it said it;
+            // every other by its tool and its typed input.
+            if (needs == AgentCapability.Run)
+            {
+                ran.Add((Runtime.AgentTools.Retired(tool) is { } retired ? Said(answered.Input, retired.SaidBy) : $"{tool} {Typed(answered.Input)}", answered.Ok));
+            }
+            else if (needs == AgentCapability.Write && Paths(answered.Input) is [_, ..] paths)
             {
                 written.AddRange(paths.Select(path => $"{path} ({tool})"));
             }
@@ -112,17 +117,24 @@ public static class AgentStreamAccount
         return told.ToString().TrimEnd();
     }
 
-    /// <summary>A command's call as a line says it: its program and its arguments, never its input whole.</summary>
+    /// <summary>
+    /// A retired tool's call as a line says it: the members <paramref name="saidBy"/> names, in order - a string as it
+    /// stands, a list as its strings - never its input whole: an earlier release's command, its program and its arguments.
+    /// As it stands where its first member is no string, or it does not read.
+    /// </summary>
     /// <param name="input">The call's input, as the stream holds it masked.</param>
-    private static string Said(string input)
+    /// <param name="saidBy">The members of its input the line says it by (<see cref="Runtime.AgentRetiredTool.SaidBy"/>).</param>
+    private static string Said(string input, IReadOnlyList<string> saidBy)
     {
         try
         {
-            if (Json.JsonDepth.ParseNode(input) is JsonObject { } call
-                && call["program"] is JsonValue program && program.GetValueKind() == JsonValueKind.String)
+            if (Json.JsonDepth.ParseNode(input) is JsonObject { } call && saidBy is [var first, ..] && Text(call[first]) is not null)
             {
-                var args = call["args"] as JsonArray;
-                return string.Join(" ", [program!.GetValue<string>(), .. (args ?? []).OfType<JsonValue>().Where(arg => arg.GetValueKind() == JsonValueKind.String).Select(arg => arg!.GetValue<string>())]).TrimEnd();
+                return string.Join(" ", saidBy.SelectMany(member => call[member] switch
+                {
+                    JsonArray list => list.Select(Text).OfType<string>(),
+                    var value => Text(value) is { } text ? new[] { text } : [],
+                })).TrimEnd();
             }
         }
         catch (JsonException)
@@ -132,6 +144,10 @@ public static class AgentStreamAccount
 
         return input;
     }
+
+    /// <summary>The string <paramref name="node"/> is; null where it is none.</summary>
+    private static string? Text(JsonNode? node)
+        => node is JsonValue value && value.GetValueKind() == JsonValueKind.String ? value.GetValue<string>() : null;
 
     /// <summary>A leg tool's call as a line says it: its typed input, on one line; as it stands where it does not read.</summary>
     /// <param name="input">The call's input, as the stream holds it masked.</param>

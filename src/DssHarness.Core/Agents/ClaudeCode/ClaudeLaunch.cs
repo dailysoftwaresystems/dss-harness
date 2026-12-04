@@ -221,11 +221,11 @@ public static class ClaudeLaunch
 
         // What every child of an agent loses, its own names set after it: the key its way of signing in gives among them.
         var known = own.ToList();
-        var environment = AgentChildEnvironment.Of(known, run.Withheld, run.Commands.KeepEnvironment);
+        var environment = AgentChildEnvironment.Of(known, run.Withheld, run.Child.KeepEnvironment);
 
         // A host session's own names would outrank the launch's settings, the probe found: none of them is inherited but a
         // secret-shaped one agentPolicy.keepEnvironment gives back, as it gives it back to every child of an agent.
-        foreach (var name in known.Where(name => IsSessionName(name) && !run.Commands.KeepEnvironment.Contains(name, StringComparer.OrdinalIgnoreCase)))
+        foreach (var name in known.Where(name => IsSessionName(name) && !run.Child.KeepEnvironment.Contains(name, StringComparer.OrdinalIgnoreCase)))
         {
             environment[name] = null;
         }

@@ -21,6 +21,9 @@ public sealed class ToolsDocumentTests
     /// <summary>The chapter of the page that says Claude Code's own tools.</summary>
     private const string ClaudeCodesChapter = "Claude Code's own tools";
 
+    /// <summary>The chapter of the page whose sections are the tools an earlier release gave and this one gives none.</summary>
+    private const string RetiredChapter = "Retired tools";
+
     /// <summary>
     /// The page's tool sections are the registry's tools, in its order, each under a heading that is its name alone -
     /// nothing extra, nothing missing.
@@ -115,6 +118,29 @@ public sealed class ToolsDocumentTests
             Quoted(Chapter(ClaudeCodesChapter)));
     }
 
+    /// <summary>
+    /// The chapter on retired tools has a section for each tool an earlier release gave and this one gives none, in the
+    /// table's order and no other, each saying the sentence a call of it is refused with; and no other part of the page
+    /// names one, so no section reads as if it were still given.
+    /// </summary>
+    [Fact]
+    public void TheRetiredChapter_SaysEveryRetiredTool_WithWhatACallOfItIsRefusedWith_AndNoOtherPartNamesIt()
+    {
+        var sections = Sections(RetiredChapter);
+
+        Assert.Equal(AgentTools.RetiredTools.Select(tool => tool.Name), sections.Select(section => section.Name));
+        Assert.All(AgentTools.RetiredTools, tool => Assert.Contains(
+            $"**Refused with:** {tool.Refusal}",
+            sections.Single(section => section.Name == tool.Name).Words,
+            StringComparison.Ordinal));
+
+        var lines = Page.ReplaceLineEndings("\n").Split('\n');
+        var start = Array.IndexOf(lines, $"## {RetiredChapter}");
+        var rest = string.Join('\n', [.. lines.Take(start), .. lines.Skip(start + 1).SkipWhile(line => !line.StartsWith("## ", StringComparison.Ordinal))]);
+
+        Assert.All(AgentTools.RetiredTools, tool => Assert.DoesNotContain(tool.Name, rest, StringComparison.Ordinal));
+    }
+
     /// <summary>The README's list of documents links the page, its line read whole.</summary>
     [Fact]
     public void TheReadme_LinksThePage()
@@ -152,11 +178,11 @@ public sealed class ToolsDocumentTests
     }
 
     /// <summary>
-    /// The tool sections of the tools chapter, each its name and its words as a person reads them; a heading in that
-    /// chapter that is not a tool's name alone fails the test.
+    /// The tool sections of the chapter <paramref name="chapter"/> - the tools chapter where none is named - each its name
+    /// and its words as a person reads them; a heading in that chapter that is not a tool's name alone fails the test.
     /// </summary>
-    private static IReadOnlyList<(string Name, string Words)> Sections()
-        => [.. RawSections().Select(section => (section.Name, Prose.Words(string.Join('\n', section.Lines))))];
+    private static IReadOnlyList<(string Name, string Words)> Sections(string chapter = ToolsChapter)
+        => [.. RawSections(chapter).Select(section => (section.Name, Prose.Words(string.Join('\n', section.Lines))))];
 
     /// <summary>The lines of the tools chapter's section on <paramref name="tool"/>, as they are stored.</summary>
     private static IReadOnlyList<string> SectionLines(string tool)
@@ -196,14 +222,14 @@ public sealed class ToolsDocumentTests
     }
 
     /// <summary>
-    /// The tool sections of the tools chapter, each its name and its lines as they are stored; a heading in that chapter
-    /// that is not a tool's name alone fails the test.
+    /// The tool sections of the chapter <paramref name="chapter"/> - the tools chapter where none is named - each its name
+    /// and its lines as they are stored; a heading in that chapter that is not a tool's name alone fails the test.
     /// </summary>
-    private static IReadOnlyList<(string Name, IReadOnlyList<string> Lines)> RawSections()
+    private static IReadOnlyList<(string Name, IReadOnlyList<string> Lines)> RawSections(string chapter = ToolsChapter)
     {
         var sections = new List<(string Name, List<string> Lines)>();
 
-        foreach (var line in Chapter(ToolsChapter))
+        foreach (var line in Chapter(chapter))
         {
             if (line.StartsWith("### ", StringComparison.Ordinal))
             {

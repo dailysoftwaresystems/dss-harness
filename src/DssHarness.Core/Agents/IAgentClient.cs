@@ -362,7 +362,10 @@ public enum AgentCapability
     /// <summary>Write and edit files.</summary>
     Write,
 
-    /// <summary>Run commands.</summary>
+    /// <summary>
+    /// Build, test and run what the repository declares, through the harness's leg tools: no agent runs a command of its
+    /// own.
+    /// </summary>
     Run,
 
     /// <summary>Search the web and fetch its pages.</summary>
@@ -693,10 +696,10 @@ public sealed record AgentStepRequest(
     public IReadOnlyList<string> Withheld { get; init; } = [];
 
     /// <summary>
-    /// What the configuration says of the agent's commands - the names a child is given back, and their times - as the step's
-    /// ground carries it (<see cref="Policy.AgentPolicyGround.Commands"/>); the defaults where the step has none.
+    /// What the configuration says of the agent's children - the names a child is given back - as the step's ground carries
+    /// it (<see cref="Policy.AgentPolicyGround.Child"/>); the defaults where the step has none.
     /// </summary>
-    public AgentCommandSettings Commands => Ground?.Commands ?? AgentCommandSettings.Default;
+    public AgentChildSettings Child => Ground?.Child ?? AgentChildSettings.Default;
 
     /// <summary>
     /// How many times a failed agent is asked again on its model before the step moves to the next model of its order,
@@ -921,8 +924,8 @@ public sealed record AgentRun(
     /// </summary>
     public string? CodebaseChanges { get; init; }
 
-    /// <summary>What the configuration says of the agent's commands: the names a child is given back, and their times.</summary>
-    public AgentCommandSettings Commands { get; init; } = AgentCommandSettings.Default;
+    /// <summary>What the configuration says of the agent's children: the names a child is given back.</summary>
+    public AgentChildSettings Child { get; init; } = AgentChildSettings.Default;
 
     /// <summary>The web search the agent is given: its sources, bounds and keys; <see langword="null"/> where it searches none.</summary>
     public AgentWebSearch? WebSearch { get; init; }
@@ -1035,7 +1038,7 @@ public sealed record AgentEntries(Configuration.AgentProviderConfig Provider, Co
 /// <summary>
 /// The codebase graph a run is given with: its <see cref="Runtime.CodebaseGraphTool">graph tool</see>, offered by the
 /// tool runtime among the harness's own tools on every client, each of its calls recorded where the run's graph lines
-/// are kept, and its graph synced after each of the run's writes and commands, on every client
+/// are kept, and its graph synced after each of the run's writes and writing runners, on every client
 /// (<see cref="Runtime.AfterWrites.FollowAsync"/>) - a side-task's own under its records, unlimited (every operation the
 /// client serves, no narrowing), a reason step's the run's own, scoped to its view, its operations and its narrowing of
 /// reads said by its step (<c>graph</c> and <c>graphReads</c>).
@@ -1046,7 +1049,7 @@ public sealed record AgentEntries(Configuration.AgentProviderConfig Provider, Co
 /// </param>
 /// <param name="Recorded">Told of each line the graph leaves - a call, an escape, a whole read answered with the file's outline - where the run keeps them; null where it keeps none.</param>
 /// <param name="AfterWriteAsync">
-/// Syncs the graph by what a write or a command of the run's wrote, and makes <paramref name="Tool"/> answer from the view
+/// Syncs the graph by what a write or a writing runner of the run's wrote, and makes <paramref name="Tool"/> answer from the view
 /// it leaves (<see cref="Runtime.AfterWrites.SyncGraphAsync"/>); null where nothing syncs.
 /// </param>
 /// <param name="Operations">The operations the run's step is given; null where it is given every one (a side-task's).</param>

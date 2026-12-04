@@ -93,7 +93,7 @@ detected it seeds no legs, and `legs` fails until some are declared.
 | `export-workflow --from <use> --to <dir> [--json]` | Vendor a remote workflow, as a use names it (`owner/repo/path/workflow.yml@ref`), at its resolved commit: every file of its directory and a note of where it came from, for review, so a team can use it as `./`; a workflow name or `--shipped` beside it, or a `--from` that names no remote workflow, is a usage error (10), and the folder is looked at before anything is fetched. The workflow cache it was fetched into is named in text and in `--json` (`cache`) |
 | `workflow-cache list [--json]` / `workflow-cache prune --unused-days N [--json]` | The hash cache of remote workflows, its directory named in text and `--json`: each entry it holds - where it came from, its commit, its files and bytes, the refs whose newest resolution it is - and every file of its own it could not read; and the removal of the entries no run used for N days (required, 0 or more), the resolutions that named them and the blobs no entry left holds, ending incomplete (21) where a file could not be removed or read, the cache could not be named, or its lock could not be taken |
 | `list-agent-providers [--template] [--json]` | List the agent sections config.json declares: each provider, its keys' names in the order they are tried with whether the slot holds each - `present` or `missing`, never a value - its models and whether each is priced, the tiers, the clients and each web-search source's key; exit 0 whatever is missing; `--template` prints the sections as `init` writes them into a new config, to paste into an existing one (`help agent-clients`) |
-| `queue [--json]` | Show this machine's dispatch queue: each class of unit - heavy legs, the shards of their tests and the heavy programs legs and agents run whole (`process`), reasoning agents - its capacity, who holds and who waits, by tenant, the waiting units in the order served, each with its cost, the share its tenant is credited each round and its tenant's deficit. Heavy legs and shards are each granted their class's slots by deficit round-robin over their tenants (a local command's repository, whichever worktree or copy the leg works in): each round a waiting tenant is credited its weight times its run's priority (`priority` on a workflow, 1 where none), doubled for each whole period of `ageAfterMinutes` its unit has waited, and a unit starts once its tenant owes nothing, charged its cost as it starts - the median of the newest 10 times a unit of its name held its slot on this machine, 1 minute where none is kept - so a tenant with a burst of short arms never holds the machine against another's single long build, and a long unit - a WSL sweep, sent whole - leaves its tenant owing what it cost, paid back by its share each round, the faster once its next unit has waited past `ageAfterMinutes`. A unit granted a slot holds it to its end, and the first unit of the order that does not fit holds back every unit behind it until it fits. The agent class is shown with its capacity, and asked by no unit yet. Nothing is changed by looking; a machine shared by several users is not seen whole - each user's queue is their own |
+| `queue [--json]` | Show this machine's dispatch queue: each class of unit - heavy legs, the shards of their tests and the heavy programs legs run whole (`process`), reasoning agents - its capacity, who holds and who waits, by tenant, the waiting units in the order served, each with its cost, the share its tenant is credited each round and its tenant's deficit. Heavy legs and shards are each granted their class's slots by deficit round-robin over their tenants (a local command's repository, whichever worktree or copy the leg works in): each round a waiting tenant is credited its weight times its run's priority (`priority` on a workflow, 1 where none), doubled for each whole period of `ageAfterMinutes` its unit has waited, and a unit starts once its tenant owes nothing, charged its cost as it starts - the median of the newest 10 times a unit of its name held its slot on this machine, 1 minute where none is kept - so a tenant with a burst of short arms never holds the machine against another's single long build, and a long unit - a WSL sweep, sent whole - leaves its tenant owing what it cost, paid back by its share each round, the faster once its next unit has waited past `ageAfterMinutes`. A unit granted a slot holds it to its end, and the first unit of the order that does not fit holds back every unit behind it until it fits. The agent class is shown with its capacity, and asked by no unit yet. Nothing is changed by looking; a machine shared by several users is not seen whole - each user's queue is their own |
 | `delete-orchestrator <o> [--delete-evidence]` | Delete an orchestrator once no agent of it stands in the way - a live one that only reads goes with it, its tree removed as `delete-agent` removes it - and nothing else is left below its directory under the worktrees root - no worktree, and no directory with a `.git` of its own, each named and refused (13) until then; its agents' evidence, transcripts, steps and sessions go only with `--delete-evidence`; refused (13), nothing changed, when run from inside a session or group a step of it left running, whose record would go with it |
 | `check-root-litter` | Report files left loose at the root of the checkout, ignored ones included |
 | `write-anchor <id> --priority P --trigger TEXT` | Add an anchor: to the pending registry, or to done when closed |
@@ -323,15 +323,15 @@ throughout. No shard that holds a slot waits for another command's, nor does a c
 so one slot of each is enough for every command to end. A heavy program a leg runs whole takes one of those
 slots too, for exactly its run - each phase of its build, its tests where they are not split, a runner's step
 and a set-up's line whose program builds or runs tests, and a mutation sweep's builds and runs; a leg in a WSL
-distribution asks this machine for each - and so does a command an agent runs whose program builds or runs
-tests, read through `sh -c`, `pwsh -c`, `cmd /c` and its `start`, `cmake -E env`, `time` and `chdir` and the
-wrappers the policy strips, each wrapper's and runner's options read by its own grammar (`nice -n10`, `time -f`,
-`exec -a`), and through the scripts of a project's `package.json` that npm, pnpm or yarn runs, read by their text.
-What that reading cannot tell - a script it cannot parse, a wrapper's or a runner's option it does not know, a word
+distribution asks this machine for each. An agent runs no program of its own: its leg tools build, test and run legs
+as these do. A step's or a line's program is read through `sh -c`, `pwsh -c`, `cmd /c` and its `start`, `cmake -E env`, `time` and `chdir`
+and the wrappers the policy strips, each wrapper's and runner's options read by its own grammar (`nice -n10`,
+`time -f`, `exec -a`), and through the scripts of a project's `package.json` that npm, pnpm or yarn runs, read by
+their text. What that reading cannot tell - a script it cannot parse, a wrapper's or a runner's option it does not know, a word
 the shell fills in where a build tool's or a test runner's words decide, scripts that run each other round - is
 heavy by the program's name, a wait at most; a program only asked its version or its help is not heavy. `dotnet run`
 and `dotnet watch` build first, and are heavy but with `--no-build`. This tool takes its own slots, however it is
-spelt (`dotnet tool run`, `dotnet tool exec`, `dnx`, `dotnet dssharness`), and a command, step or line
+spelt (`dotnet tool run`, `dotnet tool exec`, `dnx`, `dotnet dssharness`), and a step or a line
 running both is refused. `up` holds one too for a set-up's up line whose program is heavy, as a
 leg's line does: given none in `maxWaitMinutes`, it is `not-admitted`, exit 7, and nothing ran. A down line -
 a leg's, or `down`'s - never waits for one, nor is refused one: bringing a set-up down lowers the load, so it
@@ -1173,7 +1173,7 @@ for and the planned home kept or its move said (`homeMoved`), a deleted site no 
 its symbol in the worktree (the graph's view of it, synced where the check starts, or its text), a
 site that reads its home among the paths the agent changed (what its fold would write and what its
 earlier folds of the run changed), every search a tool call of the item's stored streams that
-ran, however its program exited (`rg`, `grep` and `git grep` exit 1 finding nothing), and never
+ran, whatever it found (a search that found nothing was made all the same), and never
 one refused or whose input did not read, one of whose input's texts holds its query, every
 neighbour measured by a `measure` call - whichever client called it, whatever it answered - whose
 own record (`measures/<call id>/measure.json` of the step whose stream holds it, never the
@@ -1488,12 +1488,13 @@ that then needs one that is missing or too old is refused with the command to ru
 What an agent may do is one policy, the same on every client: everything is allowed except the
 root actions, the places no agent reaches, and the restrictions - which only ever refuse, from
 every source at once, and never remove one another's. A restriction is one string,
-`Run(git push *)`, `Write(.github/**)`, `Read(secrets/**)` or `Web(pastebin.com)`: `Run` a command
-prefix (its trailing `*` any arguments, the bare command too), `Write` and `Read` path patterns as
+`Write(.github/**)`, `Read(secrets/**)` or `Web(pastebin.com)`: `Write` and `Read` path patterns as
 gitignore reads them, matched against the path as it stands under each of the agent's roots, and
-`Web` one domain, the domain and every name under it, or `Web(*)` the web whole. A repository
-declares them under `agentPolicy.restrictions`, and a workflow's definitions and steps add their
-own to them, all applied together; `agentPolicy.webDomains` is the allow list beside them of the
+`Web` one domain, the domain and every name under it, or `Web(*)` the web whole. A `Run(...)` rule an
+earlier release read is refused wherever it is written, saying to delete it: no agent runs a command,
+and the leg tools run only what `config.json` declares. A repository declares them under
+`agentPolicy.restrictions`, and a workflow's definitions and steps add their own to them, all applied
+together - each read where its file is, a rule that does not read refused there; `agentPolicy.webDomains` is the allow list beside them of the
 pages an agent reads and the results a search gives, a search source's own requests held to the
 `Web(...)` rules alone (left out, any address, the machine's own and its network's among them), and
 a command that runs a program which fetches from the network - `curl`, `wget`, `Invoke-WebRequest`,
@@ -2068,9 +2069,9 @@ the network is the user's, the loopback both ways.
 On Linux and macOS a `claude-code` launch's own process runs apart from its agent's commands,
 reading its login and the key it is handed there, and runs none of them: it is given no shell and
 no file tool of its own - `--tools` names none (`--tools ""`), a side-task's own `WebFetch` and
-`WebSearch` alone - and the engine's tool server serves the tool runtime's in their place, each
-command started by `run_command` inside a layer of its own, as on the API clients, so no command
-reaches Claude Code's directories, its login or its environment. On Linux Claude Code's own
+`WebSearch` alone - and the engine's tool server serves the tool runtime's in their place, as on
+the API clients - no tool of which runs a command - so nothing the agent asks reaches Claude Code's
+directories, its login or its environment. On Linux Claude Code's own
 process runs inside an outer layer of bubblewrap, which holds its process alone: the machine
 read-only, every credential slot hidden, git's code-running files and the tool's state sealed as
 for its commands, and written but its writable roots, its own temporary directory beside its
@@ -2093,9 +2094,8 @@ settings, for none nests in this tool's. On Windows the launch runs whole inside
 with its directories read alone: a login whose token has run out is not renewed inside until a
 `claude` run outside renews it - written, they would let a command plant what Claude Code runs
 outside later. Where there is no isolation at all - `preferred`, on a machine with none - the
-runtime's tools run outside, the words policy alone between them. Every client's `run_command`,
-Claude Code's among them, starts each command inside it. The mechanism is proved once per process, before the first launch whose agent may
-run a command, on the tree's own file system under its runs directory: a canary in a hidden place
+runtime's tools run outside, their decisions alone between them. The mechanism is proved once per
+process, before the first launch whose agent is given `run`, on the tree's own file system under its runs directory: a canary in a hidden place
 unread, by its name and by another case of it, a place written by nobody unwritten by either, a place
 outside every open one unwritten, an open place written - on Windows after MXC's library says this
 Windows has the container (Windows 11 24H2 build 26100.9278 or later, or 26H2 build 26300.9550 or
@@ -2129,8 +2129,8 @@ worktree's none, its common directory read-only to the work: so a command over t
 move any branch, tag, stash or remote-tracking
 ref, which a person's checkout outside then takes, and, as git's checkout reads an object as it lies
 without hashing it again, put other content under a name the store already holds, which a checkout
-outside then writes. Claude Code runs no command of its own: every command is the tool runtime's
-`run_command`, started by the engine outside the outer layer. This tool's verbs that
+outside then writes. Claude Code runs no command of its own, and no tool of the runtime's runs one:
+the leg tools run what `config.json` declares, started by the engine outside the outer layer. This tool's verbs that
 read a credential slot or write its state or install would fail inside it, so each is refused to
 every agent by name, a side-task's as well as a step's (`AgentPolicy.SlotOrStateVerbs`, listed by
 `help agent-clients`): `init`, `create-worktree`,
@@ -2253,9 +2253,8 @@ the agent's capabilities and no other, each served by the engine's tool server (
 `mcp__dssharness__create_file`,
 `mcp__dssharness__replace_in_file`, `mcp__dssharness__insert_in_file`,
 `mcp__dssharness__create_directory`, `mcp__dssharness__delete_file`,
-`mcp__dssharness__delete_directory`, `mcp__dssharness__move_path`; `run`:
-`mcp__dssharness__run_command`; `web`: `mcp__dssharness__web_fetch`,
-`mcp__dssharness__web_search`), never one that starts agents, loads skills, asks a person or
+`mcp__dssharness__delete_directory`, `mcp__dssharness__move_path`; `web`:
+`mcp__dssharness__web_fetch`, `mcp__dssharness__web_search`), never one that starts agents, loads skills, asks a person or
 plans. Its turns are the model's answers, as on the API clients and as Claude Code counts the turns
 its `--max-turns` holds the step's `maxTurns` to: each response a launch writes - the lines of one
 response sharing its message id, a line that names none an answer of its own, a message Claude Code
@@ -2265,8 +2264,8 @@ measure say them, never the engine's messages to the launch. None of Claude Code
 given: `--tools` names none (`--tools ""`), so its shell
 and its file tools reach no launch, and a side-task alone keeps Claude Code's own `WebFetch` and
 `WebSearch` beside the engine's; each call is asked of the engine and run by the tool
-runtime below as on the API clients - a command by `run_command`, under the isolation of the
-agent's commands, its output kept whole and paged - and every launch is given
+runtime below as on the API clients - an answer longer than a page kept whole and paged - and
+every launch is given
 `MAX_MCP_OUTPUT_TOKENS=98304`, three times the 32768 characters of a page of a tool's answer, so
 Claude Code never cuts an answer the engine paged. A step with the web takes the harness's own
 `web_fetch` - and `web_search`, where it has a source to search - from the engine's tool server:
@@ -2314,7 +2313,7 @@ The tool runtime is the harness's own tools, built for the API clients to give t
 place of a client's own - the `claude-api` and `glm` clients below - and serving
 the `claude-code` client every one of them through the engine's tool server: `view_file`, `find_files`,
 `search_files`, `read_result`, `git_history` and `harness_read` (read), `create_file`, `replace_in_file`, `insert_in_file`, `create_directory`, `delete_file`,
-`delete_directory` and `move_path` (write), `run_command` (run) and `web_fetch` and `web_search` (web), each under
+`delete_directory` and `move_path` (write), and `web_fetch` and `web_search` (web), each under
 the capability that gives it, and the run's own `graph` (read) and leg tools `measure`, `build_leg` and `run_runner`
 (run), offered only where the run gives them - `graph` whatever the step's capabilities; the run's reporter is
 given those that read inside its one root and no other.
@@ -2376,15 +2375,15 @@ reads are narrowed (`graphReads: narrow`, the default) a whole `view_file` of a 
 over 200 lines is answered with the file's outline in its place, with how to read its lines - no
 wasted turn (`help codebase-graph`). A replace or an insert needs
 its file viewed first, by its content - one that changed since is refused, nothing written - and an
-edit keeps the file's encoding, its line endings and whether it ends with a newline. A command is
-an argument list, never a shell string, decided whole where it starts and run as a phase is -
-contained, ended whole with what it started, its log kept - until it ends, or for the time its call
-names (1 to 2147483 s, what a command's timer holds), else for `agentPolicy.commandTimeoutSeconds`
-where it is given, stopped sooner where it prints nothing for as long as the step's stall bound and
-by the step's own bounds - its `timeoutMinutes` and its budget; `agentPolicy.maxCommandTimeoutSeconds`
-is retired and refused, naming what bounds a command; a command line
-holding a secret, a word holding a NUL, or on Windows a batch file's argument holding what `cmd.exe`
-reads again (`& | < > ^ % ! "`, a line's end) or what the shell expands, is refused. Its environment, and the `claude` child's, loses every
+edit keeps the file's encoding, its line endings and whether it ends with a newline. No tool runs
+a command: the leg tools - `measure`, `build_leg` and `run_runner`, under `run`, given where the
+repository declares legs - build, test and run only what `config.json` declares, through the
+harness's own services as a leg step does, each bounded as a leg step is - its legs' own bounds, the
+step's `stallSeconds`, `timeoutMinutes` and budget; `agentPolicy.commandTimeoutSeconds` and
+`maxCommandTimeoutSeconds` are retired and refused, and so is a `Run(...)` rule, each saying what to
+delete. A call of a tool an earlier release gave - `run_command`, which a conversation that release
+began still declares - is refused, saying what does its work now ([Agent tools](docs/tools.md#retired-tools)).
+The environment of `harness_read`'s child, and the `claude` child's, loses every
 name the configuration appoints and every secret-shaped name (ending `_API_KEY`, `_SECRET`,
 `_SECRET_KEY`, `_ACCESS_KEY`, `_PRIVATE_KEY`, `_PASSWORD` or `_TOKEN`) but those
 `agentPolicy.keepEnvironment` gives back. A page
@@ -2406,7 +2405,7 @@ among them - is kept whole in the step's `tool-results/`, in a file named by the
 call's whole id, and given as its first page, whose header says how many pages it holds, how
 `read_result` gives the next and where the whole is - nothing of it cut. `read_result` reads a
 call's whole result
-there by the call's id - an answer kept so, and every command's output - a page at a time, page 1
+there by the call's id - an answer kept so - a page at a time, page 1
 where none is asked: each page of whole lines, a line wider than a page given in pieces marked `…`,
 and every page of a result of more than one page saying how to ask for the next with `page`, from 1;
 a page past the last is refused with its range, and an id no result is kept for is refused. It reads

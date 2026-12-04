@@ -145,7 +145,7 @@ public sealed class SideTaskGraph
     private GraphNearness? near;
 
     /// <summary>
-    /// Syncs the graph by what a write or a command of the side-task's agent wrote (<see cref="AfterWrites.SyncGraphAsync"/>),
+    /// Syncs the graph by what a write or a writing runner of the side-task's agent wrote (<see cref="AfterWrites.SyncGraphAsync"/>),
     /// its sync's record naming the write, and makes <paramref name="tool"/> and the context pack of the next message answer
     /// from the view it leaves.
     /// </summary>

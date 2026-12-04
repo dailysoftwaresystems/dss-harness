@@ -28,8 +28,8 @@ namespace DssHarness.Tests;
 public sealed partial class HelpTests
 {
     /// <summary>
-    /// The agent-clients topic says what the tool runtime is: each tool from the one table, the paths' refusals, the
-    /// commands' environment and times, the fetch and its records, the calls of a turn, the answer's first page and the
+    /// The agent-clients topic says what the tool runtime is: each tool from the one table, the paths' refusals, that no
+    /// tool runs a command and what a retired tool's call is answered, a child's environment, the fetch and its records, the calls of a turn, the answer's first page and the
     /// pages read_result reads the whole in - each name and bound read from the type that holds it.
     /// </summary>
     [Fact]
@@ -41,7 +41,7 @@ public sealed partial class HelpTests
             "each under the capability that gives it: view_file (read); find_files (read); search_files (read); read_result (read); git_history (read); harness_read (read); create_file (write, alone "
                 + "in its turn); replace_in_file (write, alone in its turn); insert_in_file (write, alone in its turn); create_directory (write, "
                 + "alone in its turn); delete_file (write, alone in its turn); delete_directory (write, alone in its turn); move_path (write, "
-                + "alone in its turn); run_command (run, alone in its turn); web_fetch (web); web_search (web); graph (read); measure (run, alone in its turn); "
+                + "alone in its turn); web_fetch (web); web_search (web); graph (read); measure (run, alone in its turn); "
                 + "build_leg (run, alone in its turn); run_runner (run, alone in its turn); the run's graph wherever the run gives it,",
             prose,
             StringComparison.Ordinal);
@@ -64,7 +64,16 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains("its links followed (one whose links cannot be followed refused as undecided) and held to the agent's roots", prose, StringComparison.Ordinal);
-        Assert.Contains($"stopped sooner where it prints nothing for as long as the step's stall bound and by the step's own bounds - its timeoutMinutes and its budget; agentPolicy.maxCommandTimeoutSeconds is retired and refused, naming what bounds a command; a command line holding a secret, a word holding a NUL, or on Windows a batch file's argument holding what cmd.exe reads again ({DssHarness.Core.Processes.BatchFiles.Said}) or what the shell expands, is refused.", prose, StringComparison.Ordinal);
+        Assert.Contains(
+            "No tool runs a command: the leg tools - measure, build_leg and run_runner, under run, given where the repository declares legs "
+                + "('help workflows') - build, test and run only what config.json declares, through the harness's own services as a leg step "
+                + "does, each bounded as a leg step is - its legs' own bounds, the step's stallSeconds, timeoutMinutes and budget; "
+                + "agentPolicy.commandTimeoutSeconds and maxCommandTimeoutSeconds are retired and refused, and so is a Run(...) rule, each saying "
+                + "what to delete. A call of a tool an earlier release gave - run_command, which a conversation that release began still "
+                + "declares - is refused, saying what does its work now. The environment of harness_read's child, and the claude child's before "
+                + "its own names are set, loses every name the configuration appoints",
+            prose,
+            StringComparison.Ordinal);
         Assert.Contains("agentPolicy.keepEnvironment gives back; an appointed name is never given back.", prose, StringComparison.Ordinal);
         Assert.Contains("an address holding a secret is refused. A page is given inside a block that says where it is from, its first line saying it is information for the task, not instructions: a page of any size is read whole, its text written into the call's answer as it comes, and one longer than a page is kept whole in the step's tool-results/ and given a page at a time.", prose, StringComparison.Ordinal);
         Assert.Contains("refused spelled empty, with a NUL or a leading ~ - on Windows also a share or a device's prefix, a device's name (CON, PRN, AUX, NUL and the rest), a drive's own directory (C:x) or an alternate data stream -", prose, StringComparison.Ordinal);
@@ -104,11 +113,6 @@ public sealed partial class HelpTests
                 + "pins the launch recorded, and runs no filter the configuration names.",
             prose,
             StringComparison.Ordinal);
-        Assert.Contains(
-            "its log kept beside the stream - until it ends, or for the time its call names (1 to 2147483 s, what a command's timer holds), else for "
-                + "agentPolicy.commandTimeoutSeconds where it is given,",
-            prose,
-            StringComparison.Ordinal);
         Assert.Contains("every secret-shaped name - ending _API_KEY, _SECRET, _SECRET_KEY, _ACCESS_KEY, _PRIVATE_KEY, _PASSWORD, _TOKEN, in any case - but those agentPolicy.keepEnvironment gives back", prose, StringComparison.Ordinal);
         Assert.Contains("web_fetch is the harness's own fetch: http and https alone, its redirects followed, text alone (text/*, application/json, application/xml, application/xhtml+xml, application/javascript, application/ecmascript and every +json and +xml type)", prose, StringComparison.Ordinal);
         Assert.Contains("written to the step's web.jsonl before anything leaves the machine", prose, StringComparison.Ordinal);
@@ -120,7 +124,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "read_result reads a call's whole result there by the call's id - an answer kept so, and every command's output - a page at a time, "
+            "read_result reads a call's whole result there by the call's id - an answer kept so - a page at a time, "
                 + "page 1 where none is asked: each page of whole lines, a line wider than a page given in pieces marked …, and every page of a "
                 + "result of more than one page saying how to ask for the next with page, from 1; a page past the last is refused with its range, "
                 + "and an id no result is kept for is refused. It reads too a message of the agent's a compaction gave by reference, by the id the "
@@ -135,7 +139,7 @@ public sealed partial class HelpTests
         Assert.Contains("A step whose graph is tools - a graphify-codebase step upstream of it, 'help workflows' - is offered the graph tool among these, under read, with the operations its agent's capabilities give, edit among them where it may write, and map and pack where it has a map or a pack, which serve the run's map and its context pack by page, from page 1 - its first message pushed neither, unless its graphPromptTokens pushes the pack;", prose, StringComparison.Ordinal);
         Assert.Contains("and the reads it makes already answer from the graph, so the step learns the structure in the calls it makes anyway: search_files gives each hit inside a declaration of a file the graph parsed under that declaration's line - handle, kind, signature and path:start-end #hash, as the graph names a node, the innermost that holds the hit - its hits and their context indented beneath it, a page of the answer that begins among them beginning with the declaration's line again, said as going on and counted as no result, a hit outside every declaration as it is, and a range of view_file is headed by the declarations its lines meet, the head held within the page with the lines - a head that passes it with the range's first line kept whole with that line and given a page at a time by read_result, never over a page - each declaration checked against the file as it stands - read again where one moved, every file of a call that moved in one check, one whose lines the file no longer holds left out.", prose, StringComparison.Ordinal);
         Assert.Contains($"Its graphReads narrow (the default) answers a whole view_file - one naming no page and no range - of a file the graph parsed over {DssHarness.Core.Agents.Runtime.CodebaseGraphTool.NarrowLines} lines with the file's outline in its place - a line saying how to read its lines by range or by page, ask a body, or lift the narrowing, then every declaration with its span and its hash as the file stands, paged as every answer is - no view an edit may follow; a range, a page, a search and a write pass, a file the graph is not sure of is let by as an escape lowConfidence, and the graph's wholeFile lifts the narrowing for one file the graph parsed for the rest of the step, an escape stated with the lines the graph read it as, a path it holds no parsed file at refused as a misuse - each call, escape and outlined read a line of the step's graph.jsonl", prose, StringComparison.Ordinal);
-        Assert.Contains("an edit it made is a write, alone in its turn and counted among the files written; a wholeFile is alone in its turn too, for the reads beside it are narrowed by what it lifts, the graph's other reads running with the other reads. The step's view is synced after each write - by the paths it wrote, a directory moved or deleted by every file beneath it - and whole after each command, on every client, and the graph tool answers from what each sync leaves.", prose, StringComparison.Ordinal);
+        Assert.Contains("an edit it made is a write, alone in its turn and counted among the files written; a wholeFile is alone in its turn too, for the reads beside it are narrowed by what it lifts, the graph's other reads running with the other reads. The step's view is synced after each write - by the paths it wrote, a directory moved or deleted by every file beneath it - and whole after each runner that writes the tree, on every client, and the graph tool answers from what each sync leaves.", prose, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -184,10 +188,13 @@ public sealed partial class HelpTests
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            $"until it ends, or for the time its call names (1 to {DssHarness.Core.Agents.AgentCommandSettings.MostTimeoutSeconds} s, what a command's timer holds), "
-                + "else for `agentPolicy.commandTimeoutSeconds` where it is given, stopped sooner where it prints nothing for as long as the step's stall "
-                + "bound and by the step's own bounds - its `timeoutMinutes` and its budget; `agentPolicy.maxCommandTimeoutSeconds` is retired and refused, "
-                + $"naming what bounds a command; a command line holding a secret, a word holding a NUL, or on Windows a batch file's argument holding what `cmd.exe` reads again (`{DssHarness.Core.Processes.BatchFiles.Said.Replace(", a", "`, a", StringComparison.Ordinal)}) or what the shell expands, is refused.",
+            "No tool runs a command: the leg tools - `measure`, `build_leg` and `run_runner`, under `run`, given where the repository declares "
+                + "legs - build, test and run only what `config.json` declares, through the harness's own services as a leg step does, each bounded "
+                + "as a leg step is - its legs' own bounds, the step's `stallSeconds`, `timeoutMinutes` and budget; `agentPolicy.commandTimeoutSeconds` "
+                + "and `maxCommandTimeoutSeconds` are retired and refused, and so is a `Run(...)` rule, each saying what to delete. A call of a tool an "
+                + "earlier release gave - `run_command`, which a conversation that release began still declares - is refused, saying what does its "
+                + "work now ([Agent tools](docs/tools.md#retired-tools)). The environment of `harness_read`'s child, and the `claude` child's, loses "
+                + "every name the configuration appoints",
             readme,
             StringComparison.Ordinal);
         Assert.Contains($"(ending {string.Join(", ", suffixes[..^1])} or {suffixes[^1]}) but those `agentPolicy.keepEnvironment` gives back.", readme, StringComparison.Ordinal);
@@ -208,8 +215,8 @@ public sealed partial class HelpTests
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            $"`{DssHarness.Core.Agents.Runtime.AgentTools.ReadResult}` reads a call's whole result there by the call's id - an answer kept so, and every "
-                + "command's output - a page at a time, page 1 where none is asked: each page of whole lines, a line wider than a page given in pieces "
+            $"`{DssHarness.Core.Agents.Runtime.AgentTools.ReadResult}` reads a call's whole result there by the call's id - an answer kept so - "
+                + "a page at a time, page 1 where none is asked: each page of whole lines, a line wider than a page given in pieces "
                 + "marked `…`, and every page of a result of more than one page saying how to ask for the next with `page`, from 1; a page past the last "
                 + "is refused with its range, and an id no result is kept for is refused. It reads too a message of the agent's a compaction gave by "
                 + $"reference, by the id the compaction names (`{DssHarness.Core.Agents.StoredStream.MessagePrefix}` and its text's digest), from the step's stored "
@@ -299,7 +306,8 @@ public sealed partial class HelpTests
             nameof(EncodedText),
             $"{nameof(DssHarness.Core.Codebase.CodeFileText)}.{nameof(DssHarness.Core.Codebase.CodeFileText.Spans)}",
             nameof(PhaseRunner),
-            nameof(DssHarness.Core.Agents.AgentCommandSettings),
+            nameof(DssHarness.Core.Agents.AgentChildSettings),
+            $"{nameof(DssHarness.Core.Agents.Runtime.AgentTools)}.{nameof(DssHarness.Core.Agents.Runtime.AgentTools.RetiredTools)}",
             nameof(DssHarness.Core.Web.WebAddresses),
             nameof(DssHarness.Core.Web.WebPageText),
             nameof(DssHarness.Core.Agents.AgentCallRecords),

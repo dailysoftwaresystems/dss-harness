@@ -12,9 +12,10 @@ and every member of its input.
   `claude-code` client gets the same tool from the engine's own MCP server, named `dssharness`, and Claude Code calls it
   `mcp__dssharness__<name>`, such as `mcp__dssharness__view_file`. It is the same tool, run by the same code.
 - **Capability.** An agent definition says what the agent may do: `read`, `write`, `run`, `web`. A definition that
-  names none gets all four. A tool is offered only where its capability is given - `graph` excepted, offered wherever
-  the run gives it, its operations chosen by the capabilities already. The run's reporter and its report analyst get
-  `read` alone, held to the run's records: never `git_history` or `harness_read`, which read past them.
+  names none gets all four. `run` gives the leg tools: no tool runs a command. A tool is offered only where its
+  capability is given - `graph` excepted, offered wherever the run gives it, its operations chosen by the capabilities
+  already. The run's reporter and its report analyst get `read` alone, held to the run's records: never `git_history`
+  or `harness_read`, which read past them.
 - **The run's tools.** `graph` and the leg tools - `measure`, `build_leg` and `run_runner` - are the run's: offered
   only where the run gives them - a step whose graph is `tools`; a repository that declares legs, and for `run_runner`
   runners - and never by a capability alone. A reason step and a side-task are given the leg tools alike.
@@ -221,20 +222,6 @@ and every member of its input.
 - **Refuses:** as `delete_directory` for a directory; a directory at the destination; a file there without
   `overwrite`. Otherwise as `create_file`.
 
-### `run_command`
-
-- **Names:** `run_command`; Claude Code: `mcp__dssharness__run_command`. **Capability:** run. **Alone in its turn.**
-- **For:** running a program with its arguments: a list, never a shell string.
-- **Input:** `program` (required: a name looked up on the `PATH`, or a path); `args`; `cwd`; `stdin`;
-  `timeout_seconds`.
-- **Answers:** how it ended and its output, whole where it fits a page, else the first page of its log, the whole kept
-  in the file the answer names.
-- **How:** decided whole where it starts by the words policy, run as a phase is - contained, ended whole with what it
-  started - under the isolation of the agent's commands; stopped where it prints nothing for as long as the step's
-  stall bound, and by the step's own bounds. A program that builds or runs tests holds one of the machine's process
-  slots for its run. Its environment loses every secret-shaped name but those `agentPolicy.keepEnvironment` gives back.
-- **Refuses:** what the policy refuses; a command line holding a secret; a word holding a NUL.
-
 ### `web_fetch`
 
 - **Names:** `web_fetch`; Claude Code: `mcp__dssharness__web_fetch`. **Capability:** web.
@@ -343,9 +330,24 @@ A Claude Code launch is given none of Claude Code's own file or shell tools: eve
 A side-task's launch alone keeps Claude Code's own `WebFetch` and `WebSearch`, each call decided by the same web rules.
 Never offered to any launch: `Agent`, `Task`, `Skill`, `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode`.
 
+## Retired tools
+
+An earlier release gave these tools, and this one gives none of them (`AgentTools.RetiredTools`). A conversation that
+release began still declares them in its stored tools, and the model may call one: each call is refused with the
+sentence below, recorded as every refusal is. A stream that release stored still reads, its calls of them told in a
+continuation record's account.
+
+### `run_command`
+
+- **Was:** a program run with its arguments (`program`, `args`, `cwd`, `stdin`, `timeout_seconds`), under `run`.
+- **Refused with:** run_command is retired: no agent runs a command; build with build_leg, test with measure, run a
+  runner config.json declares with run_runner, read history with git_history and this tool's own reads with
+  harness_read
+
 ## How tools are decided
 
-- **Refusals every tool shares.** A tool the step was not given is refused, naming the tools it has. An input its
+- **Refusals every tool shares.** A tool the step was not given is refused, naming the tools it has; a retired tool,
+  saying what does its work now. An input its
   schema does not hold is refused, saying how the tool is called.
 - **Paths.** A path is refused where it is empty, holds a NUL or starts with `~`; on Windows also a share, a device's
   name, a drive's own directory or an alternate data stream. A path is held to the agent's roots, its links followed. No

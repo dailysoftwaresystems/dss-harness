@@ -393,11 +393,7 @@ public static class ServiceRegistration
             provider.GetRequiredService<Web.HarnessFetch>(),
             provider.GetRequiredService<IToolIdentityProvider>(),
             provider.GetRequiredService<TimeProvider>(),
-            search: provider.GetRequiredService<Web.Search.HarnessWebSearch>())
-        {
-            // A command whose program is heavy holds one of this machine's process slots for its run, as a shard does.
-            CommandSlots = provider.GetRequiredService<CommandSlots>(),
-        });
+            search: provider.GetRequiredService<Web.Search.HarnessWebSearch>()));
         services.AddSingleton<IWorkflowValidationService, WorkflowValidationService>();
         services.AddSingleton<IWorkflowExportService, WorkflowExportService>();
         services.AddSingleton<IWorkflowCacheService, WorkflowCacheService>();

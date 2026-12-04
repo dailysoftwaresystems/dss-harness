@@ -228,7 +228,7 @@ public sealed partial class AgentToolRuntime
     }
 
     /// <summary>
-    /// What follows a write or a command of the run's, on every client alike (<see cref="AfterWrites.FollowAsync"/>): its
+    /// What follows a write or a writing runner of the run's, on every client alike (<see cref="AfterWrites.FollowAsync"/>): its
     /// graph synced by it - a side-task's own, kept under its records, a reason step's the run's own, scoped to its view -
     /// and, for a side-task's edit of the configuration where a run is working over the tree, the chat told where the
     /// edit reaches.

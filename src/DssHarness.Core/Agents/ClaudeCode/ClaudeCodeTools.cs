@@ -7,11 +7,11 @@ namespace DssHarness.Core.Agents.ClaudeCode;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Every tool the tool runtime offers an agent - its file tools, its command tool <c>run_command</c> and the web's - is
-/// served to a launch by the engine's tool server (<see cref="ServerTools"/>), beside the run's graph and leg tools, so
-/// each call is run by the runtime as on the API clients: a command under the isolation of the agent's commands, its
-/// output kept whole and paged, a file opened and decided again by where the system names it. Claude Code's own shell and
-/// file tools are given no launch: <c>--tools</c> names a side-task's own <c>WebFetch</c> and <c>WebSearch</c>, or nothing.
+/// Every tool the tool runtime offers an agent - its file tools, its reads of history and of this tool's own state, and
+/// the web's - is served to a launch by the engine's tool server (<see cref="ServerTools"/>), beside the run's graph and
+/// leg tools, so each call is run by the runtime as on the API clients: an answer longer than a page kept whole and paged,
+/// a file opened and decided again by where the system names it. Claude Code's own shell and file tools are given no
+/// launch: <c>--tools</c> names a side-task's own <c>WebFetch</c> and <c>WebSearch</c>, or nothing.
 /// </para>
 /// <para>
 /// The names of Claude Code's own tools are the ones it gives them, as the probe read them on every version it measured.
@@ -57,8 +57,8 @@ public static class ClaudeCodeTools
 
     /// <summary>
     /// The tools the engine's tool server serves, by the runtime's names: every tool of the registry
-    /// (<see cref="Runtime.AgentTools.Registry"/>) - the runtime's file tools, its command tool and the web's, each to a
-    /// launch whose step the runtime offers it to, and the run's graph and leg tools, offered where its run is given them
+    /// (<see cref="Runtime.AgentTools.Registry"/>) - the runtime's file tools, its reads and the web's, each to a launch
+    /// whose step the runtime offers it to, and the run's graph and leg tools, offered where its run is given them
     /// (<c>graph: tools</c>; a repository that declares legs, and runners for <c>run_runner</c>) - each with an ask rule as
     /// every tool has.
     /// </summary>
@@ -67,8 +67,8 @@ public static class ClaudeCodeTools
     /// <summary>
     /// The runtime's file tools, by the runtime's names, in the registry's order: what the engine's tool server serves every
     /// launch of an agent that reads or writes. Claude Code would open each file by a path the engine decided earlier, in
-    /// its own process - a link a command put on the way in between reaching what the isolation keeps from every command;
-    /// the runtime opens each and decides the open file again by where the system names it.
+    /// its own process - a link put on the way in between reaching what the isolation keeps from the agent's children; the
+    /// runtime opens each and decides the open file again by where the system names it.
     /// </summary>
     public static IReadOnlyList<string> FileTools { get; } =
         [.. Runtime.AgentTools.Registry
@@ -92,14 +92,19 @@ public static class ClaudeCodeTools
         return ServedPrefix + tool;
     }
 
-    /// <summary>The runtime's name of the tool of the engine's tool server Claude Code calls <paramref name="name"/>; null for any other tool.</summary>
+    /// <summary>
+    /// The runtime's name of the tool of the engine's tool server Claude Code calls <paramref name="name"/>: one it serves,
+    /// or one an earlier release's served and this one retired (<see cref="Runtime.AgentTools.RetiredTools"/>), which a
+    /// stream that release stored still names; null for any other tool.
+    /// </summary>
     /// <param name="name">The tool, as Claude Code names it.</param>
     public static string? ServedAs(string name)
     {
         ArgumentNullException.ThrowIfNull(name);
 
-        return name.StartsWith(ServedPrefix, StringComparison.Ordinal) && ServerTools.Contains(name[ServedPrefix.Length..], StringComparer.Ordinal)
-            ? name[ServedPrefix.Length..]
+        return name.StartsWith(ServedPrefix, StringComparison.Ordinal) && name[ServedPrefix.Length..] is var tool
+            && (ServerTools.Contains(tool, StringComparer.Ordinal) || Runtime.AgentTools.Retired(tool) is not null)
+            ? tool
             : null;
     }
 

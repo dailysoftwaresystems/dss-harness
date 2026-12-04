@@ -1404,8 +1404,8 @@ can leave it partly done on any platform, and running `delete-worktree <name> --
 
 The admission owner is the machine's dispatch queue (`Execution\MachineDispatchQueue.cs`): one queue per machine and
 per user of it, three classes of unit each with its own capacity - heavy legs (`heavyLegs`, 2), heavy processes - the
-shards of legs' tests (*Tests in shards* below) and the heavy programs legs and agents run whole (*Which processes ask
-the process class* below) - (`processes`, the machine's logical processors) and reasoning agents of
+shards of legs' tests (*Tests in shards* below) and the heavy programs legs run whole (*Which processes ask the
+process class* below) - (`processes`, the machine's logical processors) and reasoning agents of
 every run (`agents`, 8). Heavy legs and shards ask it, each class a line of its own in one implementation
 (`ClassLine`): the granting, the order, the cost and the crash rule below are the same for both. The agent class is
 configured and shown by `queue` with its capacity.
@@ -1421,8 +1421,8 @@ beside another of its leg's, before it asks for its slot and as it is about to s
 changes nothing: the last one stands, and memory never read holds nothing back. A workflow step whose legs' shards wait
 there is held by them, though each leg holds its own heavy slot meanwhile, which runs nothing (`StepHold`).
 
-**Which processes ask the process class.** Beside the shards, each heavy program a leg or an agent runs whole holds one
-process slot for exactly its run, taken by the one owner of running a program, the phase runner
+**Which processes ask the process class.** Beside the shards, each heavy program a leg runs whole holds one process
+slot for exactly its run, taken by the one owner of running a program, the phase runner
 (`PhaseRequest.ProcessSlot`): before anything of the phase is written, given back on every way out of it - its end, a
 start that failed, a stop, a throw - and its record told to the program in `DSSHARNESS_PROCESS_SLOT`
 (`LegAdmission.UnderSlot`, the form a shard's process is given it in), so a command of this tool it starts runs under it
@@ -1448,11 +1448,8 @@ not let start ends its arm `not-admitted` rather than judged on a build that nev
 leg in a WSL distribution runs on this machine, whose slots it takes: its process there asks this machine for each heavy
 program, by name, over the note its shards ask by (`ShardsNote.Unit`, sent `HostAgentRequest.AsksForSlots`), and this
 machine holds the slot until that process says the program has ended, or the dispatch ends with it
-(`DispatchedShards.Programs`); its process asks nothing of its own. A command an agent runs takes one where its program
-is heavy (`CommandSlots`), by the rule in force for the run's main checkout and charged to its repository
-(`TreeAdmission`, the one reading `queue` shows the classes by), and hands it to the phase runner as it is taken, nothing
-done between; how long it waited is said in the run's stream as its program is about to start (`PhaseRequest.Starting`),
-so a stream that cannot take it keeps no slot. What is heavy has one owner, `HeavyCommands`, which asks
+(`DispatchedShards.Programs`); its process asks nothing of its own. An agent runs no program of its own: its leg
+tools build, test and run legs through the services above, which take these slots as a leg step's do. What is heavy has one owner, `HeavyCommands`, which asks
 the two recognitions there are: each shard strategy's `Matches`, whose runner names the unit, then each build adapter's
 `Builds` - its own program as its phases start it (`cmake` but its `-E`, `-P`, `--install` and `--find-package` modes;
 dotnet's `build`, `clean`, `msbuild`, `pack`, `publish`, `restore`, `test` and `vstest`, and `run` and `watch`, which
@@ -1501,7 +1498,7 @@ however many wrappers stand in them, which the steps it takes pin.
 This tool (`CommandAnalysis.NamesThisTool`: its command or its package's name, in any case, by any path, with a version
 after `@`, run by `dotnet tool run`, `dotnet tool exec` or `dnx`, or as dotnet runs a local tool, `dotnet dssharness`)
 is never held so - it takes its own slots, and under one its legs would be admitted only behind their own command's -
-and a command, step or line that runs it beside a heavy program is refused (`CommandsRun.Mixed`; an agent's by
+and a step or a line that runs it beside a heavy program is refused (`CommandsRun.Mixed`; a typed `up`'s by
 `CommandSlots.Rule`), to be run as two; the policy refuses this tool's verbs by the same reading of its name. What
 the tool runs only to read a build - a runner's listing of its tests, ninja's `-t` tools, ctest's `--show-only` - builds
 nothing and runs no test, and takes none. Nothing that holds a process slot asks for another: a phase's slot is held
@@ -1574,8 +1571,8 @@ carries a credit past the unaged share, and no debt clears in fewer than one rou
 order that does not fit holds back the units behind it, the older builds' rule, and an aging bound of 0 clearing a
 debt in one round, each tenant's units in the order they asked, are this build's, which part 06 does not say. A server
 holding the queue in memory, the agent class's asker and an environment's weight arrive with their parts; the process
-class's askers are the shards of legs' tests and the heavy programs legs and agents run whole (*Which processes ask the
-process class*).
+class's askers are the shards of legs' tests and the heavy programs legs run whole (*Which processes ask the process
+class*).
 A machine shared by several users is not seen whole: each user's queue is their own.
 
 ## Orchestrators and agents
@@ -2129,8 +2126,8 @@ last segment of any path to it, the shells' and PowerShell's own commands - `sta
 `disown` and their kin - by the bare word alone, so `./bin/start` and `scripts\start` are the repository's scripts, and
 where PowerShell reads the command (`CommandAnalysis.ReadBy`, the innermost shell that runs it) its cmdlets by a
 module-qualified name too (`Microsoft.PowerShell.Management\Start-Process`) - or one PowerShell reads given `-AsJob`,
-never another program's `-as` cluster - which a contained `run_command`'s end would not reach either where it leaves
-the session. A terminal session's program given what to run, `systemd-run`, and a `start` or `Start-Process`
+never another program's `-as` cluster - which a contained phase's end would not reach either where it leaves the
+session. A terminal session's program given what to run, `systemd-run`, and a `start` or `Start-Process`
 told to wait, which hands its program a command line of its own, are refused to every agent before the lock weighs
 them. The refusal is of what the command names: what a program detaches by itself - a dev server's own daemon mode, an
 interpreter's code - is not read, the OS layer standing behind the words. Holding the lock until the command's process
@@ -3727,13 +3724,15 @@ process's gits do, and its gits run no filter (`GitClient`'s `filtersRun`, false
 what the verb writes
 on its standard output, a line at a time, and its log - both streams - beside it (`AgentCallRecords.PhaseLogFile`),
 its every text refused where the verb's parser would read it as an option or a file of words; edits through `EditedText` over `EncodedText` (the encoding rule the graph's `CodeFileText` reads
-by too, its lines cut by `CodeFileText.Spans`), a command through `PhaseRunner` as a contained
-phase - its environment `AgentChildEnvironment`'s, every name the configuration appoints and every
-secret-shaped one gone but those `agentPolicy.keepEnvironment` gives back, its time the call's
-`timeout_seconds`, else `agentPolicy.commandTimeoutSeconds` where given, else none of its own
-(`AgentCommandSettings`, read from `agentPolicy` by the one builder of each kind of ground - `AgentStepGround` for a
-step's, `SideTaskPolicy` for a side-task's - and carried to every run on it, `AgentPolicyGround.Commands`, which
-`AgentStepRequest.Commands` reads; `maxCommandTimeoutSeconds` retired, refused by `MisplacedKeys`) - and a page through `Web\HarnessFetch`,
+by too, its lines cut by `CodeFileText.Spans`); no command - the leg tools run what `config.json` declares through the
+services a leg step runs by, bounded as a leg step is, `agentPolicy.commandTimeoutSeconds` and
+`maxCommandTimeoutSeconds` retired and refused by `MisplacedKeys`, a `Run(...)` rule by `AgentRule.Problem`, and a
+call of a tool an earlier release gave answered from `AgentTools.RetiredTools`, which `ClaudeCodeTools.ServedAs` and
+`AgentStreamAccount` read a stream that release stored by; a child's environment `AgentChildEnvironment`'s, every name
+the configuration appoints and every secret-shaped one gone but those `agentPolicy.keepEnvironment` gives back
+(`AgentChildSettings`, read from `agentPolicy` by the one builder of each kind of ground - `AgentStepGround` for a
+step's, `SideTaskPolicy` for a side-task's - and carried to every run on it, `AgentPolicyGround.Child`, which
+`AgentStepRequest.Child` reads) - and a page through `Web\HarnessFetch`,
 which decides every address before it is asked and gives it its turn (`WebFetchGate`: the decision, the record, the
 reader's pace, waited for outside the step's stall bound, which measures an answer's silence alone), asks only the `http` and `https` addresses of public hosts
 `WebAddresses` allows - checked on the lookup and again on the connection made - and reduces HTML to text by
@@ -4163,7 +4162,7 @@ by its id, its tool named as the runtime names it - Claude Code's `mcp__dssharne
 `measure` - and its input's texts unescaped; every call answered, `AgentStreamCalls.Answered`, each with whether its
 tool ran, for the searches - `ToolCallFinished.Ran`, which every client writes: the tool runtime's false for a call
 refused and one its tool did none of its work for (`Answer.NotRun`: an input that did not read or that its tool does
-not take, a program that could not be started), Claude Code's by its own stamp of a call it did not run and, of a call
+not take, a verb `harness_read` could not start), Claude Code's by its own stamp of a call it did not run and, of a call
 of the engine's tool server, by the runtime's too; a stream written before it was said read by whether the call went
 through - and every measure call answered - a cell that failed or went unmeasured answers that its call did not
 succeed - each with what its own record in the directory of the step whose stream holds it says it measured, its leg,
@@ -4176,8 +4175,8 @@ matched as the machine compares paths, the item's own commits left out by the fo
 steps: those known to be its own, whichever instance carried it then, `FlowItems.KnownItemOf`, and a step of no
 `forEach` its own alone): every planned site accounted for and the planned
 home kept or its move said, a deleted site no longer declaring its symbol, a site that reads its home among the paths
-changed, every search citing a tool call of the streams that ran, however its program exited - `rg`, `grep` and
-`git grep` exit 1 finding nothing - one of whose input's texts holds its query, a call that never ran refused as one
+changed, every search citing a tool call of the streams that ran, whatever it found - a search that found nothing was
+made all the same - one of whose input's texts holds its query, a call that never ran refused as one
 that searched nothing, every neighbour measured by a `measure` call whose record can be read, names the neighbour's cell and
 answered its result (`failed` for `failed-fixed`: the measurement showed the failure, and the fix is the item's), and the
 newest call of that measurement to measure anything - answered `passed` or `failed`, the same leg, variant, filter and
@@ -4943,13 +4942,12 @@ the mode, and the mechanism with its version, what it leaves reached and what
 its anchors cost, or why there was none), and each side-task turn its own (`SideTaskTurn.Isolation`). The request
 carries the launch's isolation (`AgentStepRequest.Isolation`, on to `AgentRun.Isolation`, what its processes run under -
 `LaunchIsolation.Processes`, `LaunchProcesses` - so a client is handed nothing it could end, the decision released
-by its asker once the launch has run): the tool runtime starts each `run_command` inside the commands' profile
-(`LaunchIsolation.ForCommands`, through `PhaseRequest.Isolation`). The claude-code client runs no
+by its asker once the launch has run); no tool of the runtime runs a command, so nothing starts inside the commands'
+profile (`LaunchIsolation.ForCommands`). The claude-code client runs no
 command and opens no file of the agent's in Claude Code's own process: no launch is given Claude
 Code's shell or file tools (`ClaudeCodeTools.Of`, `--tools ""` - a side-task's own `WebFetch` and
 `WebSearch` alone), and the engine's tool server serves every tool of the runtime in their place
-(`ClaudeCodeTools.ServerTools`, `Served`), each command started by `run_command` inside the
-commands' profile and each file read by `AgentFiles` and decided again by where the system names
+(`ClaudeCodeTools.ServerTools`, `Served`), each file read by `AgentFiles` and decided again by where the system names
 the open file, each written, made, moved or deleted relative to its directory held from the
 writable root it was decided in (`AgentFiles.Write`, `UnfollowedFiles`), as on the API clients.
 Claude Code reads its login and the key it is handed in its own process. On Linux Claude Code's
@@ -8421,11 +8419,11 @@ between the reads - held to the write rules as `replace_in_file` is and counted 
 `wholeFile`, which changes how the reads beside it are narrowed, every other read operation running with the turn's
 other reads (`AgentToolRuntime.Alone`); a side-task's edit alone holds the main tree's lock (`AgentToolRuntime.Locks`),
 and the files a `wholeFile` lifted are kept in a set that Claude Code's served calls, which run beside its own reads, may
-read and write at once. A page of a body and an edit made count as views of the files whose lines they served or wrote for the edit check, each as it was read or written. After each write and each command of the agent's, on every client - the runtime's file tools,
-its `run_command`, the graph's edit, and Claude Code's own `Write`, `Edit`, `NotebookEdit` and `Bash` - the one owner
+read and write at once. A page of a body and an edit made count as views of the files whose lines they served or wrote for the edit check, each as it was read or written. After each write of the agent's, on every client - the runtime's file tools, the graph's edit
+and a runner `run_runner` ran that writes the tree - the one owner
 of what follows a write (`AfterWrites.FollowAsync`) syncs the view: by the paths written, beneath the view's tree alone
 (`AgentPolicy.Beneath`) - a directory moved or deleted naming every file git lists beneath it and every file the graph
-held there (`ICodebaseGraphService.SyncPathsAsync`) - and whole after a command, which may have written anything; the
+held there (`ICodebaseGraphService.SyncPathsAsync`) - and whole after a writing runner, which may have written anything; the
 sync's record names the step and the tool, a sync that cannot be made says nothing to the agent, whose write stands,
 and the tool then answers from the view the sync left (`CodebaseGraphTool.RefreshAsync`, under the lock its own
 extractions take). A path the tool is given is the file the view holds by the tree's own rule of case
@@ -13188,11 +13186,11 @@ an earlier one, or for another of its own:
   once it has nothing left to do but run its shards, and in a distribution those wait for nothing else. On an ssh host
   they may wait for that machine's memory and process slots while turns are held for them, but one of them always waits
   for a slot alone, and nothing that holds a slot there waits for this run's turns. So what is held is always given back.
-- A heavy program a leg or an agent runs whole holds its process slot for its run alone and asks for nothing while it
+- A heavy program a leg runs whole holds its process slot for its run alone and asks for nothing while it
   holds it: each phase of a leg's build, its tests where they are not split, a runner's step and a set-up's line ask
   after the leg's heavy slot - a down line without a wait - a sweep's builds and runs after the sweep's unit, a WSL leg's programs of this machine as
-  its shards do, after the leg's heavy slot, and never while the leg's shards hold theirs; an agent's command holds no
-  slot of the heavy class. So each slot comes free as its program ends.
+  its shards do, after the leg's heavy slot, and never while the leg's shards hold theirs; an agent runs no program of
+  its own, its leg tools running legs. So each slot comes free as its program ends.
 - A `dssharness` command that a test starts could wait for a slot, memory or room whose holder waits for the slot its own
   test is under. So each process of a shard that holds a slot is told the record it is in
   (`LegAdmission.ProcessSlotVariable`), and a command that finds this machine's own there
