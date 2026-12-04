@@ -2221,7 +2221,7 @@ public sealed class GitMirrorTests
     [UnsupportedOSPlatform("windows")]
     public async Task TheRefreshAndTheQuestion_AreGivenTheMirrorsWorkTree_ThoughTheTreesConfigurationNamesTheTree_OverTheRealGit()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "A socket at a name git opens is told at once on Linux, where the git of the suite is known.");
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
 
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -3661,7 +3661,7 @@ public sealed class GitMirrorTests
     [UnsupportedOSPlatform("windows")]
     public async Task APipeAtANameOfTheGitDirectory_IsOpenedByNoGitOfTheTools_AndACommitLandsByItsLocks_OverTheRealGit()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "A pipe in the git directory is told by the real git of the suite, which is Linux's; on Windows no mirror is made.");
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
 
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
