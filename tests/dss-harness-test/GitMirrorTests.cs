@@ -1,5 +1,4 @@
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 using System.Text;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Execution;
@@ -1812,7 +1811,11 @@ public sealed class GitMirrorTests
     /// leads into the tree from where git is asked meets the tree; the input, an address git reaches by another transport, a
     /// name given whole of a place no work writes, and a form that names nothing need nothing; a verb whose every form opens
     /// the tree meets it; and a name that leads out of the tree from where it is asked, one given whole of a place the work
-    /// writes, and a form whose input names what it opens are refused, said.
+    /// writes, and a form whose input names what it opens are refused, said. Which words name a repository is git's own
+    /// grammar: a refspec, a pattern, a subcommand's word, a value an option takes and the operands of a fetch of configured
+    /// remotes alone name none; a configured remote's name names its addresses - none of the tree for a fetch, a listing or a
+    /// reading of origin's - and the path it spells only where the configuration gives it none, or where git never looks it
+    /// up as a remote; and where the count of the operands is not known, every operand is weighed.
     /// </summary>
     [Fact]
     public void TheNamesAVerbsCommandLineGives_AreWeighed_ThoseInTheTreeMet_ThoseItCannotMeetRefused()
@@ -1825,6 +1828,13 @@ public sealed class GitMirrorTests
         var inTree = Path.Combine(tree, "x.cfg");
         var idx = Path.Combine(written, "p.idx");
         bool Writes(string place) => PathContainment.IsInsideOrSame(written, place, HeldDirectory.NamesCompared) || PathContainment.IsInsideOrSame(tree, place, HeldDirectory.NamesCompared);
+        IReadOnlyList<string>? Remotes(string name) => name switch
+        {
+            "origin" or "." or "sub/dir" => ["https://example.invalid/r.git"],
+            "inside" => ["sub/r"],
+            "up" => ["../up", "https://example.invalid/up.git"],
+            _ => null,
+        };
         string OutOf(string named, string whole) => $"{named}, which leads to '{whole}', out of the tree from where it is asked, and git runs over the tree's mirror, where that name leads elsewhere - a name out of the tree is given whole";
         string WrittenBy(string named) => $"{named}, a place an isolated agent's work writes, which git would open as it stands - a file of the tree is named from where git is asked, so git opens it over the tree's mirror";
 
@@ -1839,8 +1849,20 @@ public sealed class GitMirrorTests
             (["pack-objects", "out"], tree, true, null),
             (["fast-import", "--export-marks=marks"], tree, true, null),
             (["merge-file", "a.txt", "b.txt", "c.txt"], tree, true, null),
-            (["fetch", "origin", "main:refs/heads/x"], tree, true, null),
             (["unpack-file", "abc"], tree, true, null),
+            (["fetch", "inside"], tree, true, null),
+            (["fetch", "unknown", "main:refs/heads/x"], tree, true, null),
+            (["fetch", "."], tree, true, null),
+            (["fetch", "sub/dir"], tree, true, null),
+            (["remote", "add", "-t", "main", "x", "sub/r"], tree, true, null),
+            (["fetch", "origin", "main:refs/heads/x"], tree, false, null),
+            (["fetch", "origin", "+refs/heads/*:refs/remotes/origin/*"], tree, false, null),
+            (["remote", "get-url", "origin"], tree, false, null),
+            (["remote", "set-url", "origin", "../x"], tree, false, null),
+            (["ls-remote", "origin"], tree, false, null),
+            (["ls-remote", "origin", "refs/heads/sub"], tree, false, null),
+            (["push", "origin", "main"], tree, false, null),
+            (["fetch", "--multiple", "../other", "origin"], tree, false, null),
             (["tag", "-F", "-", "v1"], tree, false, null),
             (["tag", "-m", "x", "v1"], tree, false, null),
             (["tag", "-F", outside, "v1"], tree, false, null),
@@ -1853,6 +1875,11 @@ public sealed class GitMirrorTests
             (["config", "--file", "../x.cfg", "--list"], tree, false, OutOf("its option '--file' names '../x.cfg'", temp.Combine("x.cfg"))),
             (["push", "--repo=../other", "main"], tree, false, OutOf("its option '--repo' names '../other'", temp.Combine("other"))),
             (["fetch", "--", "../other"], tree, false, OutOf("it names '../other'", temp.Combine("other"))),
+            (["fetch", "--depth", "1", "../other"], tree, false, OutOf("it names '../other'", temp.Combine("other"))),
+            (["fetch", "--fil", "blob:none", "../other"], tree, false, OutOf("it names '../other'", temp.Combine("other"))),
+            (["fetch", "up"], tree, false, OutOf("it names 'up', a remote whose address is '../up'", temp.Combine("up"))),
+            (["remote", "show", "-n", "up"], tree, false, OutOf("it names 'up', a remote whose address is '../up'", temp.Combine("up"))),
+            (["remote", "add", "-t", "main", "up2", "../up2"], tree, false, OutOf("it names '../up2'", temp.Combine("up2"))),
             (["maintenance", "register", "--config-file", "../c"], tree, false, OutOf("its option '--config-file' names '../c'", temp.Combine("c"))),
             (["config", "-f", inTree, "--list"], tree, false, WrittenBy($"its option '-f' names '{inTree}'")),
             (["index-pack", "-o", idx, outside], tree, false, WrittenBy($"its option '-o' names '{idx}'")),
@@ -1860,8 +1887,89 @@ public sealed class GitMirrorTests
             (["fast-import", "--allow-unsafe-features"], tree, false, "its option '--allow-unsafe-features' lets its input name the files it opens, which the tool cannot weigh"),
         })
         {
-            Assert.Equal((meets, refused), GitMirrors.Naming(arguments, directory, tree, Writes));
+            Assert.Equal((meets, refused), GitMirrors.Naming(arguments, directory, tree, Writes, Remotes));
         }
+    }
+
+    /// <summary>
+    /// A git of the tool's that names a remote its repository's configuration gives an address - a fetch of origin, a
+    /// reading of its address, a listing of its refs - opens no name of the work tree, and meets the mirror of the git
+    /// directories alone, on every system: asked k times over, no name of the work tree is asked of, by a sync or by a
+    /// listing, counted by the native (<see cref="Asking"/>); and a verb that names a file of the tree after them meets the
+    /// tree's sync as ever, counted by the same native.
+    /// </summary>
+    [Fact]
+    public async Task AGitThatNamesAConfiguredRemote_NeverSyncsTheWorkTree_HoweverManyTimesItIsAsked()
+    {
+        using var temp = new TempDirectory();
+        var tree = temp.Combine("tree");
+        var gitDirectory = temp.Combine("git");
+        Directory.CreateDirectory(tree);
+        Directory.CreateDirectory(gitDirectory);
+        File.WriteAllText(Path.Combine(tree, "a.txt"), "a");
+        File.WriteAllText(Path.Combine(tree, "NOTES.md"), "notes");
+        File.WriteAllBytes(Path.Combine(gitDirectory, "index"), [1, 2, 3]);
+        File.WriteAllText(Path.Combine(gitDirectory, "config"), "[remote \"origin\"]\n\turl = https://example.invalid/r.git\n");
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, gitDirectory, gitDirectory, writesGitDirectory: true);
+        var native = new Asking();
+        var (git, requests) = Scripted(pins, mirrors: new GitMirrors(new HarnessFactory().FileSystem) { Native = native });
+        var token = TestContext.Current.CancellationToken;
+        string[][] asked = [["fetch", "origin"], ["remote", "get-url", "origin"], ["ls-remote", "origin"]];
+        const int Times = 4;
+
+        for (var time = 0; time < Times; time++)
+        {
+            foreach (var arguments in asked)
+            {
+                Assert.True((await git.RunAsync(tree, arguments, cancellationToken: token)).Succeeded, string.Join(' ', arguments));
+            }
+        }
+
+        string[] verbs = [.. Enumerable.Range(0, Times).SelectMany(_ => asked.Select(arguments => arguments[0]))];
+
+        Assert.Equal(verbs, Verbs(requests));
+        Assert.DoesNotContain(native.ByName, one => one.Name is "a.txt" or "NOTES.md");
+        Assert.DoesNotContain(Path.Combine(gitDirectory, GitMirrors.PlaceName, "tree"), native.Listed);
+
+        await git.RunAsync(tree, ["tag", "-F", "NOTES.md", "v1"], cancellationToken: token);
+
+        Assert.Contains(native.ByName, one => one.Name == "NOTES.md");
+    }
+
+    /// <summary>
+    /// The addresses a repository's own configuration gives a remote where git surely reads its name as that remote
+    /// (<see cref="GitRemotes.Addresses"/>): each it fetches from and pushes to, the subsection's case kept and the old
+    /// header's lowered as git reads them; none where the file gives it no address to fetch from, gives one empty or
+    /// none, names a file to include or a worktree's own configuration, or is none git reads. And the words git looks up as
+    /// a remote's name at all (<see cref="GitRemotes.MayNameRemote"/>).
+    /// </summary>
+    [Fact]
+    public void ARemotesAddresses_AreThoseItsConfigurationSurelyGives()
+    {
+        const string Origin = "[remote \"origin\"]\n\turl = https://example.invalid/r.git\n\tpushurl = ../push\n";
+
+        foreach (var (text, name, addresses) in new (string, string, string[]?)[]
+        {
+            (Origin, "origin", ["https://example.invalid/r.git", "../push"]),
+            (Origin, "Origin", null),
+            (Origin, "other", null),
+            ("[remote.Origin]\n\turl = ../r\n", "origin", ["../r"]),
+            ("[remote \"origin\"]\n\tpushurl = ../push\n", "origin", null),
+            (Origin + "[remote \"origin\"]\n\turl =\n", "origin", null),
+            (Origin + "[remote \"origin\"]\n\turl\n", "origin", null),
+            (Origin + "[include]\n\tpath = more\n", "origin", null),
+            (Origin + "[includeIf \"onbranch:main\"]\n\tpath = more\n", "origin", null),
+            (Origin + "[extensions]\n\tworktreeConfig = true\n", "origin", null),
+            (Origin + "[unclosed\n", "origin", null),
+        })
+        {
+            Assert.Equal(addresses, GitRemotes.Addresses(Encoding.UTF8.GetBytes(text), name));
+        }
+
+        string[] words = ["origin", "my-remote.x", "", ".", "..", "a/b"];
+
+        Assert.Equal([true, true, false, false, false, false], words.Select(GitRemotes.MayNameRemote));
     }
 
     /// <summary>
@@ -2699,16 +2807,16 @@ public sealed class GitMirrorTests
         Assert.True(pins.WorkWrites(Path.Combine(linked, "x")));
         Assert.Equal(recorded, pins.WrittenHolding(Path.Combine(linked, "x")));
 
-        // A pinned repository's objects a written place holds are said written.
+        // A pinned repository's objects a written place holds are said written, held from the tree the work writes.
         other.Record([], [recorded, Real(tree)], [new GitWorkPin(tree, git, git, WritesGit: false, [], [theirs])]);
 
         Assert.Equal([new GitObjectStore(Path.Combine(git, "objects"), tree, Written: true)], pins.ObjectStores);
 
-        // That process has ended: what its launches wrote is written no more.
+        // That process has ended: what its launches wrote is written no more, and the objects are held from themselves.
         running.Remove(101);
 
         Assert.Equal((true, false, false), (pins.WorkWrites(mine), pins.WorkWrites(theirs), pins.WorkWrites(recorded)));
-        Assert.Equal([new GitObjectStore(Path.Combine(git, "objects"), tree, Written: false)], pins.ObjectStores);
+        Assert.Equal([new GitObjectStore(Path.Combine(git, "objects"), Path.Combine(git, "objects"), Written: false)], pins.ObjectStores);
 
         // A launch that names none of what its work writes writes every place, as one without the isolation does - and its
         // places add none a git is refused in by name.
@@ -2717,6 +2825,25 @@ public sealed class GitMirrorTests
 
         Assert.True(pins.WorkWrites(temp.Combine("sealed")));
         Assert.Null(pins.WrittenHolding(temp.Combine("sealed")));
+    }
+
+    /// <summary>
+    /// A repository's objects are one store however many pins name them, judged of the store alone: written where any pin
+    /// says its git directory is the work's (<see cref="GitDirectoryPin.GitMirrored"/>), though no place the work writes holds
+    /// them and the other pin, a linked worktree's, says none; and held from that git directory, the nearest place to them
+    /// whose own entry the work cannot replace where it writes none of the tree (<see cref="GitObjectStore.Anchor"/>).
+    /// </summary>
+    [Fact]
+    public void ARepositorysObjects_WhoseGitDirectoryTheWorkWrites_AreWrittenWhicheverPinNamesThem_AndHeldFromThatGitDirectory()
+    {
+        using var temp = new TempDirectory();
+        var main = temp.Combine("main");
+        var git = Path.Combine(main, ".git");
+        var pins = new GitDirectoryPins();
+        pins.Pin(temp.Combine("linked"), Path.Combine(git, "worktrees", "linked"), git, written: [temp.Combine("elsewhere")]);
+        pins.Pin(main, git, git, written: [temp.Combine("elsewhere")], writesGitDirectory: true);
+
+        Assert.Equal([new GitObjectStore(Path.Combine(git, "objects"), git, Written: true)], pins.ObjectStores);
     }
 
     /// <summary>
@@ -2762,7 +2889,7 @@ public sealed class GitMirrorTests
         var client = new GitClient(harness.ProcessRunner, Substitute.For<IHarnessOutput>(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
         var answered = await client.RunAsync(agent, ["cat-file", "-p", blob], cancellationToken: token);
         var made = Path.Combine(agentGit, GitMirrors.PlaceName, "git", "objects", "info", "alternates");
-        var borrowed = Path.Combine(agentGit, GitMirrors.PlaceName, "borrowed", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(objects))));
+        var borrowed = Path.Combine(agentGit, GitMirrors.PlaceName, "borrowed", HeldDirectory.KeyOf(objects));
 
         Assert.Equal((0, "lent"), (answered.ExitCode, answered.StandardOutput));
         Assert.Equal(borrowed + "\n", File.ReadAllText(made));
@@ -2778,8 +2905,9 @@ public sealed class GitMirrorTests
 
     /// <summary>
     /// A pinned git directory with no <c>objects/info</c> - none made yet, or a file in its stead - borrows nothing, as git
-    /// finds no alternates there (<see cref="GitDirectoryFiles.Read"/>), on every system: what is not there is never taken
-    /// for what could not be read, which would meet every question over the tree's mirror.
+    /// finds no alternates there (<see cref="GitDirectoryFiles.Read(IFileSystem, string, string, Func{string, bool})"/>), on
+    /// every system: what is not there is never taken for what could not be read, which would meet every question over the
+    /// tree's mirror.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -2795,6 +2923,94 @@ public sealed class GitMirrorTests
         }
 
         Assert.False(pins.BorrowsWritten(pins.Of(tree)!, new HarnessFactory().FileSystem));
+    }
+
+    /// <summary>
+    /// Whether a pinned tree borrows objects the work may write is judged along the whole chain of alternates git reads
+    /// (<see cref="GitAlternates.Reached"/>), on every system: a store the tree's alternates name, whose own alternates name
+    /// another, and on, as deep as the chain goes - past the five git itself reads, which errs safe - each store's alternates
+    /// held once however many name it, and a chain that comes back to a store ending there; a line git wrote in its C quoting
+    /// read back as git reads it (<see cref="GitName.Unquoted"/>), and a line that is not whole made so from where its store
+    /// stands as the system names it, a link on the way to the store followed, as git resolves one. A store the work may
+    /// write is reached and never read: its alternates are the work's, a pipe it put there never held nor opened, witnessed
+    /// where the system makes one. A chain that reaches one borrows written objects; one that reaches none borrows nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("plain", true)]
+    [InlineData("quoted", true)]
+    [InlineData("relative", true)]
+    [InlineData("deep", true)]
+    [InlineData("shared", true)]
+    [InlineData("cycle", false)]
+    public void AChainOfAlternates_IsJudgedWhole_EachStoreHeldOnce_OnEverySystem(string shape, bool borrows)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var tree = Directory.CreateDirectory(temp.Combine("tree")).FullName;
+        var git = temp.Combine("git");
+        var written = Path.TrimEndingDirectorySeparator(harness.FileSystem.ResolveLinks(Directory.CreateDirectory(temp.Combine("written")).FullName));
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git, written: [written]);
+
+        // The stores reached through a link, where a line names one from where it stands: three up from the real one is the
+        // test's directory, from the link its parent.
+        if (shape == "relative")
+        {
+            TestLinks.DirectoryLink(temp.Combine("linked"), Directory.CreateDirectory(temp.Combine("real", "stores")).FullName);
+        }
+
+        // What each store's alternates name, by the chain's shape; "t" the store the work writes.
+        (string From, string[] To)[] chain = shape switch
+        {
+            "deep" => [.. Enumerable.Range(1, 7).Select(at => ($"s{at}", new[] { at == 7 ? "t" : $"s{at + 1}" }))],
+            "shared" => [("u", ["w"]), ("v", ["w"]), ("w", ["t"])],
+            "cycle" => [("u", ["v"]), ("v", ["u"])],
+            _ => [("u", ["t"])],
+        };
+        string[] first = shape switch { "deep" => ["s1"], "shared" => ["u", "v"], _ => ["u"] };
+        string Store(string name) => name == "t"
+            ? Path.Combine(written, "objects")
+            : shape switch
+            {
+                "quoted" => temp.Combine("stores", name + "é"),
+                "relative" => temp.Combine("linked", name),
+                _ => temp.Combine("stores", name),
+            };
+        string Line(string name) => shape switch
+        {
+            "quoted" => CQuoted(Store(name)),
+            "relative" when name == "t" => Path.Combine("..", "..", "..", "written", "objects"),
+            _ => Store(name),
+        };
+        string Lines(string[] names) => string.Concat(names.Select(name => Line(name) + "\n"));
+
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(git, "objects", "info")).FullName, "alternates"), Lines(first));
+
+        foreach (var (from, to) in chain)
+        {
+            File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(Store(from), "info")).FullName, "alternates"), Lines(to));
+        }
+
+        var release = PipeWhereMade(Path.Combine(Directory.CreateDirectory(Path.Combine(Store("t"), "info")).FullName, "alternates"), Lines(first));
+        var counted = new HoldsKept(harness.FileSystem);
+        bool answered;
+        int opened;
+
+        try
+        {
+            answered = pins.BorrowsWritten(pins.Of(tree)!, counted);
+        }
+        finally
+        {
+            opened = release();
+        }
+
+        // The tree's own alternates held first, then each other store's once, the written one's never.
+        string[] each = [Path.Combine(git, "objects", "info"), .. chain.Select(one => Path.Combine(Store(one.From), "info")).Order(StringComparer.Ordinal)];
+        string[] held = [.. counted.Held.Take(1), .. counted.Held.Skip(1).Order(StringComparer.Ordinal)];
+
+        Assert.Equal((borrows, 0), (answered, opened));
+        Assert.Equal(each, held);
     }
 
     /// <summary>
@@ -3788,6 +4004,47 @@ public sealed class GitMirrorTests
     private sealed class SpellingKept : PassThroughNative
     {
         public override string FinalPathOf(Microsoft.Win32.SafeHandles.SafeFileHandle handle, string path) => path;
+    }
+
+    /// <summary>This system's file system, each directory it is asked to hold kept, in the order asked.</summary>
+    private sealed class HoldsKept(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public List<string> Held { get; } = [];
+
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+        {
+            Held.Add(directory);
+            return base.Hold(anchor, directory, make, asked);
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="path"/> as git's C quoting writes it (<c>quote_c_style</c>): in double quotes, a backslash and a double
+    /// quote escaped, and each byte of its UTF-8 past ASCII as three octal digits.
+    /// </summary>
+    private static string CQuoted(string path)
+        => "\"" + string.Concat(Encoding.UTF8.GetBytes(path).Select(one => one switch
+        {
+            (byte)'\\' => "\\\\",
+            (byte)'"' => "\\\"",
+            >= 0x80 => "\\" + Convert.ToString(one, 8),
+            _ => new string((char)one, 1),
+        })) + "\"";
+
+    /// <summary>
+    /// A pipe at <paramref name="path"/> with a witness of its opens where the system makes one
+    /// (<see cref="TestLinks.Witnessed(string)"/>), else a file of <paramref name="text"/>: what releases the witness, telling
+    /// how many times it was opened - none where it is a file.
+    /// </summary>
+    private static Func<int> PipeWhereMade(string path, string text)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllText(path, text);
+            return () => 0;
+        }
+
+        return TestLinks.Witnessed(path).Release;
     }
 
     /// <summary>

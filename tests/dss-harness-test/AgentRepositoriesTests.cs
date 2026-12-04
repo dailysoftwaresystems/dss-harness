@@ -325,6 +325,50 @@ public sealed class AgentRepositoriesTests
     }
 
     /// <summary>
+    /// A main checkout whose <c>.git</c> is a link to a git directory kept elsewhere, as git allows, is located as git locates
+    /// it - its own configuration read through the link, the git directory held where it leads - where no live launch's work
+    /// writes it; where one's does, which could have put the link there, the link is refused, never followed.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMainCheckoutWhoseGitIsALink_IsLocated_ButRefusedWhereTheWorkWritesIt(bool written)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var checkout = temp.Combine("main");
+        var store = temp.Combine("store.git");
+        Directory.CreateDirectory(checkout);
+        await harness.InitializeGitRepositoryAsync(checkout, Token);
+        Directory.Move(Path.Combine(checkout, ".git"), store);
+        TestLinks.DirectoryLink(Path.Combine(checkout, ".git"), store);
+        var root = (await harness.GitClient.GetRepositoryRootAsync(checkout, Token))!;
+        var pins = new GitDirectoryPins();
+
+        if (written)
+        {
+            pins.Pin(root, store, store, written: [root]);
+        }
+
+        var locator = new Core.Repository.RepositoryLocator(harness.GitClient, harness.FileSystem, harness.Platform, pins);
+
+        if (!written)
+        {
+            Assert.Equal(new Core.Repository.HarnessLayout(root, root), await locator.LocateAsync(checkout, Token));
+            return;
+        }
+
+        var link = Path.Combine(root, ".git");
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => locator.LocateAsync(checkout, Token));
+
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(
+            $"The configuration of the repository at '{root}' could not be read: '{link}' is reached through the link '{link}', which the tool "
+            + "never follows in a place an isolated process writes.",
+            refused.Message);
+    }
+
+    /// <summary>
     /// A repository whose mark names a main checkout that does not lend it its objects is refused, with why: never taken for
     /// a main checkout of its own, which would put every piece of the harness's state inside the agent's tree.
     /// </summary>
@@ -688,6 +732,48 @@ public sealed class AgentRepositoriesTests
             made.Failure.Message);
         Assert.Empty(Directory.EnumerateFileSystemEntries(modules));
         Assert.Null(await harness.GitClient.ResolveCommitAsync(main, "refs/harness/worktree-base/o1/a", Token));
+    }
+
+    /// <summary>
+    /// A way inside the main checkout spelt in another letter case - a worktrees root configured so - is inside it where the
+    /// system takes one case for another, by the one rule of whether two paths are one place
+    /// (<see cref="HeldDirectory.NamesCompared"/>): a link on the way refuses the making, and one made on it after the look
+    /// is never followed by the making nor the take-back - the directory made by handles held from the main checkout's root -
+    /// so nothing is made where either leads.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AWayInsideTheMainCheckoutSpeltInAnotherCase_KeepsItsLinkChecks_WhereTheSystemTakesOneCaseForAnother(bool linkedAfterTheLook)
+    {
+        Assert.SkipUnless(HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
+
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var checkout = Directory.CreateDirectory(temp.Combine("main")).FullName;
+        await harness.InitializeGitRepositoryAsync(checkout, Token);
+        var main = (await harness.GitClient.GetMainWorktreeAsync(checkout, Token))!.Path;
+        var modules = Directory.CreateDirectory(Path.Combine(main, ".git", "modules")).FullName;
+        var trees = Path.GetFullPath(Path.Combine(main, "trees"));
+        var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(main))!, "MAIN", "trees", "o1", "a");
+        var linking = new LinksAtTheFirstMakingHold(harness.FileSystem, () => TestLinks.DirectoryLink(trees, modules));
+
+        if (!linkedAfterTheLook)
+        {
+            TestLinks.DirectoryLink(trees, modules);
+        }
+
+        var made = await (linkedAfterTheLook ? new AgentRepositories(harness.GitClient, linking, harness.Platform) : Repositories(harness)).MakeAsync(main, Address, path, Token);
+
+        Assert.Equal(
+            linkedAfterTheLook
+                ? (HarnessExit.CommandFailed, $"The repository 'o1/a' works in could not be made at '{path}': '{trees}', on the way to it, became a link once it was "
+                    + $"looked at, which the making never follows. What was made of it was taken back, but '{path}' is reached through the link '{trees}', "
+                    + "which the take-back never follows: what is there was left as it stands.")
+                : (HarnessExit.Refused, $"'{trees}', on the way to '{path}', where the repository 'o1/a' works in is made, is a link, which the making would "
+                    + "follow wherever it leads - into the main checkout's git directory, or out of it: remove it, or make it a directory. Nothing was created."),
+            (made.Failure!.ExitCode, made.Failure.Message));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(modules));
     }
 
     /// <summary>

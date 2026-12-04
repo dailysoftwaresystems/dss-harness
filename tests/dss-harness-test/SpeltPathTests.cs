@@ -38,6 +38,35 @@ public sealed class SpeltPathTests
     }
 
     /// <summary>
+    /// A name the system takes for another where the path is asked for is told: on Windows one that ends in a dot or a space
+    /// where it ends the path, and one that ends in a single dot before another name too, in a path from a drive's root, from
+    /// the root of none or from where this process is. Never a <c>.</c> or a <c>..</c>, which are steps of a path and no
+    /// names - a name before a <c>.</c> ends the path, and one before a <c>..</c> is not asked for - nor any on Linux and
+    /// macOS, where every name is as it is spelt.
+    /// </summary>
+    [Theory]
+    [InlineData("x.", true, true)]
+    [InlineData("x ", true, false)]
+    [InlineData("x..", true, false)]
+    [InlineData("x", false, false)]
+    [InlineData(".x", false, false)]
+    [InlineData(".", false, false)]
+    [InlineData("..", false, false)]
+    public void ANameTheSystemTakesForAnother_IsToldByTheSystemsOwnRule(string name, bool atTheEnd, bool beforeAnother)
+    {
+        using var temp = new TempDirectory();
+        var windows = OperatingSystem.IsWindows();
+
+        Assert.Equal(atTheEnd && windows, SpeltPath.TakesForAnother(Path.Combine(temp.Path, name)));
+        Assert.Equal(atTheEnd && windows, SpeltPath.TakesForAnother(temp.Path + "/sub/../" + name));
+        Assert.Equal(atTheEnd && windows, SpeltPath.TakesForAnother("/from-no-drive/" + name));
+        Assert.Equal(atTheEnd && windows, SpeltPath.TakesForAnother(Path.Combine("sub", name)));
+        Assert.Equal(atTheEnd && windows, SpeltPath.TakesForAnother(Path.Combine(temp.Path, name, ".")));
+        Assert.Equal(beforeAnother && windows, SpeltPath.TakesForAnother(Path.Combine(temp.Path, name, "a")));
+        Assert.False(SpeltPath.TakesForAnother(Path.Combine(temp.Path, name, "..")));
+    }
+
+    /// <summary>
     /// What another machine's share or a device is spelt by is told with either separator, and each way Windows takes to
     /// spell a share is that share. Any other device is what it is called, though a share can be reached through it. A
     /// drive of this machine, and what is from where it is said, are none of them.

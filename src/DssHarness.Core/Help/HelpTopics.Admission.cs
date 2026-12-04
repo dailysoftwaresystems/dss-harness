@@ -322,7 +322,13 @@ public static partial class HelpTopics
         builder.AppendLine("keeps it - the passwd entry's on Linux and macOS, the profile folder on Windows -");
         builder.AppendLine($"which no variable moves, {UserState.Variable}, XDG_CACHE_HOME, LOCALAPPDATA and");
         builder.AppendLine("HOME among them, so every process of the account, whatever it was given, holds one");
-        builder.AppendLine("lock for a place and reads every launch's record.");
+        builder.AppendLine("lock for a place and reads every launch's record. Two accounts hold two: a place two");
+        builder.AppendLine("accounts work in at once - one repository each may write, the tool of each run over");
+        builder.AppendLine("it - is guarded by no one lock of the tool's, so a mirror's place is held apart only");
+        builder.AppendLine("among one account's processes; what guards the repository itself lives with it, so");
+        builder.AppendLine("every account meets it - git's own lock files in the git directory, which the way");
+        builder.AppendLine("back from a mirror takes as a git does, and the run lock in the main checkout's");
+        builder.AppendLine($"{HarnessLayout.DirectoryName}/{HarnessLayout.LockFileName}.");
 
         return builder.ToString();
     }

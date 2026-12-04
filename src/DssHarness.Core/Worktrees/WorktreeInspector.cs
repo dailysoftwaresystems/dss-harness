@@ -663,10 +663,11 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
         var indexFile = await _gitClient.GetIndexFileAsync(root, cancellationToken).ConfigureAwait(false);
         string copy;
 
-        // Copied through its directory held, a pipe the work put there refused (GitDirectoryFiles), never waited on.
+        // Copied through its directory held, a pipe the work put there refused (GitDirectoryFiles), never waited on: a tree the
+        // tool keeps, which an agent's work may have written, so a .git that is a link is refused, never followed.
         try
         {
-            using var held = GitDirectoryFiles.Held(_fileSystem, root, indexFile);
+            using var held = GitDirectoryFiles.Held(_fileSystem, root, indexFile, workWrites: _ => true);
             using var read = held.OpenRead(Path.GetFileName(indexFile));
             copy = _fileSystem.CopyToTemporaryFile(read);
         }

@@ -167,7 +167,11 @@ public sealed partial class HelpTests
                 + $"work writes are the account's, never the variable's: they are kept in {UserState.IsolationDirectoryName} in the cache "
                 + "directory each system keeps below the account's home as the system keeps it - the passwd entry's on Linux and macOS, the "
                 + $"profile folder on Windows - which no variable moves, {UserState.Variable}, XDG_CACHE_HOME, LOCALAPPDATA and HOME among "
-                + "them, so every process of the account, whatever it was given, holds one lock for a place and reads every launch's record.",
+                + "them, so every process of the account, whatever it was given, holds one lock for a place and reads every launch's record. "
+                + "Two accounts hold two: a place two accounts work in at once - one repository each may write, the tool of each run over it - "
+                + "is guarded by no one lock of the tool's, so a mirror's place is held apart only among one account's processes; what guards "
+                + "the repository itself lives with it, so every account meets it - git's own lock files in the git directory, which the way "
+                + $"back from a mirror takes as a git does, and the run lock in the main checkout's {HarnessLayout.DirectoryName}/{HarnessLayout.LockFileName}.",
             admission,
             StringComparison.Ordinal);
         Assert.Contains(

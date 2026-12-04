@@ -609,12 +609,15 @@ public sealed class AgentIsolation(
     /// <summary>The variable the user's SSH agent's socket is named by.</summary>
     public const string SshAgentSocketVariable = "SSH_AUTH_SOCK";
 
-    /// <summary>Why no work is isolated where the system keeps no home for the account this process runs as.</summary>
+    /// <summary>
+    /// Why no work is isolated where the system keeps no home for the account this process runs as - names none, or names
+    /// one that is not there (<see cref="IHostPlatform.AccountHome"/>): the tool makes no home, nor anything above one.
+    /// </summary>
     public const string AccountUnnamed =
-        "the lock every git of the tool's over a place holds has nowhere to be kept: the system keeps no home for the account this process runs as, and no variable names it";
+        "the lock every git of the tool's over a place holds has nowhere to be kept: the system keeps no home that is there for the account this process runs as, and the tool takes it from the system alone";
 
     /// <summary>What puts <see cref="AccountUnnamed"/> right.</summary>
-    public const string AccountUnnamedRemedy = "run the tool as an account the system keeps a home for (its passwd entry's on Linux and macOS, its profile on Windows)";
+    public const string AccountUnnamedRemedy = "run the tool as an account the system keeps a home for that is there (its passwd entry's on Linux and macOS, its profile on Windows)";
 
     /// <summary>
     /// The directory that is Claude Code's own temporary directory inside its outer layer: in the run's temp, named for the
@@ -800,7 +803,7 @@ public sealed class AgentIsolation(
         }
 
         var cachesRoot = Path.Combine(root, IsolationCaches.Directory);
-        var comparer = StringComparer.FromComparison(host.PathComparison);
+        var comparer = HeldDirectory.NamesComparer;
 
         // A tree the ground writes that is one of git's linked worktrees - an agent an earlier version of this tool made -
         // is said at the launch: the work writes its own git directory alone there, so git add and git fetch fail inside the
@@ -916,7 +919,7 @@ public sealed class AgentIsolation(
     /// </summary>
     private IReadOnlyList<(string Tree, string GitDirectory, string CommonDirectory, bool Reftable)> Written(IsolationGround ground, GitPlaces gitPlaces)
     {
-        var comparer = StringComparer.FromComparison(host.PathComparison);
+        var comparer = HeldDirectory.NamesComparer;
 
         return [.. gitPlaces.Directories.Where(directory => ground.WritableRoots.Any(root => comparer.Equals(Real(root), Real(directory.Tree))))];
     }
@@ -931,7 +934,7 @@ public sealed class AgentIsolation(
     /// </summary>
     private async Task<Left> LeftAsync(IReadOnlyList<(string Tree, string GitDirectory, string CommonDirectory, bool Reftable)> written, Action<WaitTold>? told, CancellationToken cancellationToken)
     {
-        var comparer = StringComparer.FromComparison(host.PathComparison);
+        var comparer = HeldDirectory.NamesComparer;
         var operations = new Dictionary<string, string>(comparer);
         var replacements = new HashSet<(string Common, string Ref, string Object)>();
 
@@ -1087,7 +1090,7 @@ public sealed class AgentIsolation(
     {
         ArgumentNullException.ThrowIfNull(trees);
 
-        var comparer = StringComparer.FromComparison(host.PathComparison);
+        var comparer = HeldDirectory.NamesComparer;
         var places = new List<IsolatedPath>();
         var directories = new List<(string Tree, string GitDirectory, string CommonDirectory, bool Reftable)>();
         var listed = new HashSet<string>(comparer);
@@ -1273,7 +1276,7 @@ public sealed class AgentIsolation(
             var named = reader.ReadToEnd().TrimEnd('\r', '\n');
 
             return named.Length > 0
-                && StringComparer.FromComparison(host.PathComparison).Equals(Real(Path.GetFullPath(named, gitDirectory)), Real(gitDirectory));
+                && HeldDirectory.NamesComparer.Equals(Real(Path.GetFullPath(named, gitDirectory)), Real(gitDirectory));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -1503,7 +1506,7 @@ public sealed class AgentIsolation(
     /// </summary>
     private (IsolationProfile Profile, IsolationProfile? ClaudeCode, (string Why, string Remedy)? Unheld) Built(IsolationGround ground, GitPlaces gitPlaces, IReadOnlyList<string> written, string caches, string? temp, IIsolationMechanism mechanism, string locks)
     {
-        var comparer = StringComparer.FromComparison(host.PathComparison);
+        var comparer = HeldDirectory.NamesComparer;
         var open = new IsolationProfile([], [.. written.Select(root => new IsolatedWrite(root, Directory: true, Writable: true))]) { Temp = temp is null ? null : Real(temp) };
 
         // A git directory the work writes whole - a main checkout's, an agent repository's own - that keeps its refs in a

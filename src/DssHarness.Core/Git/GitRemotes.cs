@@ -38,6 +38,58 @@ public static partial class GitRemotes
     /// <summary>The remote looked for where nothing names one: the one git's own clone names.</summary>
     public const string ConventionalRemote = "origin";
 
+    /// <summary>
+    /// Whether git looks <paramref name="word"/> up as a remote's name where a command line gives it a repository (git's
+    /// <c>valid_remote_nick</c>): a word that is not empty, <c>.</c> or <c>..</c>, and holds no directory separator - every
+    /// other is a path or an address whatever any configuration names.
+    /// </summary>
+    /// <param name="word">The word the command line gives.</param>
+    public static bool MayNameRemote(string word)
+    {
+        ArgumentNullException.ThrowIfNull(word);
+
+        return word is not ("" or "." or "..") && !word.Contains('/') && !word.Contains(Path.DirectorySeparatorChar);
+    }
+
+    /// <summary>
+    /// The addresses the configuration file <paramref name="configuration"/> gives the remote <paramref name="name"/>, where
+    /// git surely reads the name as that remote and no path (git's <c>remote_get</c>): the file sets an address it fetches
+    /// from (<c>remote.&lt;name&gt;.url</c>), and every address it gives the remote - those it fetches from and pushes to - is
+    /// one; null where git may read the name otherwise, which the tool weighs as the path it spells: the file sets no such
+    /// address (another configuration may, or none), sets one empty, which git takes as clearing those before it, or none
+    /// at all; names a file to include, or a worktree's own configuration git reads after it (<c>extensions.worktreeConfig</c>),
+    /// either of which may clear them; or is none git reads.
+    /// </summary>
+    /// <param name="configuration">The repository's own configuration file, as its bytes.</param>
+    /// <param name="name">The remote's name, as the command line gives it (<see cref="MayNameRemote"/>).</param>
+    internal static IReadOnlyList<string>? Addresses(byte[] configuration, string name)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        ArgumentNullException.ThrowIfNull(name);
+
+        IReadOnlyList<GitConfigEntry> entries;
+
+        try
+        {
+            entries = GitConfigText.ReadBytes(configuration);
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+
+        if (entries.Any(entry => GitConfigText.Includes(entry) || entry is { Section: "extensions", Subsection: null, Key: "worktreeconfig" }))
+        {
+            return null;
+        }
+
+        var given = entries.Where(entry => entry is { Section: "remote", Key: "url" or "pushurl" } && string.Equals(entry.Subsection, name, StringComparison.Ordinal)).ToList();
+
+        return given.Any(entry => entry.Key == "url") && given.All(entry => entry.Value is { Length: > 0 })
+            ? [.. given.Select(entry => entry.Value!)]
+            : null;
+    }
+
     /// <summary>The address <paramref name="remote"/> fetches from, as git's configuration says it.</summary>
     /// <param name="gitClient">Git.</param>
     /// <param name="directory">A directory inside the repository.</param>

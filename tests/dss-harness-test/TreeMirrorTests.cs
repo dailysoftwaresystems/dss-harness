@@ -842,7 +842,7 @@ public sealed class TreeMirrorTests
             opened = witness.Release();
         }
 
-        var borrowed = Path.Combine(place, "borrowed", Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(objects))));
+        var borrowed = Path.Combine(place, "borrowed", HeldDirectory.KeyOf(objects));
         Assert.Equal((0, 1), (opened, native.Opened));
         Assert.Equal($"{borrowed}\n{Path.Combine(place, "git", "objects")}\n", named);
         Assert.Equal(["ab/cdef", "info/alternates"], Files(borrowed));
@@ -860,6 +860,168 @@ public sealed class TreeMirrorTests
         Assert.False(Directory.Exists(borrowed));
         Assert.Empty(mirror.Borrowed);
         Assert.Empty(mirror.LeftOut);
+    }
+
+    /// <summary>
+    /// One store spelt in two letter cases - by two pins, or by one pin as it is spelt at each sync - is one place where the
+    /// system takes one case for another, so one mirror of it, named by the one rule of a name made of a place
+    /// (<see cref="HeldDirectory.KeyOf"/>): the alternates the mirror makes name the same mirror at each sync, and no other
+    /// is made beside it.
+    /// </summary>
+    [Fact]
+    public void AStoreSpeltInTwoCases_IsOneMirror_WhereTheSystemTakesOneCaseForAnother()
+    {
+        Assert.SkipUnless(HeldDirectory.NamesCompared == StringComparison.OrdinalIgnoreCase, WhyCases);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var main = temp.Combine("main");
+        var objects = Path.Combine(main, ".git", "objects");
+        Directory.CreateDirectory(Path.Combine(objects, "ab"));
+        File.WriteAllText(Path.Combine(objects, "ab", "cdef"), "object");
+        Write(temp, ".git/objects/info/alternates", objects + "\n");
+        var spelt = objects;
+
+        using var mirror = TreeMirror.Hold(
+            HeldDirectory.SystemNative,
+            new HiddenPlaces(new HarnessFactory().FileSystem, []),
+            tree,
+            Path.Combine(tree, ".git"),
+            place,
+            objects: () => [new GitObjectStore(spelt, main, Written: true)],
+            workWrites: _ => false);
+
+        var borrowed = Path.Combine(place, "borrowed", HeldDirectory.KeyOf(objects));
+        var named = new List<string>();
+
+        foreach (var spelling in new[] { objects, Path.Combine(temp.Combine("MAIN"), ".git", "objects") })
+        {
+            spelt = spelling;
+            mirror.SyncGit(Token);
+            named.Add(File.ReadAllText(Path.Combine(place, "git", "objects", "info", "alternates")));
+        }
+
+        Assert.Equal([borrowed + "\n", borrowed + "\n"], named);
+        Assert.Equal([borrowed], Directory.GetDirectories(Path.Combine(place, "borrowed")));
+    }
+
+    /// <summary>
+    /// What git over the mirror reads along a chain of alternates is judged whole (<see cref="GitAlternates.Reached"/>), on
+    /// every system: a pinned repository's objects no live launch's work writes, whose own alternates lead to a pinned one's
+    /// the work may write - by a line made whole from where the lender's objects stand as the system names them, a link on
+    /// the way to them followed, as git resolves one - are named by the mirror of them the mirror keeps, as those are - the
+    /// lender's alternates there the person's, made by the rule of a sealed git directory's, so a line naming a place no pin
+    /// holds and no work writes is kept. Where no pin holds the lender's objects, the line naming them, whose chain leads to
+    /// objects the work may write, leaves the copy out, said, and no mirror of objects is kept.
+    /// </summary>
+    [Fact]
+    public void AChainOfAlternates_LeadingToObjectsTheWorkMayWrite_IsMirroredAlongIt_OnEverySystem()
+    {
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+
+        // The lender reached through a link: five up from its real objects is the test's directory, from the link its parent.
+        TestLinks.DirectoryLink(temp.Combine("linked"), Directory.CreateDirectory(temp.Combine("real", "lenders")).FullName);
+        var lender = temp.Combine("linked", "lender");
+        var lent = Path.Combine(lender, ".git", "objects");
+        var main = temp.Combine("main");
+        var objects = Path.Combine(main, ".git", "objects");
+        var reference = Directory.CreateDirectory(temp.Combine("reference", "objects")).FullName;
+        Directory.CreateDirectory(Path.Combine(objects, "ab"));
+        File.WriteAllText(Path.Combine(objects, "ab", "cdef"), "object");
+        Directory.CreateDirectory(Path.Combine(lent, "info"));
+        File.WriteAllText(Path.Combine(lent, "info", "alternates"), $"{Path.Combine("..", "..", "..", "..", "..", "main", ".git", "objects")}\n{reference}\n");
+        Write(temp, ".git/objects/info/alternates", lent + "\n");
+        GitObjectStore[] stores = [new GitObjectStore(lent, lender, Written: false), new GitObjectStore(objects, main, Written: true)];
+
+        using var mirror = TreeMirror.Hold(
+            HeldDirectory.SystemNative,
+            new HiddenPlaces(new HarnessFactory().FileSystem, []),
+            tree,
+            Path.Combine(tree, ".git"),
+            place,
+            objects: () => stores,
+            workWrites: _ => false);
+
+        mirror.SyncGit(Token);
+
+        var alternates = Path.Combine(place, "git", "objects", "info", "alternates");
+        var borrowedLent = Path.Combine(place, "borrowed", HeldDirectory.KeyOf(lent));
+        var borrowed = Path.Combine(place, "borrowed", HeldDirectory.KeyOf(objects));
+        Assert.Equal(borrowedLent + "\n", File.ReadAllText(alternates));
+        Assert.Equal($"{borrowed}\n{reference}\n", File.ReadAllText(Path.Combine(borrowedLent, "info", "alternates")));
+        Assert.Equal(["ab/cdef"], Files(borrowed));
+        Assert.Empty(mirror.LeftOut);
+
+        // No pin holds the lender's objects now: the line naming them leaves the copy out, said.
+        stores = [new GitObjectStore(objects, main, Written: true)];
+        mirror.SyncGit(Token);
+
+        Assert.False(File.Exists(alternates));
+        Assert.Equal(
+            [(Path.Join(".git", "objects", "info", "alternates"), $"a git directory's alternates the tool keeps no copy of: it names '{lent}', no pinned repository's object directory, whose alternates lead to '{objects}', one the work may write")],
+            Sorted(mirror.LeftOut));
+        Assert.Empty(mirror.Borrowed);
+    }
+
+    /// <summary>
+    /// A pinned repository's objects are held from the nearest place to them the work cannot replace
+    /// (<see cref="GitObjectStore.Anchor"/>), whichever pins name them, on every system: themselves where no live launch's
+    /// work writes any of their directories; the main checkout's tree where a side-task's work writes it, though the one pin
+    /// that names them is a linked worktree's, whose tree holds none of them. So a link the work put in their place is met on
+    /// the way, never followed: the copy of the alternates naming them is left out, said, and nothing of where the link leads
+    /// is linked.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AStoreTheWorkMayWrite_IsHeldFromTheNearestPlaceTheWorkCannotReplace_WhicheverPinsNameIt(bool mainPinned)
+    {
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var main = Directory.CreateDirectory(temp.Combine("main")).FullName;
+        var mainGit = Path.Combine(main, ".git");
+        var objects = Path.Combine(mainGit, "objects");
+        var record = Directory.CreateDirectory(Path.Combine(mainGit, "worktrees", "linked")).FullName;
+        var linked = Directory.CreateDirectory(temp.Combine("linked")).FullName;
+        var unrelated = temp.Combine("unrelated");
+        var pins = new GitDirectoryPins();
+
+        if (mainPinned)
+        {
+            pins.Pin(main, mainGit, mainGit, written: [unrelated]);
+        }
+
+        pins.Pin(linked, record, mainGit, written: [unrelated]);
+
+        Assert.Equal([new GitObjectStore(objects, objects, Written: false)], pins.ObjectStores);
+
+        // A side-task's work writes the main checkout, and has put a link in its objects' place.
+        pins.Pin(linked, record, mainGit, written: [main]);
+        var elsewhere = temp.Combine("elsewhere");
+        Directory.CreateDirectory(Path.Combine(elsewhere, "ab"));
+        File.WriteAllText(Path.Combine(elsewhere, "ab", "cdef"), "not the store's");
+        TestLinks.DirectoryLink(objects, elsewhere);
+        Write(temp, ".git/objects/info/alternates", objects + "\n");
+
+        Assert.Equal([new GitObjectStore(objects, main, Written: true)], pins.ObjectStores);
+
+        using var mirror = TreeMirror.Hold(
+            HeldDirectory.SystemNative,
+            new HiddenPlaces(new HarnessFactory().FileSystem, []),
+            tree,
+            Path.Combine(tree, ".git"),
+            place,
+            objects: () => pins.ObjectStores,
+            workWrites: pins.WorkWrites);
+
+        mirror.SyncGit(Token);
+
+        Assert.False(File.Exists(Path.Combine(place, "git", "objects", "info", "alternates")));
+        Assert.Equal(
+            [(Path.Join(".git", "objects", "info", "alternates"), $"a git directory's alternates the tool keeps no copy of: '{objects}' is reached through the link '{objects}', which the tool never follows in a place an isolated process writes")],
+            Sorted(mirror.LeftOut));
+        Assert.Empty(Directory.Exists(Path.Combine(place, "borrowed")) ? Files(Path.Combine(place, "borrowed")) : []);
     }
 
     /// <summary>
@@ -3070,6 +3232,8 @@ public sealed class TreeMirrorTests
     }
 
     private const string Why = "An open of a pipe waits for ever on Linux and macOS alone; on Windows see OnWindows_TheGitDirectoryAloneIsMirrored_*.";
+
+    private const string WhyCases = "Only a system that takes one letter case for another holds one place spelt in two cases.";
 
     private const string WhyLinux = "The one inotify instance is Linux's alone; InotifyHubTests run everywhere over calls a test answers.";
 

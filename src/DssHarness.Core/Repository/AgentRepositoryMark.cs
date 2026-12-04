@@ -37,14 +37,17 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
     /// The mark the repository at <paramref name="tree"/> carries in its own configuration file, or <see langword="null"/>
     /// where it carries none - its <c>.git</c> is no directory, or the file names no key of the mark's section. Read by the
     /// tool itself, as git's own parser reads the file (<see cref="GitConfigText.Read"/>), through the <c>.git</c> directory
-    /// held (<see cref="GitDirectoryFiles"/>): a <c>.git</c> that is a link is refused, never followed, and the file is opened
-    /// only where it is a regular file, so a pipe the work put in a git directory it writes is refused, never waited on - and
-    /// no git is started for it, so none is handed the file's real name to open.
+    /// held (<see cref="GitDirectoryFiles"/>): a <c>.git</c> that is a link is refused, never followed, where a live launch's
+    /// work writes the tree - it could have put the link there to have a mark of its choosing read - and followed as git follows
+    /// it where none does, the person's own repository with its git directory kept elsewhere; the file is opened only where it
+    /// is a regular file, so a pipe the work put in a git directory it writes is refused, never waited on - and no git is
+    /// started for it, so none is handed the file's real name to open.
     /// </summary>
     /// <param name="fileSystem">Holds the repository's <c>.git</c> directory.</param>
     /// <param name="tree">The repository's root.</param>
+    /// <param name="workWrites">Whether any live launch's work may write a place, whole (<see cref="GitDirectoryPins.WorkWrites"/>).</param>
     /// <exception cref="HarnessException">The configuration file could not be read, or is none git reads (<see cref="HarnessExit.CommandFailed"/>).</exception>
-    public static AgentRepositoryMark? Read(IFileSystem fileSystem, string tree)
+    public static AgentRepositoryMark? Read(IFileSystem fileSystem, string tree, Func<string, bool> workWrites)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
 
@@ -53,7 +56,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
 
         try
         {
-            if (GitDirectoryFiles.Read(fileSystem, tree, configuration) is not { } bytes)
+            if (GitDirectoryFiles.Read(fileSystem, tree, configuration, workWrites) is not { } bytes)
             {
                 // No .git directory - nothing, or a linked worktree's file - or no file in it, as it stands now.
                 return null;
@@ -103,9 +106,10 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
     /// <param name="fileSystem">Looks for the main checkout.</param>
     /// <param name="platform">How paths compare.</param>
     /// <param name="tree">The marked repository's root.</param>
+    /// <param name="workWrites">Whether any live launch's work may write a place, whole (<see cref="GitDirectoryPins.WorkWrites"/>): the main checkout's own mark is read by it.</param>
     /// <param name="cancellationToken">Stops git.</param>
     /// <exception cref="HarnessException">git could not be asked (<see cref="HarnessExit.CommandFailed"/>).</exception>
-    public async Task<string?> NotLentAsync(IGitClient gitClient, IFileSystem fileSystem, IHostPlatform platform, string tree, CancellationToken cancellationToken)
+    public async Task<string?> NotLentAsync(IGitClient gitClient, IFileSystem fileSystem, IHostPlatform platform, string tree, Func<string, bool> workWrites, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
         ArgumentNullException.ThrowIfNull(fileSystem);
@@ -142,7 +146,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
                 return $"is no main checkout: git answers for it with '{ReportText.Printable(main.Path)}'";
             }
 
-            if (Read(fileSystem, MainCheckout) is not null)
+            if (Read(fileSystem, MainCheckout, workWrites) is not null)
             {
                 return "is itself an agent's repository";
             }
@@ -245,47 +249,14 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
     private static HarnessException Unread(string tree, string why)
         => new(HarnessExit.CommandFailed, $"The configuration of the repository at '{ReportText.Printable(tree)}' could not be read: {why.TrimEnd('.')}.");
 
-    /// <summary>A path git printed, read back: one in double quotes has its C-style escapes undone, its octal ones as UTF-8 bytes.</summary>
+    /// <summary>
+    /// A path git printed, read back: one in double quotes as git reads one back, by the one reader of its quoting
+    /// (<see cref="GitName.Unquoted"/>), its bytes UTF-8; any other as printed, as git reads such a text as it stands.
+    /// </summary>
     private static string Unquoted(string printed)
     {
-        if (printed.Length < 2 || printed[0] != '"' || printed[^1] != '"')
-        {
-            return printed;
-        }
+        var bytes = Encoding.UTF8.GetBytes(printed);
 
-        var bytes = new List<byte>();
-        var inner = printed[1..^1];
-
-        for (var index = 0; index < inner.Length; index++)
-        {
-            if (inner[index] != '\\' || index + 1 == inner.Length)
-            {
-                bytes.AddRange(Encoding.UTF8.GetBytes(inner[index].ToString()));
-                continue;
-            }
-
-            var escaped = inner[++index];
-
-            if (escaped is >= '0' and <= '7' && index + 2 < inner.Length)
-            {
-                bytes.Add(Convert.ToByte(inner.Substring(index, 3), 8));
-                index += 2;
-                continue;
-            }
-
-            bytes.Add(escaped switch
-            {
-                'n' => (byte)'\n',
-                't' => (byte)'\t',
-                'b' => (byte)'\b',
-                'r' => (byte)'\r',
-                'a' => (byte)'\a',
-                'f' => (byte)'\f',
-                'v' => (byte)'\v',
-                _ => (byte)escaped,
-            });
-        }
-
-        return Encoding.UTF8.GetString([.. bytes]);
+        return GitName.Unquoted(bytes, out var end) is { } unquoted && end == bytes.Length ? Encoding.UTF8.GetString(unquoted) : printed;
     }
 }

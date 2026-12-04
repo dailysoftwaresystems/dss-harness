@@ -20,6 +20,8 @@ using DssHarness.Core.Runs;
 using DssHarness.Core.Schemas;
 using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Testing.Shards;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace DssHarness.Tests;
 
@@ -881,15 +883,17 @@ public sealed partial class LegStepRunnerTests : IDisposable
     }
 
     /// <summary>
-    /// A workflow's run step, run by the tool itself: its leg works in a copy of its own and the step's record says the
-    /// tree was let go once the copy was made; its output answers the leg's verdict and the isolation its leg's work was
-    /// held to - this machine's, or none where it has none and the configuration prefers it - and its ledger is kept
-    /// beside it.
+    /// A workflow's run step, run by the tool's own registrations as run-orchestrator runs it: its leg works in a copy of
+    /// its own and the step's record says the tree was let go once the copy was made; its output answers the leg's verdict
+    /// and the isolation its leg's work was held to, and its ledger is kept beside it. Isolation is not its subject, so
+    /// its legs are asked none (<see cref="TestIsolation"/>) - which no configuration can ask of a leg step, and so no CLI
+    /// a test starts - and nothing of the account's is written: no record of what a launch's work writes, no lock of a
+    /// place.
     /// </summary>
     [Fact]
     public async Task ARunOfAWorkflow_RunsItsLegStep_AndRecordsTheTreeLetGo()
     {
-        var (harness, repository) = await RepositoryAsync(Config(localCopy: true, workflow: "flow", isolation: "preferred"));
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: true, workflow: "flow"));
         TestAdvice.WriteWorkflow(repository, "flow", """
             name: flow
             steps:
@@ -897,10 +901,20 @@ public sealed partial class LegStepRunnerTests : IDisposable
                 type: run
                 runner: probe
             """);
+        var said = new StringWriter();
+        var told = new StringWriter();
+        var host = new DssHarnessHost((asked, operation) => TestRegistrations.Of(asked, operation, output: _ => new Core.Output.ConsoleHarnessOutput(said, told, verbose: false))
+            .Replace(ServiceDescriptor.Singleton<IAgentIsolation>(new TestIsolation()))
+            .BuildServiceProvider());
+        var session = host.Begin(new SessionOptions { Command = FlowService.RunCommand, Directory = repository.Path, Prompting = false, BeginsRun = true });
+        CommandCompletion run;
 
-        var run = await CliRunner.RunAsync(["run-orchestrator", "flow", "--run", "r1", "-C", repository.Path], Token);
+        await using (session)
+        {
+            run = await session.RunAsync((scope, token) => scope.Use<IFlowService>().RunAsync(scope.Directory, "flow", run: "r1", inputs: null, json: false, cancellationToken: token), Token);
+        }
 
-        Assert.True(run.ExitCode == HarnessExit.Success, $"{run.ExitCode}: {run.StandardOutput}{run.StandardError}");
+        Assert.True(run.ExitCode == HarnessExit.Success, $"{run.ExitCode}: {said}{told}");
 
         var step = (await LayoutAsync(harness, repository)).InstanceDirectory("probe", agent: null);
         var record = JsonNode.Parse(File.ReadAllText(Path.Combine(step, OrchestratorLayout.StepRecordFileName)))!;
@@ -910,7 +924,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
         Assert.Equal("Done", record["state"]!.GetValue<string>());
         Assert.True(record["copied"]!.GetValue<bool>());
         Assert.Equal("""[{"leg":"native","verdict":"passed"}]""", output["verdicts"]!.ToJsonString());
-        Assert.Equal("preferred", output["isolation"]!["mode"]!.GetValue<string>());
+        Assert.Equal($$"""{"mode":"required","none":"{{TestIsolation.NotAsked}}"}""", output["isolation"]!.ToJsonString());
         Assert.Equal("passed", ledger["legs"]![0]!["verdict"]!.GetValue<string>());
     }
 

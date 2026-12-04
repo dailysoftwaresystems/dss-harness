@@ -139,8 +139,9 @@ public sealed class ExecutionIsolationTests
         var ground = ExecutionGrounds.OfLeg(config, kit.Main, worktree, copy, []);
 
         // The lock an earlier git of the account's left of a place whose git directory is gone; its take makes the account's
-        // directory of locks, which nothing had made.
+        // directory of locks, which nothing had made, in the account's isolation directory an earlier launch made.
         var gone = Path.Combine(temp.Path, "gone", GitMirrors.PlaceName);
+        Directory.CreateDirectory(Path.GetDirectoryName(locks)!);
 
         using (var left = await MirrorLock.TakeAsync(HeldDirectory.SystemNative, locks, gone, shared: false, _ => { }, null, Token))
         {
