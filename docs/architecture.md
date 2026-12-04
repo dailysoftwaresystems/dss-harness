@@ -4965,9 +4965,24 @@ or a repository at a path in it, or it makes a work tree. What each such verb's 
 table (`AgentPolicy.GitNamingForms`, each verb's `GitNamedForm`): the options whose value is a name (`tag`'s and
 `notes`'s `-F`/`--file`, `config`'s `--file`, `fast-import`'s marks, `index-pack`'s `-o`, `push`'s `--repo`,
 `rev-parse`'s `--resolve-git-dir`, `maintenance`'s `--config-file`), whether its operands are names (`index-pack`,
-`pack-objects`, `merge-file`) or repositories (`fetch`, `push`, `ls-remote`, `remote`: an address git reaches by
-another transport than a path on this machine names none, `GitTransport.Of`), and the verbs whose every form opens the
-tree (`init`, `worktree`, `unpack-file`). `GitMirrors.Naming` weighs each name against the tree, the input (`-`) none:
+`pack-objects`, `merge-file`), which of its words are repositories by git's own grammar (`fetch`, `push`, `ls-remote`,
+`remote`: `GitRepositoryWords`, an address git reaches by another transport than a path on this machine naming none,
+`GitTransport.Of`), and the verbs whose every form opens the tree (`init`, `worktree`, `unpack-file`). The repository
+is the first operand of a `fetch`, a `push` and an `ls-remote`, counted past the values their options take as the next
+word; what follows it - a refspec, a pattern - names none, nor does any operand of a `fetch --all` or `--multiple`, which
+git takes for configured remotes and groups alone. A `remote`'s first operand is its subcommand, which names none: `add`
+names the address it adds, `show`, `prune` and `set-head` the remotes they ask, and every other subcommand - `get-url`,
+`set-url`, `rename`, `remove`, `set-branches`, `update` - reads or writes the configuration by a remote's name and
+reaches no repository by what it names. Git looks a word up first as a remote's name where it is one
+(`GitRemotes.MayNameRemote`: not `.` or `..`, no directory separator), and reads the path it spells only where no remote
+of that name is configured: such a word names the addresses the repository's own configuration gives that remote,
+each weighed as one given (`GitRemotes.Addresses`, the file of its common directory read by its handle once for a git,
+at the first such word - `GitMirrors.RemotesOf`), and the path it spells only where that file surely gives none - none set,
+one set empty, or a file it includes or a worktree's own configuration that may clear them. So a `fetch origin`, a
+`remote get-url origin` and an `ls-remote origin` meet the git directories alone, however many times the tool asks
+them. Where a word only starts the name of an option that takes a value, which git takes for that option only where no
+other option it knows starts so, the count of the operands from there is not known, and each one from there is weighed.
+`GitMirrors.Naming` weighs each name against the tree, the input (`-`) none:
 one that leads into the tree from where git is asked meets the mirror's work tree, synced first and listed as a
 writer's, so a tag reads its message as the file stands and the packs a `pack-objects` writes come back, on every
 system - a reader's (`ls-remote`, `rev-parse`) too, git over the mirror's work tree where no open waits as well; one

@@ -71,9 +71,11 @@ public sealed class GitVerbClassesTests
 
     /// <summary>
     /// What the command line of each verb that opens no name of the work tree of its own names for it to open, whole: each
-    /// such verb's options whose value is a name, whether its operands are names and repositories, whether every form opens
-    /// the tree, and the options that let its input name what it opens - each verb one that reads the git directory alone or
-    /// may write it.
+    /// such verb's options whose value is a name, whether its operands are names, which of its words name repositories by
+    /// git's own grammar - the operand, the options that take a value as the next word, those with which none does, its
+    /// subcommands that reach one and whether git looks a word up as a remote's name first - whether every form opens the
+    /// tree, and the options that let its input name what it opens - each verb one that reads the git directory alone or may
+    /// write it.
     /// </summary>
     [Fact]
     public void TheNamingForms_AreTheseForms()
@@ -83,16 +85,17 @@ public sealed class GitVerbClassesTests
             [
                 "config: --file -f",
                 "fast-import: --import-marks --import-marks-if-exists --export-marks --export-pack-edges unweighed --allow-unsafe-features",
-                "fetch: operands repositories",
+                "fetch: repository operand 0 remote valued --upload-pack -j --jobs --depth --shallow-since --shallow-exclude --deepen "
+                    + "--submodule-prefix --recurse-submodules-default --refmap -o --server-option --negotiation-tip --filter none --all --multiple -m",
                 "index-pack: -o operands",
                 "init: always",
-                "ls-remote: operands repositories",
+                "ls-remote: repository operand 0 remote valued --upload-pack --exec --sort -o --server-option",
                 "maintenance: --config-file",
                 "merge-file: operands",
                 "notes: --file -F",
                 "pack-objects: operands",
-                "push: --repo operands repositories",
-                "remote: operands repositories",
+                "push: --repo repository operand 0 remote valued --receive-pack --exec -o --push-option --recurse-submodules",
+                "remote: repository add (operand 1 valued -t --track -m --master) prune (operands 0.. remote) set-head (operand 0 remote) show (operands 0.. remote)",
                 "rev-parse: --resolve-git-dir",
                 "tag: --file -F",
                 "unpack-file: always",
@@ -109,9 +112,9 @@ public sealed class GitVerbClassesTests
                 parts.Add("operands");
             }
 
-            if (form.Repositories)
+            if (form.Repository is { } repository)
             {
-                parts.Add("repositories");
+                parts.Add($"repository {Grammar(repository)}");
             }
 
             if (form.Always)
@@ -126,6 +129,39 @@ public sealed class GitVerbClassesTests
             }
 
             return $"{verb}: {string.Join(' ', parts)}";
+        }
+
+        static string Grammar(GitRepositoryWords words)
+        {
+            List<string> parts = [];
+
+            if (words.Subcommands is { } subcommands)
+            {
+                parts.AddRange(subcommands.OrderBy(one => one.Key, StringComparer.Ordinal).Select(one => $"{one.Key} ({Grammar(one.Value)})"));
+            }
+            else
+            {
+                parts.Add(words.Every ? $"operands {words.At}.." : $"operand {words.At}");
+
+                if (words.Remote)
+                {
+                    parts.Add("remote");
+                }
+            }
+
+            if (words.Valued.Count > 0)
+            {
+                parts.Add("valued");
+                parts.AddRange(words.Valued);
+            }
+
+            if (words.None is { } none)
+            {
+                parts.Add("none");
+                parts.AddRange(none);
+            }
+
+            return string.Join(' ', parts);
         }
     }
 

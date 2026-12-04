@@ -2091,7 +2091,12 @@ each other; an object linked in once), an entry the work changed meanwhile, a lo
 the mirror leaves out, left as it is and said; nothing it stages is an entry left out. A file or a
 repository at a path a git's command line names - a tag's message, the packs a `pack-objects`
 writes - is met in the mirror's tree, synced first and carried back, and one that leads out of the
-tree from where it is asked, or names whole a place the work writes, is refused. Each tree's
+tree from where it is asked, or names whole a place the work writes, is refused. Which words name a
+repository is git's own grammar: a refspec, a pattern, a `remote` subcommand's word and the remote's
+name `get-url` or `set-url` reads name none, and a remote's name names the addresses the
+repository's configuration gives it - the path it spells only where it gives none - so a
+`fetch origin`, a `remote get-url origin` or an `ls-remote origin` meets the git directories alone,
+however often it is asked. Each tree's
 mirror is held by one lock, within a process as across processes, the same whatever pin leads there -
 a repository of its own met below a launch's tree held under that tree's place's lock and its own
 beside it: alone by a command that writes it, from its sync to its sync back, and by a git that reads

@@ -1811,7 +1811,11 @@ public sealed class GitMirrorTests
     /// leads into the tree from where git is asked meets the tree; the input, an address git reaches by another transport, a
     /// name given whole of a place no work writes, and a form that names nothing need nothing; a verb whose every form opens
     /// the tree meets it; and a name that leads out of the tree from where it is asked, one given whole of a place the work
-    /// writes, and a form whose input names what it opens are refused, said.
+    /// writes, and a form whose input names what it opens are refused, said. Which words name a repository is git's own
+    /// grammar: a refspec, a pattern, a subcommand's word, a value an option takes and the operands of a fetch of configured
+    /// remotes alone name none; a configured remote's name names its addresses - none of the tree for a fetch, a listing or a
+    /// reading of origin's - and the path it spells only where the configuration gives it none, or where git never looks it
+    /// up as a remote; and where the count of the operands is not known, every operand is weighed.
     /// </summary>
     [Fact]
     public void TheNamesAVerbsCommandLineGives_AreWeighed_ThoseInTheTreeMet_ThoseItCannotMeetRefused()
@@ -1824,6 +1828,13 @@ public sealed class GitMirrorTests
         var inTree = Path.Combine(tree, "x.cfg");
         var idx = Path.Combine(written, "p.idx");
         bool Writes(string place) => PathContainment.IsInsideOrSame(written, place, HeldDirectory.NamesCompared) || PathContainment.IsInsideOrSame(tree, place, HeldDirectory.NamesCompared);
+        IReadOnlyList<string>? Remotes(string name) => name switch
+        {
+            "origin" or "." or "sub/dir" => ["https://example.invalid/r.git"],
+            "inside" => ["sub/r"],
+            "up" => ["../up", "https://example.invalid/up.git"],
+            _ => null,
+        };
         string OutOf(string named, string whole) => $"{named}, which leads to '{whole}', out of the tree from where it is asked, and git runs over the tree's mirror, where that name leads elsewhere - a name out of the tree is given whole";
         string WrittenBy(string named) => $"{named}, a place an isolated agent's work writes, which git would open as it stands - a file of the tree is named from where git is asked, so git opens it over the tree's mirror";
 
@@ -1838,8 +1849,20 @@ public sealed class GitMirrorTests
             (["pack-objects", "out"], tree, true, null),
             (["fast-import", "--export-marks=marks"], tree, true, null),
             (["merge-file", "a.txt", "b.txt", "c.txt"], tree, true, null),
-            (["fetch", "origin", "main:refs/heads/x"], tree, true, null),
             (["unpack-file", "abc"], tree, true, null),
+            (["fetch", "inside"], tree, true, null),
+            (["fetch", "unknown", "main:refs/heads/x"], tree, true, null),
+            (["fetch", "."], tree, true, null),
+            (["fetch", "sub/dir"], tree, true, null),
+            (["remote", "add", "-t", "main", "x", "sub/r"], tree, true, null),
+            (["fetch", "origin", "main:refs/heads/x"], tree, false, null),
+            (["fetch", "origin", "+refs/heads/*:refs/remotes/origin/*"], tree, false, null),
+            (["remote", "get-url", "origin"], tree, false, null),
+            (["remote", "set-url", "origin", "../x"], tree, false, null),
+            (["ls-remote", "origin"], tree, false, null),
+            (["ls-remote", "origin", "refs/heads/sub"], tree, false, null),
+            (["push", "origin", "main"], tree, false, null),
+            (["fetch", "--multiple", "../other", "origin"], tree, false, null),
             (["tag", "-F", "-", "v1"], tree, false, null),
             (["tag", "-m", "x", "v1"], tree, false, null),
             (["tag", "-F", outside, "v1"], tree, false, null),
@@ -1852,6 +1875,11 @@ public sealed class GitMirrorTests
             (["config", "--file", "../x.cfg", "--list"], tree, false, OutOf("its option '--file' names '../x.cfg'", temp.Combine("x.cfg"))),
             (["push", "--repo=../other", "main"], tree, false, OutOf("its option '--repo' names '../other'", temp.Combine("other"))),
             (["fetch", "--", "../other"], tree, false, OutOf("it names '../other'", temp.Combine("other"))),
+            (["fetch", "--depth", "1", "../other"], tree, false, OutOf("it names '../other'", temp.Combine("other"))),
+            (["fetch", "--fil", "blob:none", "../other"], tree, false, OutOf("it names '../other'", temp.Combine("other"))),
+            (["fetch", "up"], tree, false, OutOf("it names 'up', a remote whose address is '../up'", temp.Combine("up"))),
+            (["remote", "show", "-n", "up"], tree, false, OutOf("it names 'up', a remote whose address is '../up'", temp.Combine("up"))),
+            (["remote", "add", "-t", "main", "up2", "../up2"], tree, false, OutOf("it names '../up2'", temp.Combine("up2"))),
             (["maintenance", "register", "--config-file", "../c"], tree, false, OutOf("its option '--config-file' names '../c'", temp.Combine("c"))),
             (["config", "-f", inTree, "--list"], tree, false, WrittenBy($"its option '-f' names '{inTree}'")),
             (["index-pack", "-o", idx, outside], tree, false, WrittenBy($"its option '-o' names '{idx}'")),
@@ -1859,8 +1887,89 @@ public sealed class GitMirrorTests
             (["fast-import", "--allow-unsafe-features"], tree, false, "its option '--allow-unsafe-features' lets its input name the files it opens, which the tool cannot weigh"),
         })
         {
-            Assert.Equal((meets, refused), GitMirrors.Naming(arguments, directory, tree, Writes));
+            Assert.Equal((meets, refused), GitMirrors.Naming(arguments, directory, tree, Writes, Remotes));
         }
+    }
+
+    /// <summary>
+    /// A git of the tool's that names a remote its repository's configuration gives an address - a fetch of origin, a
+    /// reading of its address, a listing of its refs - opens no name of the work tree, and meets the mirror of the git
+    /// directories alone, on every system: asked k times over, no name of the work tree is asked of, by a sync or by a
+    /// listing, counted by the native (<see cref="Asking"/>); and a verb that names a file of the tree after them meets the
+    /// tree's sync as ever, counted by the same native.
+    /// </summary>
+    [Fact]
+    public async Task AGitThatNamesAConfiguredRemote_NeverSyncsTheWorkTree_HoweverManyTimesItIsAsked()
+    {
+        using var temp = new TempDirectory();
+        var tree = temp.Combine("tree");
+        var gitDirectory = temp.Combine("git");
+        Directory.CreateDirectory(tree);
+        Directory.CreateDirectory(gitDirectory);
+        File.WriteAllText(Path.Combine(tree, "a.txt"), "a");
+        File.WriteAllText(Path.Combine(tree, "NOTES.md"), "notes");
+        File.WriteAllBytes(Path.Combine(gitDirectory, "index"), [1, 2, 3]);
+        File.WriteAllText(Path.Combine(gitDirectory, "config"), "[remote \"origin\"]\n\turl = https://example.invalid/r.git\n");
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, gitDirectory, gitDirectory, writesGitDirectory: true);
+        var native = new Asking();
+        var (git, requests) = Scripted(pins, mirrors: new GitMirrors(new HarnessFactory().FileSystem) { Native = native });
+        var token = TestContext.Current.CancellationToken;
+        string[][] asked = [["fetch", "origin"], ["remote", "get-url", "origin"], ["ls-remote", "origin"]];
+        const int Times = 4;
+
+        for (var time = 0; time < Times; time++)
+        {
+            foreach (var arguments in asked)
+            {
+                Assert.True((await git.RunAsync(tree, arguments, cancellationToken: token)).Succeeded, string.Join(' ', arguments));
+            }
+        }
+
+        string[] verbs = [.. Enumerable.Range(0, Times).SelectMany(_ => asked.Select(arguments => arguments[0]))];
+
+        Assert.Equal(verbs, Verbs(requests));
+        Assert.DoesNotContain(native.ByName, one => one.Name is "a.txt" or "NOTES.md");
+        Assert.DoesNotContain(Path.Combine(gitDirectory, GitMirrors.PlaceName, "tree"), native.Listed);
+
+        await git.RunAsync(tree, ["tag", "-F", "NOTES.md", "v1"], cancellationToken: token);
+
+        Assert.Contains(native.ByName, one => one.Name == "NOTES.md");
+    }
+
+    /// <summary>
+    /// The addresses a repository's own configuration gives a remote where git surely reads its name as that remote
+    /// (<see cref="GitRemotes.Addresses"/>): each it fetches from and pushes to, the subsection's case kept and the old
+    /// header's lowered as git reads them; none where the file gives it no address to fetch from, gives one empty or
+    /// none, names a file to include or a worktree's own configuration, or is none git reads. And the words git looks up as
+    /// a remote's name at all (<see cref="GitRemotes.MayNameRemote"/>).
+    /// </summary>
+    [Fact]
+    public void ARemotesAddresses_AreThoseItsConfigurationSurelyGives()
+    {
+        const string Origin = "[remote \"origin\"]\n\turl = https://example.invalid/r.git\n\tpushurl = ../push\n";
+
+        foreach (var (text, name, addresses) in new (string, string, string[]?)[]
+        {
+            (Origin, "origin", ["https://example.invalid/r.git", "../push"]),
+            (Origin, "Origin", null),
+            (Origin, "other", null),
+            ("[remote.Origin]\n\turl = ../r\n", "origin", ["../r"]),
+            ("[remote \"origin\"]\n\tpushurl = ../push\n", "origin", null),
+            (Origin + "[remote \"origin\"]\n\turl =\n", "origin", null),
+            (Origin + "[remote \"origin\"]\n\turl\n", "origin", null),
+            (Origin + "[include]\n\tpath = more\n", "origin", null),
+            (Origin + "[includeIf \"onbranch:main\"]\n\tpath = more\n", "origin", null),
+            (Origin + "[extensions]\n\tworktreeConfig = true\n", "origin", null),
+            (Origin + "[unclosed\n", "origin", null),
+        })
+        {
+            Assert.Equal(addresses, GitRemotes.Addresses(Encoding.UTF8.GetBytes(text), name));
+        }
+
+        string[] words = ["origin", "my-remote.x", "", ".", "..", "a/b"];
+
+        Assert.Equal([true, true, false, false, false, false], words.Select(GitRemotes.MayNameRemote));
     }
 
     /// <summary>
