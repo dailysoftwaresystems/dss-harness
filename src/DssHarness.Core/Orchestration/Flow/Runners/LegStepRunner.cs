@@ -870,6 +870,11 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
             return result with { Affected = Chosen(run, ask, lines, result.Proof) };
         }
 
+        if (KeptUnder(run) is { } key)
+        {
+            return result with { Affected = Given(run, key, lines, result.Proof) };
+        }
+
         if (run.Step.FiltersByChanges && result.Output is JsonObject said)
         {
             said[NotAskedKey] = NotAsked;
@@ -909,6 +914,33 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
             Ran = [.. (lines ?? []).SelectMany(line => FlowAffectedRan.Of(line, proof, run.Instance))],
         };
     }
+
+    /// <summary>
+    /// The key a work item's test step given its filter's units (<c>filterFrom: named</c>) keeps them under in the run's
+    /// record - its <c>affected</c>, as the engine filled it - where it keeps them; null for every other step: one that asks
+    /// what its item's changes reach keeps its choice under the item, one of no work item keeps no result of its own, and one
+    /// that runs what the run's work items kept keeps nothing.
+    /// </summary>
+    private static string? KeptUnder(FlowStepRun run)
+        => run.Together is null
+            && (run.Step.FilterFrom ?? WorkflowStep.FilterFromNamed) == WorkflowStep.FilterFromNamed
+            && FlowInstanceId.ItemOrNone(run.Instance) is not null
+            && run.Step.Affected is { Length: > 0 } key
+                ? key
+                : null;
+
+    /// <summary>
+    /// How each unit a work item's test step was given by its filter came out on each leg - each leg, where it was given
+    /// none and ran whole - for the run's record, under <paramref name="key"/>, the key its units are kept under, so the
+    /// gate reads the item's own result of a test the item selected so, as it does of one it chose
+    /// (<see cref="FlowAffectedRan.Of(LedgerLine, IReadOnlyList{string}, FlowProof, string)"/>). Its item, keeper and time
+    /// are the engine's to say.
+    /// </summary>
+    private static FlowAffectedTests Given(FlowStepRun run, string key, IReadOnlyList<LedgerLine> lines, FlowProof? proof)
+        => new(key, [], run.Instance, default)
+        {
+            Ran = [.. lines.SelectMany(line => FlowAffectedRan.Of(line, run.Step.Filter?.Written, proof, run.Instance))],
+        };
 
     /// <inheritdoc/>
     protected override Task<LegRunResult> RunLegsAsync(FlowStepRun run, HarnessContext context, string tree, ILegRunWatch watch, ILegIsolation isolation, CancellationToken cancellationToken)

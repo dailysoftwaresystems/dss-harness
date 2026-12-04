@@ -56,6 +56,26 @@ public sealed class AgainAskTests
     }
 
     /// <summary>
+    /// A leg run on this machine is given its own red tests to run again, and what the run's work items kept on it, as a
+    /// host is carried them; a leg the request gives no red tests is given none.
+    /// </summary>
+    [Fact]
+    public void ALegRunHere_IsGivenItsOwnRedTestsToRunAgain_AndWhatTheItemsKeptOnIt()
+    {
+        var kept = new AffectedTogether(["Shop.CartTests"], [], null);
+        var asked = new TestLegsRequest { Directory = ".", Again = leg => leg == "linux" ? Asked : null, Together = _ => kept };
+        var request = new TestRequest { Leg = "linux", TreeRoot = ".", BuildDirectory = "build", RunDirectory = "run", LegSettings = new DssHarness.Core.Configuration.LegConfig { Os = "linux", Processor = "x64", Config = "release" }, PlatformKey = "linux" };
+
+        var linux = DssHarness.Core.Runs.LegTestRun.Asked(request, asked, "linux");
+        var mac = DssHarness.Core.Runs.LegTestRun.Asked(request with { Leg = "mac" }, asked, "mac");
+
+        Assert.Same(Asked, linux.Again);
+        Assert.Same(kept, linux.Together);
+        Assert.Null(mac.Again);
+        Assert.Same(kept, mac.Together);
+    }
+
+    /// <summary>
     /// Each red test is found in the listing by the names its runner lists it by, as its report named it - its class, its
     /// source - and each unit that holds one is chosen once, in the listing's order, with the red tests it holds and every
     /// unit it runs in one process with; a red test no unit holds is absent, once, however often it was asked.

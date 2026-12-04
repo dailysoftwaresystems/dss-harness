@@ -380,7 +380,8 @@ public sealed class FlowAffectedRecordTests
     /// what the step's proof made of it - none where the proof did not end - and a unit beside it passed; a leg red at its
     /// build leaves each unit not built, and one whose reports were not read whole leaves each unreported, the leg itself
     /// its one red test; a leg run whole is one result; a leg that ended otherwise, stopped; and a leg that chose nothing,
-    /// none.
+    /// none. Units a step was given by name are said alike, but one no red test is held in passes only where every red test
+    /// is held in one of them.
     /// </summary>
     [Fact]
     public void ALegsLine_SaysHowEachUnitItRanCameOut_EachRedTestWithWhatTheProofMadeOfIt()
@@ -401,6 +402,13 @@ public sealed class FlowAffectedRecordTests
         Assert.Equal("native - passed []", Said(FlowAffectedRan.Of(Line(LegVerdict.Passed, Whole("native", "why"), red: null), proof, "items[0].verify")));
         Assert.Equal("native A.1 stopped []", Said(FlowAffectedRan.Of(Line(LegVerdict.Unwitnessed, Chose("native", "A.1"), red: null), proof, "items[0].verify")));
         Assert.Empty(FlowAffectedRan.Of(Line(LegVerdict.Passed, chose: null, red: null), proof, "items[0].verify"));
+
+        // Units a step was given by its filter, its line choosing none: one no red test is held in passed only where every
+        // red test is held in one of them; else which of them its red tests are of is not known.
+        Assert.Equal("native A.1 red [A.1.Holds:own] | native B.1 passed []", Said(FlowAffectedRan.Of(Line(LegVerdict.Failed, chose: null, named), ["A.1", "B.1"], proof, "items[0].verify")));
+        Assert.Equal("native B.1 unreported []", Said(FlowAffectedRan.Of(Line(LegVerdict.Failed, chose: null, named), ["B.1"], proof, "items[0].verify")));
+        Assert.Equal("native B.1 passed []", Said(FlowAffectedRan.Of(Line(LegVerdict.Passed, chose: null, red: null), ["B.1"], proof, "items[0].verify")));
+        Assert.Equal("native - unreported [native:before]", Said(FlowAffectedRan.Of(Line(LegVerdict.Failed, chose: null, named with { Unknown = "a report could not be read" }), units: null, proof, "items[0].verify")));
     }
 
     /// <summary>

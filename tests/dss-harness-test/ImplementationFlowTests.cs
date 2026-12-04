@@ -4789,10 +4789,16 @@ public sealed class ImplementationFlowTests
         /// fold - waits until b's builder is asked, so b's worktree is made first, and b's builder ends only once a's verify
         /// runs, so the run's record keeps a's choice first. Each verify is green. The gate meets RateTests red in the main
         /// tree, which holds both folds: selected by both items, each green in its own run, it is red only in the combined
-        /// code; taking out either item's folded changes makes it pass, so both are needed, and neither is named.
+        /// code; taking out either item's folded changes makes it pass, so both are needed, and neither is named. Alike where
+        /// each item's verify chooses by its changes and the units its plan names, keeping its choice under the item, and
+        /// where it is given those units alone, keeping them and how they came out under the item's name: the gate finds
+        /// each item, names it, and reads its own result, from either.
         /// </summary>
-        [Fact]
-        public async Task WhoBrokeATestRedOnlyWithTwoItemsChangesTogether_EachItemIsGreen_TheGateSaysCombinedOnly_AndNamesNobody()
+        /// <param name="affectedFrom">Where each item's verify takes its units from.</param>
+        [Theory]
+        [InlineData("both")]
+        [InlineData("named")]
+        public async Task WhoBrokeATestRedOnlyWithTwoItemsChangesTogether_EachItemIsGreen_TheGateSaysCombinedOnly_AndNamesNobody(string affectedFrom)
         {
             const string B = "rounds#1.items[1]";
             const string BSaid = "work item 'b' (rounds#1.items[1])";
@@ -4805,7 +4811,8 @@ public sealed class ImplementationFlowTests
             {
                 Running = request =>
                 {
-                    if (request.Affected?.Name == "a")
+                    // a's verify runs in a's worktree, which holds a's file and not b's.
+                    if (Holds(request.Directory, AWrites) && !Holds(request.Directory, BWrites))
                     {
                         aVerifies.TrySetResult();
                     }
@@ -4844,10 +4851,15 @@ public sealed class ImplementationFlowTests
 
             await EditWorkflowAsync(kit, lines => WithLineInstead(lines, "maxIterations: 2", "maxIterations: 1"));
 
-            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=both");
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", $"affectedFrom={affectedFrom}");
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
             Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+
+            // Each item's units are kept under the item where it chose by its changes, and under its name where it was given them.
+            Assert.Equal(
+                affectedFrom == "named" ? [("a", (string?)A), ("b", B)] : [(A, (string?)A), (B, B)],
+                kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => (entry.Key, entry.Item)));
 
             // Each item was built once and its verify was green: nothing proved, nothing mended.
             Assert.Equal(["src/a/**", "src/b/**"], kit.Agents.Of("implementer").Select(OwnedBy).Order(StringComparer.Ordinal));
@@ -4962,8 +4974,9 @@ public sealed class ImplementationFlowTests
         /// Legs that run no tool and read the tree each run is given: every unit they list holds one test,
         /// <c>{unit}.Holds</c>, red where <paramref name="red"/> says so of the tree's root and the unit, and passed
         /// elsewhere. A run takes what the engine hands it as the leg service does: the red tests it is asked to run again,
-        /// by name; else the units the run's work items kept, at the gate - every unit it lists where an item left it
-        /// whole; else the units named for the work item whose ask it is given, which its line keeps as its choice; else
+        /// by name; else what the run's work items kept, at the gate - the units they chose on it and the units given every
+        /// leg, here one language, or every unit it lists where an item left it whole; else the units named for the work
+        /// item whose ask it is given, which its line keeps as its choice; else
         /// the units its filter names; else every unit it lists. Its one departure from the service: an item's changes
         /// choose no unit here, nor leave the leg whole for a doubt - these units hold no test the codebase graph knows -
         /// so only the units named for the item run, as they do for a runner whose tests the graph knows and the changes
@@ -4991,7 +5004,7 @@ public sealed class ImplementationFlowTests
                 }
                 else if (request.Together?.Invoke(leg) is { } together)
                 {
-                    units = together.Whole ? listed : together.Units;
+                    units = together.Whole ? listed : [.. together.Units.Concat(together.Named).Distinct(StringComparer.Ordinal)];
                 }
                 else if (request.Affected is { } ask)
                 {

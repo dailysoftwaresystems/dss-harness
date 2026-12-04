@@ -770,14 +770,15 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         /// record kept for that item - <paramref name="entries"/>, each naming it as its item: what its test steps chose, and
         /// the units a step of it kept under the key it filled - the choice first: the leg whole, the test's unit by what
         /// chose it, the unit named for the item, or - where the leg itself is the one red test - any unit of the leg; with
-        /// how the test came out in the item's own run (<see cref="FlowAffectedTests.RanOf"/>). Null where none selected it:
-        /// one reach for each item, however many entries it keeps.
+        /// how the test came out in the item's own run (<see cref="FlowAffectedTests.RanOf"/>), and the item named as a step
+        /// of it filled its <c>affected</c> (<see cref="FlowAffectedTests.ItemName"/>). Null where none selected it: one
+        /// reach for each item, however many entries it keeps.
         /// </summary>
         private static FlowProofReach? Reach(IReadOnlyList<FlowAffectedTests> entries, TestState test)
         {
             var kept = entries.OrderBy(entry => entry.Legs is null ? 1 : 0).ToList();
             var item = kept[0].Item!;
-            var name = FlowAffectedTests.ItemSaid(item, kept.Select(entry => entry.Name).FirstOrDefault(named => named is { Length: > 0 }));
+            var name = FlowAffectedTests.ItemSaid(item, kept.Select(entry => entry.ItemName).FirstOrDefault(named => named is { Length: > 0 }));
 
             if (kept.Select(entry => SelectedBy(entry, test, item, name)).FirstOrDefault(found => found is not null) is not { } reach)
             {

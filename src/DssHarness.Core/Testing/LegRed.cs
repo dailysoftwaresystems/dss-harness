@@ -81,6 +81,25 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
     /// </summary>
     public const string NoReport = "its tests write no report of each test that the harness reads, so which of them are red is not known";
 
+    /// <summary>
+    /// Why which of a leg's tests are red is not known whole for <paramref name="test"/>, as a clause says it: a red word of
+    /// its report's of a failure it names no test by - what a source file set up or tore down threw - that the leg's runner
+    /// lists by no name (<c>ITestShardStrategy.ListedAs</c>), as a Mocha hook's is. It is no red test, for nothing can run it
+    /// again by its name, and the tests it stood before did not run. <see langword="null"/> for every other test: a red one
+    /// is a red test by its name (<see cref="LegRedTest.Of"/>), a source file's own failure its runner lists by that file -
+    /// jest's, Dart's loading - among them. The one owner of which of a report's red words a leg keeps as no red test.
+    /// </summary>
+    /// <param name="test">A test a report named.</param>
+    /// <param name="strategy">The one strategy that serves the leg's runner; <see langword="null"/> where none does, and every red word is a red test.</param>
+    public static string? Unnamed(Results.ReportedTest test, Shards.ITestShardStrategy? strategy)
+    {
+        ArgumentNullException.ThrowIfNull(test);
+
+        return test is { Red: true, Loaded: true } && strategy is not null && !strategy.ListedAs(test).Any()
+            ? $"its report names a failure by no test its runner can be given, '{test.Full}'{(test.Source is { } source ? $" of '{source}'" : string.Empty)}, so which of its tests are red is not known"
+            : null;
+    }
+
     /// <summary>What the leg's line says of them: how many are red, and why which are is not known, or not all of it, where it is not.</summary>
     public string Describe()
     {

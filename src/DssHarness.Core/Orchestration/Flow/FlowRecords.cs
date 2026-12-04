@@ -1215,8 +1215,9 @@ public sealed record FlowAffectedTests(
     /// <summary>
     /// How each unit the item's test steps chose came out in the newest of them that ran it - or each leg, where one ran it
     /// whole - with each test of it its run named red and what that step's proof made of it, the newest last: what the gate
-    /// reads as the item's own result of a test it selected (<see cref="RanOf"/>). Merged by leg and unit, the newest's
-    /// kept and never fewer. None in a record of schema 1, which release 0.7.2 wrote.
+    /// reads as the item's own result of a test it selected (<see cref="RanOf"/>). A step of the item given its filter's
+    /// units keeps how each came out on each leg in the entry it keeps them in, under the key it filled. Merged by leg and
+    /// unit, the newest's kept and never fewer. None in a record of schema 1, which release 0.7.2 wrote.
     /// </summary>
     public IReadOnlyList<FlowAffectedRan> Ran { get; init; } = [];
 
@@ -1227,6 +1228,14 @@ public sealed record FlowAffectedTests(
     /// <summary>How a leg's line names it: the work item, by its name where it has one, or the key a step kept units under.</summary>
     [JsonIgnore]
     public string Said => Chosen ? ItemSaid(Item!, Name) : $"'{Key}'";
+
+    /// <summary>
+    /// Its work item's name as a step of the item filled its <c>affected</c>, for a reader: its choice's <see cref="Name"/>,
+    /// or the key a step of the item kept its filter's units under, which is that fill; <see langword="null"/> for a step
+    /// of no work item's, and where none was given.
+    /// </summary>
+    [JsonIgnore]
+    public string? ItemName => Chosen ? Name : Item is null ? null : Key;
 
     /// <summary>How a work item is said: by its name where it has one, and the instance that first carried it.</summary>
     /// <param name="item">The item, as the run's records keep it.</param>
@@ -1495,9 +1504,9 @@ public sealed record FlowAffectedTests(
 }
 
 /// <summary>
-/// How a unit a work item's test step chose on a leg - or the leg, where the step ran it whole - came out in the newest of
-/// the item's test steps that ran it (<see cref="FlowAffectedTests.Ran"/>): what the gate reads as the item's own result of
-/// a test it selected.
+/// How a unit a work item's test step chose on a leg, or was given by its filter - or the leg, where the step ran it whole -
+/// came out in the newest of the item's test steps that ran it (<see cref="FlowAffectedTests.Ran"/>): what the gate reads as
+/// the item's own result of a test it selected.
 /// </summary>
 /// <param name="Leg">The leg, as the configuration names it.</param>
 /// <param name="Unit">The unit; null where the step ran the leg whole.</param>
@@ -1524,9 +1533,8 @@ public sealed record FlowAffectedRan(
 
     /// <summary>
     /// What <paramref name="line"/> - the line of a leg a work item's test step <paramref name="by"/> ran - ran of what the
-    /// leg chose, each unit or the leg whole, and how each came out, each test of it its run named red with what
-    /// <paramref name="proof"/> made of it, where the proof ended; nothing where the leg chose nothing. The one owner of
-    /// how a leg's line says what its units came to.
+    /// leg chose, each unit or the leg whole, and how each came out (<see cref="Of(Execution.LedgerLine, IReadOnlyList{string}, FlowProof, string)"/>);
+    /// nothing where the leg chose nothing.
     /// </summary>
     /// <param name="line">The leg's line.</param>
     /// <param name="proof">The step's proof of its red legs; null where it made none.</param>
@@ -1535,10 +1543,27 @@ public sealed record FlowAffectedRan(
     {
         ArgumentNullException.ThrowIfNull(line);
 
-        if (line.Affected is not { } chosen)
-        {
-            return [];
-        }
+        return line.Affected is not { } chosen ? [] : Of(line, chosen.Whole ? null : [.. chosen.Units.Select(unit => unit.Name)], proof, by);
+    }
+
+    /// <summary>
+    /// What <paramref name="line"/> - the line of a leg a work item's test step <paramref name="by"/> ran - ran of
+    /// <paramref name="units"/>, each unit, or the leg whole where they are none, and how each came out, each test of it its
+    /// run named red with what <paramref name="proof"/> made of it, where the proof ended. A unit no test its run named red
+    /// is held in passed where every one of them is held in one of the units - else which of them its red tests are of is
+    /// not known, and it is unreported - as the units a leg was given by name, in its runner's filter's language, may not
+    /// be those its red tests are named in. The one owner of how a leg's line says what its units came to.
+    /// </summary>
+    /// <param name="line">The leg's line.</param>
+    /// <param name="units">
+    /// The units it ran: those it chose, or, for a step given its filter's units (<c>filterFrom: named</c>), those it was given;
+    /// <see langword="null"/> where it ran the leg whole.
+    /// </param>
+    /// <param name="proof">The step's proof of its red legs; null where it made none.</param>
+    /// <param name="by">The step.</param>
+    public static IReadOnlyList<FlowAffectedRan> Of(Execution.LedgerLine line, IReadOnlyList<string>? units, FlowProof? proof, string by)
+    {
+        ArgumentNullException.ThrowIfNull(line);
 
         var proved = proof is { Ended: true } ? proof.Legs.FirstOrDefault(leg => string.Equals(leg.Leg, line.Leg, StringComparison.Ordinal)) : null;
         var named = line.Red is { Unknown: null, Tests: [_, ..] } red ? red.Tests.DistinctBy(test => test.Name, StringComparer.Ordinal).ToList() : null;
@@ -1554,21 +1579,26 @@ public sealed record FlowAffectedRan(
         // A leg red with no test named is its own one red test, of every unit it ran.
         IReadOnlyList<FlowAffectedRanTest> itself = line.Verdict == Execution.LegVerdict.Failed && named is null ? [Proved(line.Leg)] : [];
 
-        if (chosen.Whole)
+        if (units is null)
         {
             return [new FlowAffectedRan(line.Leg, null, came, [.. itself, .. (named ?? []).Select(test => Proved(test.Name))], by, default)];
         }
 
+        // Each red test by the unit that holds it, read once.
+        var ran = units.ToHashSet(StringComparer.Ordinal);
+        var heldIn = (named ?? []).Where(test => test.Unit is not null).ToLookup(test => test.Unit!, StringComparer.Ordinal);
+        var placed = named is null || named.All(test => test.Unit is { } unit && ran.Contains(unit));
+
         return
         [
-            .. chosen.Units.Select(unit =>
+            .. units.Distinct(StringComparer.Ordinal).Select(unit =>
             {
-                var held = (named ?? []).Where(test => string.Equals(test.Unit, unit.Name, StringComparison.Ordinal)).ToList();
+                var held = heldIn[unit].ToList();
 
                 return new FlowAffectedRan(
                     line.Leg,
-                    unit.Name,
-                    named is null ? came : held.Count > 0 ? Testing.Affected.AgainOutcomes.Red : Testing.Affected.AgainOutcomes.Passed,
+                    unit,
+                    named is null ? came : held.Count > 0 ? Testing.Affected.AgainOutcomes.Red : placed ? Testing.Affected.AgainOutcomes.Passed : Testing.Affected.AgainOutcomes.Unreported,
                     [.. itself, .. held.Select(test => Proved(test.Name))],
                     by,
                     default);

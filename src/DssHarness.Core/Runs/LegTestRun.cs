@@ -13,6 +13,32 @@ namespace DssHarness.Core.Runs;
 internal static class LegTestRun
 {
     /// <summary>
+    /// <paramref name="request"/> - a leg's tests as its place gives them - with what <paramref name="asked"/> asks of the
+    /// tests of <paramref name="leg"/>: what they leave out and their labels, their shards, the work item's ask, what the
+    /// run's work items kept on that leg, and that leg's red tests to run again. The one owner of what a leg's tests take of
+    /// what the test was asked, here as a host is carried it (<see cref="TestLegs.HostArgumentsFor"/>), so none of it is
+    /// lost on the way.
+    /// </summary>
+    /// <param name="request">The leg's tests, as its place gives them.</param>
+    /// <param name="asked">What the test was asked.</param>
+    /// <param name="leg">The leg, as the configuration names it.</param>
+    internal static TestRequest Asked(TestRequest request, TestLegsRequest asked, string leg)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(asked);
+
+        return request with
+        {
+            Excludes = asked.Excludes,
+            Labels = asked.Labels,
+            Split = asked.Split,
+            Affected = asked.Affected,
+            Together = asked.Together?.Invoke(leg),
+            Again = asked.Again?.Invoke(leg),
+        };
+    }
+
+    /// <summary>
     /// Builds the leg, then tests it. The order is fixed, and a build that did not pass ends the leg
     /// there: tests run against whatever the build left behind, so testing after a failed build
     /// reports on a binary nobody can name.
@@ -41,7 +67,7 @@ internal static class LegTestRun
         var (testProduct, testProductProblem) = leg.ProductFor(leg.BuildDirectory);
         var (given, givenProblem) = leg.BuildGivenTests(config);
 
-        var request = new TestRequest
+        var request = Asked(new TestRequest
         {
             Leg = leg.Name,
             ProgramDirectories = leg.Host.ProgramDirectories,
@@ -64,25 +90,19 @@ internal static class LegTestRun
             HostTestCores = leg.HostSettings.TestCores,
             HostEnvironment = leg.Environment,
             Filters = filters,
-            Excludes = asked.Excludes,
 
             // By the host the dispatching machine named, where this machine runs a leg for another: a host
             // reached through a transport runs it in a copy of its own.
             InCopy = leg.InCopy,
-            Labels = asked.Labels,
             Emulated = leg.Emulated,
             Time = work.Time,
-            Split = asked.Split,
-            Affected = asked.Affected,
-            Together = asked.Together?.Invoke(leg.Name),
-            Again = asked.Again?.Invoke(leg.Name),
             Turns = work.Turns,
             GrantShards = work.GrantShards,
             AdmitUnit = work.AdmitUnit,
             Memory = work.Memory,
             Progress = work.Progress,
             Chose = work.Chose,
-        };
+        }, asked, leg.Name);
 
         // Refused before the build rather than after it: everything the command is made from is known now.
         tests.Check(config, request);

@@ -712,6 +712,50 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// A failure a report names by no test - a source file that failed of itself, none of its tests red - is a red test by
+    /// that file where its runner lists it so, as jest's is; where its runner lists it by no name, as Mocha's hook's, it is
+    /// no red test, for nothing can run it again by its name, and it leaves which tests are red not known: run whole, in
+    /// shards, or by the whole command its shards are held to alike.
+    /// </summary>
+    /// <param name="byNoName">Whether its runner lists the failed file by no name.</param>
+    /// <param name="how">How the leg runs: whole, in two shards, or in two shards that pass, held to its whole command (proved), which alone fails.</param>
+    /// <param name="red">The red tests its line keeps, each by its name and the shard that ran it, by a <c>|</c>.</param>
+    [Theory]
+    [InlineData(false, "whole", "suite.test.js@")]
+    [InlineData(false, "shards", "suite.test.js@1|suite.test.js@2")]
+    [InlineData(false, "proved", "suite.test.js@")]
+    [InlineData(true, "whole", "")]
+    [InlineData(true, "shards", "")]
+    [InlineData(true, "proved", "")]
+    public async Task AFailureAReportNamesByNoTest_IsARedTestOnlyWhereItsRunnerListsItByAName(bool byNoName, string how, string red)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1))) { JestSource = "suite.test.js", JestFileFails = how != "proved", Results = how == "whole" ? ["{resultsDir}/report.json"] : null };
+
+        kit.Strategy.Reports = "*.json";
+        kit.Strategy.ListsLoadedByNoName = byNoName;
+
+        if (how == "proved")
+        {
+            kit.During = process => kit.JestFileFails = process == "whole";
+            kit.Exits = process => process == "whole" ? 1 : 0;
+        }
+        else
+        {
+            kit.Exits = _ => 1;
+        }
+
+        var result = await kit.RunAsync(how switch { "whole" => null, "shards" => new ShardSplit(2), _ => new ShardSplit(2, null, Proves: true) });
+
+        Assert.Equal(LegVerdict.Failed, result.Entry.Verdict);
+        Assert.Equal(
+            red.Split('|', StringSplitOptions.RemoveEmptyEntries),
+            result.Entry.Red!.Tests.Select(test => $"{test.Name}@{test.Shard?.ToString(System.Globalization.CultureInfo.InvariantCulture)}"));
+        Assert.Equal(
+            byNoName ? "its report names a failure by no test its runner can be given, 'suite.test.js' of 'suite.test.js', so which of its tests are red is not known" : null,
+            result.Entry.Red.Unknown);
+    }
+
+    /// <summary>
     /// Run alone, a shard is the one every machine that runs one of them deals it as: by counts, whatever this machine once
     /// timed, and named of as many as were asked for. It is one process, whatever else the leg's tests are.
     /// </summary>
@@ -2513,6 +2557,9 @@ public sealed class ShardedTestsTests
         /// </summary>
         public string? JestSource { get; set; }
 
+        /// <summary>Whether jest's report says its one source file failed of itself, none of its tests failing: it could not load, or a hook threw.</summary>
+        public bool JestFileFails { get; set; }
+
         /// <summary>
         /// Whether its runner also merges each process's report into <c>merged</c> under its results directory, as
         /// <c>dotnet test</c> does where two or more applications left one (the 11.0.100 SDK): the merge repeats them.
@@ -2743,16 +2790,7 @@ public sealed class ShardedTestsTests
                 var cases = reported.Select(test => $"<testcase name=\"{System.Security.SecurityElement.Escape(test)}\"{(Times(test) is { } time ? $" time=\"{time}\"" : string.Empty)}{(Skips(test) ? "><skipped/></testcase>" : Fails(test) ? "><failure message=\"broke\"/></testcase>" : "/>")}\n");
 
                 var written = JestSource is { } source
-                    ? new JsonObject
-                    {
-                        ["testResults"] = new JsonArray(new JsonObject
-                        {
-                            ["name"] = source,
-                            ["startTime"] = 0,
-                            ["endTime"] = 1000,
-                            ["assertionResults"] = new JsonArray([.. reported.Select(test => (JsonNode)new JsonObject { ["fullName"] = test, ["status"] = Skips(test) ? "pending" : "passed", ["duration"] = 100 })]),
-                        }),
-                    }.ToJsonString()
+                    ? new JsonObject { ["testResults"] = new JsonArray(JestFile(source, reported)) }.ToJsonString()
                     : $"<testsuites>\n<testsuite name=\"all\">\n{string.Concat(cases)}</testsuite>\n</testsuites>\n";
 
                 if (Written(written) is { } report)
@@ -2781,6 +2819,25 @@ public sealed class ShardedTestsTests
         }
 
         public string? FindExecutable(string command) => command;
+
+        /// <summary>The one source file of jest's report its processes write, holding <paramref name="reported"/>: failed of itself where <see cref="JestFileFails"/> says so.</summary>
+        private JsonObject JestFile(string source, IReadOnlyList<string> reported)
+        {
+            var file = new JsonObject
+            {
+                ["name"] = source,
+                ["startTime"] = 0,
+                ["endTime"] = 1000,
+                ["assertionResults"] = new JsonArray([.. reported.Select(test => (JsonNode)new JsonObject { ["fullName"] = test, ["status"] = Skips(test) ? "pending" : "passed", ["duration"] = 100 })]),
+            };
+
+            if (JestFileFails)
+            {
+                file["status"] = "failed";
+            }
+
+            return file;
+        }
 
         public void Dispose() => _temp.Dispose();
 
@@ -2994,7 +3051,10 @@ public sealed class ShardedTestsTests
 
         public ShardRun? Whole(SplitTests tests, ShardRun run) => WholeMade(run);
 
-        public IEnumerable<string> ListedAs(ReportedTest test) => [UnitOf(test.Full)];
+        public IEnumerable<string> ListedAs(ReportedTest test) => test.Loaded && ListsLoadedByNoName ? [] : [UnitOf(test.Full)];
+
+        /// <summary>Whether its runner lists a report's word that a file was loaded by no name, as Mocha lists a hook's failure: no test it can be given.</summary>
+        public bool ListsLoadedByNoName { get; set; }
 
         public string? Otherwise(SplitTests tests, TestListing listing, ShardRun run) => Did(run);
 

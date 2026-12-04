@@ -537,4 +537,59 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal(("items[0].verify", entry.At), (ran.By, ran.At));
         Assert.NotEqual(default, ran.At);
     }
+
+    /// <summary>
+    /// How the units a work item's step was given by its filter came out joins the entry it kept them in as it started,
+    /// under the key it filled - the item, its units and the engine's keeper and time kept - so the gate reads the item's own
+    /// result of them; a step that kept no units under its key - its filterWhen read false, so it ran every test - keeps
+    /// none there, and makes no entry of its own.
+    /// </summary>
+    [Fact]
+    public async Task HowTheUnitsAStepWasGivenCameOut_JoinsTheEntryItKeptThemIn_AndNoneIsMadeWhereItKeptNone()
+    {
+        var definition = Parse("""
+            name: flow
+            inputs:
+              - name: finalTests
+                default: 'all'
+            steps:
+              - name: plan
+                type: orient
+              - name: items
+                forEach: plan.list
+                dependsOn: [plan]
+                steps:
+                  - name: given
+                    type: test
+                    filter: [A.1]
+                    affected: 'a'
+                  - name: whole
+                    type: test
+                    dependsOn: [given]
+                    filterFrom: changes
+                    filterWhen: "input.finalTests == 'affected'"
+                    affected: 'b'
+            """);
+        static FlowAffectedTests Came(string key) => new(key, [], "someone.else", default) { Ran = [new FlowAffectedRan("native", "A.1", AgainOutcomes.Passed, [], "someone.else", default)] };
+
+        var records = new Snapshots();
+        var runner = new FakeRunner()
+            .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"list": ["a"]}""")))
+            .On("given", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Affected = Came("a") })
+            .On("whole", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Affected = Came("b") });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
+
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.RunAsync(TestContext.Current.CancellationToken)).Status);
+
+        var kept = records.Affected[^1];
+
+        Assert.Equal(["a", "items[0]"], kept.Select(entry => entry.Key));
+        Assert.Equal(["A.1"], kept[0].Units);
+        Assert.Equal(((string?)"items[0]", "items[0].given"), (kept[0].Item, kept[0].By));
+
+        var ran = Assert.Single(kept[0].Ran);
+
+        Assert.Equal(("native", (string?)"A.1", AgainOutcomes.Passed, "items[0].given", kept[0].At), (ran.Leg, ran.Unit, ran.Came, ran.By, ran.At));
+        Assert.Empty(kept[1].Ran);
+    }
 }

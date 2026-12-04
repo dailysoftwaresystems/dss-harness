@@ -397,7 +397,7 @@ public sealed class TestService(
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(request);
 
-        var (settings, invocation, cores, command, counter, paths, resultsIn, sharded, named) = Command(config, request, built: true);
+        var (settings, invocation, cores, command, counter, paths, resultsIn, sharded, named, listed) = Command(config, request, built: true);
 
         if (request.Build is not null && DotnetTest.IsNotHeld(invocation))
         {
@@ -798,7 +798,7 @@ public sealed class TestService(
         // part's own reports in shards, read as each shard's were; in one process, the reports of each test its results name.
         // And of a run again, whatever it came to, how each red test it asked of came out, read from the same reports.
         var read = split is null && processes.Count > 0 && (reached.Verdict == LegVerdict.Failed || request.Again is not null)
-            ? ReadReports(ResultsRead(), paths.ResultsDirectory!, working, request.Again?.Names)
+            ? ReadReports(ResultsRead(), paths.ResultsDirectory!, working, request.Again?.Names, TestShardStrategies.Serving(_strategies, listed()) is [var serving] ? serving : null)
             : ((LegRed Red, IReadOnlyDictionary<string, string> Came)?)null;
         var redTests = reached.Verdict != LegVerdict.Failed ? null
             : split is null ? read?.Red ?? new LegRed([], LegRed.NoReport)
@@ -847,20 +847,26 @@ public sealed class TestService(
     /// test one says red, by its name, its source named as its runner names it from where its tests start; and what each
     /// says of each test a run again asks of (<see cref="AgainOutcomes.Tell"/>). A file that names no test - a compiler's
     /// log beside the tests' report - is none of them; one that names tests and could not be read whole says which tests are
-    /// red is not known whole; and where none names a test, the leg's tests write no report the harness reads, and which are
-    /// red is not known (<see cref="LegRed.NoReport"/>).
+    /// red is not known whole, as one that names a failure by no test its runner can be given does; and where none names a
+    /// test, the leg's tests write no report the harness reads, and which are red is not known (<see cref="LegRed.NoReport"/>).
     /// </summary>
     /// <param name="reports">The files its results name, whole.</param>
     /// <param name="results">The leg's results directory, which none is read through a link below.</param>
     /// <param name="start">Where the leg's tests start, which a source file a report names is named from.</param>
     /// <param name="asked">The names of the red tests a run again asks of; <see langword="null"/> where none.</param>
-    private (LegRed Red, IReadOnlyDictionary<string, string> Came) ReadReports(IReadOnlyList<string> reports, string results, string start, IReadOnlySet<string>? asked)
+    /// <param name="strategy">
+    /// The one strategy that serves the leg's runner, which says of a report's red words which are failures named by no test
+    /// it can be given (<see cref="LegRed.Unnamed"/>): those are no red test, and leave which are red not known whole.
+    /// <see langword="null"/> where none does.
+    /// </param>
+    private (LegRed Red, IReadOnlyDictionary<string, string> Came) ReadReports(IReadOnlyList<string> reports, string results, string start, IReadOnlySet<string>? asked, ITestShardStrategy? strategy)
     {
         var red = new List<LegRedTest>();
         var came = new Dictionary<string, string>(StringComparer.Ordinal);
         var sources = new SourceFiles(_fileSystem, start);
         var named = false;
         string? unknown = null;
+        string? unnamedFirst = null;
 
         foreach (var report in reports)
         {
@@ -876,9 +882,20 @@ public sealed class TestService(
                         names = true;
                         AgainOutcomes.Tell(came, asked, test);
 
-                        if (test.Red)
+                        if (!test.Red)
                         {
-                            red.Add(LegRedTest.Of(test.Source is { } source ? test with { Source = sources.Name(source) } : test));
+                            return;
+                        }
+
+                        var told = test.Source is { } source ? test with { Source = sources.Name(source) } : test;
+
+                        if (LegRed.Unnamed(told, strategy) is { } unnamed)
+                        {
+                            unnamedFirst ??= unnamed;
+                        }
+                        else
+                        {
+                            red.Add(LegRedTest.Of(told));
                         }
                     });
             }
@@ -896,7 +913,7 @@ public sealed class TestService(
             }
         }
 
-        return (new LegRed(red, named ? unknown : LegRed.NoReport), came);
+        return (new LegRed(red, named ? unknown ?? unnamedFirst : LegRed.NoReport), came);
     }
 
     /// <summary>
@@ -1267,9 +1284,10 @@ public sealed class TestService(
     /// The settings, invocation, core count, command, count pattern and leg paths <paramref name="request"/> runs its
     /// tests with, refused wherever the run could not start as asked - with the command again for a process whose results
     /// go elsewhere, on fewer cores; where the tests are split or chosen among, what they are listed as; and, where a work
-    /// item's changes choose among them and units are named for it, what those units are listed as. Every one of them is
-    /// the leg's command as its tests run (<c>AsRun</c>): with what its settings leave out - its excludes, a host's own, its
-    /// labels - so the tests are listed, judged, given units and run by the one command.
+    /// item's changes choose among them and units are named for it, what those units are listed as; and the tests as a
+    /// strategy reads them however they run, which says what strategy serves their runner. Every one of them is the leg's
+    /// command as its tests run (<c>AsRun</c>): with what its settings leave out - its excludes, a host's own, its labels -
+    /// so the tests are listed, judged, given units and run by the one command.
     /// </summary>
     /// <param name="config">The whole configuration.</param>
     /// <param name="request">The leg, and what was asked of its tests.</param>
@@ -1279,7 +1297,7 @@ public sealed class TestService(
     /// is refused where none ever does; the command made then is never started.
     /// </param>
     /// <exception cref="HarnessException">The tests could not be run as asked.</exception>
-    private (TestConfig Settings, ResolvedTestInvocation Invocation, CoreCount Cores, TestCommand Command, Regex? Counter, LegPaths Paths, Func<string, int, TestCommand> ResultsIn, SplitTests? Sharded, Func<SplitTests>? Named) Command(
+    private (TestConfig Settings, ResolvedTestInvocation Invocation, CoreCount Cores, TestCommand Command, Regex? Counter, LegPaths Paths, Func<string, int, TestCommand> ResultsIn, SplitTests? Sharded, Func<SplitTests>? Named, Func<SplitTests> Listed) Command(
         HarnessConfig config,
         TestRequest request,
         bool built)
@@ -1420,7 +1438,7 @@ public sealed class TestService(
             : [];
         Func<SplitTests>? named = names.Count > 0 ? () => Listing($"{ShardedTests.Listing}-named", names) : null;
 
-        return (settings, invocation, cores, command, counter, paths, ResultsIn, sharded, named);
+        return (settings, invocation, cores, command, counter, paths, ResultsIn, sharded, named, () => sharded ?? Listing(ShardedTests.Listing, request.Filters));
     }
 
     /// <summary>

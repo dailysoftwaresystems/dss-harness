@@ -3104,7 +3104,11 @@ itself is the one red test (its build), any unit of the leg (`RedProof.UnitsSour
 that item's own run (`FlowAffectedTests.RanOf`): each item's test step keeps under its entry how each unit each leg ran
 came out (`FlowAffectedTests.Ran`, `FlowAffectedRan.Of` from the leg's line and the step's proof, its keeper and time the
 engine's in `KeepChosen`), merged by leg and unit with the newest kept, so the gate reads the newest of the item's own
-results, a red test with its verdict. A test each of whose selectors passed it in its own run is red only in the combined
+results, a red test with its verdict. A step of the item given its filter's units (`filterFrom: named`) keeps how each
+came out in the entry it kept them in, under the key it filled (`TestStepRunner.KeptUnder`), and nowhere where it kept
+none; a unit given by name, its runner's filter's language, passed only where every red test its run named is held in
+one of the units given, else it is unreported. The item is named as its steps filled their `affected`
+(`FlowAffectedTests.ItemName`). A test each of whose selectors passed it in its own run is red only in the combined
 code (`FlowProofTest.CombinedOnly`); one no item selected says so. Each selector whose folded changes the tree holds is
 then tried as a candidate is at an item's step, in the main tree's copy, and named only where it alone is needed
 (`RedProof.OwnerOf`); two needed and neither is named. A record of release 0.7.2 keeps no own results and reads as it is.
@@ -15063,7 +15067,13 @@ and the shard that ran it, the whole command's with none; a leg run in one proce
 its results name, a file that names no test - a compiler's log beside them - none of them. Where
 which tests are red is not known whole, `LegRed.Unknown` says why - no report of each test the
 harness reads (`LegRed.NoReport`), a report that could not be read whole, a unit a shard did not
-report whole - never that none was. The leg's red tests are listed beneath the table, and `--json`
+report whole, a failure a report names by no test its runner can be given - never that none was. That
+last is a source file's red word its leg's runner lists by no name, as Mocha's for a hook that threw
+(`MochaShards.ListedAs` lists none): it is no red test, for nothing can run it again by its name and the
+tests the hook stood before did not run, so a proof takes its leg whole (`LegRed.Unnamed`, the one owner,
+read by the shards', the whole command's and one process's readers alike, each with the one strategy
+that serves the leg). A jest or Dart file's own failure is listed by its file, and stays a red test.
+The leg's red tests are listed beneath the table, and `--json`
 carries them as `red`: `tests`, each one's `name`, `class`, `source` and `project` as its report named
 it - its source named as its runner names it from where the leg's tests start, so a copy of the tree
 elsewhere names it alike - its `unit` and its `shard`, and `unknown`; a host's line carries them back as

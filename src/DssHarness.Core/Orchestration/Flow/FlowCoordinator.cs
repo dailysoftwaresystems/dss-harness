@@ -10218,7 +10218,8 @@ public sealed class FlowCoordinator
 
         // What a work item's test step chose of its tests is the item's, however the step then ends - red, skipped for
         // choosing nothing, or brought to rest by a plan update that takes the item back, whose undo is still its change:
-        // kept under the item, merged and never smaller.
+        // kept under the item, merged and never smaller; and how the units a step of it was given came out, under the key
+        // it kept them in.
         if (result.Affected is { } chosen)
         {
             KeepChosen(instance, chosen);
@@ -17269,13 +17270,20 @@ public sealed class FlowCoordinator
 
     /// <summary>
     /// Keeps what <paramref name="by"/>, a work item's test step, chose under its item in the run's record of affected tests
-    /// (<see cref="Keep"/>). Its keeper and time are the engine's, and so are those of each result it kept of a unit
-    /// (<see cref="FlowAffectedTests.Ran"/>).
+    /// (<see cref="Keep"/>) - or how the units it was given by its filter came out, joined to the entry it kept them in under
+    /// the key it filled as it started (<see cref="KeepUnits"/>), and kept nowhere where it kept none there: one whose
+    /// filterWhen read false ran every test, and kept no units. Its keeper and time are the engine's, and so are those of
+    /// each result it kept of a unit (<see cref="FlowAffectedTests.Ran"/>).
     /// </summary>
     /// <param name="by">The step that chose.</param>
-    /// <param name="chosen">What it chose, under its item.</param>
+    /// <param name="chosen">What it chose, under its item; or how what it was given came out, under the key it filled.</param>
     private void KeepChosen(FlowInstance by, FlowAffectedTests chosen)
     {
+        if (chosen.Item is null && EntryAt(chosen.Key) < 0)
+        {
+            return;
+        }
+
         var now = _clock.GetUtcNow();
 
         Keep(chosen with { By = by.Id, At = now, Ran = [.. chosen.Ran.Select(ran => ran with { By = by.Id, At = now })] });
