@@ -51,6 +51,13 @@ public sealed record LegRunResult(
     public OutcomeCause Cause { get; init; }
 
     /// <summary>
+    /// Whether the run's runner, or a run check of it, writes the tree its legs work in, as the configuration they ran with
+    /// declares it (<see cref="Configuration.HarnessConfig.WritingRunners"/>): said by a run of a runner, the one owner of
+    /// that decision (<see cref="Application.Legs.RunnerLegs"/>); false for every other command, whose work writes no tree.
+    /// </summary>
+    public bool WritesTheTree { get; init; }
+
+    /// <summary>
     /// The answer a command gives of this run: asked for data, the ledger is the whole of standard output whatever
     /// ended the run; as text, a table of what reached a verdict and the line it ends on.
     /// </summary>

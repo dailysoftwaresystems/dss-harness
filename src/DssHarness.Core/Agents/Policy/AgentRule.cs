@@ -6,7 +6,10 @@ namespace DssHarness.Core.Agents.Policy;
 /// <summary>The kind of action a rule refuses.</summary>
 public enum AgentRuleVerb
 {
-    /// <summary>A command, refused by its program and arguments: <c>Run(git push *)</c>.</summary>
+    /// <summary>
+    /// A command, refused by its program and arguments: <c>Run(git push *)</c> - the policy's own rules of commands alone.
+    /// No agent runs a command, so a declared one is refused where its file is read (<see cref="AgentRule.IsRetired"/>).
+    /// </summary>
     Run,
 
     /// <summary>A write, refused by the path it writes: <c>Write(.github/**)</c>.</summary>
@@ -22,15 +25,18 @@ public enum AgentRuleVerb
 
 /// <summary>
 /// One restriction rule, read once and matched against many actions: a rule is one string, its verb
-/// and its pattern in parentheses - <c>Run(git push *)</c>, <c>Write(.github/**)</c>,
-/// <c>Read(secrets/**)</c>.
+/// and its pattern in parentheses - <c>Write(.github/**)</c>, <c>Read(secrets/**)</c>,
+/// <c>Web(pastebin.com)</c>.
 /// </summary>
 /// <remarks>
 /// <para>
-/// A <c>Run</c> pattern is a command prefix: words separated by spaces, compared with the command's
-/// own words in turn, where a trailing <c>*</c> stands for any arguments - the bare command too, for
-/// a command run with none is still that command. A <c>*</c> anywhere else is refused: a rule that
-/// matches a command's middle would have to be read against arguments the command has not reached.
+/// A <c>Run</c> rule is the policy's own alone: no agent runs a command, so one a configuration, a
+/// definition or a workflow declares is refused where its file is read, saying to delete it
+/// (<see cref="IsRetired"/>). Its pattern is a command prefix: words separated by spaces, compared with
+/// the command's own words in turn, where a trailing <c>*</c> stands for any arguments - the bare
+/// command too, for a command run with none is still that command. A <c>*</c> anywhere else is refused:
+/// a rule that matches a command's middle would have to be read against arguments the command has not
+/// reached.
 /// </para>
 /// <para>
 /// A <c>Write</c> and <c>Read</c> pattern is a path pattern as <see cref="GlobPattern"/> reads it -
@@ -65,14 +71,33 @@ public sealed class AgentRule
     public string Text => $"{Verb}({Pattern})";
 
     /// <summary>
-    /// Why <paramref name="rule"/> is no rule this tool reads, or <see langword="null"/> where it is:
-    /// the sentence a configuration or a definition is refused with, whole.
+    /// Why <paramref name="rule"/> is no rule a configuration, a definition or a workflow may declare, or
+    /// <see langword="null"/> where it is one: the sentence the file is refused with, whole - a <c>Run</c> rule among them,
+    /// which no agent's command is left to meet (<see cref="IsRetired"/>).
     /// </summary>
-    public static string? Problem(string? rule)
+    public static string? Problem(string? rule) => Problem(rule, declared: true);
+
+    /// <summary>
+    /// Whether <paramref name="rule"/> is a <c>Run</c> rule: one an earlier release read, which this one refuses where it is
+    /// declared - no agent runs a command - and drops from a run an earlier release froze, never applied.
+    /// </summary>
+    public static bool IsRetired(string? rule)
+    {
+        var text = rule?.Trim() ?? string.Empty;
+        var open = text.IndexOf('(');
+
+        return open > 0 && string.Equals(text[..open].Trim(), nameof(AgentRuleVerb.Run), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Why <paramref name="rule"/> is no rule this tool reads, or <see langword="null"/> where it is: a <c>Run</c> rule
+    /// refused as retired where it is <paramref name="declared"/>, and read where it is the policy's own.
+    /// </summary>
+    private static string? Problem(string? rule, bool declared)
     {
         if (string.IsNullOrWhiteSpace(rule))
         {
-            return "a rule is one string, its verb and its pattern in parentheses: Run(git push *), Write(.github/**), Read(secrets/**)";
+            return "a rule is one string, its verb and its pattern in parentheses: Write(.github/**), Read(secrets/**), Web(pastebin.com)";
         }
 
         var text = rule.Trim();
@@ -80,20 +105,26 @@ public sealed class AgentRule
 
         if (open <= 0 || !text.EndsWith(')'))
         {
-            return $"'{text}' is no rule this tool reads: a rule is one string, its verb and its pattern in parentheses - Run(git push *), Write(.github/**), Read(secrets/**)";
+            return $"'{text}' is no rule this tool reads: a rule is one string, its verb and its pattern in parentheses - Write(.github/**), Read(secrets/**), Web(pastebin.com)";
         }
 
         var verb = text[..open].Trim();
         var pattern = text[(open + 1)..^1].Trim();
 
+        // Said before its pattern is read: a retired rule is deleted, whatever its pattern says.
+        if (declared && IsRetired(text))
+        {
+            return $"'{text}' is no longer read: no agent runs a command - the leg tools run only what config.json declares; delete the rule";
+        }
+
         if (pattern.Length == 0)
         {
-            return $"'{text}' names no pattern: Run(git push *), Write(.github/**) and Read(secrets/**) each name one";
+            return $"'{text}' names no pattern: Write(.github/**), Read(secrets/**) and Web(pastebin.com) each name one";
         }
 
         if (!Enum.TryParse<AgentRuleVerb>(verb, ignoreCase: false, out _))
         {
-            return $"'{text}' is no rule this tool reads: the verbs are Run, Write, Read and Web";
+            return $"'{text}' is no rule this tool reads: the verbs are Write, Read and Web";
         }
 
         var parsed = Enum.Parse<AgentRuleVerb>(verb);
@@ -137,11 +168,14 @@ public sealed class AgentRule
         return null;
     }
 
-    /// <summary>Reads <paramref name="rule"/> into a matcher.</summary>
-    /// <exception cref="HarnessException"><paramref name="rule"/> is no rule this tool reads, said by <see cref="Problem"/>.</exception>
+    /// <summary>
+    /// Reads <paramref name="rule"/> into a matcher: the policy's own <c>Run</c> rules of commands among them, and every rule
+    /// a step's ground holds - each declared one held to <see cref="Problem(string?)"/> where its file was read.
+    /// </summary>
+    /// <exception cref="HarnessException"><paramref name="rule"/> is no rule this tool reads.</exception>
     public static AgentRule Parse(string rule)
     {
-        if (Problem(rule) is { } problem)
+        if (Problem(rule, declared: false) is { } problem)
         {
             throw new HarnessException(HarnessExit.ConfigInvalid, problem);
         }

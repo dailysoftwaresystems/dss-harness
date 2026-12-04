@@ -1881,14 +1881,18 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         return inner.DiffAsync(directory, from, to, paths, shows, line, Token(cancellationToken));
     }
 
-    public Task<IReadOnlyList<GitBlameLine>> BlameAsync(
+    public Task BlameAsync(
         string directory,
         string commit,
         string path,
         long? start,
         long? end,
+        Func<GitBlameLine, CancellationToken, Task> each,
         CancellationToken cancellationToken = default)
-        => Call(() => inner.BlameAsync(directory, commit, path, start, end, Token(cancellationToken)));
+    {
+        BeforeEveryCall?.Invoke();
+        return inner.BlameAsync(directory, commit, path, start, end, each, Token(cancellationToken));
+    }
 
     public Task<IReadOnlyList<GitName>> ListDirectoriesAtCommitAsync(
         string directory,

@@ -20,11 +20,11 @@ public sealed class RunnerConfig
     public string? Description { get; init; }
 
     /// <summary>
-    /// Legs this runner executes against when <c>--legs</c> names none, or <see langword="null"/> for every
-    /// declared leg. Given empty in the file, it is refused when the file is read, rather than read as every leg;
-    /// a list a caller builds empty reads as left out.
+    /// The legs this runner runs on - all of them when <c>--legs</c> names none, and those it names among them, any
+    /// other refused - or <see langword="null"/> for every declared leg. Given empty in the file, it is refused when
+    /// the file is read, rather than read as every leg; a list a caller builds empty reads as left out.
     /// </summary>
-    [Description("the legs it runs when --legs names none; absent, every leg")]
+    [Description("the legs it runs on: all of them where --legs names none, --legs naming among them; absent, every leg")]
     public List<string>? Legs { get; init; }
 
     /// <summary>

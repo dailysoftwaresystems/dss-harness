@@ -43,7 +43,7 @@ public sealed partial class RunnerLegsTests
         var runs = new ChainedRuns(new Dictionary<string, string>(StringComparer.Ordinal));
         var toolchains = new CMakeToolchainReader(new PhysicalFileSystem(FilePermissionsFactory.Create()));
 
-        var confirmed = await RunnerLegs.ConfirmAsync(runs, toolchains, config, work, "a", built: true, ["probe"], Token);
+        var confirmed = await RunnerLegs.ConfirmAsync(runs, toolchains, config, work, "a", built: true, ["probe"], InputsGivenBy.Person, Token);
 
         Assert.True(confirmed.Success);
         Assert.Same(admit, Assert.Single(runs.Ran).AdmitUnit);

@@ -26,7 +26,7 @@ public sealed partial class AgentToolRuntimeTests
         try
         {
             var runtime = Open(
-                commands: AgentCommandSettings.Default with { KeepEnvironment = [$"{tag}_TOKEN"] },
+                child: AgentChildSettings.Default with { KeepEnvironment = [$"{tag}_TOKEN"] },
                 withheld: [$"{tag}_APPOINTED"],
                 self: Echoing([.. names, AgentChildEnvironment.AgentMarker]));
 

@@ -704,6 +704,36 @@ public sealed class WorkflowFileParserTests
     }
 
     /// <summary>
+    /// A step's restrictions are held where the file is read, as agentPolicy's are where config.json is: a Run(...) rule -
+    /// retired, for no agent runs a command - and a rule that does not read are each refused at their line, and a rule
+    /// that reads beside them is not.
+    /// </summary>
+    [Fact]
+    public void AStepsRestrictionThatDoesNotRead_IsRefusedWhereTheFileIsRead()
+    {
+        var problems = Problems(
+            """
+            name: default
+            steps:
+              - name: plan
+                type: reason
+                prompt: prompts/plan.md
+                outputs: schemas/plan.schema.json
+                restrictions:
+                  - Read(secrets/**)
+                  - Run(git push *)
+                  - Fly(away)
+            """);
+
+        Assert.Equal(
+            [
+                "line 9, column 9: one entry of 'plan.restrictions': 'Run(git push *)' is no longer read: no agent runs a command - the leg tools run only what config.json declares; delete the rule",
+                "line 10, column 9: one entry of 'plan.restrictions': 'Fly(away)' is no rule this tool reads: the verbs are Write, Read and Web",
+            ],
+            problems);
+    }
+
+    /// <summary>
     /// A shard-form step's leg, shards and form are each read as the expression it is - its shards too, which a test step
     /// gives as a number - and it is refused without any of them, or without the agent whose configuration holds the form.
     /// </summary>

@@ -6,10 +6,11 @@ using DssHarness.Core.Processes;
 namespace DssHarness.Core.Orchestration;
 
 /// <summary>
-/// The sessions and groups one operation's sweeps ended (<see cref="ChildSessions.SweepAsync(OrchestratorLayout, string)"/>), and the one writer of what its
-/// documents say of them: <c>ended</c>, written into every document the operation answers with - its own, and the
-/// stopped form of it where it stopped or threw after a sweep - by its session, so no command over an orchestrator, one
-/// added later included, answers without it.
+/// The sessions and groups one operation's sweeps ended (<see cref="ChildSessions.SweepAsync(OrchestratorLayout, string)"/>,
+/// and a side-task's, <see cref="ChildSessions.SweepAsync(Agents.SideTasks.SideTaskLayout, string)"/>), and the one writer
+/// of what its documents say of them: <c>ended</c>, written into every document the operation answers with - its own, and
+/// the stopped form of it where it stopped or threw after a sweep - by its session, so no command over an orchestrator or
+/// a side-task, one added later included, answers without it.
 /// </summary>
 /// <remarks>
 /// One per operation, as every service of an operation is. Where a sweep ended nothing, no document has <c>ended</c>, and
@@ -51,9 +52,10 @@ public sealed class EndedChildSessions : IDocumentFacts
     /// <inheritdoc/>
     /// <remarks>
     /// One object per session or process group: its <c>orchestrator</c>, its <c>agent</c> (null for a step no agent owns),
-    /// its <c>step</c>, its <c>session</c> (the leader's id, a group's as a session's), whether it was a <c>group</c> - of
-    /// what a machine step's legs start - its <c>program</c>, the <c>owner</c> that had gone, and what of it was
-    /// <c>unreached</c> (null where everything in it was).
+    /// its <c>step</c> - or, for one a side-task's leg tools left, its <c>sideTask</c> in place of those three - its
+    /// <c>session</c> (the leader's id, a group's as a session's), whether it was a <c>group</c> - of what a machine step's
+    /// legs start - its <c>program</c>, the <c>owner</c> that had gone, and what of it was <c>unreached</c> (null where
+    /// everything in it was).
     /// </remarks>
     public void WriteInto(JsonObject document)
     {
@@ -63,17 +65,16 @@ public sealed class EndedChildSessions : IDocumentFacts
 
         foreach (var session in All)
         {
-            list.Add(new JsonObject
-            {
-                ["orchestrator"] = session.Orchestrator,
-                ["agent"] = session.Agent,
-                ["step"] = session.Step,
-                ["session"] = session.Session,
-                ["group"] = session.Group,
-                ["program"] = session.Program,
-                ["owner"] = session.Owner,
-                ["unreached"] = session.Unreached,
-            });
+            var entry = session.SideTask is { } task
+                ? new JsonObject { ["sideTask"] = task }
+                : new JsonObject { ["orchestrator"] = session.Orchestrator, ["agent"] = session.Agent, ["step"] = session.Step };
+
+            entry["session"] = session.Session;
+            entry["group"] = session.Group;
+            entry["program"] = session.Program;
+            entry["owner"] = session.Owner;
+            entry["unreached"] = session.Unreached;
+            list.Add(entry);
         }
 
         document[Member] = list;

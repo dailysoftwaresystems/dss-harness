@@ -160,7 +160,7 @@ public sealed partial class HelpTests
                 + "it begins and laid in pages as every long answer is: the step's first message holds its first page, an index "
                 + $"of the pages each part of it is on, and how read_result with id '{DssHarness.Core.Agents.Runtime.KeptResults.ContinuationId}' gives every page of it; "
                 + $"what it reads is copied to the step's own {DssHarness.Core.Orchestration.OrchestratorLayout.HandedDirectoryName}/{DssHarness.Core.Agents.AgentContinuation.CopiesFolder}/, "
-                + "which the tool alone writes and the agent reads, never where its commands write. The keys of "
+                + "which the tool alone writes and the agent reads, never where it writes. The keys of "
                 + "agentContext.continuation that once bounded it are retired and refused, naming what replaces them",
             prose,
             StringComparison.Ordinal);

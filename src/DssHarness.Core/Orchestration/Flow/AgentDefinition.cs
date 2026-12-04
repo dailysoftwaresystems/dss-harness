@@ -164,7 +164,7 @@ public static class AgentDefinitionParser
                     break;
 
                 case "restrictions":
-                    restrictions.AddRange(ListOf(value, "restrictions", null, problems));
+                    restrictions.AddRange(ListOf(value, "restrictions", null, problems, Agents.Policy.AgentRule.Problem));
                     break;
             }
         }
@@ -282,8 +282,12 @@ public static class AgentDefinitionParser
         return amount;
     }
 
-    /// <summary>A list of names, each of <paramref name="known"/> where it is given, none written twice; empty where the value does not read.</summary>
-    private static IEnumerable<string> ListOf(YamlNode node, string what, IReadOnlyList<string>? known, List<string> problems)
+    /// <summary>
+    /// A list of names, each of <paramref name="known"/> where it is given, none written twice, and each one
+    /// <paramref name="refused"/> says nothing against where it is given - a restriction a definition may declare
+    /// (<see cref="Agents.Policy.AgentRule.Problem(string?)"/>), read where the file is; empty where the value does not read.
+    /// </summary>
+    private static IEnumerable<string> ListOf(YamlNode node, string what, IReadOnlyList<string>? known, List<string> problems, Func<string, string?>? refused = null)
     {
         if (node is not YamlSequenceNode sequence)
         {
@@ -318,6 +322,12 @@ public static class AgentDefinitionParser
             if (string.IsNullOrWhiteSpace(name))
             {
                 problems.Add(YamlReading.At(item, $"'{what}' holds a name that is blank"));
+                continue;
+            }
+
+            if (refused?.Invoke(name) is { } problem)
+            {
+                problems.Add(YamlReading.At(item, $"'{what}': {problem}"));
                 continue;
             }
 

@@ -27,7 +27,7 @@ public sealed class AgentDefinitionTests
             capabilities: [read, run]
             writes: false
             restrictions:
-              - Run(git push *)
+              - Write(.github/**)
             ---
             You do the work.
 
@@ -50,7 +50,38 @@ public sealed class AgentDefinitionTests
         Assert.Equal(90, definition?.StallSeconds);
         Assert.Equal(["read", "run"], definition?.Capabilities);
         Assert.False(definition?.Writes);
-        Assert.Equal(["Run(git push *)"], definition?.AddedRules);
+        Assert.Equal(["Write(.github/**)"], definition?.AddedRules);
+    }
+
+    /// <summary>
+    /// A restriction a definition declares is held where the file is read, as agentPolicy's are where config.json is: a
+    /// Run(...) rule - retired, for no agent runs a command - and a rule that does not read are each refused at their
+    /// line, and a rule that reads beside them is not.
+    /// </summary>
+    [Fact]
+    public void ARestrictionThatDoesNotRead_IsRefusedWhereTheFileIsRead()
+    {
+        var (definition, problems) = AgentDefinitionParser.Parse(
+            """
+            ---
+            name: worker
+            description: does the work
+            restrictions:
+              - Read(secrets/**)
+              - Run(git push *)
+              - Fly(away)
+            ---
+            You do the work.
+            """,
+            "worker");
+
+        Assert.Null(definition);
+        Assert.Equal(
+            [
+                "line 6, column 5: 'restrictions': 'Run(git push *)' is no longer read: no agent runs a command - the leg tools run only what config.json declares; delete the rule",
+                "line 7, column 5: 'restrictions': 'Fly(away)' is no rule this tool reads: the verbs are Write, Read and Web",
+            ],
+            problems);
     }
 
     [Fact]

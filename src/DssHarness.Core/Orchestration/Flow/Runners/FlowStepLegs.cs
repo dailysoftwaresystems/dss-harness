@@ -61,8 +61,10 @@ public sealed record FlowStepLegsRan(LegRunResult? Result, string? Refusal, Json
 /// for the tree before anything starts, and where <c>agentPolicy.isolation</c> is <c>required</c> and this machine has
 /// none, nothing run; each leg this machine runs held inside the isolation of its own ground
 /// (<see cref="ExecutionGrounds.OfLeg"/>); the legs run under a process scope whose records are kept in the step's own
-/// directory (<see cref="ChildSessions.For"/>), so what they start bound is apart from the engine's terminal and a killed
-/// engine leaves none of it running unrecorded - the next command over the run, a resume's first among them, ends it; and
+/// directory (<see cref="ChildSessions.For"/>) - a side-task's own, for its leg tools' calls - so what they start bound is
+/// apart from the engine's terminal and a killed engine or side-task leaves none of it running unrecorded: the next
+/// command over the run, a resume's first among them, ends it, and for a side-task the next run-side-task of it or
+/// list-side-tasks (<see cref="ChildSessions.SweepAsync(Agents.SideTasks.SideTaskLayout, string)"/>); and
 /// the ledger, as <c>--json</c> gives it, kept where the step keeps the run's records - written as the legs' run begins,
 /// naming the run and its directory of records, again as each leg ends with the lines so far, and whole as it ends, so a
 /// crash while the legs work leaves the step where their run stands (<see cref="LegStepRunner.CutAccountOf"/>) - with each
@@ -104,8 +106,9 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
 
         // What its legs start here is apart from the engine's terminal, so a first interruption typed there leaves it
         // running for the pause to wait out; and the group of each phase - a set-up's up line apart - a leg's keep-awake and
-        // what carries a leg to a host is recorded in the step's directory while anything is in it, so what a killed engine
-        // left is ended by the next command over the run, a resume's first among them.
+        // what carries a leg to a host is recorded in the step's directory while anything is in it - a side-task's own, for
+        // its leg tools' calls - so what a killed engine left is ended by the next command over the run, a resume's first
+        // among them, and what a killed side-task left by the next run-side-task of it or list-side-tasks.
         using (ProcessScope.Enter(new ProcessScope(() => children.For(request.StepDirectory))))
         {
             var kept = new LedgerKept(fileSystem, output, request, watch);

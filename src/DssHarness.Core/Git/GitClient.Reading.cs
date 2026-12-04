@@ -70,12 +70,14 @@ public sealed partial class GitClient
 
             Ensure(result, what);
 
-            // The answer's bytes, one to a character, as the log keeps every character: read back an object at a time, so
-            // no more than one file is held however many the commit holds.
+            // The answer's bytes, one to a character, as the log keeps every character: read back as each file is read, a
+            // block at a time, so no file is held whole, however large it is or however many the commit holds.
             using var reader = new StreamReader(_fileSystem.OpenRead(answer), Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
-            var answers = new BatchAnswers(reader);
+            var answers = new GitBatchAnswers(reader);
+            var read = await answers.NextAsync(cancellationToken).ConfigureAwait(false);
 
-            CommitRead(await answers.NextAsync(cancellationToken).ConfigureAwait(false), what);
+            CommitRead(read?.Type, what);
+            await answers.SkipAsync(read!.Value.Size, cancellationToken).ConfigureAwait(false);
 
             foreach (var path in paths)
             {
@@ -84,8 +86,7 @@ public sealed partial class GitClient
                     throw Unread(path, commit);
                 }
 
-                using var content = new MemoryStream(Encoding.Latin1.GetBytes(blob.Content), writable: false);
-                await each(path, content, cancellationToken).ConfigureAwait(false);
+                await answers.StreamAsync(blob.Size, content => each(path, content, cancellationToken), cancellationToken).ConfigureAwait(false);
             }
 
             return true;
@@ -307,69 +308,82 @@ public sealed partial class GitClient
         return bytes.ToString();
     }
 
-    public async Task<IReadOnlyList<GitBlameLine>> BlameAsync(
+    public Task BlameAsync(
         string directory,
         string commit,
         string path,
         long? start,
         long? end,
+        Func<GitBlameLine, CancellationToken, Task> each,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(commit);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(each);
 
         string[] lines = start is null && end is null
             ? []
             : ["-L", $"{start?.ToString(CultureInfo.InvariantCulture)},{end?.ToString(CultureInfo.InvariantCulture)}"];
         var what = $"blame '{path}' at {commit}";
 
-        // Every commit told as it is, whatever the configuration says: none passed over for a file of revisions to ignore.
-        var result = await RunAsync(
+        return InScratchAsync(what, async scratch =>
+        {
+            // Every commit told as it is, whatever the configuration says: none passed over for a file of revisions to
+            // ignore. Written to a file of the question's own as git tells it, as blame has no --output of its own.
+            var answer = Path.Combine(scratch, "blame");
+            var result = await RunCoreAsync(
                 directory,
                 ["--no-optional-locks", "blame", "--line-porcelain", "--encoding=UTF-8", "--ignore-revs-file=", .. lines, commit, "--", path],
-                cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
+                echoOutput: false,
+                indexFile: null,
+                standardInput: null,
+                cancellationToken,
+                outputLog: answer).ConfigureAwait(false);
 
-        Ensure(result, what);
+            Ensure(result, what);
 
-        // Every line told whole (--line-porcelain): its commit and line, then its commit's fields, then the line after a tab.
-        var blamed = new List<GitBlameLine>();
-        string? hash = null;
-        long number = 0;
-        var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+            // Every line told whole (--line-porcelain): its commit and line, then its commit's fields, then the line after a
+            // tab; read back a line at a time and each handed on as it is read, so no blame is held whole.
+            using var reader = new StreamReader(_fileSystem.OpenRead(answer), Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
+            string? hash = null;
+            long number = 0;
+            var fields = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        foreach (var line in result.StandardOutput.Split('\n'))
-        {
-            if (hash is null)
+            await foreach (var line in RecordsAsync(reader, '\n', cancellationToken).ConfigureAwait(false))
             {
-                if (line.Length == 0)
+                if (hash is null)
                 {
-                    continue;
+                    if (line.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    var head = line.Split(' ');
+                    hash = head[0];
+                    number = long.Parse(head[2], NumberStyles.None, CultureInfo.InvariantCulture);
+                    fields.Clear();
                 }
+                else if (line.StartsWith('\t'))
+                {
+                    await each(
+                        new GitBlameLine(
+                            number,
+                            hash,
+                            fields.GetValueOrDefault("author", string.Empty),
+                            DateOf(fields.GetValueOrDefault("author-time"), fields.GetValueOrDefault("author-tz")),
+                            fields.GetValueOrDefault("summary", string.Empty),
+                            line[1..]),
+                        cancellationToken).ConfigureAwait(false);
+                    hash = null;
+                }
+                else if (line.IndexOf(' ', StringComparison.Ordinal) is > 0 and var space)
+                {
+                    fields[line[..space]] = line[(space + 1)..];
+                }
+            }
 
-                var head = line.Split(' ');
-                hash = head[0];
-                number = long.Parse(head[2], NumberStyles.None, CultureInfo.InvariantCulture);
-                fields.Clear();
-            }
-            else if (line.StartsWith('\t'))
-            {
-                blamed.Add(new GitBlameLine(
-                    number,
-                    hash,
-                    fields.GetValueOrDefault("author", string.Empty),
-                    DateOf(fields.GetValueOrDefault("author-time"), fields.GetValueOrDefault("author-tz")),
-                    fields.GetValueOrDefault("summary", string.Empty),
-                    line[1..]));
-                hash = null;
-            }
-            else if (line.IndexOf(' ', StringComparison.Ordinal) is > 0 and var space)
-            {
-                fields[line[..space]] = line[(space + 1)..];
-            }
-        }
-
-        return blamed;
+            return true;
+        });
     }
 
     /// <summary>A blame's author time and zone as ISO 8601 with its offset; empty where git gave neither.</summary>

@@ -660,8 +660,9 @@ public interface IGitClient
     /// <summary>
     /// Hands <paramref name="each"/> the bytes of every one of <paramref name="paths"/> at <paramref name="commit"/>, in their
     /// order, each as a stream of its own: all of them read by one git process, whose answer is kept in a file of the
-    /// question's own and read from it a file at a time, so no more than one file is ever held at once, however large the
-    /// commit. Every path is one the commit's listing names as a file (<see cref="ListFilesAtCommitAsync"/>).
+    /// question's own and read from it as each file's stream is read, a block at a time, so no file is ever held whole,
+    /// however large it is or the commit. What <paramref name="each"/> leaves unread of a file is skipped. Every path is one
+    /// the commit's listing names as a file (<see cref="ListFilesAtCommitAsync"/>).
     /// </summary>
     /// <param name="directory">The repository's root, which the paths are relative to.</param>
     /// <param name="commit">A commit id, as <see cref="ResolveCommitAsync"/> returns.</param>
@@ -757,23 +758,26 @@ public interface IGitClient
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Each line of <paramref name="path"/> as <paramref name="commit"/> holds it - from <paramref name="start"/> to
-    /// <paramref name="end"/>, where they are given - with the commit that last changed it, its author, its date and its
-    /// subject. No text conversion runs (<see cref="GitOwnSettings.NoDiffPrograms"/>).
+    /// Hands <paramref name="each"/> every line of <paramref name="path"/> as <paramref name="commit"/> holds it - from
+    /// <paramref name="start"/> to <paramref name="end"/>, where they are given - in order, with the commit that last changed
+    /// it, its author, its date and its subject. Written by git to a file of the question's own and read from it a line at a
+    /// time, so no blame is held whole. No text conversion runs (<see cref="GitOwnSettings.NoDiffPrograms"/>).
     /// </summary>
     /// <param name="directory">The repository's root, which <paramref name="path"/> is relative to.</param>
     /// <param name="commit">A commit id, as <see cref="ResolveCommitAsync"/> returns.</param>
     /// <param name="path">The file, relative to the repository's root.</param>
     /// <param name="start">The first line, from 1; the file's first where null.</param>
     /// <param name="end">The last line, inclusive; the file's last where null.</param>
-    /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <param name="each">Handed each line, as it is read.</param>
+    /// <param name="cancellationToken">Cancels the git process and the reading.</param>
     /// <exception cref="HarnessException">git could not tell: a file the commit does not hold, or lines it does not have, among it.</exception>
-    Task<IReadOnlyList<GitBlameLine>> BlameAsync(
+    Task BlameAsync(
         string directory,
         string commit,
         string path,
         long? start,
         long? end,
+        Func<GitBlameLine, CancellationToken, Task> each,
         CancellationToken cancellationToken = default);
 
     /// <summary>

@@ -392,20 +392,26 @@ public sealed partial class AgentToolRuntime
             return refusal;
         }
 
-        var blamed =await _host.Git.BlameAsync(root, id!, relative!, start, end, cancellationToken).ConfigureAwait(false);
         await using var lines = _records.Lines(callId);
-        var commits = new List<GitBlameLine>();
+        var commits = new List<(string Commit, string Summary)>();
         var met = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var line in blamed)
-        {
-            await lines.LineAsync($"{Count(line.Line)}\t{Short(line.Commit)} {line.Date} {line.Author}\t{line.Text}", cancellationToken).ConfigureAwait(false);
-
-            if (met.Add(line.Commit))
+        await _host.Git.BlameAsync(
+            root,
+            id!,
+            relative!,
+            start,
+            end,
+            async (line, token) =>
             {
-                commits.Add(line);
-            }
-        }
+                await lines.LineAsync($"{Count(line.Line)}\t{Short(line.Commit)} {line.Date} {line.Author}\t{line.Text}", token).ConfigureAwait(false);
+
+                if (met.Add(line.Commit))
+                {
+                    commits.Add((line.Commit, line.Summary));
+                }
+            },
+            cancellationToken).ConfigureAwait(false);
 
         if (commits.Count == 0)
         {
@@ -548,16 +554,18 @@ public sealed partial class AgentToolRuntime
 
     /// <summary>
     /// The commit the call's <paramref name="member"/> names - HEAD where it is left out - resolved to its id; or why it names
-    /// none: a name that is blank, holds a control character or begins with '-' - which git would read as an option - is
-    /// refused before git is asked, and one that names no commit of the repository after.
+    /// none: a name that is no plain name of a commit (<see cref="GitRefName.CommitProblem"/>) - a word git would read as an
+    /// option, a search of the commits' messages, a reflog's entry, a range or any other form of git's revision grammar but
+    /// a ref's name and its steps to an ancestor - is refused before git is asked, saying why, and one that names no commit
+    /// of the repository after.
     /// </summary>
     private async Task<(string? Id, Answer? Refusal)> CommitOfAsync(string root, JsonObject input, string member, CancellationToken cancellationToken)
     {
         var named = Text(input, member) ?? "HEAD";
 
-        if (string.IsNullOrWhiteSpace(named) || named[0] == '-' || named.Any(char.IsControl))
+        if (GitRefName.CommitProblem(named) is { } problem)
         {
-            return (null, Answer.NotRun($"{member} '{ReportText.Printable(named)}' is no name of a commit: name one by its hash, a branch, a tag or HEAD, never by a word that begins with '-'"));
+            return (null, Answer.NotRun($"{member} '{ReportText.Printable(named)}' is no name of a commit: {problem}. Name one by {GitRefName.CommitNamed} - log lists the commits with their messages"));
         }
 
         return await _host.Git.ResolveCommitAsync(root, named, cancellationToken).ConfigureAwait(false) is { } id

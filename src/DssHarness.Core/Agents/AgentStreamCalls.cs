@@ -73,8 +73,9 @@ public static class AgentStreamCalls
 {
     /// <summary>
     /// The tool a stream names <paramref name="stored"/>, as the runtime names it: a tool of the engine's tool server Claude
-    /// Code called - stored as Claude Code names it, <c>mcp__dssharness__measure</c> - by the runtime's own name,
-    /// <c>measure</c>; every other tool, Claude Code's own and every tool the API clients' loop runs, as it is stored.
+    /// Code called - stored as Claude Code names it, <c>mcp__dssharness__measure</c>, or as an earlier release served a tool
+    /// retired since, <c>mcp__dssharness__run_command</c> - by the runtime's own name, <c>measure</c> or
+    /// <c>run_command</c>; every other tool, Claude Code's own and every tool the API clients' loop runs, as it is stored.
     /// </summary>
     /// <param name="stored">The tool's name, as the stream stores it.</param>
     public static string ToolOf(string stored)
