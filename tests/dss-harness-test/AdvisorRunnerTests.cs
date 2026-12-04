@@ -123,6 +123,15 @@ public sealed class AdvisorRunnerTests
         return (kit, runner);
     }
 
+    /// <summary>The kit's configuration on the client that starts a program of its own (<c>claude-code</c>), which a runner given no update service finds nothing of.</summary>
+    /// <param name="kit">The kit.</param>
+    private static void OnClaudeCode(OrchestrationKit kit)
+    {
+        var config = Path.Combine(kit.Main, ".harness-config", "config.json");
+
+        File.WriteAllText(config, File.ReadAllText(config).Replace("\"client\": \"claude-api\"", "\"client\": \"claude-code\"", StringComparison.Ordinal));
+    }
+
     /// <summary>The advisor runner over the kit's repository and the fake agent runner, isolated as the tests' agents are unless a test says otherwise.</summary>
     internal static AdvisorRunner Runner(OrchestrationKit kit, Agents agents, DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null, DssHarness.Core.Agents.Isolation.IAgentIsolation? isolation = null)
         => new(
@@ -500,42 +509,46 @@ public sealed class AdvisorRunnerTests
     }
 
     /// <summary>
-    /// An advisor a repository's own definition gives run - here by naming no capabilities - is given the leg tools, so it
-    /// is isolated as a step's is: asked over its own ground and directory, and where agentPolicy.isolation is required and
-    /// this machine has no isolation, no advice is obtained - the refusal its reason - and the advisor's run is never asked.
+    /// An advisor on the client that starts Claude Code's process is isolated as a step's is, whatever it is given - one
+    /// that only reads, the shipped one among them, too: asked over its own ground and directory, and where
+    /// agentPolicy.isolation is required and this machine has no isolation, it advises all the same, its request carrying
+    /// why it runs with none.
     /// </summary>
     [Fact]
-    public async Task WithNoIsolationWhereItIsRequired_NoAdviceIsObtained_AndNoRunAsked()
+    public async Task AnAdvisorOnClaudeCode_WithNoIsolationWhereItIsRequired_AdvisesSayingWhy()
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
         await kit.CreateReadingAgentAsync("reader");
+        OnClaudeCode(kit);
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "agents", "advisor.md"), "---\nname: advisor\ndescription: recommends\ncapabilities: [read]\nwrites: false\n---\nYou recommend.\n");
+        agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"retry","why":"it went wrong"}""");
         var isolation = TestIsolation.Unavailable("bubblewrap is not here", "install it");
 
         var advice = await Runner(kit, agents, isolation: isolation).AdviseAsync(Call(kit), Token);
 
         var directory = Path.Combine(kit.Layout.InstanceDirectory("think", "reader"), "advice", "1");
 
+        Assert.Equal(("retry", (string?)null), (advice.Answer, advice.NotObtained));
         Assert.Equal(
-            ((string?)null, "the advisor is refused: agentPolicy.isolation is \"required\" and bubblewrap is not here, so no agent given run starts here; install it"),
-            (advice.Answer, advice.NotObtained));
-        Assert.Empty(agents.Asked);
+            "agentPolicy.isolation is \"required\" and bubblewrap is not here, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; install it",
+            Assert.Single(agents.Asked).Isolation!.Notice);
         Assert.Equal(directory, Assert.Single(isolation.Asked).LaunchDirectory);
-        Assert.Contains(AgentCapability.Run, Assert.Single(isolation.Asked).Ground.Given);
+        Assert.Equal([AgentCapability.Read], Assert.Single(isolation.Asked).Ground.Given);
     }
 
     /// <summary>
-    /// An advisor that only reads - the shipped one is given read alone - is not given run, so it needs no isolation:
-    /// where agentPolicy.isolation is required and this machine has none, it advises all the same, and nothing is probed.
+    /// An advisor on an API client starts no process of the agent's, so it needs no isolation, whatever it is given - one a
+    /// repository's own definition gives run, here by naming no capabilities, too: where agentPolicy.isolation is required
+    /// and this machine has none, it advises all the same, nothing is probed, and its record names no mechanism.
     /// </summary>
     [Fact]
-    public async Task AnAdvisorThatOnlyReads_AdvisesWithNoIsolationWhereItIsRequired_NothingProbed()
+    public async Task AnAdvisorOnAnApiClient_AdvisesWithNoIsolationWhereItIsRequired_NothingProbed()
     {
         using var temp = new TempDirectory();
         using var home = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
         await kit.CreateReadingAgentAsync("reader");
-        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "agents", "advisor.md"), "---\nname: advisor\ndescription: recommends\ncapabilities: [read]\nwrites: false\n---\nYou recommend.\n");
         agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"retry","why":"it went wrong"}""");
         var platform = new FixedIsolationPlatform(DssHarness.Core.Platform.IsolationAvailability.None("bubblewrap is not here", "install it"));
         var isolation = new DssHarness.Core.Agents.Isolation.AgentIsolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
@@ -543,7 +556,10 @@ public sealed class AdvisorRunnerTests
         var advice = await Runner(kit, agents, isolation: isolation).AdviseAsync(Call(kit), Token);
 
         Assert.Equal(("retry", (string?)null), (advice.Answer, advice.NotObtained));
-        Assert.Equal([AgentCapability.Read], Assert.Single(agents.Asked).Ground!.Given);
+        Assert.Contains(AgentCapability.Run, Assert.Single(agents.Asked).Ground!.Given);
+        Assert.Equal(
+            new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { None = DssHarness.Core.Agents.Isolation.LaunchIsolation.StartsNoProcess },
+            agents.Asked.Single().Isolation!.Record);
         Assert.Empty(platform.Probed);
     }
 

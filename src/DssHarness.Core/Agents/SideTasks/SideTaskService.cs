@@ -699,14 +699,11 @@ public sealed class SideTaskService(
             _launch.CredentialPlaces(common.Context.Config),
             liveRun: () => LiveRunOf(layout));
 
-        // The operating system's isolation the agent's launch runs under: where agentPolicy.isolation is required and this
-        // machine has none, the side-task is refused (14), saying why and what would give it one.
-        var isolated = await _launch.IsolationAsync(common.Context.Config, ground, layout, SideTaskLayout.Of(layout, task).Directory, cancellationToken).ConfigureAwait(false);
-
-        if (isolated.Refusal($"'{RunCommand}'") is { } unisolated)
-        {
-            return (null, CommandOutcome.Failed(HarnessExit.ToolMissing, $"{unisolated}. Nothing was started."));
-        }
+        // The operating system's isolation the agent's launch runs under: a launch that starts Claude Code's process starts
+        // it inside the mechanism, or with none where this machine has none - said as it starts, under either mode, for
+        // its leg tools build, test and run nothing without one under required; one on an API client starts none, and
+        // nothing is probed.
+        var isolated = await _launch.IsolationAsync(common.Context.Config, ground, layout, SideTaskLayout.Of(layout, task).Directory, order, cancellationToken).ConfigureAwait(false);
 
         return (new SideTaskSetUp(resolution, order, program.Program, program.Version, ground, runsOn, isolated), null);
     }

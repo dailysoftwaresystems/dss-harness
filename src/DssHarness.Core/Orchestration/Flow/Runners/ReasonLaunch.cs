@@ -134,21 +134,48 @@ public sealed class ReasonLaunch(IFileSystem fileSystem, IHostPlatform platform,
     }
 
     /// <summary>
-    /// The operating system's isolation the launch over <paramref name="ground"/> runs under (<see cref="AgentIsolation.ForLaunchAsync"/>):
-    /// the mechanism and Claude Code's profile, or why there is none - a refusal under <c>agentPolicy.isolation: required</c>,
-    /// a notice under <c>preferred</c> - and none needed where its agent is not given run.
+    /// The operating system's isolation the launch over <paramref name="ground"/> runs under: where its
+    /// <paramref name="order"/> starts a process of the agent's - Claude Code's (<see cref="StartsAProcess"/>) - whatever the
+    /// agent is given, the mechanism and Claude Code's profile, or why there is none, which the launch says as it starts
+    /// under either mode and is never refused for (<see cref="AgentIsolation.ForLaunchAsync"/>); where it starts none - an
+    /// API client's, which reaches the model from the tool's own process - none needed, and nothing probed.
     /// </summary>
     /// <param name="config">The configuration, whose <c>agentPolicy.isolation</c> is the mode.</param>
     /// <param name="ground">The agent's ground.</param>
     /// <param name="layout">The repository, whose main checkout no program the mechanism is found as is inside.</param>
     /// <param name="launchDirectory">The launch's own directory, which holds its settings and records.</param>
+    /// <param name="order">The order the launch runs by (<see cref="ProgramAsync"/>'s).</param>
     /// <param name="cancellationToken">Stops the probe and git.</param>
-    public Task<LaunchIsolation> IsolationAsync(Configuration.HarnessConfig config, Agents.Policy.AgentPolicyGround ground, HarnessLayout layout, string launchDirectory, CancellationToken cancellationToken)
+    public Task<LaunchIsolation> IsolationAsync(
+        Configuration.HarnessConfig config,
+        Agents.Policy.AgentPolicyGround ground,
+        HarnessLayout layout,
+        string launchDirectory,
+        IReadOnlyList<AgentRunEntry> order,
+        CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(layout);
 
-        return isolation.ForLaunchAsync(config, ground, layout.MainCheckoutRoot, launchDirectory, cancellationToken);
+        return StartsAProcess(order)
+            ? isolation.ForLaunchAsync(config, ground, layout.MainCheckoutRoot, launchDirectory, cancellationToken)
+            : Task.FromResult(LaunchIsolation.Unneeded(AgentIsolationMode.Of(config)));
     }
+
+    /// <summary>
+    /// Whether a launch by <paramref name="order"/> starts a process of the agent's: an entry it may serve from is on the
+    /// client that starts one (<c>claude-code</c>), every other client reaching the model from the tool's own process.
+    /// </summary>
+    /// <param name="order">The order the launch runs by.</param>
+    public static bool StartsAProcess(IReadOnlyList<AgentRunEntry> order)
+    {
+        ArgumentNullException.ThrowIfNull(order);
+
+        return order.Any(entry => entry.Usable && StartsTheProgram(entry));
+    }
+
+    /// <summary>Whether <paramref name="entry"/> is on the client that starts a program of its own (<c>claude-code</c>).</summary>
+    private static bool StartsTheProgram(AgentRunEntry entry) => string.Equals(entry.Client, ClaudeCodeClient.ClientName, StringComparison.Ordinal);
 
     /// <summary>
     /// The program the run's client starts, where its order holds the client that starts one (<c>claude-code</c>): made
@@ -203,8 +230,6 @@ public sealed class ReasonLaunch(IFileSystem fileSystem, IHostPlatform platform,
             null,
             null,
             null);
-
-        static bool StartsTheProgram(AgentRunEntry entry) => string.Equals(entry.Client, ClaudeCodeClient.ClientName, StringComparison.Ordinal);
     }
 }
 

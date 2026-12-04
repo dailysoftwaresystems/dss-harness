@@ -182,7 +182,7 @@ public sealed partial class HelpTests
             "A claude-code launch's own process runs every git it starts with a bare repository used only where it is named "
                 + "(safe.bareRepository=explicit, through GIT_CONFIG_COUNT, counted after the user's own pairs, which it keeps, so "
                 + "it stands over theirs; git reads GIT_CONFIG_PARAMETERS - a git -c above the launch, inherited - after it, so a "
-                + "setting there stands over this one; a count git would refuse refuses the launch) - a cheap default, not a guard, as a process that "
+                + "setting there stands over this one; a count git would refuse leaves the launch with no isolation) - a cheap default, not a guard, as a process that "
                 + "runs git chooses where it reads the setting through its own environment. Hidden - an",
             prose,
             StringComparison.Ordinal);
@@ -257,8 +257,9 @@ public sealed partial class HelpTests
         Assert.Contains(
             "No directory above a guarded place whose own directory is written, and no writable root itself, is renamed or removed - "
                 + "a place moved away would take its rule with it and leave its name free to be made again, and a root put back as a "
-                + "link would lead the next launch's rules elsewhere. A launch has no isolation - which the mode below turns into a "
-                + "refusal or a notice - where its places cannot be held: git cannot say where a tree keeps its files (git 2.31 or "
+                + "link would lead the next launch's rules elsewhere. A launch or an execution has no isolation - which a launch says "
+                + "as it starts and the mode below turns into an execution's refusal or notice - where its places cannot be held: "
+                + "git cannot say where a tree keeps its files (git 2.31 or "
                 + "newer answers) or list its repository's replacements, a main checkout's .git holds a "
                 + $"{DssHarness.Core.Agents.Isolation.AgentIsolation.CommonDirectoryFile} leading anywhere but to itself - to another "
                 + "repository's own files - or holds one at all, or none and the mechanism holds no path that is not there, in a "
@@ -470,7 +471,7 @@ public sealed partial class HelpTests
             "On Windows, where nothing becomes another program, the launch runs whole inside MXC's container with Claude Code's "
                 + "directories read alone, its temporary directory MXC's own inside it: a login whose token has run out is not renewed "
                 + "inside until a claude run outside renews it - written, they would let what runs inside plant what Claude Code runs "
-                + "outside later. Where there is no isolation at all - preferred, on a machine with none - the tool runtime serves the "
+                + "outside later. Where there is no isolation at all - on a machine with none, under either mode - the tool runtime serves the "
                 + "launch all the same, the tool runtime's decisions alone between the agent and the machine.",
             prose,
             StringComparison.Ordinal);
@@ -485,14 +486,17 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "agentPolicy.isolation says what happens where this machine has none: required, where nothing is said, starts no agent "
-                + $"given run - its step ends failed ({HarnessExit.ToolMissing}), an advisor given run gives no advice - a "
-                + $"repository's own, as the shipped one only reads - run-side-task exits {HarnessExit.ToolMissing}, each saying why and "
-                + "the remedy (on Ubuntu, where "
+            "agentPolicy.isolation says what happens where this machine has none: required, where nothing is said, builds, tests "
+                + "and runs nothing the agents wrote and runs no hook of the repository's over it - a run's machine step's legs on "
+                + $"this machine, its commit and its push, and a leg tool call, each refused, a step ending failed ({HarnessExit.ToolMissing}) "
+                + "- each saying why and the remedy (on Ubuntu, where "
                 + "/proc/sys/kernel/apparmor_restrict_unprivileged_userns is 1, the bwrap-userns-restrict AppArmor profile; on Windows "
                 + "the builds MXC needs, or WSL 2); preferred "
-                + "runs it with no isolation of the operating system's, said at every launch. An agent not given run - the reporter, "
-                + "an advisor that only reads, the shipped one among them - needs none, and none is probed: it starts on any machine.",
+                + "runs each with no isolation of the operating system's, said each time. Under either, every agent starts: a "
+                + "claude-code launch on a machine with none runs Claude Code's process with none, said as it starts - under "
+                + "required, that nothing it writes is built, tested or run here - and in its records; a launch on an API client "
+                + "starts no process of the agent's - it reaches the model from the tool's own - so it needs none, and none is "
+                + "probed: it starts on any machine.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(

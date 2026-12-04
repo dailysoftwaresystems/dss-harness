@@ -466,7 +466,7 @@ hidden one (`Reopened`); a temporary directory of the child's own (`Temp`); the 
 own pairs, which the child inherits as they are, as the last of them, so it stands over each of theirs; git reads
 `GIT_CONFIG_PARAMETERS` - a `git -c` above the launch, inherited - after them all, so a setting there stands over this
 one, as the person's own choice; a count git would refuse
-(read as git's `strtoul` reads it, or a pair it counts unset) refuses the launch, naming it - a default, not a guard,
+(read as git's `strtoul` reads it, or a pair it counts unset) leaves the launch with no isolation, naming it - a default, not a guard,
 as the seal's threat model says); the Unix sockets outside it reaches
 (`Sockets`); and, of the places it names, the anchors (`IsolationProfile.Anchors`: every directory
 above a guarded place and each writable root itself, `AnchorsOf`, each whose own holder is written).
@@ -4268,11 +4268,13 @@ root-level name and no nested file, where the gitignore reading had them meet th
 hold, refusing sound plans and holding every item that owned a root-level file behind every fix.
 
 Before its agent is launched, a step, the advisor, the reporter and a side-task each ask the operating system's
-isolation of the launch (`IAgentIsolation`, `AgentIsolation.ForLaunchAsync`, through `ReasonLaunch.IsolationAsync` for
-the three of a run). A launch and an execution of the tool's own reach one builder (`AgentIsolation`'s held decision,
+isolation of the launch through `ReasonLaunch.IsolationAsync`, which keys it on whether the launch starts a process of
+the agent's (`ReasonLaunch.StartsAProcess`: an entry its order may serve from is on the `claude-code` client), never on
+what the agent is given: one that starts none - an API client's, which reaches the model from the tool's own process -
+needs none (`LaunchIsolation.Unneeded`, `LaunchIsolation.StartsNoProcess`), its record names no mechanism, and nothing
+is probed: it starts on any machine; one that does asks `IAgentIsolation` (`AgentIsolation.ForLaunchAsync`). A launch and an execution of the tool's own reach one builder (`AgentIsolation`'s held decision,
 over an `IsolationGround` made of either's ground), which keeps no list of its own beside the ground's and the
-declared caches. An agent not given `run` - the reporter, an advisor that only reads, the shipped one among
-them - needs none (`LaunchIsolation.Unneeded`, `LaunchIsolation.NotGivenRun`), and nothing is probed: it starts on any machine. Otherwise the platform's mechanism, proved once per process (`IIsolationPlatform`), and a profile
+declared caches. The platform's mechanism, proved once per process (`IIsolationPlatform`), and a profile
 of the ground, the machine read-only: written, the ground's writable roots, what git writes of each of its trees that
 is itself one of them and its repository's top level (`AgentIsolation.GitPlacesAsync`: `rev-parse
 --path-format=absolute --git-dir --git-common-dir --git-path hooks --git-path reftable --show-toplevel`, git 2.31 or
@@ -4920,10 +4922,11 @@ repository stands where it would make one, as that mirror holds none to make aga
 `.git` link there, as every git given it is given its git directories by name, and the mirror places are hidden on every
 system.
 `agentPolicy.isolation` (`AgentIsolationMode`: `required` where nothing is said, any other word than the two a
-problem of the configuration) turns no mechanism into the launch's refusal (`LaunchIsolation.Refusal`: a step ends
-failed, 14; the advisor's advice is not obtained; `run-side-task` exits 14 having started nothing) - every mode but
-`preferred` refuses - or, under `preferred`, its notice (`LaunchIsolation.Notice`), a `Notice` the runner says at the
-launch's start, as it says the one of a mechanism that leaves something reached (`IIsolationMechanism.Leaves`:
+problem of the configuration) governs the tool's own executions of the agents' work alone
+(`ExecutionIsolation.Refused`, every mode but `preferred` refusing one where there is no mechanism) and never a launch:
+a launch that starts Claude Code's process where there is none starts under either mode, with none, saying so in its
+notice (`LaunchIsolation.Notice`: under `required`, that nothing it writes is built, tested or run here), a `Notice` the
+runner says at the launch's start, as it says the one of a mechanism that leaves something reached (`IIsolationMechanism.Leaves`:
 bubblewrap on a kernel with no Landlock scope), from the same base (`IsolationDecision.NoticeSaying`); and a launch
 whose ground writes a linked worktree - an agent an earlier version of this tool made - says at its start, the same
 way, that git add and fetch fail inside the isolation there and the remedy, one `Notice` per tree
@@ -4967,7 +4970,7 @@ launch's profile with the Claude Code directories and `~/.claude.json` read alon
 (`LaunchIsolation.ForClaudeCode`): written, they would let what runs inside plant what Claude Code runs outside
 later - its settings' hooks, its own file's servers - so a login whose token has run out is not renewed inside until
 a `claude` run outside renews it, its temporary directory MXC's own inside it. Where a launch has no isolation at all
-(`preferred` on a machine with none), the runtime's tools serve it all the same, the runtime's decisions alone between
+(on a machine with none, under either mode), the runtime's tools serve it all the same, the runtime's decisions alone between
 the agent and the machine. Claude
 Code's own Bash sandbox is not used: the tool's own mechanism holds what it isolates, one mechanism for every client, and
 nothing rests on how that sandbox treats the network in print mode or weighs its own write rules against the profile -
@@ -6714,8 +6717,8 @@ and the Claude Code it starts, made ready as a step's is and refused on the find
 words (12 the configuration, 13 an update refused, 14 the program missing, 21 the install of
 Claude Code could not reach the registry, an install waited for to its end) where the entry that would serve first is on that client - one
 `ReasonLaunch.ProgramAsync` decides for every asker, a step, the advisor and the reporter alike, a later entry on it
-passed over when its turn comes with the finder's words as why - and refused, 14, where `agentPolicy.isolation` is
-`required` and the machine cannot isolate it (`AgentIsolation`, below). What differs is what it is given: its
+passed over when its turn comes with the finder's words as why - and started under either mode where the machine
+cannot isolate it, saying so (`AgentIsolation`, below). What differs is what it is given: its
 ground (`SideTaskPolicy`) - no restriction list, no allow list of pages, all four capabilities, the
 main checkout the writable root, the worktree rules and the protected paths off, this tool's own
 verbs that read local state alone served to it through `harness_read` (`HarnessReadVerbs`), as to a

@@ -486,7 +486,7 @@ public sealed class BubblewrapTests
         Assert.Equal(
             ((IIsolationMechanism?)null,
                 $"bubblewrap '{program}' is one this user may replace ('{tools.Path}' is writable to them), and the tool runs it outside every isolation",
-                "install bubblewrap where only the system writes it (sudo apt-get install bubblewrap puts it in /usr/bin) and put that directory first on the PATH, or set agentPolicy.isolation to \"preferred\" to run agents with no isolation of the operating system's, said at every launch"),
+                "install bubblewrap where only the system writes it (sudo apt-get install bubblewrap puts it in /usr/bin) and put that directory first on the PATH, or set agentPolicy.isolation to \"preferred\" to build, test and run what the agents write with no isolation of the operating system's, said each time"),
             (found.Mechanism, found.Unavailable, found.Remedy));
         Assert.Empty(runner.Asked);
     }

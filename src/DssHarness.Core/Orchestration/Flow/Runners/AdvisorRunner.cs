@@ -171,15 +171,11 @@ public sealed class AdvisorRunner(
             launch.CredentialPlaces(context.Config),
             readsOnly: true);
 
-        // An advisor not given run - one that only reads, the shipped one among them - needs no isolation and advises on
-        // any machine. One a repository's own definition gives run is given the leg tools, which build and test:
-        // where agentPolicy.isolation is required and this machine has no isolation, no advice is obtained, and why is said.
-        using var isolated = await launch.IsolationAsync(context.Config, ground, context.Layout, directory, cancellationToken).ConfigureAwait(false);
-
-        if (isolated.Refusal("the advisor") is { } unisolated)
-        {
-            return Unasked(unisolated);
-        }
+        // The advisor advises on any machine: a launch that starts Claude Code's process starts it inside the mechanism,
+        // or with none where this machine has none, said as it starts; one on an API client starts none, and nothing is
+        // probed. A repository's own definition that gives it run is given the leg tools, which refuse what they cannot
+        // isolate under required.
+        using var isolated = await launch.IsolationAsync(context.Config, ground, context.Layout, directory, order, cancellationToken).ConfigureAwait(false);
 
         // What the run stored of the asking step, rendered as a continuation record renders a step and within the
         // same bounds - the question's own record, read by {question.record}; for the run's own question, which no step

@@ -250,7 +250,7 @@ public sealed partial class HelpTests
         Assert.Contains(
             "On Windows the launch runs whole inside MXC's container with its directories read alone: a login whose token has run out is not renewed "
                 + "inside until a `claude` run outside renews it - written, they would let what runs inside plant what Claude Code runs outside later. "
-                + "Where there is no isolation at all - `preferred`, on a machine with none - the tool runtime serves the launch all the same, its "
+                + "Where there is no isolation at all - on a machine with none, under either mode - the tool runtime serves the launch all the same, its "
                 + "decisions alone between the agent and the machine.",
             readme,
             StringComparison.Ordinal);

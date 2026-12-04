@@ -22,7 +22,7 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class MxcProcessContainerTests
 {
-    private const string OrPreferred = ", or set agentPolicy.isolation to \"preferred\" to run agents with no isolation of the operating system's, said at every launch";
+    private const string OrPreferred = ", or set agentPolicy.isolation to \"preferred\" to build, test and run what the agents write with no isolation of the operating system's, said each time";
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -571,7 +571,7 @@ public sealed class MxcProcessContainerTests
         var launched = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], []), main, SideTaskLayout.Of(layout, "one").Directory, Token);
         var whole = Assert.IsType<ProcessIsolation>(launched.ForClaudeCode);
 
-        Assert.False(launched.Refused);
+        Assert.NotNull(launched.Mechanism);
         Assert.False(File.Exists(pointer), pointer);
 
         var planted = await RealIsolation.InsideAsync(whole, main, Interpreter, "/d", "/c", "type", "nul", ">", pointer);

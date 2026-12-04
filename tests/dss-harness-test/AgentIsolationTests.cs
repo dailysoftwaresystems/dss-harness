@@ -63,11 +63,11 @@ public sealed class AgentIsolationTests
     /// The launch's setting is counted after the person's own (<see cref="AgentIsolation.GitVariablesOver"/>): their pairs
     /// inherited as they are and one more after them, read last, so it stands over one of theirs - over the real git, a
     /// person's <c>safe.bareRepository=all</c> and <c>core.autocrlf</c> kept, the bare repository the work made still run
-    /// nothing; and a count git refuses refuses the launch, naming it: no number, more than a whole number holds, a minus,
-    /// a pair it counts not set.
+    /// nothing; and a count git refuses is named, which leaves the launch with no isolation: no number, more than a whole
+    /// number holds, a minus, a pair it counts not set.
     /// </summary>
     [Fact]
-    public async Task TheLaunchsGitSetting_IsCountedAfterThePersonsOwn_AndACountGitRefusesRefusesTheLaunch_OverTheRealGit()
+    public async Task TheLaunchsGitSetting_IsCountedAfterThePersonsOwn_AndACountGitRefusesIsNamed_OverTheRealGit()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -137,7 +137,7 @@ public sealed class AgentIsolationTests
 
         Assert.Equal(
             (true, "GIT_CONFIG_COUNT is 'two', which git reads as no count of the pairs it is set on its command line, and refuses to run", "set GIT_CONFIG_COUNT and the pairs it counts as git reads them, or unset it, before the tool starts"),
-            (isolated.Refused, isolated.Record.None, isolated.Remedy));
+            (isolated.Mechanism is null, isolated.Record.None, isolated.Remedy));
         Assert.False(Directory.Exists(Path.Combine(IsolationRoot(home.Path), IsolationCaches.TempDirectory)), "a launch keeps no temporary directory under the isolation's own");
     }
 
@@ -366,7 +366,7 @@ public sealed class AgentIsolationTests
         ];
         IReadOnlyList<IsolatedPath> hidden = [.. slots, new IsolatedPath(claude, Directory: true), new IsolatedPath(claude + ".json", Directory: false), .. mirrors];
 
-        Assert.Equal((AgentIsolationMode.Required, false, null, null), (isolated.Mode, isolated.Refused, isolated.Notice, isolated.Refusal("'think'")));
+        Assert.Equal((AgentIsolationMode.Required, false, null), (isolated.Mode, isolated.Mechanism is null, isolated.Notice));
         Assert.Equal([kit.Main], platform.Probed);
 
         // Claude Code's whole process, in an outer layer of its own: the slots still hidden, and Claude Code's own directory
@@ -690,20 +690,20 @@ public sealed class AgentIsolationTests
 
         using var again = await Isolation().ForLaunchAsync(config, ground, kit.Main, records, Token);
 
-        Assert.Equal((false, "test"), (again.Refused, again.Mechanism?.Name));
+        Assert.Equal((false, "test"), (again.Mechanism is null, again.Mechanism?.Name));
 
         await File.WriteAllTextAsync(pointer, "/elsewhere/.git", Token);
         using var planted = await Isolation().ForLaunchAsync(config, ground, kit.Main, records, Token);
 
         Assert.Equal(
-            (true, (string?)null, $"'think' is refused: agentPolicy.isolation is \"required\" and '{pointer}' leads git to another repository's own files, where a main checkout's git directory holds none but one naming itself - something made it, so no agent given run starts here; look at where '{pointer}' leads, and remove it"),
-            (planted.Refused, planted.Mechanism?.Name, planted.Refusal("'think'")));
+            (true, (string?)null, $"agentPolicy.isolation is \"required\" and '{pointer}' leads git to another repository's own files, where a main checkout's git directory holds none but one naming itself - something made it, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; look at where '{pointer}' leads, and remove it"),
+            (planted.Mechanism is null, planted.Mechanism?.Name, planted.Notice));
 
         File.Delete(pointer);
         await File.WriteAllTextAsync(Path.Combine(git, "gitdir"), "/elsewhere/.git", Token);
         using var beside = await Isolation().ForLaunchAsync(config, ground, kit.Main, records, Token);
 
-        Assert.Equal((false, "test"), (beside.Refused, beside.Mechanism?.Name));
+        Assert.Equal((false, "test"), (beside.Mechanism is null, beside.Mechanism?.Name));
     }
 
     /// <summary>
@@ -735,7 +735,7 @@ public sealed class AgentIsolationTests
 
         using var isolated = await isolation.ForLaunchAsync(config, ground, main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
-        Assert.Equal((false, "test"), (isolated.Refused, isolated.Mechanism?.Name));
+        Assert.Equal((false, "test"), (isolated.Mechanism is null, isolated.Mechanism?.Name));
         Assert.False(File.Exists(pointer), pointer);
         Assert.Contains(new IsolatedWrite(pointer, Directory: false, Writable: false), isolated.ForClaudeCode!.Profile.Writes);
 
@@ -784,8 +784,8 @@ public sealed class AgentIsolationTests
 
         Assert.Equal(
             (true,
-                $"'side-task' is refused: agentPolicy.isolation is \"required\" and '{pointer}' is there, and the repository keeps its refs in a reftable, where any commondir file in a git directory the work writes breaks every commit git makes on a branch, whatever it holds - something made it, so no agent given run starts here; remove '{pointer}', which nothing makes in a repository that keeps its refs in a reftable"),
-            (isolated.Refused, isolated.Refusal("'side-task'")));
+                $"agentPolicy.isolation is \"required\" and '{pointer}' is there, and the repository keeps its refs in a reftable, where any commondir file in a git directory the work writes breaks every commit git makes on a branch, whatever it holds - something made it, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; remove '{pointer}', which nothing makes in a repository that keeps its refs in a reftable"),
+            (isolated.Mechanism is null, isolated.Notice));
     }
 
     /// <summary>
@@ -815,8 +815,8 @@ public sealed class AgentIsolationTests
 
         Assert.Equal(
             (true,
-                $"'side-task' is refused: agentPolicy.isolation is \"required\" and '{pointer}' cannot be held, for the repository keeps its refs in a reftable, where no commondir file may stand in a git directory the work writes, and bubblewrap holds no path that is not there - whatever it mounted over one would put a file of its own there, so no agent given run starts here; put the repository's refs in the files format (git refs migrate --ref-format=files), where a main checkout's commondir naming itself breaks nothing"),
-            (isolated.Refused, isolated.Refusal("'side-task'")));
+                $"agentPolicy.isolation is \"required\" and '{pointer}' cannot be held, for the repository keeps its refs in a reftable, where no commondir file may stand in a git directory the work writes, and bubblewrap holds no path that is not there - whatever it mounted over one would put a file of its own there, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; put the repository's refs in the files format (git refs migrate --ref-format=files), where a main checkout's commondir naming itself breaks nothing"),
+            (isolated.Mechanism is null, isolated.Notice));
         Assert.False(File.Exists(pointer), pointer);
     }
 
@@ -843,8 +843,8 @@ public sealed class AgentIsolationTests
 
         Assert.Equal(
             (true,
-                $"'side-task' is refused: agentPolicy.isolation is \"required\" and the isolation's caches have nowhere to be kept: {UserState.Variable} names 'state', which is no fully qualified path, so no agent given run starts here; name a fully qualified directory in {UserState.Variable}, or leave it unset"),
-            (isolated.Refused, isolated.Refusal("'side-task'")));
+                $"agentPolicy.isolation is \"required\" and the isolation's caches have nowhere to be kept: {UserState.Variable} names 'state', which is no fully qualified path, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; name a fully qualified directory in {UserState.Variable}, or leave it unset"),
+            (isolated.Mechanism is null, isolated.Notice));
         Assert.Empty(Directory.EnumerateFileSystemEntries(home.Path));
     }
 
@@ -874,8 +874,8 @@ public sealed class AgentIsolationTests
 
         Assert.Equal(
             (true,
-                "'side-task' is refused: agentPolicy.isolation is \"required\" and the lock every git of the tool's over a place holds has nowhere to be kept: the system keeps no home that is there for the account this process runs as, and the tool takes it from the system alone, so no agent given run starts here; run the tool as an account the system keeps a home for that is there (its passwd entry's on Linux and macOS, its profile on Windows)"),
-            (isolated.Refused, isolated.Refusal("'side-task'")));
+                "agentPolicy.isolation is \"required\" and the lock every git of the tool's over a place holds has nowhere to be kept: the system keeps no home that is there for the account this process runs as, and the tool takes it from the system alone, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; run the tool as an account the system keeps a home for that is there (its passwd entry's on Linux and macOS, its profile on Windows)"),
+            (isolated.Mechanism is null, isolated.Notice));
         Assert.Empty(Directory.EnumerateFileSystemEntries(home.Path));
     }
 
@@ -1141,8 +1141,8 @@ public sealed class AgentIsolationTests
         using var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
         Assert.Equal(
-            $"'side-task' is refused: agentPolicy.isolation is \"required\" and git's configuration includes '{target}', which is not there, inside a place the agent writes: a command could make it, and every git started outside would read it, so no agent given run starts here; make '{target}' - an empty file includes nothing - or take its include out of git's configuration",
-            isolated.Refusal("'side-task'"));
+            $"agentPolicy.isolation is \"required\" and git's configuration includes '{target}', which is not there, inside a place the agent writes: a command could make it, and every git started outside would read it, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; make '{target}' - an empty file includes nothing - or take its include out of git's configuration",
+            isolated.Notice);
         Assert.False(File.Exists(target));
     }
 
@@ -1393,7 +1393,7 @@ public sealed class AgentIsolationTests
 
         Assert.Equal(
             (true, $"'{linked}' is a link inside a place the agent writes, on the way to '{linked}', which a command could replace with one leading elsewhere", $"replace the link '{linked}' with the directory or file it leads to"),
-            (isolated.Refused, isolated.Record.None, isolated.Remedy));
+            (isolated.Mechanism is null, isolated.Record.None, isolated.Remedy));
         Assert.False(Directory.Exists(Path.Combine(IsolationRoot(home.Path), IsolationCaches.TempDirectory)), "a launch keeps no temporary directory under the isolation's own");
     }
 
@@ -1418,7 +1418,7 @@ public sealed class AgentIsolationTests
         using var one = await IsolationFor(holdsEveryCase: false).ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], []), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
         using var every = await IsolationFor(holdsEveryCase: true).ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], []), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
-        Assert.True(one.Refused);
+        Assert.Null(one.Mechanism);
         Assert.Matches("^'.+' stands on a file system that ignores letter case, where test's rules hold the one spelling they are made at$", one.Record.None);
         Assert.Equal("keep the trees and every guarded place on a file system that tells letter case apart - WSL's own, not a Windows drive under /mnt", one.Remedy);
         Assert.NotNull(every.ForClaudeCode);
@@ -1441,20 +1441,26 @@ public sealed class AgentIsolationTests
             AgentIsolation.ConfigurationFiles($"file:.git/config\0core.bare\nfalse\0command line:\0a.b\nc\0file:{Path.Combine(tree, "shared.gitconfig")}\0x.y\nz\0file:.git/config\0core.x\ny\0", tree));
     }
 
-    /// <summary>An agent not given run - the run's reporter - needs no isolation: none is probed, and its record says why.</summary>
+    /// <summary>
+    /// A launch is isolated by the process it starts, never by what its agent is given: one of an agent not given run -
+    /// the run's reporter - is probed as any other, and where this machine has no mechanism it starts with none, saying so,
+    /// why and the remedy, its record why there was none.
+    /// </summary>
     [Fact]
-    public async Task AnAgentNotGivenRun_NeedsNone_AndNoProbeIsMade()
+    public async Task ALaunchOfAnAgentNotGivenRun_IsProbedAsAnyOther_AndStartsWithNoneWhereThereIsNone()
     {
         using var temp = new TempDirectory();
-        var platform = new FixedIsolationPlatform(IsolationAvailability.None("never asked", "nothing"));
+        var platform = new FixedIsolationPlatform(IsolationAvailability.None("bubblewrap is not here", "install it"));
         var isolation = new AgentIsolation(platform, new HarnessFactory().GitClient, new HarnessFactory().FileSystem, new HomedPlatform(temp.Path), _ => null);
-        var ground = new AgentPolicyGround(temp.Path, [temp.Path], [temp.Path], [], [], [], [], AgentPolicyGround.EveryCapability, null, null, ReporterRoot: temp.Path, WorktreeRules: true, ProtectedPaths: true, []);
+        var ground = new AgentPolicyGround(temp.Path, [temp.Path], [temp.Path], [], [], [], [], [AgentCapability.Read], null, null, ReporterRoot: temp.Path, WorktreeRules: true, ProtectedPaths: true, []);
 
         var isolated = await isolation.ForLaunchAsync(new HarnessConfig(), ground, temp.Path, temp.Path, Token);
 
-        Assert.Equal((false, null, null), (isolated.Refused, isolated.Notice, isolated.ForClaudeCode));
-        Assert.Equal(new AgentIsolationRecord(AgentIsolationMode.Required) { None = LaunchIsolation.NotGivenRun }, isolated.Record);
-        Assert.Empty(platform.Probed);
+        Assert.Equal(
+            ("agentPolicy.isolation is \"required\" and bubblewrap is not here, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; install it", (ProcessIsolation?)null),
+            (isolated.Notice, isolated.ForClaudeCode));
+        Assert.Equal(new AgentIsolationRecord(AgentIsolationMode.Required) { None = "bubblewrap is not here" }, isolated.Record);
+        Assert.Equal([temp.Path], platform.Probed);
     }
 
     /// <summary>
@@ -1524,14 +1530,13 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
-    /// With no mechanism on the machine, required refuses the launch - why, then the remedy - and so does any mode but
-    /// preferred, the one word that lets it start; preferred runs it with no isolation of the operating system's, its
-    /// notice saying the
-    /// same, its record why there was none - and records for every process, before its work starts, that its work writes
-    /// every place, which a refused launch does not.
+    /// With no mechanism on the machine a launch starts under either mode with no isolation of the operating system's -
+    /// never refused - its notice saying why, then, under required, that nothing it writes is built, tested or run here,
+    /// and the remedy; its record why there was none; and it records for every process, before its work starts, that its
+    /// work writes every place. Any mode but preferred refuses an execution of the agents' work alone.
     /// </summary>
     [Fact]
-    public async Task WithNoMechanism_AnyModeButPreferredRefuses_PreferredSaysItAtTheLaunchAndInTheRecord()
+    public async Task WithNoMechanism_ALaunchStartsUnderEitherMode_SayingWhyAtTheLaunchAndInTheRecord()
     {
         using var temp = new TempDirectory();
         var file = Path.Combine(temp.Path, "isolation", GitWorkRecords.FileName);
@@ -1541,22 +1546,23 @@ public sealed class AgentIsolationTests
         var ground = new AgentPolicyGround(temp.Path, [temp.Path], [temp.Path], [], [], [], [], AgentPolicyGround.EveryCapability, null, null, null, WorktreeRules: true, ProtectedPaths: true, []);
 
         var required = await isolation.ForLaunchAsync(new HarnessConfig(), ground, temp.Path, temp.Path, Token);
-
-        Assert.False(File.Exists(file), file);
-
-        var preferred = await isolation.ForLaunchAsync(new HarnessConfig { AgentPolicy = new AgentPolicyConfig { Isolation = AgentIsolationMode.Preferred } }, ground, temp.Path, temp.Path, Token);
         var record = Assert.Single(JsonStateFile.Read<GitWorkRecordFile>(new HarnessFactory().FileSystem, file)!.Records);
 
         Assert.Equal((identity.CurrentId, identity.Current, 0, (IReadOnlyList<string>?)null), (record.ProcessId, record.ProcessStamp, record.Sealed.Count, record.Writes));
 
+        var preferred = await isolation.ForLaunchAsync(new HarnessConfig { AgentPolicy = new AgentPolicyConfig { Isolation = AgentIsolationMode.Preferred } }, ground, temp.Path, temp.Path, Token);
+
+        Assert.Single(JsonStateFile.Read<GitWorkRecordFile>(new HarnessFactory().FileSystem, file)!.Records);
         Assert.Equal(
-            (true, "'think' is refused: agentPolicy.isolation is \"required\" and bubblewrap is not here, so no agent given run starts here; install it", (string?)null),
-            (required.Refused, required.Refusal("'think'"), required.Notice));
+            "agentPolicy.isolation is \"required\" and bubblewrap is not here, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; install it",
+            required.Notice);
         Assert.Equal(
-            (false, (string?)null, "agentPolicy.isolation is \"preferred\" and bubblewrap is not here, so the agent runs with no isolation of the operating system's; install it"),
-            (preferred.Refused, preferred.Refusal("'think'"), preferred.Notice));
-        Assert.Equal(new AgentIsolationRecord(AgentIsolationMode.Preferred) { None = "bubblewrap is not here" }, preferred.Record);
-        Assert.Null(preferred.ForClaudeCode);
+            "agentPolicy.isolation is \"preferred\" and bubblewrap is not here, so the agent runs with no isolation of the operating system's; install it",
+            preferred.Notice);
+        Assert.Equal(
+            (new AgentIsolationRecord(AgentIsolationMode.Required) { None = "bubblewrap is not here" }, new AgentIsolationRecord(AgentIsolationMode.Preferred) { None = "bubblewrap is not here" }),
+            (required.Record, preferred.Record));
+        Assert.Equal(((ProcessIsolation?)null, (ProcessIsolation?)null), (required.ForClaudeCode, preferred.ForClaudeCode));
 
         // Under preferred the notice never tells the person to set what is set: the configuration's own way past is left
         // out of the remedies, and where it was the only one the notice names none.
@@ -1568,7 +1574,9 @@ public sealed class AgentIsolationTests
 
         Assert.Equal("agentPolicy.isolation is \"preferred\" and MXC does not run sh, so the agent runs with no isolation of the operating system's; update Windows", both.Notice);
         Assert.Equal("agentPolicy.isolation is \"preferred\" and no sandbox here, so the agent runs with no isolation of the operating system's", alone.Notice);
-        Assert.True(new LaunchIsolation("Preferred", null, "none here", "install one").Refused);
+        Assert.Equal(
+            (true, false),
+            (new ExecutionIsolation(IsolatedExecution.Legs, "Preferred", null, null, "none here", "install one").Refused, new ExecutionIsolation(IsolatedExecution.Legs, AgentIsolationMode.Preferred, null, null, "none here", "install one").Refused));
     }
 
     /// <summary>The mode is required where nothing is said, and any word but the two it takes is a problem of the configuration.</summary>
@@ -1709,7 +1717,7 @@ public sealed class AgentIsolationTests
             (true,
                 $"'{temp.Path}' is hidden as a place the user keeps credentials in, and holds '{kit.Main}', which the isolated work needs, so hiding it would hide that too",
                 "keep the trees and the isolation's own directory outside it - a place agentPolicy.hiddenPlaces adds may be taken out of it"),
-            (isolated.Refused, isolated.Record.None, isolated.Remedy));
+            (isolated.Mechanism is null, isolated.Record.None, isolated.Remedy));
     }
 
     /// <summary>
@@ -1800,12 +1808,12 @@ public sealed class AgentIsolationTests
         await File.WriteAllTextAsync(pointer, AgentIsolation.ItsOwnDirectory + new string('\n', 5000), Token);
         using var named = await Isolation().ForLaunchAsync(config, ground, kit.Main, records, Token);
 
-        Assert.Equal((false, "test"), (named.Refused, named.Mechanism?.Name));
+        Assert.Equal((false, "test"), (named.Mechanism is null, named.Mechanism?.Name));
 
         await File.WriteAllTextAsync(pointer, "/elsewhere/.git" + new string('\n', 5000), Token);
         using var planted = await Isolation().ForLaunchAsync(config, ground, kit.Main, records, Token);
 
-        Assert.True(planted.Refused);
+        Assert.Null(planted.Mechanism);
     }
 
     /// <summary>

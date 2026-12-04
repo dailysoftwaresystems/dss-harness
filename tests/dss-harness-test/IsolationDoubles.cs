@@ -9,7 +9,7 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// The isolation of the agents' work as a test gives it: an answer of the test's for every launch and every execution of
-/// the agents' work, kept with what each asked - by default none needed for a launch, as for an agent not given run, and
+/// the agents' work, kept with what each asked - by default none needed for a launch, as for one on an API client, and
 /// none asked for an execution (<see cref="NotAsked"/>), so each runs as it would with no isolation at all.
 /// </summary>
 /// <param name="answer">The answer for a launch, from the configuration and the ground it asked with; none needed where left out.</param>
@@ -58,7 +58,7 @@ internal sealed class TestIsolation(
     public static TestIsolation UnavailableToExecutions(string why, string remedy)
         => new(execution: (config, ground) => new ExecutionIsolation(ground.Kind, AgentIsolationMode.Of(config), null, null, why, remedy));
 
-    /// <summary>A launch's answer that refuses under the configuration's mode, or runs without under preferred: this machine has no mechanism.</summary>
+    /// <summary>A launch's answer where this machine has no mechanism: it runs without under either mode, saying why.</summary>
     /// <param name="why">Why there is none.</param>
     /// <param name="remedy">What would give one.</param>
     public static TestIsolation Unavailable(string why, string remedy)

@@ -137,7 +137,7 @@ public sealed partial class IsolationPlatform(
     private Task<IsolationAvailability>? _probed;
 
     /// <summary>What every remedy of a machine with no mechanism ends with: the configuration's own way past it.</summary>
-    public const string PreferredRemedy = "set agentPolicy.isolation to \"preferred\" to run agents with no isolation of the operating system's, said at every launch";
+    public const string PreferredRemedy = "set agentPolicy.isolation to \"preferred\" to build, test and run what the agents write with no isolation of the operating system's, said each time";
 
     /// <summary><see cref="PreferredRemedy"/> as the last of more than one remedy.</summary>
     private const string OrPreferred = ", or " + PreferredRemedy;

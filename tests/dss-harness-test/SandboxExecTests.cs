@@ -289,8 +289,8 @@ public sealed class SandboxExecTests
     /// sandbox, which macOS starts no other inside - each said with what would give one, and nothing started.
     /// </summary>
     [Theory]
-    [InlineData(false, false, "macOS's sandbox ('/usr/bin/sandbox-exec') is not on this machine", "set agentPolicy.isolation to \"preferred\" to run agents with no isolation of the operating system's, said at every launch")]
-    [InlineData(true, true, "this process already runs inside a sandbox of macOS's, which starts no sandbox inside another", "run this tool outside every sandbox - not from inside another agent's or an application's, or set agentPolicy.isolation to \"preferred\" to run agents with no isolation of the operating system's, said at every launch")]
+    [InlineData(false, false, "macOS's sandbox ('/usr/bin/sandbox-exec') is not on this machine", "set agentPolicy.isolation to \"preferred\" to build, test and run what the agents write with no isolation of the operating system's, said each time")]
+    [InlineData(true, true, "this process already runs inside a sandbox of macOS's, which starts no sandbox inside another", "run this tool outside every sandbox - not from inside another agent's or an application's, or set agentPolicy.isolation to \"preferred\" to build, test and run what the agents write with no isolation of the operating system's, said each time")]
     public async Task OnMacOs_NoProgramOrASandboxAlready_IsNoMechanism_SayingWhyAndTheRemedy(bool there, bool inside, string why, string remedy)
     {
         var runner = new ProbeRunner(Holding);
@@ -309,7 +309,7 @@ public sealed class SandboxExecTests
     [Fact]
     public async Task OnMacOs_ATrialThatDoesNotHold_IsNoMechanism_SayingHow()
     {
-        const string Remedy = "check that the sandbox runs here ('/usr/bin/sandbox-exec -p \"(version 1)(allow default)\" /usr/bin/true'), or set agentPolicy.isolation to \"preferred\" to run agents with no isolation of the operating system's, said at every launch";
+        const string Remedy = "check that the sandbox runs here ('/usr/bin/sandbox-exec -p \"(version 1)(allow default)\" /usr/bin/true'), or set agentPolicy.isolation to \"preferred\" to build, test and run what the agents write with no isolation of the operating system's, said each time";
 
         using var tree = new TempDirectory();
 
