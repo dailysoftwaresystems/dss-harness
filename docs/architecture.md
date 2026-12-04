@@ -3831,7 +3831,9 @@ process set empty and none required (`GitOwnSettings.NoFilters`, given whole thr
 `.gitattributes` gives runs anything, and a file one would convert is compared as its bytes stand;
 as does every git of a process that carries the agent's mark, `harness_read`'s child among them;
 this tool's own reading verbs through `harness_read` (`HarnessReadVerbs`: the verbs served, each with the members
-it takes - written from each command's own options, `HarnessReadVerbsTests` holding the two equal - the verbs left
+it takes - written from each command's own options, `HarnessReadVerbsTests` holding the two equal, an option or
+argument whose help name is `GitRefName.CommitHelpName` a `HarnessReadKind.Commit` held to `GitRefName.CommitProblem`,
+the one check of every name a tool hands git as a revision - the verbs left
 out and the options withheld, each with why), each run as a child of this tool started as it starts itself
 (`AgentToolHost.Self`, `DetachedProcessLauncher.Self`) through `PhaseRunner` as a contained phase, with `--json`
 where the verb answers in a document and the environment every child of an agent has - so its process, which launches

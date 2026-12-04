@@ -4,6 +4,7 @@ using DssHarness.Core.Agents.SideTasks;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Git;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Worktrees;
@@ -24,6 +25,14 @@ public enum HarnessReadKind
 
     /// <summary>A whole number, as its option holds one.</summary>
     Number,
+
+    /// <summary>
+    /// A commit's name the verb hands git as a revision - its option's or argument's help name is
+    /// <see cref="GitRefName.CommitHelpName"/> - held to <see cref="GitRefName.CommitProblem"/>, the one check of every name
+    /// a tool hands git as a revision: a ref's name or a hash with steps to an ancestor, and no more of git's revision
+    /// grammar.
+    /// </summary>
+    Commit,
 }
 
 /// <summary>
@@ -99,7 +108,7 @@ public static class HarnessReadVerbs
         new(
             "check-anchor-balance",
             Json: true,
-            [Option("--base", HarnessReadKind.Text, "the commit compared with; where it has moved on, the change is measured from where HEAD left it")],
+            [Option("--base", HarnessReadKind.Commit, $"the commit compared with, {GitRefName.CommitNamed}; where it has moved on, the change is measured from where HEAD left it")],
             []),
         new(AnchorArmsService.CommandName, Json: true, [Option("--legs", HarnessReadKind.Texts, "these legs or leg sets alone")], []),
         new(
@@ -173,6 +182,8 @@ public static class HarnessReadVerbs
             ? verb.Name
             : $"{verb.Name} - {string.Join(", ", verb.Members.Select(member => member.Needed ? $"{member.Name} (needed)" : member.Name))}"))
         + $". A text, and each of a list's, never begins with '-' or '@': {ReadAsAnOption}. "
+        + string.Join(", ", Served.SelectMany(verb => verb.Members.Where(member => member.Kind == HarnessReadKind.Commit).Select(member => $"{verb.Name}'s {member.Name}")))
+        + $" names a commit, {GitRefName.CommitNamed}, and no more of git's revision grammar. "
         + "Left out: "
         + string.Join("; ", LeftOut.Select(left => $"{left.Verb}, for {left.Why}"))
         + "; "
@@ -273,7 +284,7 @@ public static class HarnessReadVerbs
                 case HarnessReadKind.Flag when node.GetValue<bool>():
                     line.Add(member.Option!);
                     break;
-                case HarnessReadKind.Text:
+                case HarnessReadKind.Text or HarnessReadKind.Commit:
                     line.AddRange([member.Option!, node.GetValue<string>()]);
                     break;
                 case HarnessReadKind.Texts:
@@ -321,6 +332,10 @@ public static class HarnessReadVerbs
                     : "is a whole number";
             case HarnessReadKind.Text:
                 return node is JsonValue text && text.TryGetValue<string>(out var said) ? TextProblem(said) : "is a text";
+            case HarnessReadKind.Commit:
+                return node is JsonValue commit && commit.TryGetValue<string>(out var named)
+                    ? TextProblem(named) ?? (GitRefName.CommitProblem(named) is { } problem ? $"'{named}' is no commit's name: {problem}; name {GitRefName.CommitNamed}" : null)
+                    : "is a text";
             default:
                 if (node is not JsonArray list || list.Any(item => item is not JsonValue each || !each.TryGetValue<string>(out _)))
                 {
@@ -386,7 +401,7 @@ public static class HarnessReadVerbs
     private static JsonObject TypeOf(HarnessReadKind kind) => kind switch
     {
         HarnessReadKind.Flag => new JsonObject { ["type"] = "boolean" },
-        HarnessReadKind.Text => new JsonObject { ["type"] = "string" },
+        HarnessReadKind.Text or HarnessReadKind.Commit => new JsonObject { ["type"] = "string" },
         HarnessReadKind.Number => new JsonObject { ["type"] = "integer" },
         _ => new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
     };

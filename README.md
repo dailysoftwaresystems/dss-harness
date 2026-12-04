@@ -2459,8 +2459,10 @@ attributes ask of it - external diff, text conversion or hook run.
 `list-orchestrator`, `list-side-tasks`, `verify-git`, `help` - as a child of the tool in the agent's
 working directory, run as a phase is, with the environment every child of an agent has, and answers
 with what the verb answers, its JSON document where it has one; each of the verb's options is a
-member of its own, a text that begins with `-` or `@` is refused, and so are every other verb and an
-option that reaches GitHub or a host with the person's own access, each with why; every git the
+member of its own, a text that begins with `-` or `@` is refused, a commit's name it hands git
+(`check-anchor-balance`'s `base`) is held to a ref's name or a hash with steps to an ancestor as
+`git_history`'s is, and so are every other verb and an
+option that reaches GitHub or a host with the person's own access refused, each with why; every git the
 verb runs meets a tree an isolated agent works over through its mirror, by the pins the launch
 recorded, and runs no filter the configuration names. In a step
 that has a codebase

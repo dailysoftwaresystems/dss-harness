@@ -110,7 +110,10 @@ and every member of its input.
   - `read-orchestrator-report`: `orchestrator` (required), `steps` (a list of step instance ids), `by`, `top`;
   - `read-anchor`: `ids` (required), `pending`, `done`;
   - `read-anchors`: `pending`, `done`, `band`, `open`, `closed`, `lint`;
-  - `check-anchor-balance`: `base`;
+  - `check-anchor-balance`: `base`, a commit's name - a hash, a branch, a tag or HEAD, each with ~N or ^N to step to
+    an ancestor - and refused, before anything starts, where it asks more of git's revision grammar: a search of the
+    commits' messages, which git matches in time no bound holds, a reflog's entry, a range or a path, as git_history
+    refuses a commit's name, by the one check of every name a tool hands git;
   - `check-anchor-arms`: `legs`;
   - `check-anchor-citations`: `current_commit`, `current_tree`;
   - `validate-workflow`: `workflow`;

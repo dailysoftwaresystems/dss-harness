@@ -107,12 +107,16 @@ public sealed class HarnessReadVerbsTests
     /// <summary>An option's or an argument's name.</summary>
     private static string Name(object symbol) => Value<string>(symbol, "Name");
 
-    /// <summary>What a member giving <paramref name="symbol"/> is, by the type of its value.</summary>
+    /// <summary>
+    /// What a member giving <paramref name="symbol"/> is, by the type of its value: a text whose help name says it is a
+    /// commit's name, which the verb hands git as a revision, is one, so no such member is served as a plain text.
+    /// </summary>
     private static HarnessReadKind KindOf(object symbol)
     {
         var type = Value<Type>(symbol, "ValueType");
 
         return type == typeof(bool) ? HarnessReadKind.Flag
+            : type == typeof(string) && symbol.GetType().GetProperty("HelpName")!.GetValue(symbol) is DssHarness.Core.Git.GitRefName.CommitHelpName ? HarnessReadKind.Commit
             : type == typeof(string) ? HarnessReadKind.Text
             : type == typeof(string[]) ? HarnessReadKind.Texts
             : type == typeof(int) || type == typeof(int?) ? HarnessReadKind.Number
