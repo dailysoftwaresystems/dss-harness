@@ -1544,10 +1544,13 @@ public sealed class CodebaseAffectedTests
     /// configuration or the project that gives it alone - a project that gives none named from the configuration's
     /// directory, and a &lt;rootDir&gt; a project's begins with that directory, in code, JSON and a package's jest section alike.
     /// An object that spreads another in, which may bring a root, and one no other holds in a file that gives a root, which
-    /// may place it under one by a name, are named from every root the file gives and its directory. A root given a value the
-    /// reader does not read - a property of its name written alone among them - or a path from the root of a disk, is a doubt
-    /// of the project's tests, never the file's directory taken for it; and so is a root a Vite configuration that loads
-    /// nothing itself gives, which a Vitest configuration that merges it in names its loads from.
+    /// may place it under one by a name, are named from every root the file gives and its directory. A Vitest configuration
+    /// that merges a Vite one in - by mergeConfig or a spread, bound by an import of it - names its loads from that one's root
+    /// first, and from every root besides where the Vite one comes after a root of its own. A root given a value the reader
+    /// does not read - a property of its name written alone among them, a Vite configuration's another merges in - or a path
+    /// from the root of a disk, is a doubt of the project's tests, never the file's directory taken for it; and so is a
+    /// configuration merged in whose root the reader cannot tell - a package's, a file's no runner reads as a configuration, a
+    /// call's - and one a Vite configuration merges in from another file under no root of its own.
     /// </summary>
     [Fact]
     public void WhatARunnersConfigurationLoads_IsNamedFromTheRootItsRunnerReads()
@@ -1602,7 +1605,21 @@ public sealed class CodebaseAffectedTests
             ("vp/vitest.config.ts", "const test = { setupFiles: ['./setup.ts'] };\nexport default { root: 'src', test };\n"),
             ("vp/setup.ts", "export {};\n"),
             ("vp/src/setup.ts", "export {};\n"),
-            ("vp/src/vp.test.ts", "import { test } from 'vitest';\ntest('placed', () => {});\n"));
+            ("vp/src/vp.test.ts", "import { test } from 'vitest';\ntest('placed', () => {});\n"),
+            ("mv/package.json", "{ \"name\": \"mv\" }\n"),
+            ("mv/vite.config.ts", "export default { root: 'src' };\n"),
+            ("mv/vitest.config.ts", "import viteConfig from './vite.config';\nexport default mergeConfig(viteConfig, defineConfig({ test: { setupFiles: ['./setup.ts'] } }));\n"),
+            ("mv/base.ts", "export default {};\n"),
+            ("mv/setup.ts", "export {};\n"),
+            ("mv/lib/setup.ts", "export {};\n"),
+            ("mv/src/setup.ts", "export {};\n"),
+            ("mv/src/mv.test.ts", "import { test } from 'vitest';\ntest('merges', () => {});\n"),
+            ("ms/package.json", "{ \"name\": \"ms\" }\n"),
+            ("ms/vite.config.ts", "export default { root: 'src' };\n"),
+            ("ms/vitest.config.ts", "import viteConfig from './vite.config';\nexport default { ...viteConfig, define: { ...process.env }, test: { exclude: ['e2e', ...configDefaults.exclude], setupFiles: ['./setup.ts'] } };\n"),
+            ("ms/setup.ts", "export {};\n"),
+            ("ms/src/setup.ts", "export {};\n"),
+            ("ms/src/ms.test.ts", "import { test } from 'vitest';\ntest('spreads', () => {});\n"));
 
         (string Changed, string? Test)[] reached =
         [
@@ -1616,6 +1633,8 @@ public sealed class CodebaseAffectedTests
             ("rj/client/setup.js", "rj/test/rj.test.js"), ("rj/setup.js", null),
             ("rp/client/setup.js", "rp/test/rp.test.js"), ("rp/setup.js", null),
             ("vp/src/setup.ts", "vp/src/vp.test.ts"), ("vp/setup.ts", "vp/src/vp.test.ts"),
+            ("mv/src/setup.ts", "mv/src/mv.test.ts"), ("mv/setup.ts", null), ("mv/lib/setup.ts", null),
+            ("ms/src/setup.ts", "ms/src/ms.test.ts"), ("ms/setup.ts", null),
         ];
 
         foreach (var (changed, test) in reached)
@@ -1626,15 +1645,31 @@ public sealed class CodebaseAffectedTests
             Assert.Empty(affected.Doubts);
         }
 
+        // A Vite configuration merged in after a root of the file's own may give the root over it: both are read.
+        var after = tree.With(("mv/vitest.config.ts", "import viteConfig from './vite.config';\nexport default mergeConfig(defineConfig({ root: 'lib', test: { setupFiles: ['./setup.ts'] } }), viteConfig);\n"));
+
+        foreach (var (changed, test) in (ReadOnlySpan<(string, string?)>)[("mv/src/setup.ts", "mv/src/mv.test.ts"), ("mv/lib/setup.ts", "mv/src/mv.test.ts")])
+        {
+            var affected = after.Affected(changed);
+
+            Assert.Equal(test is null ? [] : [test], affected.Tests.Select(one => one.Path));
+            Assert.Empty(affected.Doubts);
+        }
+
         // A root the reader cannot tell - a value it does not read, a path from the root of a disk, a jest section's that is no
-        // string, a property of its name written alone, a Vite configuration's that a Vitest one merges in - is a doubt of the
-        // project's tests, in code, JSON and a package's manifest alike.
+        // string, a property of its name written alone, a Vite configuration's - is a doubt of the project's tests, in code,
+        // JSON and a package's manifest alike; and so is a configuration merged in whose root it cannot tell - a package's, a
+        // file's no runner reads as a configuration, a call's - and one a Vite configuration merges in under no root of its own.
         (string Path, string Text, string Changed, string Test)[] untold =
         [
             ("web/vitest.config.ts", "export default { root: process.env.ROOT, test: { setupFiles: ['./setup.ts'] } };\n", "web/src/setup.ts", "web/src/cart.test.ts"),
             ("web/vitest.config.ts", "export default { root: '/srv/web', test: { setupFiles: ['./setup.ts'] } };\n", "web/src/setup.ts", "web/src/cart.test.ts"),
             ("web/vitest.config.ts", "const root = 'src';\nexport default { root, test: { setupFiles: ['./setup.ts'] } };\n", "web/src/setup.ts", "web/src/cart.test.ts"),
-            ("web/vite.config.ts", "export default { root: 'src' };\n", "web/setup.ts", "web/src/cart.test.ts"),
+            ("web/vite.config.ts", "export default { root: process.env.ROOT };\n", "web/setup.ts", "web/src/cart.test.ts"),
+            ("mv/vitest.config.ts", "import base from '@acme/vitest-config';\nexport default mergeConfig(base, defineConfig({ test: { setupFiles: ['./setup.ts'] } }));\n", "mv/src/setup.ts", "mv/src/mv.test.ts"),
+            ("mv/vitest.config.ts", "import base from './base';\nexport default mergeConfig(base, defineConfig({ test: { setupFiles: ['./setup.ts'] } }));\n", "mv/src/setup.ts", "mv/src/mv.test.ts"),
+            ("mv/vitest.config.ts", "export default mergeConfig(makeBase(), defineConfig({ test: { setupFiles: ['./setup.ts'] } }));\n", "mv/src/setup.ts", "mv/src/mv.test.ts"),
+            ("mv/vite.config.ts", "import shared from '../ms/vite.config';\nexport default mergeConfig(shared, { plugins: [] });\n", "mv/src/setup.ts", "mv/src/mv.test.ts"),
             ("ws/vitest.workspace.json", "[\n  { \"root\": 2, \"test\": { \"setupFiles\": [\"./setup.ts\"] } }\n]\n", "ws/pkg/setup.ts", "ws/pkg/one.test.ts"),
             ("pk/package.json", "{ \"name\": \"pk\", \"jest\": { \"rootDir\": [\"src\"], \"setupFiles\": [\"<rootDir>/setup.js\"] } }\n", "pk/src/setup.js", "pk/test/pk.test.js"),
         ];

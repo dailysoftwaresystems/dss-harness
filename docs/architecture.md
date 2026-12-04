@@ -7468,9 +7468,18 @@ Vite's `root`, the nearest of that object and those around it, `test.root` befor
 resolves `setupFiles` and `globalSetup` from the resolved root); none for Playwright's, Mocha's and Cypress's, named from
 the configuration's directory or the run's. Where an object on the way spreads another in, or one held by no other gives
 no root in a file that gives one - which may place it under a root by a name - its loads are named from every root the
-file gives as well. A property of the root's name written alone (`{ root }`) gives a root the reader does not read; and a
-Vite configuration that loads nothing itself and gives a root but its own directory is marked at the root, for Vitest
-names what a configuration that merges it in loads from that root, which that configuration's reader does not see. A key of those inside what another loads is that one's alone, and each value is read once
+file gives as well. A property of the root's name written alone (`{ root }`) gives a root the reader does not read. Vitest
+names what its configuration loads from the root of a Vite configuration it merges in: every root a configuration gives
+that the reader reads is its extract's (`FileExtract.RunnerRoots`), and a load named from no root the file gives - or from
+one a configuration merged in may give over it, spread into its object or an argument of `mergeConfig` after another -
+where the file merges in one of another file, bound by an import of it by a relative path to a runner's configuration, is
+named from that one's roots first (`ExtractImport.RootFrom`; the linker's `RootedBy`, from the importing file's directory
+where that one gives none), then as the file names it where that one is no file of the tree. A configuration merged in
+whose root the reader cannot tell - a package's, a call's, a file's no runner reads as a configuration - is marked at the
+line it is merged in, every root the reader does not read is marked at its line whether or not the file loads anything
+(a configuration that merges it in may name its loads from it), and so is one a Vite configuration merges in from another
+file under no root of its own, which a Vitest configuration that merges the Vite one in names its loads from unseen. A
+key of those inside what another loads is that one's alone, and each value is read once
 however many keys reach it - an anchor's among them. A value of them, or a root, the reader does not read - a root from
 the root of a disk among them - is marked `ProjectWide`, a doubt of every change below the project's folder - and so, in
 JSON and YAML (`NpmTools.LoadsOf`, `DataNodes.Wide`), is a value that is an alias whose anchor the file does not hold, a

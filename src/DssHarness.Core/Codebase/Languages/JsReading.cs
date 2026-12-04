@@ -1075,12 +1075,19 @@ internal sealed class JsReading
     /// a string is imported where it is called. A key of that name inside what another loads is that one's alone. Where an
     /// object on the way to the root spreads another in (<c>...base</c>), which may bring a root - or is held by no other object
     /// and gives no root in a file that gives one, which may place it under a root by a name - its loads are named from every
-    /// root the file gives and from its directory. Any other value - a variable, a call, a template with a hole - and a root
-    /// given one - a property of the root's name written alone (<c>{ root }</c>) among them - or a path from the root of a disk,
-    /// where the file loads anything from it, is marked: what it loads may be any file of the file's projects
-    /// (<see cref="ExtractDynamic.ProjectWide"/>); and so is a root a Vite configuration that loads nothing itself gives but its
-    /// own directory, from which Vitest names what a configuration that merges it in loads. Gone through once, a step a token,
-    /// and each load's value once.
+    /// root the file gives and from its directory. A load named from no root the file gives - or from one a configuration
+    /// merged in may give over it: spread into its object, or an argument of <c>mergeConfig</c> after another - where the file
+    /// merges in a configuration another file of the tree is, bound by an import of it, is named from that one's roots first
+    /// (<see cref="ExtractImport.RootFrom"/>, <see cref="FileExtract.RunnerRoots"/>), as Vitest names what its configuration
+    /// loads from the root of a Vite configuration it merges in; one the file declares is read by its own roots. Any other
+    /// value - a variable, a call, a template with a hole - and any root given one - a property of the root's name written
+    /// alone (<c>{ root }</c>) among them - or a path from the root of a disk, is marked: what it, or a configuration that
+    /// merges this one in, loads may be any file of the file's projects (<see cref="ExtractDynamic.ProjectWide"/>); and so is
+    /// a configuration merged in - by <c>mergeConfig</c>, or spread into an object a load is in or that is around one, or one at
+    /// the top - whose root the reader cannot tell: a package's, a call's, a file's no runner reads as a configuration; and so
+    /// is one a Vite configuration merges in from another file under no root of its own, from which Vitest names what a
+    /// configuration that merges the Vite one in loads, unseen by that one's reader. Every root the file gives the reader
+    /// reads is the file's (<see cref="FileExtract.RunnerRoots"/>). Gone through once, a step a token, and each load's value once.
     /// </summary>
     private void RunnerLoads()
     {
@@ -1095,6 +1102,12 @@ internal sealed class JsReading
         var frames = new List<LoadFrame>();
         var open = new Stack<LoadFrame>();
         var loads = new List<(string Key, int Value, int End, LoadFrame? Holder)>();
+
+        // The brackets open around a token, the innermost on top; each mergeConfig call's opening parenthesis; each spread
+        // into an object.
+        var brackets = new Stack<string>();
+        var merges = new List<int>();
+        var spreads = new List<(int At, LoadFrame Frame)>();
 
         for (var at = 0; at < _scan.Count;)
         {
@@ -1111,12 +1124,31 @@ internal sealed class JsReading
                 open.TryPop(out _);
             }
 
+            if (_scan.Is(at, "{") || _scan.Is(at, "[") || _scan.Is(at, "("))
+            {
+                brackets.Push(_scan.Text(at));
+            }
+            else if (_scan.Is(at, "}") || _scan.Is(at, "]") || _scan.Is(at, ")"))
+            {
+                brackets.TryPop(out _);
+            }
+
             var holder = open.TryPeek(out var top) ? top : null;
             var previous = _scan.Previous(at);
 
             if (holder is not null && _scan.Is(at, "...") && (_scan.Is(previous, "{") || _scan.Is(previous, ",")))
             {
                 holder.Spreads = true;
+
+                if (brackets.TryPeek(out var inner) && inner == "{")
+                {
+                    spreads.Add((at, holder));
+                }
+            }
+
+            if (_scan.IsName(at) && _scan.Text(at) == "mergeConfig" && _scan.Is(_scan.Next(at), "("))
+            {
+                merges.Add(_scan.Next(at));
             }
 
             // A property of the root's name written alone - { root, test: ... } - gives the root a variable holds, which the
@@ -1169,36 +1201,79 @@ internal sealed class JsReading
         // Every root the file gives, for an object that spreads another in, and its directory's, each once.
         var rooted = frames.Select(frame => frame.Root).OfType<(RunnerRoot Root, int Line)>().ToList();
 
-        // Vitest names what its own configuration loads from the root of a Vite configuration it merges in (mergeConfig, a
-        // spread), which the reader of its configuration does not see: a Vite configuration that loads nothing itself and gives
-        // a root but its own directory is a doubt of its projects' tests, at each line it gives one.
-        if (loads.Count == 0 && name.StartsWith("vite.config.", StringComparison.Ordinal))
+        // A root the reader cannot tell is a doubt of the projects' tests, at each line that gives one: what the file loads, or
+        // a configuration that merges it in, may be named from it. Every one it reads is the file's, for such a configuration.
+        foreach (var line in rooted.Where(root => root.Root.Unread).Select(root => root.Line).Distinct())
         {
-            foreach (var line in rooted.Where(root => root.Root.Unread || (root.Root.Directory is { } directory && CodeGraphIds.Clean(directory) != ".")).Select(root => root.Line).Distinct())
+            _extract.Dynamic(line, "the root the files it loads are named from, given a value the reader does not read", NpmTools.RunnerLoad, projectWide: true);
+        }
+
+        if (rooted.Select(root => root.Root.Directory).OfType<string>().Select(CodeGraphIds.Clean).Distinct(StringComparer.Ordinal).ToList() is { Count: > 0 } roots)
+        {
+            _extract.RunnerRoots = roots;
+        }
+
+        // The objects a load is in and those around them, and each at the top: a configuration spread into one may give the
+        // root its loads, or a configuration's that merges this one in, are named from. Each object added once.
+        var reaching = new HashSet<LoadFrame>(frames.Where(frame => frame.Outer is null));
+
+        foreach (var (_, _, _, holder) in loads)
+        {
+            for (var frame = holder; frame is not null && reaching.Add(frame); frame = frame.Outer)
             {
-                _extract.Dynamic(line, "a root, from which a test runner's configuration that merges this one in names what it loads, unseen by that one's reader", NpmTools.RunnerLoad, projectWide: true);
+                Work.Step();
+            }
+        }
+
+        // Each configuration the file merges in from elsewhere, by mergeConfig or spread into such an object: each file of the
+        // tree's it may be, by an import of it; a doubt where the reader cannot tell its root. Whether one comes after another
+        // argument of its mergeConfig, whose root it may give over.
+        var crosses = new List<(int Line, IReadOnlyList<string> Configs)>();
+        var overridden = false;
+
+        foreach (var (source, named, later) in merges.SelectMany(MergedIn).Concat(spreads.Where(spread => reaching.Contains(spread.Frame)).Select(spread => SpreadIn(spread.At))))
+        {
+            Work.Step();
+
+            // One the file declares: its roots are the file's.
+            if (named && !_bindings.ContainsKey(_scan.Text(source)))
+            {
+                continue;
+            }
+
+            List<string> configs = named && _bindings[_scan.Text(source)].Specifier is var specifier && SpecifierForm(specifier) == CodeImportForms.Relative
+                ? [.. Tried(specifier, typescript: _typescript, node: !_typescript).Select(CodeGraphIds.Clean).Where(path => NpmTools.IsRunnerConfiguration(CodeGraphIds.FileName(path))).Distinct(StringComparer.Ordinal)]
+                : [];
+
+            if (configs.Count > 0)
+            {
+                crosses.Add((_scan[source].Line, configs));
+            }
+            else
+            {
+                _extract.Dynamic(_scan[source].Line, "a configuration merged in, whose root - from which what this one loads is named - the reader does not read", NpmTools.RunnerLoad, projectWide: true);
+            }
+
+            overridden |= later;
+        }
+
+        // Vitest names what its configuration loads from the root of a Vite configuration it merges in; where that one merges
+        // in another file's under no root of its own, the root is that file's, which the reader of Vitest's does not follow.
+        if (name.StartsWith("vite.config.", StringComparison.Ordinal) && (_extract.RunnerRoots is null || overridden))
+        {
+            foreach (var line in crosses.Select(cross => cross.Line).Distinct())
+            {
+                _extract.Dynamic(line, "a configuration merged in, whose root a test runner's configuration that merges this one in names what it loads from, unseen by that one's reader", NpmTools.RunnerLoad, projectWide: true);
             }
         }
 
         List<string> every = [.. rooted.Select(root => root.Root.Directory).OfType<string>().Prepend(".").Distinct(StringComparer.Ordinal)];
-        var marked = new HashSet<int>();
 
         foreach (var (key, value, end, holder) in loads)
         {
             var line = _scan[value].Line;
             var from = holder?.From;
-            var spread = holder?.Spread == true;
-
-            // A root the reader cannot tell that the load is named from - or, where an object spreads another in, any of them.
-            IEnumerable<(RunnerRoot Root, int Line)> told = spread ? rooted : from is { } one ? [one] : [];
-
-            foreach (var (_, rootLine) in told.Where(root => root.Root.Unread))
-            {
-                if (marked.Add(rootLine))
-                {
-                    _extract.Dynamic(rootLine, "the root the files it loads are named from, given a value the reader does not read", NpmTools.RunnerLoad, projectWide: true);
-                }
-            }
+            var spread = holder?.Spread == true || overridden;
 
             IReadOnlyList<string> froms = spread ? every : [from?.Root.Directory ?? "."];
 
@@ -1208,18 +1283,43 @@ internal sealed class JsReading
                 continue;
             }
 
-            // A path joined from __dirname is the file's own directory's, whatever root the runner names the rest from.
-            foreach (var tried in texts.SelectMany(text => (text.Beside ? ["."] : froms).Select(root => NpmTools.Loaded(text.Text, root))))
+            // A path joined from __dirname is the file's own directory's, whatever root the runner names the rest from. One named
+            // from no root the file gives, or one a configuration merged in may give over it, where the file merges in one of
+            // another file, is named from that one's roots first - each file it may be - and from the file's own directory where
+            // it is none of the tree's: a run for each.
+            foreach (var (text, beside) in texts)
             {
-                var first = true;
-
-                foreach (var target in tried)
+                foreach (var root in beside ? ["."] : froms)
                 {
-                    _extract.Import(new ExtractImport(CodeImportForms.Relative, CodeGraphIds.Clean(target), line) { Show = [], Fallback = !first });
-                    first = false;
+                    List<(string Target, string? Config)> tried = [.. NpmTools.Loaded(text, root).Select(target => (target, (string?)null))];
+                    IEnumerable<IReadOnlyList<string>> across = !beside && (from is null || spread) && root == "." ? crosses.Select(cross => cross.Configs) : [];
+
+                    foreach (var run in across.Select(configs => (List<(string Target, string? Config)>)[.. configs.SelectMany(config => tried.Select(one => (one.Target, (string?)config))), .. tried]).DefaultIfEmpty(tried))
+                    {
+                        var first = true;
+
+                        foreach (var (target, config) in run)
+                        {
+                            _extract.Import(new ExtractImport(CodeImportForms.Relative, CodeGraphIds.Clean(target), line) { Show = [], Fallback = !first, RootFrom = config });
+                            first = false;
+                        }
+                    }
                 }
             }
         }
+
+        // The arguments of the mergeConfig call opened at the parenthesis at <call> whose root the reader does not read in this
+        // file - each that is no object and no define* call of one - each with whether it is a name alone and whether another
+        // argument comes before it.
+        IEnumerable<(int At, bool Named, bool Later)> MergedIn(int call)
+            => ScanCalls.Split(_scan, call + 1, _scan.CloseOf(call), _types)
+                .Select((argument, index) => (argument.Start, argument.End, Later: index > 0))
+                .Where(argument => !_scan.Is(argument.Start, "{") && !(_scan.IsName(argument.Start) && _scan.Text(argument.Start).StartsWith("define", StringComparison.Ordinal) && _scan.Is(_scan.Next(argument.Start), "(")))
+                .Select(argument => (argument.Start, _scan.IsName(argument.Start) && _scan.Next(argument.Start) >= argument.End, argument.Later));
+
+        // What the spread at <spread> spreads in, with whether it is a name alone; its object reads it wherever it stands.
+        (int At, bool Named, bool Later) SpreadIn(int spread)
+            => (_scan.Next(spread), _scan.IsName(_scan.Next(spread)) && (_scan.Is(_scan.Next(_scan.Next(spread)), ",") || _scan.Is(_scan.Next(_scan.Next(spread)), "}")), false);
     }
 
     /// <summary>

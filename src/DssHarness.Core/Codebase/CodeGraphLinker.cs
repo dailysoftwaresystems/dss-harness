@@ -3936,6 +3936,9 @@ public static class CodeGraphLinker
                 case CodeImportForms.Relative when import.Under is { } under:
                     return Under(file.Path, under, import.Target);
 
+                case CodeImportForms.Relative when import.RootFrom is { } config:
+                    return RootedBy(file.Path, config, import.Target);
+
                 case CodeImportForms.Relative when import.From is { } from:
                     return Nearest(file.Path, from, import.Target) is { } nearest ? [nearest] : [];
 
@@ -3983,6 +3986,24 @@ public static class CodeGraphLinker
 
                     return [.. PathsNamed(CodeGraphIds.FileName(ending)).Where(path => path == ending || path.EndsWith("/" + ending, StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
             }
+        }
+
+        /// <summary>
+        /// The files <paramref name="target"/> names from the root of the test runner's configuration <paramref name="config"/>
+        /// names beside the file at <paramref name="path"/>, which that one merges in (<see cref="ExtractImport.RootFrom"/>): from
+        /// each root it gives (<see cref="FileExtract.RunnerRoots"/>), else from the file's own directory, as the runner names it
+        /// where none is given - each a file of the tree; none where that configuration is no file of the tree, so an import
+        /// standing in for this one is taken.
+        /// </summary>
+        private IReadOnlyList<string> RootedBy(string path, string config, string target)
+        {
+            if (CodeGraphIds.Beside(path, config) is not { } merged || !_byPath.TryGetValue(merged, out var held))
+            {
+                return [];
+            }
+
+            IEnumerable<string?> named = held.Extract?.RunnerRoots is { } roots ? roots.Select(root => CodeGraphIds.Beside(merged, CodeGraphIds.In(root, target))) : [CodeGraphIds.Beside(path, target)];
+            return [.. named.OfType<string>().Where(IsFile).Distinct(StringComparer.Ordinal)];
         }
 
         /// <summary>
