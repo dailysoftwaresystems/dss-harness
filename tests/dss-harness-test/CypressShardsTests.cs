@@ -254,6 +254,7 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     [InlineData("'cypress/e2e/sub/../skip'", null, "cypress/e2e/skip/f.cy.js")]
     [InlineData("'cypress/e2e/*{.x,{y.,z}}*s'", null, "cypress/e2e/a.cy.js")]
     [InlineData("'cypress/e2e/?{.cy,}.js'", null, "cypress/e2e/a.cy.js")]
+    [InlineData("'cypress/e2e/.*.cy.js'", "'**/*b.cy.js'", "")]
     [InlineData("'**/*.cy.js'", "'**/skip'", "cypress/e2e/a.cy.js|cypress/e2e/sub/e.cy.js|n.cy.js")]
     [InlineData("'**/*.cy.js'", "'cypress/e2e/sub'", "cypress/e2e/a.cy.js|cypress/e2e/skip/f.cy.js|n.cy.js")]
     [InlineData("'**/*.cy.js'", "'**/e2e'", "n.cy.js")]
