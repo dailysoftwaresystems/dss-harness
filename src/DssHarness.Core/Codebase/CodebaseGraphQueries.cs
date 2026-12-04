@@ -51,6 +51,15 @@ public sealed class CodebaseGraphQueries
     /// <summary>Each set of candidates the view holds (<see cref="CodeNodeKinds.Candidates"/>), by id.</summary>
     private readonly IReadOnlyDictionary<string, CodeGraphSymbolEntry> _candidates;
 
+    /// <summary>
+    /// The distinct nodes the view holds on each side of each set of candidates a card's counts went through - what names it,
+    /// and its members - by the set's id and the side: gathered once a view, however many cards count through it.
+    /// </summary>
+    private readonly ConcurrentDictionary<(string Set, GraphSide Side), SetEnds> _setEnds = new();
+
+    /// <summary>How many distinct nodes the sets of candidates of each group a card's counts went through reach together, by the group (<see cref="Together"/>): told once a group.</summary>
+    private readonly ConcurrentDictionary<string, int> _together = new(StringComparer.Ordinal);
+
     /// <summary>Which of those sets hold a file, by its names: made once, where a walk first asks.</summary>
     private readonly Lazy<CodeFileSets> _holding;
 
@@ -1075,8 +1084,8 @@ public sealed class CodebaseGraphQueries
         var symbol = _symbols[id];
         var (where, node) = (path is null ? null : DeclaredIn(id, path)) ?? _representatives[id];
         path = where;
-        var callers = Steps(id, CallersOnly).Count;
-        var callees = Steps(id, CalleesOnly).Count;
+        var callers = Counted(id, CallersOnly);
+        var callees = Counted(id, CalleesOnly);
 
         return new GraphCard(
             id,
@@ -1097,6 +1106,67 @@ public sealed class CodebaseGraphQueries
             callers,
             callees);
     }
+
+    /// <summary>
+    /// How many distinct nodes the view holds that one edge of <paramref name="edges"/> reaches from <paramref name="id"/> -
+    /// those <see cref="Steps"/> gives, each set of candidates gone through - counted as a card counts them: the node's own
+    /// edges looked at, what a set reaches gathered once a view (<see cref="EndsOf"/>) and the sets it reaches together told
+    /// once for each group of them (<see cref="Together"/>), each node its own edges reach checked against those sets - so the
+    /// cards of every member of a set and of everything that names it take work linear in the two, never their product.
+    /// </summary>
+    private int Counted(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges)
+    {
+        var direct = new HashSet<string>(StringComparer.Ordinal);
+        var sets = new List<SetEnds>();
+
+        foreach (var (side, kind) in edges)
+        {
+            foreach (var found in Work.Each(side == GraphSide.Out ? _out[id] : _in[id]).Where(found => string.Equals(found.Kind, kind, StringComparison.Ordinal)))
+            {
+                var end = side == GraphSide.Out ? found.To : found.From;
+
+                if (_candidates.ContainsKey(end))
+                {
+                    sets.Add(EndsOf(end, side));
+                }
+                else if (_symbols.ContainsKey(end))
+                {
+                    direct.Add(end);
+                }
+            }
+        }
+
+        // The set that reaches most first, so each other's are counted where none before it reaches them.
+        List<SetEnds> ordered = [.. sets.DistinctBy(set => set.Key, StringComparer.Ordinal).OrderByDescending(set => set.Ends.Count).ThenBy(set => set.Key, StringComparer.Ordinal)];
+        return Together(ordered) + Work.Each(direct).Count(one => !ordered.Exists(set => set.Ends.Contains(one)));
+    }
+
+    /// <summary>The distinct nodes the view holds on <paramref name="side"/> of the set of candidates <paramref name="set"/> names: what names it, or its members - gathered once a view.</summary>
+    private SetEnds EndsOf(string set, GraphSide side)
+        => _setEnds.GetOrAdd((set, side), key => new SetEnds(
+            $"{(key.Side == GraphSide.Out ? "out" : "in")} {key.Set}",
+            Work.Each(key.Side == GraphSide.Out ? _out[key.Set] : _in[key.Set]).Select(edge => key.Side == GraphSide.Out ? edge.To : edge.From).Where(_symbols.ContainsKey).ToHashSet(StringComparer.Ordinal)));
+
+    /// <summary>
+    /// How many distinct nodes <paramref name="sets"/> reach together, the one that reaches most first: told once for each
+    /// group, as the group without its last and the last's that none of the others reach - so a group that shares its
+    /// larger sets with others counts those once, and its own last alone.
+    /// </summary>
+    private int Together(List<SetEnds> sets) => sets switch
+    {
+        [] => 0,
+        [var one] => one.Ends.Count,
+        _ => _together.GetOrAdd(string.Join('\n', sets.Select(set => set.Key)), _ =>
+        {
+            List<SetEnds> before = [.. sets.Take(sets.Count - 1)];
+            return Together(before) + Work.Each(sets[^1].Ends).Count(one => !before.Exists(set => set.Ends.Contains(one)));
+        }),
+    };
+
+    /// <summary>What one side of a set of candidates reaches, as a card counts through it.</summary>
+    /// <param name="Key">The side and the set's id.</param>
+    /// <param name="Ends">The distinct nodes the view holds on that side: what names it, or its members.</param>
+    private sealed record SetEnds(string Key, HashSet<string> Ends);
 
     /// <summary>The edges of the node <paramref name="id"/> names - and of every other part of its declaration - grouped by kind as the <c>node</c> operation gives them, each a card.</summary>
     /// <param name="id">A node's id, the view's.</param>
@@ -1167,14 +1237,39 @@ public sealed class CodebaseGraphQueries
     }
 
     /// <summary>
-    /// The nodes one edge of <paramref name="edges"/> reaches from any of <paramref name="of"/>, each once, with the surest
-    /// confidence of the edges that reach it, and whether every such edge is recall (<see cref="CodeEdgeKinds.Recall"/>): the
-    /// one grouping of what a walk of one hop reaches, the <c>node</c> operation's and a <c>sites</c> answer's.
+    /// The nodes one edge of <paramref name="edges"/> reaches from any of <paramref name="of"/>, each once, as sure as the
+    /// steps that reach it make it (<see cref="Merged"/>): the one grouping of what a walk of one hop reaches, the
+    /// <c>node</c> operation's and a <c>sites</c> answer's.
     /// </summary>
     private IReadOnlyList<GraphEdge> Reached(IReadOnlyList<string> of, IReadOnlyList<(GraphSide Side, string Kind)> edges)
         => [.. of.SelectMany(one => Steps(one, edges))
             .GroupBy(step => step.To, StringComparer.Ordinal)
-            .Select(alike => new GraphEdge(Card(alike.Key), alike.Select(step => step.Confidence).Aggregate(CodeConfidences.Surer)) { Recall = alike.All(step => CodeEdgeKinds.Recall(step.Kind)) })];
+            .Select(alike =>
+            {
+                var (confidence, recall) = Merged(alike);
+                return new GraphEdge(Card(alike.Key), confidence) { Recall = recall };
+            })];
+
+    /// <summary>
+    /// How sure the steps that reach one node make it, as every answer says it: the surest of their confidences - those of
+    /// one kind merged so, and the kinds with them - so a node an edge sure of it reaches is sure however many sets of
+    /// candidates reach it too, and is of <c>candidates</c> only where every way to it is; and whether every one of them is
+    /// recall (<see cref="CodeEdgeKinds.Recall"/>), which is never a doubt. The one rule of it, a hop's
+    /// (<see cref="Reached"/>) and a walk's (<see cref="Related"/>).
+    /// </summary>
+    /// <param name="steps">The steps that reach the node, one or more.</param>
+    private static (string Confidence, bool Recall) Merged(IEnumerable<GraphStep> steps)
+    {
+        var (confidence, recall) = ((string?)null, true);
+
+        foreach (var step in steps)
+        {
+            confidence = confidence is null ? step.Confidence : CodeConfidences.Surer(confidence, step.Confidence);
+            recall &= CodeEdgeKinds.Recall(step.Kind);
+        }
+
+        return (confidence ?? throw new ArgumentException("A node is reached by one step or more.", nameof(steps)), recall);
+    }
 
     /// <summary>
     /// The nodes reached from <paramref name="id"/> - and every other part of its declaration, a part walked as the node
@@ -1219,11 +1314,13 @@ public sealed class CodebaseGraphQueries
                         continue;
                     }
 
-                    // A use is recall, never a doubt: its candidates leave the walk as sure as it was.
+                    // A step through a set of candidates beside an edge sure of the node leaves it sure; a use is recall, never
+                    // a doubt: its candidates leave the walk as sure as it was.
+                    var (confidence, recall) = Merged(steps);
                     reached.Add(new GraphReached(Card(to), hop)
                     {
-                        Candidates = steps.Any(step => !CodeEdgeKinds.Recall(step.Kind) && string.Equals(step.Confidence, CodeConfidences.Candidates, StringComparison.Ordinal)),
-                        Recall = steps.All(step => CodeEdgeKinds.Recall(step.Kind)),
+                        Candidates = !recall && string.Equals(confidence, CodeConfidences.Candidates, StringComparison.Ordinal),
+                        Recall = recall,
                     });
 
                     next.Add(to);
@@ -1794,9 +1891,11 @@ public sealed class CodebaseGraphQueries
     private static string TopDirectory(string path) => path.IndexOf('/') is var slash and > 0 ? path[..slash] + "/" : ".";
 
     /// <summary>
-    /// The references the nodes of the file at <paramref name="held"/> make that say how sure the graph is of what they name, and
-    /// how many of them the linker left candidates: a use is recall and never a doubt, and no edge of the file's structure is one.
-    /// None where the file makes none.
+    /// How many references the nodes of the file at <paramref name="held"/> make that say how sure the graph is of what they
+    /// name, and how many of them the linker left candidates - each counted as an edge to each declaration it may be, as the
+    /// linker found it: one left a set of candidates (<see cref="CodeCandidateSet"/>) counts as many as the set holds, in both,
+    /// and one bound to a declaration counts one. A use is recall and never a doubt, and no edge of the file's structure is
+    /// one. None where the file makes none.
     /// </summary>
     private (int Edges, int Unsure)? LeftCandidates(string held)
     {

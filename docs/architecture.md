@@ -7862,13 +7862,26 @@ members' ids and its edges to them made once, so the edges grow with the referen
 the two multiplied - `Name` read by six thousand references and declared by three hundred is some six thousand three
 hundred edges, not two million. The keys' join makes its sets alike, and a test's call of a set is one `tests` edge to
 the set of `tests` of the same members. Every answer of one hop, a card's counts and a `related` walk read a set as an
-edge to each member, as sure as the edge into it, and a set is no hop of its own; a best-first walk - a context pack's,
+edge to each member, as sure as the edge into it, and a set is no hop of its own - a node reached by an edge sure of it
+and through a set too as sure as the surest; a card counts each node it reaches once, whichever ways, but counts through
+a set once a view - what names it and its members gathered once, the sets one node reaches together told once for each
+group of them (`CodebaseGraphQueries.Counted`) - so the cards of every member of a set and of all that names it take work
+linear in the two; a best-first walk - a context pack's,
 a change's impact, what a change affects - goes through it as a node, once on each side it is come to by and on by that
 side alone: from a member to what names the set, from what names it to each member, so one member reaches another
 through what names them both - the step out carrying the score on whole, as sure as the less sure of its two edges, and
-the node it reaches reached from the one before the set. Of what a change affects, a set is a place of its own
-(`through`, by the way it was come to), what its members make to run where they are called is told once a set, and what
-a change took from one view is kept by the view before it as it keeps a set of files'. Every node's id is one string in
+the node it reaches reached from the one before the set. A set stands in an edge of a kind a reference may ask for, or
+a test's, and in no other (`CodeCandidateSet.MayStandIn`). Of what a change affects, a set is a place of its own
+(`through:<way> <set>`, by the way it was come to), gone on from by that way's edges, which follow each such kind one
+way only - a way that would follow one both ways is refused as it is made - so from a set it goes on the way it came and
+its place needs no side. What its members make to run where they are called is told once a set: a set called that one
+such function is a member of is such a function's place too (`made`, `CodebaseAffectedIndex.MakingCalled`), and the
+files its members' tests run in are those of what calls the set, told once for it and shared by each member - what
+calls it from inside one member counted a caller of all, which may list a file more, never a test less. And what the
+walk asks of a view besides goes through a set once too: whether nothing linked names a type marked found
+(`Unlinked`), the types built on one that is handed on (`AndBuilt`), and whether a type is built on something the tree
+does not hold, the names of a set's members gathered once a set (`HandedOn`). What a change took from one view is kept
+by the view before it as it keeps a set of files'. Every node's id is one string in
 a link, made once and named by every edge from or to the node and by the link made from it, which keeps what this one
 found. The graph's records hold each set as a node with no file whose edges name its members; one whose id is not its
 kind's and members' is refused. A link result counts only what references named outside the repository - never a probe
@@ -8399,8 +8412,10 @@ no page and no `graph-pages/` file holds one; the verb, a person's own view, kee
 for the edit check, the files whose lines it served, each as its lines were read (`GraphFileRead`), never as the file
 stands when the page is given. The last page of every answer ends naming the files whose extract the view no longer
 holds (`CodebaseGraphQueries.Unheld`), whose declarations no answer gives. Where the graph is not sure - no node
-matched, a name it does not hold, an edge of `candidates` - in a `node`, but a use's, which is recall and never a doubt
-(`CodeEdgeKinds.Recall`, the one rule `CodebaseGraphQueries.Doubts` judges an edge an answer gives by) - a node named
+matched, a name it does not hold, a node every way to which is of `candidates` - in a `node`, but a use's, which is recall and never a doubt
+(`CodeEdgeKinds.Recall`, the one rule `CodebaseGraphQueries.Doubts` judges an edge an answer gives by), a node an
+edge sure of it reaches being sure however many sets of candidates reach it too (`CodebaseGraphQueries.Merged`, the one
+rule of how sure the steps to a node make it, a hop's and a `related` walk's) - a node named
 with external callees or in a file `dynamic` or generated - the answer adds the lines that hold the name as a whole word, searched by
 `AgentFiles.SearchAsync` as `search_files` searches - but in every file whatever it holds, the whole word looked for by its
 characters (`GraphWord.Whole`) in time linear in a line and so never timed, no word refused for its length, each hit's line whole - a section of their own at `CodebaseGraphTool.TextHits` a page of
@@ -8525,11 +8540,13 @@ the changes and what still holds is not, so it is as small as what they took awa
 another, taken out with it or after it, to what is left. The record names the build of the graph that made it - the
 linker's revision and the extractors' versions (`GraphBefore.Revision`, `Extractors`): one of another build is kept as
 none, each change it told `unheld`, saying which build told it; and a step one keeps from a place the view still holds to a
-place it does not hold, which no change of the batch names, is a doubt said too, never dropped - from a declaration the
-batch took out it is held, the record's own. A change that none of them is of, an added one among them, is
+place it does not hold, which no change of the batch names, is a doubt said too, never dropped - from a declaration, a
+file or a set the batch took out it is held, the record's own. A change that none of them is of, an added one among them, is
 in doubt, so a caller that asks for none misses no test. It answers each test a change reaches, once for each type that
 runs it, with the changes that reach it and the best path from one (`Tests`, `ChangesOf`, `PathOf`); each change that
-reaches no test and meets no doubt, with everything it did reach (`Untested`, `ReachedBy`); each doubt, with why, and
+reaches no test and meets no doubt, with everything it did reach (`Untested`, `ReachedBy`) - a set of files or of
+candidates named by none, told a set by its own id (`CodebaseAffectedPlaces.SetOf`) whether or not the view still holds
+it, so a set a change took a member from, gone from the view after it, is no node of a path; each doubt, with why, and
 the tests it adds (`Doubts`, `DoubtTests`, `Unbounded`); and the declarations reached that a program begins at
 (`Programs`, by `Entry`). It knows no language and no runner: a test is told with what its implementation says a runner
 lists it by (`GraphAffectedTest.Listed`), the type that runs it with those around it, their scope and their files, and

@@ -84,15 +84,18 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>
     /// What a function makes to run where it is called - a test, a group (<see cref="CodebaseAffectedIndex.CalledIn"/>) - and
     /// what each function it calls makes so, by the function's id: a place of its own, so a function is gone through once
-    /// however many groups, tests and files' tops call it, each of which steps to it alone.
+    /// however many groups, tests and files' tops call it, each of which steps to it alone. A set of candidates called that
+    /// one such function is a member of is such a place too, by the set's id, which steps to those members: so many that
+    /// call a set of many go through it once (<see cref="CodebaseAffectedIndex.MakingCalled"/>).
     /// </summary>
     public const string Made = "made";
 
     /// <summary>
     /// What a set of candidates (<see cref="CodeNodeKinds.Candidates"/>) is to a walk that came to it: a place of its own, by
-    /// the way it was come to (<see cref="Way"/>) and from which side, so a set is gone through once however many of its
-    /// members, or of what names it, the walk reaches - and on by that way and side alone, to what names it from a member,
-    /// to each member from what names it. Its place is <c>through:&lt;way&gt;:&lt;in|out&gt; &lt;set's id&gt;</c>.
+    /// the way it was come to (<see cref="Way"/>), so a set is gone through once however many of its members, or of what
+    /// names it, the walk reaches - and on by that way alone, which follows the set's kind one way only, the way it came: to
+    /// what names it from a member, to each member from what names it. Its place is
+    /// <c>through:&lt;way&gt; &lt;set's id&gt;</c>.
     /// </summary>
     public const string Through = "through";
 
@@ -154,9 +157,22 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>
     /// One way a place is gone on from over edges a set of candidates may stand in: its name, the edges it follows, the place
     /// each node reached is (<paramref name="At"/>; none where it leads nowhere), and the step it is made (<paramref name="Then"/>).
-    /// A set it reaches is a place of its own (<see cref="Through"/>), gone on from by the same way.
+    /// A set it reaches is a place of its own (<see cref="Through"/>), gone on from by the same way's edges: a way follows
+    /// each kind a set may stand in (<see cref="CodeCandidateSet.MayStandIn"/>) one way only, so from a set, whose edges are
+    /// all of its kind, it goes on the way it came - to what names the set where a member led to it, to each member where
+    /// what names the set did - and the set's place need say no side. A way that would follow such a kind both ways is
+    /// refused as it is made.
     /// </summary>
-    private sealed record Way(string Name, IReadOnlyList<(GraphSide Side, string Kind)> Edges, Func<CodebaseAffectedPlaces, GraphStep, string?> At, Func<GraphStep, GraphStep> Then);
+    private sealed record Way(string Name, IReadOnlyList<(GraphSide Side, string Kind)> Edges, Func<CodebaseAffectedPlaces, GraphStep, string?> At, Func<GraphStep, GraphStep> Then)
+    {
+        /// <summary>The edges it follows, each kind a set of candidates may stand in one way only.</summary>
+        public IReadOnlyList<(GraphSide Side, string Kind)> Edges { get; } = OneWayEach(Name, Edges);
+
+        private static IReadOnlyList<(GraphSide Side, string Kind)> OneWayEach(string name, IReadOnlyList<(GraphSide Side, string Kind)> edges)
+            => edges.GroupBy(edge => edge.Kind, StringComparer.Ordinal).FirstOrDefault(kind => CodeCandidateSet.MayStandIn(kind.Key) && kind.Select(edge => edge.Side).Distinct().Skip(1).Any()) is { } both
+                ? throw new ArgumentException($"The way '{name}' follows '{both.Key}' both ways, which a set of candidates may stand in: from a set it could not tell which way it came.", nameof(edges))
+                : edges;
+    }
 
     /// <summary>What calls, uses, makes or names a node, each where what it does is.</summary>
     private static readonly Way ByNaming = new("naming", Naming, (places, step) => places.Namer(step), step => step);
@@ -233,14 +249,32 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <param name="of">Its order, as the place says it.</param>
     public (string Test, string? Type) RunOf(string of) => _runs[int.Parse(of, NumberStyles.None, CultureInfo.InvariantCulture)];
 
-    /// <summary>The node <paramref name="place"/> is of, by id; null where it is of none, or of a set of files, which no answer lists.</summary>
+    /// <summary>
+    /// The node <paramref name="place"/> is of, by id; null where it is of none, or of a set (<see cref="SetOf"/>), which no
+    /// answer lists - told by its id, so a set a change took a member from, which the view after it holds no more, is no
+    /// node either.
+    /// </summary>
     /// <param name="place">A place, as a walk names it.</param>
     public string? NodeOf(string place) => Parsed(place) switch
     {
         (Under or Below or Named or Holding or Reading or Made, _) => null,
         (Run, var of) => RunOf(of).Test,
-        var (_, of) => queries.IsSet(of) ? null : of,
+        var (_, of) => IsSet(of) ? null : of,
     };
+
+    /// <summary>
+    /// The set <paramref name="place"/> is of, by id - of files (<see cref="CodeFileSet"/>) or of candidates
+    /// (<see cref="CodeCandidateSet"/>) - told by its id, whether or not a view holds it; null where it is of none.
+    /// </summary>
+    /// <param name="place">A place, as a walk names it.</param>
+    public static string? SetOf(string place) => Parsed(place) switch
+    {
+        (Under or Below or Named or Holding or Reading or Made or Run, _) => null,
+        var (_, of) => IsSet(of) ? of : null,
+    };
+
+    /// <summary>Whether <paramref name="id"/>, a node's, is a set's: of files or of candidates, by its id alone.</summary>
+    private static bool IsSet(string id) => CodeFileSet.IsId(id) || CodeCandidateSet.IsId(id);
 
     /// <summary>
     /// Each step of <paramref name="place"/>, once: told the first time it is asked, each step told a counted one
@@ -311,7 +345,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
             Located => Follow(of, ByNaming),
             Made => _index.MadeBy(of).Select(At).OfType<string>().Select(made => Step(made, Held))
                 .Concat(_index.MakingCalled(of).Select(function => Step(Key(Made, function), Held))),
-            _ when @as.Split(':') is [Through, var way, var side] => Follow(of, Ways[way], side == "in" ? GraphSide.In : GraphSide.Out),
+            _ when @as.Split(':') is [Through, var way] => Follow(of, Ways[way]),
             _ => [],
         };
     }
@@ -661,13 +695,13 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         => queries.StepsBySet(id, edges).Select(step => (Step: step, At: at(step))).Where(step => step.At is not null).Select(step => step.Step with { To = step.At!, Order = 0 });
 
     /// <summary>
-    /// Each step <paramref name="way"/> makes from the node <paramref name="id"/> - only on <paramref name="side"/>, where
-    /// it is a set of candidates gone on from - each to the place the way says of what it reaches, and to the place of a
+    /// Each step <paramref name="way"/> makes from the node <paramref name="id"/> - a set of candidates gone on from among
+    /// them, the way it came (<see cref="Way"/>) - each to the place the way says of what it reaches, and to the place of a
     /// set of candidates it reaches (<see cref="Through"/>), which goes on by the way alone.
     /// </summary>
-    private IEnumerable<GraphStep> Follow(string id, Way way, GraphSide? side = null)
-        => queries.StepsWalked(id, side is { } only ? [.. way.Edges.Where(edge => edge.Side == only)] : way.Edges)
-            .Select(step => (Step: step, At: queries.IsCandidates(step.To) ? Key($"{Through}:{way.Name}:{(step.Side == GraphSide.In ? "in" : "out")}", step.To) : way.At(this, step)))
+    private IEnumerable<GraphStep> Follow(string id, Way way)
+        => queries.StepsWalked(id, way.Edges)
+            .Select(step => (Step: step, At: queries.IsCandidates(step.To) ? Key($"{Through}:{way.Name}", step.To) : way.At(this, step)))
             .Where(step => step.At is not null)
             .Select(step => way.Then(step.Step with { To = step.At!, Order = 0 }));
 

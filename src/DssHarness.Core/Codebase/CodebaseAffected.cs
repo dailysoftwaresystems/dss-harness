@@ -450,7 +450,7 @@ public sealed class CodebaseAffected
     /// file, or by every one where it names none - and then those of what they reach, as it is and as it was before. One met
     /// both ways is met by the changes themselves, and by each that reaches it. A step a record keeps from a place the view
     /// still holds to a place it does not hold is one too (<see cref="Lost"/>), where it is a loss to tell of
-    /// (<see cref="Unknown"/>); from a declaration or a file the batch took out it is held, the record's own.
+    /// (<see cref="Unknown"/>); from a declaration, a file or a set the batch took out it is held, the record's own.
     /// </summary>
     private List<DoubtMet> Met(IReadOnlyList<GraphAffectedDoubt> untold)
     {
@@ -501,9 +501,9 @@ public sealed class CodebaseAffected
         {
             var node = _places.NodeOf(place);
 
-            // What the batch took out is held: the steps kept from a declaration or a file the view holds no more are the
-            // record's own, and where they lead is that of the change that names them to tell.
-            if (node is not null && _queries.KindOfNode(node) is null)
+            // What the batch took out is held: the steps kept from a declaration, a file or a set the view holds no more are
+            // the record's own, and where they lead is that of the change that names them to tell.
+            if ((node ?? CodebaseAffectedPlaces.SetOf(place)) is { } own && _queries.KindOfNode(own) is null)
             {
                 return [];
             }

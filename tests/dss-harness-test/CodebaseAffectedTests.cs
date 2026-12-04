@@ -929,6 +929,40 @@ public sealed class CodebaseAffectedTests
     }
 
     /// <summary>
+    /// A place is a set's by its own id, whether or not a view holds the set: where a change takes away one of the methods
+    /// a call may be, what it reaches is named from the method on to the function that makes the call - never by the set it
+    /// left, which the view after it holds no more - and a place of a set of files no view holds is of no node either.
+    /// </summary>
+    [Fact]
+    public void ASetAChangeTookAMemberFrom_IsNoNodeOfWhatTheChangeReaches()
+    {
+        const string B = "shop/b.py";
+
+        var before = AffectedTree.Of(
+            ("shop/a.py", "class A:\n    def save(self):\n        return 1\n"),
+            (B, "class B:\n    def save(self):\n        return 2\n"),
+            ("shop/use.py", "def go(thing):\n    return thing.save()\n"));
+        var after = before.With((B, "class B:\n    def keep(self):\n        return 2\n"));
+        var change = new GraphAffecting(B) { Id = "python:shop.b.B.save" };
+        var affected = after.AffectedSince(before, change);
+
+        Assert.Equal([change], affected.Untested);
+        Assert.Equal(
+            ["shop.use.go calls python:shop.b.B.save", "shop/b.py holds python:shop.b.B.save"],
+            AffectedTree.Said(affected.ReachedBy(change)).Order(StringComparer.Ordinal));
+
+        var gone = CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["python:shop.a.A.save", "python:shop.b.B.save"]);
+        var through = CodebaseAffectedPlaces.Key($"{CodebaseAffectedPlaces.Through}:naming", gone);
+        var files = CodebaseAffectedPlaces.Key(CodebaseAffectedPlaces.Content, new CodeFileSet("gone/**").Id);
+        var places = new CodebaseAffectedPlaces(after.Queries, []);
+
+        Assert.True(before.Queries.IsCandidates(gone));
+        Assert.Null(after.Queries.KindOfNode(gone));
+        Assert.All(new[] { through, files }, place => Assert.Null(places.NodeOf(place)));
+        Assert.Equal([gone, new CodeFileSet("gone/**").Id], new[] { through, files }.Select(CodebaseAffectedPlaces.SetOf));
+    }
+
+    /// <summary>
     /// A reference bound to a set of candidates is bound to each of them: what the sites of a datum search by text for
     /// a reference of its name the graph bound to nothing (<see cref="CodebaseGraphQueries.UnboundNaming"/>) holds no file
     /// whose references of the name are bound through a set, and still the file whose reference is bound to nothing.
@@ -944,6 +978,33 @@ public sealed class CodebaseAffectedTests
 
         Assert.True(tree.Queries.IsCandidates(CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["python:shop.a.A.save", "python:shop.b.B.save"])));
         Assert.Equal(["shop/other.py"], tree.Queries.UnboundNaming(["save"]));
+    }
+
+    /// <summary>
+    /// A node a related walk reaches by an edge sure of it and through a set of candidates too is sure, and adds no text
+    /// search: the steps to it are merged, the surest kept, before the walk says whether it is sure of it - so a method
+    /// calling its own method and a value's of the same name is that method's sure caller, and the other method's
+    /// candidate one; and its callees the one sure, the other of candidates.
+    /// </summary>
+    [Fact]
+    public void ANodeReachedSurelyAndThroughASetOfCandidates_IsSure()
+    {
+        var queries = AffectedTree.Of(
+            ("shop/a.py", "class A:\n    def save(self):\n        return 1\n\n    def go(self, thing):\n        self.save()\n        return thing.save()\n"),
+            ("shop/b.py", "class B:\n    def save(self):\n        return 2\n")).Queries;
+
+        (string Id, bool Candidates, bool Doubts)[] Related(string id, string relation)
+            => [.. queries.Related(id, relation, 1).Select(reached => (reached.Card.Id, reached.Candidates, queries.Doubts(reached)))];
+
+        Assert.True(queries.IsCandidates(CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["python:shop.a.A.save", "python:shop.b.B.save"])));
+        Assert.Equal([("python:shop.a.A.go", false, false)], Related("python:shop.a.A.save", GraphRelations.Callers));
+        Assert.Equal([("python:shop.a.A.go", true, true)], Related("python:shop.b.B.save", GraphRelations.Callers));
+        Assert.Equal([("python:shop.a.A.save", false, false), ("python:shop.b.B.save", true, true)], Related("python:shop.a.A.go", GraphRelations.Callees));
+
+        // A card counts the caller once, however many ways reach it.
+        Assert.Equal(
+            [(1, 0), (1, 0), (0, 2)],
+            new[] { "python:shop.a.A.save", "python:shop.b.B.save", "python:shop.a.A.go" }.Select(id => (queries.Card(id).Callers, queries.Card(id).Callees)));
     }
 
     /// <summary>
@@ -967,6 +1028,11 @@ public sealed class CodebaseAffectedTests
         var walk = Walked(Made(Many));
 
         Assert.Equal((1, Many), (walk.Reached.Count(CodebaseAffectedPlaces.IsThrough), walk.Reached.Count(place => CodebaseAffectedPlaces.Parsed(place).Of.StartsWith("python:shop.use.go", StringComparison.Ordinal))));
+
+        // The set's place says the way it was come to, and no side: the way follows a call one way only.
+        Assert.Equal(
+            [CodebaseAffectedPlaces.Key($"{CodebaseAffectedPlaces.Through}:naming", CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, [.. Enumerable.Range(0, Many).Select(at => $"python:shop.calls.C{at}.save").Order(StringComparer.Ordinal)]))],
+            walk.Reached.Where(CodebaseAffectedPlaces.IsThrough));
         LinearWork.Holds(
             many =>
             {
@@ -976,6 +1042,10 @@ public sealed class CodebaseAffectedTests
             Many,
             "as many methods of one name as calls of it");
     }
+
+    /// <summary>The queries of a view of <paramref name="files"/> linked in this run, none of them generated.</summary>
+    /// <param name="files">The tree's files, each with its extract.</param>
+    internal static CodebaseGraphQueries QueriesOf(IReadOnlyList<CodeGraphFile> files) => new(Viewed(files, generated: null, kept: true).Read);
 
     /// <summary>
     /// A view of <paramref name="files"/> as a sync of this run leaves it: linked - a generated file listed and its
@@ -2161,6 +2231,64 @@ public sealed class CodebaseAffectedTests
             },
             Many,
             "tests that each call a set of as many candidates");
+    }
+
+    /// <summary>
+    /// Functions that make a test where they are called, reached through a set of candidates, are told through the set
+    /// once: as many classes whose method of one name makes a test where it is called as groups, each in a file of its own,
+    /// calling that name on a value - what each group calls that makes tests is the set, and every method's test runs in
+    /// every group's file, one set of files shared by all - take work linear in the methods and the groups together (each
+    /// step counted, by <see cref="LinearWork.Holds"/>), never each group each method, nor each method each group.
+    /// </summary>
+    [Fact]
+    public void FunctionsMakingTestsThroughASetOfCandidates_AreToldThroughTheSetOnce()
+    {
+        static (CodebaseAffectedIndex Index, string Set, List<string> Groups, List<string> Tests) Made(int many)
+        {
+            var shared = new StringBuilder();
+            var files = new List<(string Path, string Text)> { ("package.json", "{ \"name\": \"shop\" }\n") };
+
+            for (var at = 0; at < many; at++)
+            {
+                shared.Append(CultureInfo.InvariantCulture, $"export class C{at} {{\n  shared() {{\n    it('made{at}', () => {{}});\n  }}\n}}\n");
+                files.Add(($"test/g{at}.test.js", $"describe('G{at}', () => {{\n  thing.shared();\n}});\n"));
+            }
+
+            files.Add(("test/shared.js", shared.ToString()));
+
+            var queries = AffectedTree.Of([.. files]).Queries;
+            var set = CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, [.. Enumerable.Range(0, many).Select(at => $"javascript:test/shared.js.C{at}.shared").Order(StringComparer.Ordinal)]);
+
+            return (
+                queries.Affecting,
+                set,
+                [.. queries.StepsWalked(set, [(GraphSide.In, CodeEdgeKinds.Calls)]).Select(step => step.To)],
+                [.. Enumerable.Range(0, many).SelectMany(at => queries.Affecting.MadeBy($"javascript:test/shared.js.C{at}.shared"))]);
+        }
+
+        const int Many = 20;
+        var (index, set, groups, made) = Made(Many);
+
+        Assert.Equal((Many, Many), (groups.Count, made.Count));
+        Assert.All(groups, group => Assert.Equal([set], index.MakingCalled(group)));
+        Assert.Equal([.. Enumerable.Range(0, Many).Select(at => $"javascript:test/shared.js.C{at}.shared").Order(StringComparer.Ordinal)], index.MakingCalled(set).Order(StringComparer.Ordinal));
+
+        var files = index.CalledIn(made[0]);
+        Assert.Equal([.. Enumerable.Range(0, Many).Select(at => $"test/g{at}.test.js").Order(StringComparer.Ordinal)], files);
+        Assert.All(made, test => Assert.Same(files, index.CalledIn(test)));
+
+        LinearWork.Holds(
+            many =>
+            {
+                var (each, _, calling, tests) = Made(many);
+                return () =>
+                {
+                    Assert.All(calling, group => Assert.Single(each.MakingCalled(group)));
+                    Assert.All(tests, test => Assert.Equal(many, each.CalledIn(test)!.Count));
+                };
+            },
+            Many,
+            "as many methods of one name making tests where they are called as groups calling it");
     }
 
     /// <summary>

@@ -1640,11 +1640,9 @@ public sealed class CodeGraphLinkerTests
             {
                 var after = Replaced(world, path, version);
 
-                var forth = Again(world, after);
-                var back = Again(after, world);
-
-                Assert.Equal(Linked(world).Edges, Relinked(forth, world).Edges);
-                Assert.True(back.References <= Linked(world).References);
+                var forth = MadeAgain(CodeGraphLinker.Link(world), after);
+                MadeAgain(CodeGraphLinker.Link(after), world);
+                MadeAgain(forth, world);
             }
         }
     }
@@ -1667,20 +1665,12 @@ public sealed class CodeGraphLinkerTests
         for (var round = 0; round < 80; round++)
         {
             var tree = Enumerable.Range(0, 9).Select(_ => RandomFile(random)).DistinctBy(file => file.Path).ToArray();
-            var linked = Linked(tree);
+            var linked = CodeGraphLinker.Link(tree);
 
             for (var change = 0; change < 30; change++)
             {
                 var after = Changed(random, tree);
-                var again = Relinked(linked, after);
-                var whole = Linked(after);
-
-                Assert.Equal(whole.Edges, again.Edges);
-                Assert.Equal(whole.Symbols, again.Symbols, SymbolComparer.Instance);
-                Assert.Equal([.. whole.External], [.. again.External]);
-                Assert.Equal(SignsOf(whole), SignsOf(again));
-
-                (tree, linked) = (after, again);
+                (tree, linked) = (after, MadeAgain(linked, after));
             }
         }
     }
@@ -2612,20 +2602,51 @@ public sealed class CodeGraphLinkerTests
 
     /// <summary>
     /// The link made again from <paramref name="before"/>'s, each file of <paramref name="after"/> that is one of
-    /// <paramref name="before"/>'s given as that very object - held to be the whole link of <paramref name="after"/>.
+    /// <paramref name="before"/>'s given as that very object - held to be the whole link of <paramref name="after"/>
+    /// (<see cref="MadeAgain"/>) - as an answer of one hop reads it (<see cref="Stood"/>).
     /// </summary>
-    private static CodeGraphLinked Again(IReadOnlyList<CodeGraphFile> before, IReadOnlyList<CodeGraphFile> after)
-    {
-        var again = Relinked(Linked(before), after);
-        var whole = Linked(after);
+    private static CodeGraphLinked Again(IReadOnlyList<CodeGraphFile> before, IReadOnlyList<CodeGraphFile> after) => Stood(MadeAgain(CodeGraphLinker.Link(before), after));
 
-        Assert.Equal(whole.Edges, again.Edges);
-        Assert.Equal(whole.Symbols, again.Symbols, SymbolComparer.Instance);
-        Assert.Equal([.. whole.External], [.. again.External]);
-        Assert.Equal(SignsOf(whole), SignsOf(again));
+    /// <summary>
+    /// The link made again from <paramref name="previous"/> of <paramref name="files"/>, as the linker gives it, sets of
+    /// candidates and all - held to be the whole link of <paramref name="files"/> (<see cref="Same"/>), and to find no more
+    /// references than it.
+    /// </summary>
+    private static CodeGraphLinked MadeAgain(CodeGraphLinked previous, IReadOnlyList<CodeGraphFile> files)
+    {
+        var again = CodeGraphLinker.Relink(previous, files);
+        var whole = CodeGraphLinker.Link(files);
+
+        Same(whole, again);
         Assert.True(again.References <= whole.References);
         return again;
     }
+
+    /// <summary>
+    /// Holds <paramref name="again"/>, a link made again, to be <paramref name="whole"/>, the whole link of the same tree: as
+    /// an answer of one hop reads each (<see cref="Stood"/>) - every edge and node in order, each name outside the tree, each
+    /// sign - and in the sets of candidates it stands its references' candidates for by (<see cref="Sets"/>), which that
+    /// reading leaves out.
+    /// </summary>
+    private static void Same(CodeGraphLinked whole, CodeGraphLinked again)
+    {
+        var (one, other) = (Stood(whole), Stood(again));
+
+        Assert.Equal(one.Edges, other.Edges);
+        Assert.Equal(one.Symbols, other.Symbols, SymbolComparer.Instance);
+        Assert.Equal([.. whole.External], [.. again.External]);
+        Assert.Equal(SignsOf(whole), SignsOf(again));
+        Assert.Equal(Sets(whole), Sets(again));
+    }
+
+    /// <summary>
+    /// The sets of candidates of <paramref name="linked"/>, a line each in ordinal order: each set's node, each edge into a
+    /// set and each edge from one to a member, with its kind, line and confidence.
+    /// </summary>
+    private static string[] Sets(CodeGraphLinked linked)
+        => [.. linked.Symbols.Where(symbol => symbol.Kind == CodeNodeKinds.Candidates).Select(symbol => $"set {symbol.Id} in [{string.Join(", ", symbol.Paths)}]")
+            .Concat(linked.Edges.Where(edge => CodeCandidateSet.IsId(edge.From) || CodeCandidateSet.IsId(edge.To)).Select(edge => $"{edge.From} {edge.Kind} {edge.To} at {edge.Line}, {edge.Confidence}"))
+            .Order(StringComparer.Ordinal)];
 
     /// <summary>The paths a tree made at random holds its files at.</summary>
     private static readonly string[] RandomPaths = ["lib/x.t", "lib/y.t", "lib/in/w.t", "app/m.t", "app/n.t", "app/ui/v.t", "far/z.t", "top.t", "q/r.t", "s.t"];
@@ -4330,6 +4351,152 @@ public sealed class CodeGraphLinkerTests
             after.Edges.Where(edge => edge.To == set).OrderBy(edge => edge.From, StringComparer.Ordinal));
         Assert.Empty(Ids(after).Where(id => !ReferenceEquals(written.GetValueOrDefault(id, id), id)).Distinct(StringComparer.Ordinal));
         Assert.Equal(written.Count, Ids(after).Distinct(StringComparer.Ordinal).Count());
+
+        // And it is the whole link in its sets too: of the same members, of one more where a declaration joins them, and of
+        // none where one leaves two.
+        var three = File("a.t", [.. saves.Extract!.Nodes, Type("app.T2"), Member("app.T2.Save", 0) with { Parent = QualifiedName.Of("t:app.T2") }], scopes: [Open("app")]);
+        var one = File("a.t", [Type("app.T0"), Member("app.T0.Save", 0) with { Parent = QualifiedName.Of("t:app.T0") }], scopes: [Open("app")]);
+
+        Assert.Equal(
+            [$"set {CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["t:app.T0.Save", "t:app.T1.Save", "t:app.T2.Save"])} in []"],
+            Sets(MadeAgain(after, [three, Again(), kept])).Where(line => line.StartsWith("set ", StringComparison.Ordinal)));
+        Assert.Empty(Sets(MadeAgain(MadeAgain(after, [three, Again(), kept]), [one, Again(), kept])));
+        MadeAgain(after, [saves, Again(), kept]);
+    }
+
+    /// <summary>
+    /// A card counts each node that calls a declaration, or that it calls, once, whichever ways reach it - an edge of its
+    /// own, a set of candidates (<see cref="CodeCandidateSet"/>), two sets that both hold it - and counts through each set
+    /// once a view: the cards of as many methods of one name as calls of it, each of the methods and each of the callers,
+    /// take work linear in the two together (each step counted, by <see cref="LinearWork.Holds"/>), never the two multiplied.
+    /// </summary>
+    [Fact]
+    public void ACardsCallersAndCallees_AreEachNodeOnce_CountedThroughEachSetOnce()
+    {
+        var value = new ExtractQualifier(CodeQualifierKinds.Value);
+        var queries = CodebaseAffectedTests.QueriesOf(
+        [
+            File("a.t", [Type("app.T0"), Member("app.T0.Save", 0) with { MaxArity = 1 }, Type("app.T1"), Member("app.T1.Save", 0), Type("app.T2"), Member("app.T2.Save", 1)], scopes: [Open("app")]),
+            File("b.t",
+                [Type("use.U"), Member("use.U.Go", 0), Member("use.U.Run", 0)],
+                [Call("use.U.Go", "Save", 0, value), Call("use.U.Go", "Save", 1, value) with { Line = 2 }, Call("use.U.Run", "Save", 0, value), Call("use.U.Run", "Go", 0)],
+                [Open("use")]),
+        ]);
+
+        // Go may call T0.Save through two sets and Run through one of them: two callers. Go may call all three methods,
+        // through two sets that share T0.Save; Run the two of one set, and Go.
+        Assert.True(queries.IsCandidates(CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["t:app.T0.Save", "t:app.T1.Save"])));
+        Assert.True(queries.IsCandidates(CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, ["t:app.T0.Save", "t:app.T2.Save"])));
+        Assert.Equal(
+            [(2, 0), (2, 0), (1, 0), (1, 3), (0, 3)],
+            new[] { "t:app.T0.Save", "t:app.T1.Save", "t:app.T2.Save", "t:use.U.Go", "t:use.U.Run" }.Select(id => (queries.Card(id).Callers, queries.Card(id).Callees)));
+
+        static CodebaseGraphQueries Made(int many)
+            => CodebaseAffectedTests.QueriesOf(
+            [
+                File("a.t", [.. Enumerable.Range(0, many).SelectMany(at => new[] { Type($"app.T{at}"), Member($"app.T{at}.Save", 0) })], scopes: [Open("app")]),
+                File("b.t", [Type("use.U"), .. Enumerable.Range(0, many).Select(at => Member($"use.U.Go{at}", 0))], [.. Enumerable.Range(0, many).Select(at => Call($"use.U.Go{at}", "Save", 0, new ExtractQualifier(CodeQualifierKinds.Value)))], [Open("use")]),
+            ]);
+
+        const int Many = 20;
+        var made = Made(Many);
+
+        Assert.Equal((Many, 0), (made.Card("t:app.T0.Save").Callers, made.Card("t:app.T0.Save").Callees));
+        Assert.Equal((0, Many), (made.Card("t:use.U.Go0").Callers, made.Card("t:use.U.Go0").Callees));
+        LinearWork.Holds(
+            size =>
+            {
+                var cards = Made(size);
+                return () =>
+                {
+                    for (var at = 0; at < size; at++)
+                    {
+                        Assert.Equal((size, 0), (cards.Card($"t:app.T{at}.Save").Callers, cards.Card($"t:app.T{at}.Save").Callees));
+                        Assert.Equal((0, size), (cards.Card($"t:use.U.Go{at}").Callers, cards.Card($"t:use.U.Go{at}").Callees));
+                    }
+                };
+            },
+            Many,
+            "the cards of as many methods of one name as calls of it");
+    }
+
+    /// <summary>
+    /// A set of candidates stands in an edge of a kind a reference may ask for, or a test's, and in no other: the one rule
+    /// of its kinds, which a walk that goes on from a set by its kind reads too - each way of the walk of what changes
+    /// affect follows each of those kinds one way only, so from a set it goes on the way it came.
+    /// </summary>
+    [Fact]
+    public void ASetOfCandidates_StandsInAReferencesKindOrATestsAlone()
+    {
+        Assert.Equal(
+            [CodeEdgeKinds.Inherits, CodeEdgeKinds.Implements, CodeEdgeKinds.MixesIn, CodeEdgeKinds.Overrides, CodeEdgeKinds.Calls, CodeEdgeKinds.Instantiates, CodeEdgeKinds.References, CodeEdgeKinds.Uses, CodeEdgeKinds.Tests, CodeEdgeKinds.ProjectReference],
+            CodeEdgeKinds.All.Where(CodeCandidateSet.MayStandIn));
+        Assert.Equal(
+            "A set of candidates stands in no edge of 'declares': only in one a reference may ask for, or a test's. (Parameter 'kind')",
+            Assert.Throws<ArgumentException>(() => new CodeCandidateSet(CodeEdgeKinds.Declares, ["t:a.A", "t:b.A"])).Message);
+    }
+
+    /// <summary>
+    /// What the walk of what changes affect asks of a view goes through a set of candidates once, a node of its own, however
+    /// many of its members it reaches: as many types marked found whose method of one name as many calls on a value name -
+    /// none of them naming any one type, so nothing linked makes or names each - and as many types marked found of one
+    /// name as types built on that name - each built on all of them, and each so handed on, as none of the set is - take
+    /// work linear in the two together (each step counted, by <see cref="LinearWork.Holds"/>), never the two multiplied.
+    /// And a type built on a set of candidates is built on what it names, as one built on something the tree does not hold
+    /// is not.
+    /// </summary>
+    [Fact]
+    public void WhatTheAffectedWalkAsksOfAView_GoesThroughASetOfCandidatesOnce()
+    {
+        var value = new ExtractQualifier(CodeQualifierKinds.Value);
+        const string Unlinked = "nothing linked makes or names it, and code that does not name it may find it";
+
+        CodebaseAffectedIndex Called(int many)
+            => CodebaseAffectedTests.QueriesOf(
+            [
+                File("a.t", [.. Enumerable.Range(0, many).SelectMany(at => new[] { Type($"app.T{at}") with { Found = true }, Member($"app.T{at}.Save", 0) with { Parent = QualifiedName.Of($"t:app.T{at}") } })], scopes: [Open("app")]),
+                File("b.t", [Type("use.U"), .. Enumerable.Range(0, many).Select(at => Member($"use.U.Go{at}", 0))], [.. Enumerable.Range(0, many).Select(at => Call($"use.U.Go{at}", "Save", 0, value))], [Open("use")]),
+            ]).Affecting;
+
+        static (CodebaseAffectedIndex Index, string Set) Built(int many, bool found)
+        {
+            var queries = CodebaseAffectedTests.QueriesOf(
+            [
+                File("b.t", [.. Enumerable.Range(0, many).Select(at => Type($"b{at}.Base") with { Found = found })], scopes: [.. Enumerable.Range(0, many).Select(at => Open($"b{at}"))]),
+                File("d.t", [.. Enumerable.Range(0, many).Select(at => Type($"D{at}")), Type("E")], [.. Enumerable.Range(0, many).Select(at => Ref($"D{at}", CodeEdgeKinds.Inherits, "Base")), Ref("E", CodeEdgeKinds.Inherits, "Base"), Ref("E", CodeEdgeKinds.Inherits, "Gone") with { Line = 2 }]),
+            ]);
+
+            return (queries.Affecting, CodeCandidateSet.IdOf(CodeEdgeKinds.Inherits, [.. Enumerable.Range(0, many).Select(at => $"t:b{at}.Base").Order(StringComparer.Ordinal)]));
+        }
+
+        const int Many = 20;
+        var called = Called(Many);
+        Assert.All(Enumerable.Range(0, Many), at => Assert.Equal(Unlinked, called.Unlinked($"t:app.T{at}")));
+
+        // Built on the set alone, a type is built on nothing outside; one built on a name nothing holds too is.
+        var (unmarked, _) = Built(Many, found: false);
+        Assert.Equal([false, true], new[] { "t:D0", "t:E" }.Select(unmarked.IsHandedOn));
+
+        // Each of the set marked found, each type built on it is handed on - and the set, no type, is not.
+        var (marked, set) = Built(Many, found: true);
+        Assert.Equal([true, true, true, false], new[] { "t:b0.Base", "t:D0", "t:E", set }.Select(marked.IsHandedOn));
+
+        LinearWork.Holds(
+            many =>
+            {
+                var index = Called(many);
+                return () => Assert.All(Enumerable.Range(0, many), at => Assert.Equal(Unlinked, index.Unlinked($"t:app.T{at}")));
+            },
+            Many,
+            "as many types marked found whose method of one name as many calls on a value name");
+        LinearWork.Holds(
+            many =>
+            {
+                var (index, _) = Built(many, found: true);
+                return () => Assert.All(Enumerable.Range(0, many), at => Assert.True(index.IsHandedOn($"t:D{at}")));
+            },
+            Many,
+            "as many types marked found of one name as types built on it");
     }
 
     /// <summary>
@@ -4361,9 +4528,6 @@ public sealed class CodeGraphLinkerTests
 
     /// <summary>The link of <paramref name="files"/> as an answer of one hop reads it (<see cref="Stood"/>).</summary>
     private static CodeGraphLinked Linked(IReadOnlyList<CodeGraphFile> files, IReadOnlyList<string>? keyNaming = null) => Stood(CodeGraphLinker.Link(files, keyNaming));
-
-    /// <summary>The link made from <paramref name="previous"/> of <paramref name="files"/>, as an answer of one hop reads it (<see cref="Stood"/>).</summary>
-    private static CodeGraphLinked Relinked(CodeGraphLinked previous, IReadOnlyList<CodeGraphFile> files, IReadOnlyList<string>? keyNaming = null) => Stood(CodeGraphLinker.Relink(previous, files, keyNaming));
 
     /// <summary>
     /// <paramref name="linked"/> with each set of candidates read as an edge to each member - the edge into the set's kind,
