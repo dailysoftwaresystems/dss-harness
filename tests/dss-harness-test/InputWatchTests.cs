@@ -1,4 +1,5 @@
 using DssHarness.Core.Execution;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Tests;
 
@@ -508,14 +509,19 @@ public sealed class InputWatchTests
     /// <summary>
     /// While the work is isolated, what it hides is neither watched nor followed into, and nothing that happens there
     /// counts, whichever thread tells of it and whatever it told before: the span says nothing of whether something is there.
+    /// What is not hidden is counted when all above it goes - written since, so a watch that can be told of a write made
+    /// before it began, macOS's, counts it too, on every system as on macOS - and the hidden file written since is left by
+    /// the hiding alone.
     /// </summary>
-    [Fact]
-    public async Task WhatTheIsolationHides_IsNeitherWatchedNorCounted_WhicheverThreadTellsOfIt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatTheIsolationHides_IsNeitherWatchedNorCounted_WhicheverThreadTellsOfIt(bool toldOfEarlierWrites)
     {
         using var temp = new TempDirectory();
         var kind = new ScriptedWatchKind();
         var factory = new HarnessFactory();
-        var fingerprint = new InputFingerprint(factory.FileSystem, factory.Platform, kind);
+        var fingerprint = new InputFingerprint(factory.FileSystem, HostDoubles.Platform(toldOfEarlierWrites ? PlatformId.MacOs : PlatformId.Linux), kind);
         string[] inputs = ["kept/secrets/key.env", "late/key.env", "src/app.cpp", "way/key.env"];
         InputWatch watch;
 
@@ -530,6 +536,7 @@ public sealed class InputWatchTests
 
         using (watch)
         {
+            Assert.Equal(toldOfEarlierWrites, watch.ReportsEarlierWrites);
             Assert.Equal(
                 [WatchTarget.Entries(temp.Path), WatchTarget.NamesOnly(temp.Combine("kept"), temp.Path), WatchTarget.Entries(temp.Combine("src"), temp.Path)],
                 watch.Watched);
@@ -548,7 +555,9 @@ public sealed class InputWatchTests
             Assert.Empty(watch.Changed);
             Assert.Null(watch.Failure);
 
-            // All that is above it going takes what is not hidden along, and nothing else.
+            // All that is above it going takes what is not hidden along, and nothing else: the file that is not hidden written
+            // since, as the hidden one was, so neither stands as the work found it.
+            temp.WriteFile(Path.Combine("src", "app.cpp"), "another app");
             kind.Sink.Named(temp.Path);
             Assert.Equal(["src/app.cpp"], watch.Changed);
         }
