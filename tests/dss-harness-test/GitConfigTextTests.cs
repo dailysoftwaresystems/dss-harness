@@ -180,14 +180,15 @@ public sealed class GitConfigTextTests
     /// (<see cref="GitMirrorSettings.Whole"/>): each file an include names - an include, one a condition lets in, and one on
     /// any other condition - found as git finds it, whole from the root, from the home directory after <c>~/</c>, else from
     /// the configuration's own directory, and named by what the caller answers for it - its copy - or left out where that
-    /// answers none, as nothing is there; one from another user's home or git's prefix kept as written and said, and one
-    /// from the home where none is set kept as written, as git refuses it whole; every other key as it is, in order, each
+    /// answers none, as nothing is there; one from another user's home or git's prefix left out and said - what that file
+    /// includes the tool could not weigh - and one from the home where none is set kept as written, as git refuses it whole; every other key as it is, in order, each
     /// written as the real git lists it back (<see cref="GitConfigText.Entry"/>) - a key with no value as one with none; each
     /// conditional include on the git directory weighed as git weighs it (<see cref="GitMirrorSettings.GitDirectoryMatches"/>):
     /// one that matches - the git directory itself, folded, at any depth - kept with no condition, one that does not - the
     /// configuration's own directory with a slash after it, a place from the home directory - left out, and one from another
     /// user's home kept and said; any other condition kept as it is. None made where nothing is included nor the git directory
-    /// weighed, or where a key stands before any section, as the tool writes no key under no header.
+    /// weighed; and one that includes where a key stands before any section refused, as the tool writes no key under no
+    /// header, so cannot name what it includes as git would read it.
     /// </summary>
     [Fact]
     public async Task ThePersonsConfiguration_IsMadeWhole_EachIncludeItsCopy_NothingElseChanged()
@@ -208,10 +209,10 @@ public sealed class GitConfigTextTests
         Assert.NotNull(whole);
         Assert.Equal(
             [
-                "include.path '~other/theirs.inc' (an include from another user's home or git's own prefix, which the tool cannot follow as git does: "
-                    + "git over the mirror reads that file as it stands, and weighs each condition on the git directory in it against the mirror of the git directory)",
-                "include.path '%(prefix)/etc/x.inc' (an include from another user's home or git's own prefix, which the tool cannot follow as git does: "
-                    + "git over the mirror reads that file as it stands, and weighs each condition on the git directory in it against the mirror of the git directory)",
+                "include.path '~other/theirs.inc' (an include from another user's home or git's own prefix, which the tool cannot follow as git does, "
+                    + "so cannot weigh what that file includes: left out, never handed to git over the mirror as it stands)",
+                "include.path '%(prefix)/etc/x.inc' (an include from another user's home or git's own prefix, which the tool cannot follow as git does, "
+                    + "so cannot weigh what that file includes: left out, never handed to git over the mirror as it stands)",
                 "includeIf.gitdir:~other/.path '/other.inc' (a conditional include on the git directory from another user's home, git's own prefix or a home whose real path the tool cannot tell, "
                     + "which the tool cannot weigh as git does, and git over the mirror weighs against the mirror of the git directory)",
             ],
@@ -226,8 +227,8 @@ public sealed class GitConfigTextTests
             new (string, string?)[]
             {
                 ("core.bare", "false"), ("core.filemode", null), ("include.path", "/copies" + Path.GetFullPath("more.inc", directory)),
-                ("include.path", "/copies/whole.inc"), ("include.path", "/copies/home/u/home.inc"), ("include.path", "~other/theirs.inc"),
-                ("include.path", "%(prefix)/etc/x.inc"), ("include.path", "/copies" + Path.GetFullPath("exact.inc", directory)),
+                ("include.path", "/copies/whole.inc"), ("include.path", "/copies/home/u/home.inc"),
+                ("include.path", "/copies" + Path.GetFullPath("exact.inc", directory)),
                 ("include.path", "/copies/folded.inc"), ("include.path", "/copies/any.inc"), ("includeif.gitdir:~other/.path", "/copies/other.inc"),
                 ("includeif.onbranch:main.path", "/copies/branch.inc"), ("remote.o\"r.url", "a b"),
             },
@@ -237,7 +238,10 @@ public sealed class GitConfigTextTests
             "[include]\n\tpath = \"~/home.inc\"\n",
             GitMirrorSettings.Whole(GitConfigText.Read("[include]\n\tpath = ~/home.inc\n"), Path.Combine(directory, "config"), Names with { Home = null }, Copy)!.Text);
         Assert.Null(GitMirrorSettings.Whole(GitConfigText.Read("[core]\n\tbare = false\n[includeIf \"hasconfig:remote.*.url:x\"]\n\tother = 1\n"), Path.Combine(directory, "config"), Names, Copy));
-        Assert.Null(GitMirrorSettings.Whole(GitConfigText.Read("k = v\n[include]\n\tpath = more.inc\n"), Path.Combine(directory, "config"), Names, Copy));
+        Assert.Null(GitMirrorSettings.Whole(GitConfigText.Read("k = v\n[core]\n\tbare = false\n"), Path.Combine(directory, "config"), Names, Copy));
+        Assert.Equal(
+            "a key stands before any section, which the tool writes none of, so it cannot name what the file includes as git would read it",
+            Assert.Throws<FormatException>(() => GitMirrorSettings.Whole(GitConfigText.Read("k = v\n[include]\n\tpath = more.inc\n"), Path.Combine(directory, "config"), Names, Copy)).Message);
 
         // The copy of each file found, as the mirror makes one; none of one not there. None is one a condition on the remotes includes.
         string? Copy(string path, bool forbidsRemoteAddresses)
@@ -324,6 +328,35 @@ public sealed class GitConfigTextTests
 
             return "/copies" + path;
         }
+    }
+
+    /// <summary>
+    /// A file's bytes are read as UTF-8 where they are; where they are none - which git reads all the same - each byte as
+    /// the character of its value, a byte order mark passed, so every section's and key's name is read as git reads it;
+    /// one such that names a file to include, whether its condition holds or not, is refused, saying the first byte that
+    /// forms no character, for its name is bytes the tool cannot name a file by as git finds it.
+    /// </summary>
+    [Fact]
+    public void AFilesBytes_AreReadAsUtf8_ElseByteByByte_AndOneThatIsNoneAndIncludes_IsRefused()
+    {
+        Assert.Equal([new GitConfigEntry("user", null, "name", "Jos\u00E9")], GitConfigText.ReadBytes([.. "[user]\n\tname = Jos\u00E9\n"u8]));
+        Assert.Equal([new GitConfigEntry("user", null, "name", "Jos\u00E9")], GitConfigText.ReadBytes([.. "[user]\n\tname = Jos"u8, 0xE9, (byte)'\n']));
+        Assert.Equal(
+            [new GitConfigEntry("core", null, "x", "\u00FF"), new GitConfigEntry("include", "x", "path", "a.inc")],
+            GitConfigText.ReadBytes([0xEF, 0xBB, 0xBF, .. "[core]\n\tx = "u8, 0xFF, .. "\n[include \"x\"]\n\tpath = a.inc\n"u8]));
+
+        Refused([.. "[include]\n\tpath = a.inc\n[core]\n\tx = "u8, 0xFF, (byte)'\n'], 36);
+        Refused([.. "[includeIf \"gitdir:/x/\"]\n\tpath = "u8, 0xFF, (byte)'\n'], 33);
+
+        Assert.True(GitConfigText.Includes(new GitConfigEntry("include", null, "path", "a")));
+        Assert.True(GitConfigText.Includes(new GitConfigEntry("includeif", "onbranch:x", "path", "a")));
+        Assert.False(GitConfigText.Includes(new GitConfigEntry("includeif", null, "path", "a")));
+        Assert.False(GitConfigText.Includes(new GitConfigEntry("include", "x", "path", "a")));
+
+        static void Refused(byte[] bytes, int offset)
+            => Assert.Equal(
+                $"it is not UTF-8: the byte at offset {offset} (0xFF) does not form a UTF-8 character, and names a file to include, which the tool cannot name as git finds it",
+                Assert.Throws<FormatException>(() => GitConfigText.ReadBytes(bytes)).Message);
     }
 
     /// <summary>What the real git lists of <paramref name="text"/>, a file of its own, key by key and in order; null where git refuses it.</summary>

@@ -168,7 +168,7 @@ internal static class GitMirrorSettings
     private const string NotWeighed = "a conditional include on the git directory from another user's home, git's own prefix or a home whose real path the tool cannot tell, which the tool cannot weigh as git does, and git over the mirror weighs against the mirror of the git directory";
 
     /// <summary>Why an include the tool cannot follow as git does is said.</summary>
-    private const string NotFollowed = "an include from another user's home or git's own prefix, which the tool cannot follow as git does: git over the mirror reads that file as it stands, and weighs each condition on the git directory in it against the mirror of the git directory";
+    private const string NotFollowed = "an include from another user's home or git's own prefix, which the tool cannot follow as git does, so cannot weigh what that file includes: left out, never handed to git over the mirror as it stands";
 
     /// <summary>
     /// The person's own configuration of a git directory the isolation seals from the work - or a file it includes - made
@@ -189,10 +189,10 @@ internal static class GitMirrorSettings
     /// any other kept as it is, as git over the mirror weighs it against the rest of git's configuration, which
     /// it reads as where it stands. Any other condition is kept, as git over the mirror weighs it as it does where it
     /// stands: <c>onbranch:</c> against the same <c>HEAD</c>, <c>hasconfig:remote.*.url:</c> where no made one carries the file against the same configuration.
-    /// One on the git directory the tool cannot weigh as git does, and an include it cannot follow as git does - from another
-    /// user's home, from git's own prefix - is kept and said. Null where none of these is there - the file is the person's
-    /// as it stands - or where a key stands before any section, which the tool writes none of: git reads that file as it
-    /// stands.
+    /// One on the git directory the tool cannot weigh as git does is kept and said, the file it names copied as every
+    /// included file is; an include the tool cannot follow as git does - from another user's home, from git's own prefix -
+    /// is left out and said, never kept as written, since what that file includes the tool could not weigh. Null where none
+    /// of these is there: the file is the person's as it stands.
     /// </summary>
     /// <param name="entries">Every key the file sets, in the order git reads them; what it includes not read.</param>
     /// <param name="file">The file, as git names it: a path of an include is read from its directory.</param>
@@ -207,6 +207,10 @@ internal static class GitMirrorSettings
     /// sets a remote's address, git refuses the configuration whole.
     /// </param>
     /// <exception cref="GitRemoteAddressRefusedException">It sets a remote's address, and <paramref name="forbidsRemoteAddresses"/>.</exception>
+    /// <exception cref="FormatException">
+    /// It includes or weighs a condition, and a key stands before any section, which the tool writes none of: what it
+    /// includes cannot be named as git would read it.
+    /// </exception>
     internal static GitMadeConfiguration? Whole(IEnumerable<GitConfigEntry> entries, string file, GitDirectoryNames gitDirectory, Func<string, bool, string?> included, bool forbidsRemoteAddresses = false)
     {
         ArgumentNullException.ThrowIfNull(entries);
@@ -262,7 +266,7 @@ internal static class GitMirrorSettings
                 forbids = true;
             }
 
-            if (include is not ({ Section: "include", Subsection: null, Key: "path" } or { Section: "includeif", Subsection: not null, Key: "path" }) || include.Value is not { Length: > 0 } path)
+            if (!GitConfigText.Includes(include) || include.Value is not { Length: > 0 } path)
             {
                 kept.Add(include);
                 continue;
@@ -279,7 +283,6 @@ internal static class GitMirrorSettings
 
             if (Found(path) is not { } whole)
             {
-                kept.Add(include);
                 notCarried.Add($"{entry.Name} '{path}' ({NotFollowed})");
                 continue;
             }
@@ -290,9 +293,14 @@ internal static class GitMirrorSettings
             }
         }
 
-        if (!made || all.Any(entry => entry.Section.Length == 0))
+        if (!made)
         {
             return null;
+        }
+
+        if (all.Any(entry => entry.Section.Length == 0))
+        {
+            throw new FormatException("a key stands before any section, which the tool writes none of, so it cannot name what the file includes as git would read it");
         }
 
         var text = new StringBuilder();

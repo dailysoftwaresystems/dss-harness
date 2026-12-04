@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Agents.Policy;
@@ -1166,6 +1167,120 @@ public sealed class AgentIsolationTests
         Assert.Contains(Path.Combine(kit.Main, ".git", "shared.config"), places.Includes);
         Assert.DoesNotContain(places.Includes, target => IsolationProfile.Covers(below, target));
         Assert.Empty(places.Directories);
+    }
+
+    /// <summary>
+    /// What every configuration a git of a submodule or of a linked worktree reads includes is named, as what the tree's
+    /// own git reads includes is - though no git asked over the tree reads them: a submodule's own, one whose name has a
+    /// slash in it, one nested in another, a submodule's linked worktree's and the repository's linked worktree's
+    /// <c>config.worktree</c>; an include whose condition does not hold followed in turn, a relative one against the file
+    /// that names it. Read by the tool itself; nothing of a git directory walked but its submodules and worktrees, so a
+    /// configuration among its objects, which no git reads, names nothing.
+    /// </summary>
+    [Fact]
+    public async Task TheIncludesOfEveryConfigurationASubmodulesOrAWorktreesGitReads_AreNamed_AsTheTreesOwnAre()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var git = Path.Combine(kit.Main, ".git");
+        await kit.Harness.RunGitAsync(kit.Main, ["worktree", "add", "--quiet", Path.Combine(temp.Path, "linked"), "-b", "linked"], Token);
+        var whole = Path.Combine(temp.Path, "whole.inc");
+        Module(Path.Combine(git, "modules", "m"), "[include]\n\tpath = m.inc\n");
+        await File.WriteAllTextAsync(Path.Combine(git, "modules", "m", "m.inc"), "[includeIf \"gitdir:/nowhere/\"]\n\tpath = chained.inc\n", Token);
+        Module(Path.Combine(git, "modules", "a", "b"), $"[include]\n\tpath = {whole.Replace('\\', '/')}\n");
+        Module(Path.Combine(git, "modules", "m", "modules", "n"), "[include]\n\tpath = n.inc\n");
+        Directory.CreateDirectory(Path.Combine(git, "modules", "m", "worktrees", "w"));
+        await File.WriteAllTextAsync(Path.Combine(git, "modules", "m", "worktrees", "w", "config.worktree"), "[include]\n\tpath = w.inc\n", Token);
+        await File.WriteAllTextAsync(Path.Combine(git, "worktrees", "linked", "config.worktree"), "[include]\n\tpath = linked.inc\n", Token);
+        Module(Path.Combine(git, "modules", "m", "objects", "fake"), "[include]\n\tpath = never.inc\n");
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        string[] named =
+        [
+            whole,
+            Path.Combine(git, "modules", "m", "m.inc"),
+            Path.Combine(git, "modules", "m", "chained.inc"),
+            Path.Combine(git, "modules", "m", "modules", "n", "n.inc"),
+            Path.Combine(git, "modules", "m", "worktrees", "w", "w.inc"),
+            Path.Combine(git, "worktrees", "linked", "linked.inc"),
+        ];
+
+        var places = await isolation.GitPlacesAsync([kit.Main], Token);
+
+        Assert.Null(places.Unread);
+        Assert.Equal(
+            named.Order(StringComparer.Ordinal),
+            places.Includes.Where(target => target == whole || target.StartsWith(git + Path.DirectorySeparatorChar, StringComparison.Ordinal)).Order(StringComparer.Ordinal));
+
+        static void Module(string directory, string configuration)
+        {
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory, "HEAD"), "ref: refs/heads/main\n");
+            File.WriteAllText(Path.Combine(directory, "config"), configuration);
+        }
+    }
+
+    /// <summary>
+    /// A submodule's configuration that is no UTF-8 - which git reads all the same - and includes nothing names nothing to
+    /// hold; one that names a file to include, by bytes the tool cannot name a file by as git finds it, keeps the launch
+    /// from any isolation, naming it, why, and the remedy: what it includes could not be told, so could not be held from
+    /// the work.
+    /// </summary>
+    [Fact]
+    public async Task ASubmodulesConfigurationTheToolCannotReadAsGitDoes_IsRefused_NamingIt()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var plain = Directory.CreateDirectory(Path.Combine(kit.Main, ".git", "modules", "plain")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(plain, "HEAD"), "ref: refs/heads/main\n", Token);
+        await File.WriteAllBytesAsync(Path.Combine(plain, "config"), [.. "[user]\n\tname = "u8, 0xE9, (byte)'\n'], Token);
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+
+        Assert.Null((await isolation.GitPlacesAsync([kit.Main], Token)).Unread);
+
+        var module = Directory.CreateDirectory(Path.Combine(kit.Main, ".git", "modules", "m")).FullName;
+        var configuration = Path.Combine(module, "config");
+        await File.WriteAllTextAsync(Path.Combine(module, "HEAD"), "ref: refs/heads/main\n", Token);
+        await File.WriteAllBytesAsync(configuration, [.. "[include]\n\tpath = a.inc\n[core]\n\tx = "u8, 0xFF, (byte)'\n'], Token);
+
+        var places = await isolation.GitPlacesAsync([kit.Main], Token);
+
+        Assert.Equal(
+            $"'{configuration}', a configuration git reads or one it includes, is none the tool reads as git does (it is not UTF-8: the byte at offset 36 (0xFF) "
+                + "does not form a UTF-8 character, and names a file to include, which the tool cannot name as git finds it): what it includes could not be "
+                + "held from the work",
+            places.Unread);
+        Assert.Equal($"make '{configuration}' a regular file git reads, in UTF-8, or take out what names it", places.Remedy);
+    }
+
+    /// <summary>
+    /// A submodule's configuration the work made a pipe is refused unopened - counted by the witness
+    /// (<see cref="TestLinks.Witnessed(string)"/>), never a time - naming it: neither the tool's read nor any git it hands
+    /// the name to waits on it.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task ASubmodulesConfigurationThatIsAPipe_IsRefusedUnopened_NamingIt()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), "An open of a pipe waits for ever on Linux and macOS alone.");
+
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var module = Directory.CreateDirectory(Path.Combine(kit.Main, ".git", "modules", "m")).FullName;
+        var configuration = Path.Combine(module, "config");
+        await File.WriteAllTextAsync(Path.Combine(module, "HEAD"), "ref: refs/heads/main\n", Token);
+        var witness = TestLinks.Witnessed(configuration);
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+
+        var places = await isolation.GitPlacesAsync([kit.Main], Token);
+
+        Assert.Equal(0, witness.Release());
+        Assert.Equal(
+            $"'{configuration}', a configuration git reads or one it includes, is none the tool reads as git does ('{configuration}' is a pipe, which is no "
+                + "file to read): what it includes could not be held from the work",
+            places.Unread);
     }
 
     /// <summary>

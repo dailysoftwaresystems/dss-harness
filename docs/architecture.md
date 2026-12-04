@@ -4567,7 +4567,11 @@ The threat the seal guards is the work's code reaching the tool's rights: a conf
 an alias the work could have written, run by a git of the tool's outside the isolation. So every git of the tool's over
 a tree an isolated agent works over reads no configuration the work wrote - over the tree's mirror, with the person's
 configuration kept whole or one the tool made of the work's, or on Windows as it stands where it reads none of the
-work's (`GitMirrors.MeetAsync`) - and runs a hook only as a commit or a push at a launch's own pin (`GitMirrors.Hooked`); and none
+work's (`GitMirrors.MeetAsync`): there every file each configuration git reads for the tree names to include - the
+tree's own, each submodule's at any depth and each linked worktree's `config.worktree`
+(`AgentIsolation.ConfigurationsBelow`) - is sealed by the launch whether its condition holds or not, each read by the
+tool itself as git reads it (`AgentIsolation.IncludedBy`, never a git handed its name), one it cannot so read keeping
+the launch from any isolation, named - and runs a hook only as a commit or a push at a launch's own pin (`GitMirrors.Hooked`); and none
 starts in, or names, a place a running launch's work writes that no pinned tree covers (`GitMirrors.InTheWorks`, the
 first rule `GitClient` meets for every git it starts, hooked or not; `GitDirectoryPins.WrittenHolding`, by what the paths
 say alone, over this process's pins and every live launch's recorded ones). A repository the agent made there - in its
@@ -4738,7 +4742,10 @@ from its own directory, from the mirror's - or includes one on a condition on th
 it with each include naming the tool's copy of the file it names, found as git finds it (whole, from `HOME` after `~/`,
 else from the including file's directory) and made the same way in the mirror's place (`included/`, `TreeMirror`
 `Walking.Included`, `WholeOf`; one not there left out, as git passes it in silence; one from another user's home or
-git's prefix, or a file the tool cannot read as git does, left naming the file and said; each copy named in an answer as
+git's prefix, or a file the tool cannot read as git does - none git reads, or no UTF-8 and naming a file to include
+(`GitConfigText.ReadBytes`) - left out and said, never handed to git over the mirror as it stands, as what it includes
+the tool could not weigh; the configuration itself so unread left out and said, but one no UTF-8 that names no file to
+include kept as it stands; each copy named in an answer as
 its file, `TreeMirror.Included`), at every depth git follows - git's own bound of ten (`MAX_INCLUDE_DEPTH`): an
 eleventh that is there is left naming the file, read by the tool not at all, so git over the mirror refuses the
 configuration as git does where it stands; one met through a configuration the tool made of the work's, which git over

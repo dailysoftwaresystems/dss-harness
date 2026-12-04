@@ -1972,13 +1972,19 @@ kept with no condition and one it keeps out left out, and each include naming th
 file, made the same way, at every depth git follows - one deeper than git follows (ten) left naming
 the file, so git over the mirror refuses the configuration as git does, and one met through a
 configuration the tool made refusing it, as git counts the depth where it stands; one of a file in a
-place the work writes left out and said, as it is the work's; a `~` in a condition the home's real
-path, as git weighs it, nothing weighed and said where the tool cannot tell that - and its alternates
-kept
+place the work writes left out and said, as it is the work's; one the tool cannot read as git does -
+none git reads, or no UTF-8 and naming a file to include - left out and said, never handed to git as
+it stands, as what it includes the tool could not weigh, though one no UTF-8 that names no file to
+include is kept as it stands; a `~` in a condition the home's real path, as git weighs it, nothing
+weighed and said where the tool cannot tell that - and its alternates kept
 where what they name is a pinned repository's objects or a place the work cannot write, a pinned
 repository's objects a running launch's work may write named through a mirror of them the tool keeps
 beside the tree's, each file linked by its handle and a pipe left out and said, never the real
-directory - on every system. Whether the work writes a place is one answer, every running launch's
+directory - wherever git meets the tree over its mirror. On Windows, where git reads a sealed
+configuration as it stands, every file each configuration git reads for the tree names to include -
+the tree's own, each submodule's at any depth, each linked worktree's - is sealed from the work by
+the launch, whether its condition holds or not, read by the tool itself as git reads it, and one
+among them the tool cannot so read keeps the launch from any isolation, named. Whether the work writes a place is one answer, every running launch's
 of every process's, a place reached through a link weighed as where it leads. In a
 repository whose git directory the work writes - an orchestrator's agent's, a main checkout a
 side-task works over, one the work made below the tree - the mirror's git directory holds a

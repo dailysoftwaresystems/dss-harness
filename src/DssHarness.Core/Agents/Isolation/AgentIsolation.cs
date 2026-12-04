@@ -1075,7 +1075,10 @@ public sealed class AgentIsolation(
     /// linked worktree's - whole, for it holds the submodules' own git directories,
     /// their configuration and hooks; and every configuration file git reads in the tree, the user's and what each includes
     /// among them - and each tree's own and common git directory, where the tree is its repository's top, with every file a
-    /// configuration file names to include, whether its condition holds now or not (<see cref="GitPlaces.Includes"/>), and
+    /// configuration file names to include, whether its condition holds now or not (<see cref="GitPlaces.Includes"/>): of
+    /// the files git reads in the tree, and of every configuration a git of a submodule or a worktree reads - each
+    /// submodule's own, at any depth, and each linked worktree's <c>config.worktree</c> (<see cref="ConfigurationsBelow"/>)
+    /// - read by the tool itself as git reads it, a file it cannot read so refusing the isolation naming it; and
     /// whether the tree's own git directory holds a reftable, the repository keeping its refs there. Or why git could not
     /// say - an answer that is no whole path among it, which git before 2.31 gives - or why what it says cannot be
     /// trusted: a main checkout's <c>.git</c> holding a <c>commondir</c> that leads anywhere but to itself.
@@ -1092,6 +1095,7 @@ public sealed class AgentIsolation(
         var listed = new HashSet<string>(comparer);
         var read = new HashSet<string>(comparer);
         var includes = new List<string>();
+        var configurations = new List<string>();
 
         foreach (var tree in trees.Distinct(comparer))
         {
@@ -1142,6 +1146,7 @@ public sealed class AgentIsolation(
             places.Add(new IsolatedPath(Path.Combine(common, "refs", "replace"), Directory: true));
             places.Add(new IsolatedPath(Path.Combine(common, "objects", "info"), Directory: true));
             places.Add(new IsolatedPath(Path.Combine(common, "modules"), Directory: true));
+            configurations.Add(Path.Combine(common, "config.worktree"));
 
             // The common directory's own commondir, which a main checkout's git directory, written whole, would otherwise let
             // a command make; and its worktrees/, so the work makes no worktree's git directory there and writes no other's.
@@ -1184,6 +1189,18 @@ public sealed class AgentIsolation(
                 places.AddRange(linkedTrees
                     .Where(worktree => !worktree.IsMain && !worktree.IsBare && fileSystem.FileExists(Path.Combine(worktree.Path, ".git")))
                     .Select(worktree => new IsolatedPath(Path.GetFullPath(Path.Combine(worktree.Path, ".git")), Directory: false)));
+
+                // Every configuration a git of a submodule or of a linked worktree reads, which no git asked here lists: what
+                // each includes is the work's to write unless it is held too, and such a git - one recursing into a submodule,
+                // one in another worktree - reads it.
+                try
+                {
+                    configurations.AddRange(ConfigurationsBelow(common, Path.Combine(common, "modules")));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return GitPlaces.Not($"the git directories of the submodules and worktrees of '{tree}' could not be listed ({ex.Message.TrimEnd('.')})");
+                }
             }
 
             var configuration = await git.RunAsync(tree, ["config", "--list", "--show-origin", "--includes", "-z"], cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -1200,25 +1217,34 @@ public sealed class AgentIsolation(
             includes.AddRange(IncludeTargets(configuration.StandardOutput, top, host.HomeDirectory));
         }
 
-        // A file an include names that git reads nothing from now - its condition does not hold, or it is empty - is read
-        // for the files it would include in turn, each once.
-        var waiting = new Queue<string>(includes.Where(target => !read.Contains(target)));
+        // A file an include names that git reads nothing from now - its condition does not hold, or it is empty - and every
+        // configuration of a submodule's or a worktree's no git asked here read, are read by the tool itself for the files
+        // they include in turn, each once: never by a git handed their names, which a git of a live launch's would refuse
+        // where the work writes them, and never waiting on what is no regular file.
+        var waiting = new Queue<string>([.. includes, .. configurations]);
         var named = new HashSet<string>(includes, comparer);
 
-        while (trees.Count > 0 && waiting.TryDequeue(out var target))
+        while (waiting.TryDequeue(out var target))
         {
-            if (!read.Add(target) || !fileSystem.FileExists(target))
+            if (!read.Add(target))
             {
                 continue;
             }
 
-            var own = await git.RunAsync(trees[0], ["config", "--file", target, "--list", "--show-origin", "-z"], cancellationToken: cancellationToken).ConfigureAwait(false);
+            var (more, unread) = IncludedBy(target);
 
-            foreach (var more in own.Succeeded ? IncludeTargets(own.StandardOutput, trees[0], host.HomeDirectory) : [])
+            if (unread is not null)
             {
-                if (named.Add(more))
+                return GitPlaces.Not(
+                    $"'{target}', a configuration git reads or one it includes, is none the tool reads as git does ({unread}): what it includes could not be held from the work",
+                    $"make '{target}' a regular file git reads, in UTF-8, or take out what names it");
+            }
+
+            foreach (var file in more)
+            {
+                if (named.Add(file))
                 {
-                    waiting.Enqueue(more);
+                    waiting.Enqueue(file);
                 }
             }
         }
@@ -1297,16 +1323,7 @@ public sealed class AgentIsolation(
             {
                 var from = origin.StartsWith(FileOrigin, StringComparison.Ordinal) && origin.Length > FileOrigin.Length ? Path.GetFullPath(origin[FileOrigin.Length..], top) : null;
 
-                string? target = value switch
-                {
-                    "~" => home,
-                    _ when value.StartsWith("~/", StringComparison.Ordinal) => Path.GetFullPath(Path.Combine(home, value[2..])),
-                    _ when value.StartsWith('~') || value.StartsWith("%(prefix)/", StringComparison.Ordinal) => null,
-                    _ when Path.IsPathFullyQualified(value) => Path.GetFullPath(value),
-                    _ => from is not null && Path.GetDirectoryName(from) is { } directory ? Path.GetFullPath(Path.Combine(directory, value)) : null,
-                };
-
-                if (target is not null)
+                if (IncludeTarget(value, from, home) is { } target)
                 {
                     targets.Add(target);
                 }
@@ -1314,6 +1331,148 @@ public sealed class AgentIsolation(
         }
 
         return [.. targets.Distinct(StringComparer.Ordinal)];
+    }
+
+    /// <summary>
+    /// The file an include's <paramref name="value"/> names, whole, as git takes it: <c>~/</c> in the user's home, a whole
+    /// path as it is, a relative one against the directory of <paramref name="from"/>, the file that names it. None for one
+    /// under another user's home, under git's own install, or named relatively by no file.
+    /// </summary>
+    private static string? IncludeTarget(string value, string? from, string home) => value switch
+    {
+        "~" => home,
+        _ when value.StartsWith("~/", StringComparison.Ordinal) => Path.GetFullPath(Path.Combine(home, value[2..])),
+        _ when value.StartsWith('~') || value.StartsWith("%(prefix)/", StringComparison.Ordinal) => null,
+        _ when Path.IsPathFullyQualified(value) => Path.GetFullPath(value),
+        _ => from is not null && Path.GetDirectoryName(from) is { } directory ? Path.GetFullPath(Path.Combine(directory, value)) : null,
+    };
+
+    /// <summary>
+    /// The files the configuration file <paramref name="file"/> names to include - <c>include.path</c>, and
+    /// <c>includeIf.&lt;condition&gt;.path</c> whether its condition holds or not - each whole as git takes it
+    /// (<see cref="IncludeTarget"/>): read by the tool itself as git reads it (<see cref="GitConfigText.Read"/>), reached
+    /// by handles, a link followed as git follows one and what is no regular file never waited on
+    /// (<see cref="HiddenPlaces.Reach"/>); none where nothing, or a directory, is there. Or why it cannot be read so - no
+    /// regular file, none git reads, no UTF-8 and naming a file to include (<see cref="GitConfigText.ReadBytes"/>) - for
+    /// then what it includes cannot be told.
+    /// </summary>
+    private (IReadOnlyList<string> Targets, string? Unread) IncludedBy(string file)
+    {
+        byte[] bytes;
+
+        try
+        {
+            using var reach = new HiddenPlaces(fileSystem, []).Reach(file, itself: false);
+
+            if (reach.Kind is PathKind.None or PathKind.Directory)
+            {
+                return ([], null);
+            }
+
+            if (reach.Parent is not { } parent || reach.Name is not { } name)
+            {
+                return ([], "it leads to no file");
+            }
+
+            using var opened = parent.OpenRead(name);
+            using var whole = new MemoryStream();
+            opened.CopyTo(whole);
+            bytes = whole.ToArray();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ([], ex.Message.TrimEnd('.'));
+        }
+
+        IReadOnlyList<GitConfigEntry> entries;
+
+        try
+        {
+            entries = GitConfigText.ReadBytes(bytes);
+        }
+        catch (FormatException ex)
+        {
+            return ([], ex.Message);
+        }
+
+        return ([.. entries
+            .Where(GitConfigText.Includes)
+            .Select(entry => entry.Value is { Length: > 0 } value ? IncludeTarget(value, file, host.HomeDirectory) : null)
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal)], null);
+    }
+
+    /// <summary>
+    /// Every configuration file a git of a submodule or of a linked worktree reads, of the git directories below
+    /// <paramref name="modules"/> - a git directory's <c>modules/</c>, which holds its submodules' own git directories, one
+    /// named with slashes below a directory for each part of its name - and of the linked worktrees of
+    /// <paramref name="gitDirectory"/>, whose <c>modules/</c> that is: each linked worktree's <c>config.worktree</c> and
+    /// what its own <c>modules/</c> holds; each submodule's <c>config</c> and <c>config.worktree</c>, and in turn its
+    /// linked worktrees' and its own submodules', at any depth. A directory holding a <c>HEAD</c> is a git directory, of
+    /// which nothing else is walked - its objects, refs and logs - and a link is never followed: each directory is walked
+    /// once.
+    /// </summary>
+    /// <param name="gitDirectory">The git directory, whose linked worktrees' configurations are named too.</param>
+    /// <param name="modules">Its <c>modules/</c>.</param>
+    /// <exception cref="IOException">A directory could not be listed.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not list one.</exception>
+    private List<string> ConfigurationsBelow(string gitDirectory, string modules)
+    {
+        var found = new List<string>();
+        var waiting = new Stack<string>();
+
+        Worktrees(gitDirectory);
+        waiting.Push(modules);
+
+        while (waiting.TryPop(out var directory))
+        {
+            if (fileSystem.KindOf(directory) is not PathKind.Directory)
+            {
+                continue;
+            }
+
+            foreach (var child in fileSystem.EnumerateDirectories(directory))
+            {
+                if (fileSystem.KindOf(child) is not PathKind.Directory)
+                {
+                    continue;
+                }
+
+                if (fileSystem.KindOf(Path.Combine(child, "HEAD")) is PathKind.None)
+                {
+                    // A part of a submodule's name with slashes in it.
+                    waiting.Push(child);
+                    continue;
+                }
+
+                found.Add(Path.Combine(child, "config"));
+                found.Add(Path.Combine(child, "config.worktree"));
+                Worktrees(child);
+                waiting.Push(Path.Combine(child, "modules"));
+            }
+        }
+
+        return found;
+
+        // A git directory's linked worktrees: each one's config.worktree, and its own submodules' git directories.
+        void Worktrees(string git)
+        {
+            var worktrees = Path.Combine(git, "worktrees");
+
+            if (fileSystem.KindOf(worktrees) is not PathKind.Directory)
+            {
+                return;
+            }
+
+            foreach (var linked in fileSystem.EnumerateDirectories(worktrees))
+            {
+                if (fileSystem.KindOf(linked) is PathKind.Directory)
+                {
+                    found.Add(Path.Combine(linked, "config.worktree"));
+                    waiting.Push(Path.Combine(linked, "modules"));
+                }
+            }
+        }
     }
 
     /// <summary>

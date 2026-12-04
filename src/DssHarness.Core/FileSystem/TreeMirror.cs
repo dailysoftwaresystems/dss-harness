@@ -130,6 +130,19 @@ internal sealed partial class TreeMirror : IDisposable
     /// <param name="path">The include met too deep.</param>
     private sealed class TooDeep(string path) : FormatException($"its includes go deeper than git follows (ten), at '{path}'");
 
+    /// <summary>
+    /// A configuration file the tool cannot read as git does - none git reads, or no UTF-8 and naming a file to include
+    /// (<see cref="GitConfigText.ReadBytes"/>) - whose own includes it could not weigh: never handed to git over the mirror
+    /// as it stands (<see cref="Included"/>).
+    /// </summary>
+    /// <param name="path">The file.</param>
+    /// <param name="why">Why it cannot be read.</param>
+    private sealed class UnreadableConfiguration(string path, string why) : IOException($"'{path}' is none the tool reads as git does: {why}")
+    {
+        /// <summary>Why it cannot be read.</summary>
+        public string Why { get; } = why;
+    }
+
     /// <summary>Why a link in a git directory the mirror holds is left out, as a refusal says it.</summary>
     private const string GitLink = "a link in a git directory, which git writes none of: the tool follows no link there";
 
@@ -1396,8 +1409,9 @@ internal sealed partial class TreeMirror : IDisposable
         /// tree's own git directory, each include naming the tool's copy of its file, made the same way, at every depth git
         /// follows (<see cref="WholeOf"/>, <see cref="Included"/>), and nothing else changed
         /// (<see cref="GitMirrorSettings.Whole"/>), what that cannot carry said (<see cref="Known.Narrowed"/>). One the tool cannot
-        /// read as git does is kept as it is: git reads it as it reads it where it stands. Its directory is listed at each sync,
-        /// as a file made of it can change with nothing of the directory's times.
+        /// read as git does is left out and said, never kept as it is: what it includes, the tool could not weigh
+        /// (<see cref="UnreadableConfiguration"/>). Its directory is listed at each sync, as a file made of it can change with
+        /// nothing of the directory's times.
         /// </summary>
         private void WholeConfiguration(Level level, HeldDirectory real, string name)
         {
@@ -1453,9 +1467,10 @@ internal sealed partial class TreeMirror : IDisposable
         /// <paramref name="made"/> whether it is reached through a configuration the tool made (<see cref="Included"/>);
         /// <paramref name="forbidsRemoteAddresses"/> whether git reads it as a file a condition on the remotes includes, where
         /// a remote's address refuses the configuration whole, as git refuses it (<see cref="GitRemoteAddressRefusedException"/>).
-        /// Null where nothing of it is made - git reads it as it stands - or where the tool cannot read it as git does.
+        /// Null where nothing of it is made: it includes nothing and weighs no condition, and git reads it as it stands.
         /// </summary>
         /// <exception cref="GitRemoteAddressRefusedException">It, or a file it includes, sets a remote's address where git refuses one.</exception>
+        /// <exception cref="UnreadableConfiguration">The tool cannot read it as git does, so cannot weigh what it includes.</exception>
         /// <exception cref="IOException">A file it includes is in a hidden place, or is no regular file, or could not be read.</exception>
         /// <exception cref="UnauthorizedAccessException">This process may not read a file it includes, or one is a directory.</exception>
         private string? WholeOf(byte[] bytes, string path, GitDirectoryNames names, int depth, List<string> notCarried, bool made, bool forbidsRemoteAddresses = false)
@@ -1464,11 +1479,11 @@ internal sealed partial class TreeMirror : IDisposable
 
             try
             {
-                whole = GitMirrorSettings.Whole(GitConfigText.Read(StrictUtf8.GetString(bytes)), path, names, (file, forbids) => Included(file, depth + 1, names, notCarried, made, forbids), forbidsRemoteAddresses);
+                whole = GitMirrorSettings.Whole(GitConfigText.ReadBytes(bytes), path, names, (file, forbids) => Included(file, depth + 1, names, notCarried, made, forbids), forbidsRemoteAddresses);
             }
-            catch (Exception ex) when (ex is (FormatException and not TooDeep and not GitRemoteAddressRefusedException) or DecoderFallbackException)
+            catch (FormatException ex) when (ex is not TooDeep and not GitRemoteAddressRefusedException)
             {
-                return null;
+                throw new UnreadableConfiguration(path, Why(ex));
             }
 
             if (whole is null)
@@ -1489,8 +1504,9 @@ internal sealed partial class TreeMirror : IDisposable
         /// mirror refuses it as git does where it stands, having opened nothing of it; and else the tool's copy of it, in the
         /// mirror's own place (<see cref="IncludedRoot"/>) - made whole as the configuration is, its conditions weighed from its
         /// own directory and the files it includes copied in turn (<see cref="WholeOf"/>), or its very bytes where nothing of
-        /// it is made, or the file itself where the tool cannot read it as git does, said - so git over the mirror reads no
-        /// include as the work could have left it, whatever place it is in. One in a place the work may write - a sealed place
+        /// it is made - so git over the mirror reads no include as the work could have left it, whatever place it is in. One
+        /// the tool cannot read as git does is left out and said, never handed on as it stands: what it includes in turn, the
+        /// tool could not weigh (<see cref="UnreadableConfiguration"/>). One in a place the work may write - a sealed place
         /// below a written one among them, as the work may replace it (<see cref="GitDirectoryPins.WorkWrites"/>) - is the
         /// work's, never carried whole: left out, as git passes an include of nothing, and said. Reached through a configuration the tool made (<paramref name="made"/>), which git over the mirror reads
         /// with every include of the work's in it, its copies start a depth git counts otherwise than where it stands: one
@@ -1546,28 +1562,19 @@ internal sealed partial class TreeMirror : IDisposable
                 return null;
             }
 
-            var carried = WholeOf(bytes, path, names with { ConfigurationDirectory = directory }, depth, notCarried, made, forbidsRemoteAddresses);
+            string? carried;
 
-            if (carried is null && !Readable(bytes))
+            try
             {
-                notCarried.Add($"include '{path}' (a file the tool cannot read as git does: git over the mirror reads it as it stands, and weighs each condition on the git directory in it against the mirror of the git directory)");
-                return path;
+                carried = WholeOf(bytes, path, names with { ConfigurationDirectory = directory }, depth, notCarried, made, forbidsRemoteAddresses);
+            }
+            catch (UnreadableConfiguration ex)
+            {
+                notCarried.Add($"include '{path}' (a file the tool cannot read as git does - {ex.Why} - whose own includes it cannot weigh: left out, never handed to git over the mirror as it stands)");
+                return null;
             }
 
             return Copied(carried is null ? bytes : Encoding.UTF8.GetBytes(carried), path);
-
-            static bool Readable(byte[] bytes)
-            {
-                try
-                {
-                    GitConfigText.Read(StrictUtf8.GetString(bytes));
-                    return true;
-                }
-                catch (Exception ex) when (ex is FormatException or DecoderFallbackException)
-                {
-                    return false;
-                }
-            }
         }
 
         /// <summary>

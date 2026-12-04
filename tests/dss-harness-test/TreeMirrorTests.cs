@@ -393,7 +393,7 @@ public sealed class TreeMirrorTests
         // A file above the git directory: its own directory with a slash, the tree's, lets the git directory in.
         Write(temp, "up.inc", "[includeIf \"gitdir:./\"]\n\tpath = upmatch.inc\n[include]\n\tpath = ~other/x.inc\n\tpath = bytes.inc\n");
         Write(temp, "upmatch.inc", "[test]\n\tup = 1\n");
-        File.WriteAllBytes(Path.Combine(tree, "bytes.inc"), [.. "[a]\n\tb = "u8, 0xFF, (byte)'\n']);
+        File.WriteAllBytes(Path.Combine(tree, "bytes.inc"), [.. "[a]\n\tb = "u8, 0xFF, .. "\n[include]\n\tpath = more.inc\n"u8]);
         Directory.CreateDirectory(elsewhere);
         File.WriteAllText(Path.Combine(elsewhere, "whole.inc"), "[user]\n\temail = never\n");
         File.WriteAllText(Path.Combine(elsewhere, "match.inc"), $"[includeIf \"gitdir:{real}\"]\n\tpath = deep.inc\n[includeIf \"gitdir:./\"]\n\tpath = never.inc\n");
@@ -423,9 +423,7 @@ public sealed class TreeMirrorTests
                 + $"[include]\n\tpath = \"{copies}/14\"\n",
             File.ReadAllText(Path.Combine(place, "git", "config")));
         Assert.Equal("[test]\n\tup = 1\n", File.ReadAllText(Path.Combine(copies, "13")));
-        Assert.Equal(
-            $"[include]\n\tpath = \"{copies}/13\"\n[include]\n\tpath = \"~other/x.inc\"\n[include]\n\tpath = \"{Path.Combine(tree, "bytes.inc")}\"\n",
-            File.ReadAllText(Path.Combine(copies, "14")));
+        Assert.Equal($"[include]\n\tpath = \"{copies}/13\"\n", File.ReadAllText(Path.Combine(copies, "14")));
         Assert.Equal("[user]\n\tname = N\n", File.ReadAllText(Path.Combine(copies, "0")));
         Assert.Equal("[test]\n\tdeep = 1\n", File.ReadAllText(Path.Combine(copies, "1")));
         Assert.Equal($"[include]\n\tpath = \"{copies}/1\"\n", File.ReadAllText(Path.Combine(copies, "2")));
@@ -444,16 +442,18 @@ public sealed class TreeMirrorTests
         Assert.True(mirror.ConfigurationMade);
         Assert.Empty(mirror.LeftOut);
 
-        // What the tool cannot follow or read as git does, said, from the file that includes it.
+        // What the tool cannot follow or read as git does, left out and said, from the file that includes it: never handed to git
+        // over the mirror as it stands, whose own includes the tool could not weigh.
         Assert.Equal(
             [
                 new LeftOutOf(
                     ".git/config",
-                    $"include '{Path.Combine(tree, "bytes.inc")}' (a file the tool cannot read as git does: git over the mirror reads it as it stands, and "
-                        + "weighs each condition on the git directory in it against the mirror of the git directory); in "
+                    $"include '{Path.Combine(tree, "bytes.inc")}' (a file the tool cannot read as git does - it is not UTF-8: the byte at offset 9 (0xFF) does "
+                        + "not form a UTF-8 character, and names a file to include, which the tool cannot name as git finds it - whose own includes it "
+                        + "cannot weigh: left out, never handed to git over the mirror as it stands); in "
                         + $"'{Path.Combine(tree, "up.inc")}', include.path '~other/x.inc' (an include from another user's home or git's own prefix, which "
-                        + "the tool cannot follow as git does: git over the mirror reads that file as it stands, and weighs each condition on the git "
-                        + "directory in it against the mirror of the git directory)"),
+                        + "the tool cannot follow as git does, so cannot weigh what that file includes: left out, never handed to git over the mirror as "
+                        + "it stands)"),
             ],
             mirror.Narrowed);
 
@@ -475,6 +475,51 @@ public sealed class TreeMirrorTests
         static string[] Numbered(int count) => [.. Enumerable.Range(0, count).Select(at => at.ToString(CultureInfo.InvariantCulture)).Order(StringComparer.Ordinal)];
 
         static string[] Listed(string directory) => [.. Directory.GetFileSystemEntries(directory).Select(entry => Path.GetFileName(entry)).Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>
+    /// A person's configuration that is no UTF-8 - which git reads all the same - is kept as it stands, its very bytes, where
+    /// it names no file to include; where it names one, by bytes the tool cannot name a file by as git finds it, it is left
+    /// out and said, never handed to git over the mirror as it stands, whose includes the tool could not weigh.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void APersonsConfigurationThatIsNoUtf8_IsKeptAsItStands_UnlessItIncludes_ThenLeftOutAndSaid()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var real = Path.Combine(tree, ".git");
+        Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
+        byte[] plain = [.. "[user]\n\tname = Jos"u8, 0xE9, (byte)'\n'];
+        File.WriteAllBytes(Path.Combine(real, "config"), plain);
+        string named;
+
+        using (var held = HeldDirectory.Hold(HeldDirectory.SystemNative, real, real, make: false))
+        {
+            named = held.FinalPath();
+        }
+
+        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, real, place, workWrites: _ => false);
+        mirror.SyncGit(Token);
+
+        Assert.Equal(plain, File.ReadAllBytes(Path.Combine(place, "git", "config")));
+        Assert.Empty(mirror.LeftOut);
+
+        File.WriteAllBytes(Path.Combine(real, "config"), [.. plain, .. "[include]\n\tpath = more.inc\n"u8]);
+        mirror.SyncGit(Token);
+
+        Assert.False(File.Exists(Path.Combine(place, "git", "config")));
+        Assert.Equal(
+            [
+                new LeftOutOf(
+                    ".git/config",
+                    $"a git directory's configuration the tool could not read: '{Path.Combine(named, "config")}' is none the tool reads as git does: it is not "
+                        + "UTF-8: the byte at offset 18 (0xE9) does not form a UTF-8 character, and names a file to include, which the tool cannot name as git "
+                        + "finds it"),
+            ],
+            mirror.LeftOut);
     }
 
     /// <summary>
