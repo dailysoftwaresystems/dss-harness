@@ -66,7 +66,8 @@ internal class LinkWalk(IDictionary<string, LinkWalk.Place> known, Action<string
 
             if (next.Name == Above)
             {
-                if (IsDirectory(at.Path) && Path.GetDirectoryName(at.Path) is { } above)
+                // Up to the directory above as the one reading of a root has it, which the walk put: none above a root.
+                if (IsDirectory(at.Path) && PlatformPaths.DirectoryAbove(at.Path) is { } above)
                 {
                     at = known[above];
                 }

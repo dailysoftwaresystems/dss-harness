@@ -267,6 +267,35 @@ public sealed class ClaudeSettingsTests
     }
 
     /// <summary>
+    /// A place the user keeps credentials in that no reader can tell - a variable naming it on a device that is no drive and
+    /// no share - is no deny rule's, for none could match it: a launch whose ground holds one is never begun. Those a reader
+    /// can tell beside it are denied as ever.
+    /// </summary>
+    [Fact]
+    public void APlaceNoReaderCanTell_IsNoDenyRules()
+    {
+        var (_, worktree, work) = Posix;
+
+        var rendered = ClaudeSettings.Render(
+            Served,
+            PolicyGrounds.Of(
+                worktree,
+                [],
+                [worktree, work],
+                [],
+                [],
+                [],
+                credentialPlaces:
+                [
+                    new(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg\secring.gpg", Directory: false) { Unplaced = "GNUPGHOME names a device" },
+                    new("/home/dev/.ssh", Directory: true),
+                ]),
+            _ => StringComparison.Ordinal);
+
+        Assert.Equal(["Read(//home/dev/.ssh/**)"], Deny(rendered));
+    }
+
+    /// <summary>
     /// Whether a rule would cover a root the launch writes is asked as names compare beneath each root, on its own volume:
     /// a rule spelt in another case than the work directory it would cover is left out for the main checkout where its
     /// volume finds a name in any case, and written for it where that volume tells cases apart, for there it names another

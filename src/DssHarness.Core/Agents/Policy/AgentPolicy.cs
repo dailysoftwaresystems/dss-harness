@@ -92,6 +92,7 @@ public sealed partial class AgentPolicy
     private readonly IReadOnlyList<string> _refusalReadRoots;
     private readonly IReadOnlyList<string> _allRoots;
     private readonly IReadOnlyList<Unreachable> _unreachable;
+    private readonly string? _unplaced;
     private readonly IReadOnlyList<string> _state;
     private readonly IReadOnlyList<(AgentRule Rule, AgentRestriction Declared)> _rules;
     private readonly IReadOnlyList<string> _webDomains;
@@ -132,8 +133,12 @@ public sealed partial class AgentPolicy
         [
             new(Resolve(ground.SlotDirectories), "the credential slots", "is a credential slot of this tool"),
             new(Resolve(ground.ClaudeCodeDirectories), "the Claude Code directories", "lies in a Claude Code directory this run reads"),
-            new(Resolve([.. ground.CredentialPlaces.Select(place => place.Path)]), "the user's credentials", "lies in a place the user keeps credentials in"),
+            new(Resolve([.. ground.CredentialPlaces.Where(place => place.Unplaced is null).Select(place => place.Path)]), "the user's credentials", "lies in a place the user keeps credentials in"),
         ];
+
+        // A place the user keeps credentials in that no reader can tell is never resolved: it holds back every path instead,
+        // as none could be told to lie outside it.
+        _unplaced = Isolation.UserCredentials.UnplacedOf(ground.CredentialPlaces);
         _state = Resolve(ground.StateDirectories);
         _rules = [.. ground.Restrictions.Select(declared => (AgentRule.Parse(declared.Text), declared))];
 
@@ -1061,13 +1066,19 @@ public sealed partial class AgentPolicy
     /// One path decision, made on the path as asked and as resolved, each spelled whole: a
     /// restriction is tried on both, so no path reaches through a link past a rule that was written
     /// for where it lands - and on each place a spelling of it may reach, allowed only where every
-    /// one of them is. A path this cannot read, or one blank, is undecided.
+    /// one of them is. A path this cannot read, or one blank, is undecided; and every path is refused where a place the user
+    /// keeps credentials in is one no reader can tell (<see cref="Isolation.HiddenPlace.Unplaced"/>), in its words.
     /// </summary>
     /// <param name="path">The path as the tool asks it.</param>
     /// <param name="matchers">The patterns the decision matches a path by, which tell its readings apart (<see cref="ReadMatchers"/>, <see cref="WriteMatchers"/>).</param>
     /// <param name="decide">The decision of one spelling of the path, asked and resolved.</param>
     private AgentPolicyAnswer Decide(string path, IReadOnlyList<(DssHarness.Core.Repository.GlobPattern Pattern, string Root, StringComparison Comparison)>? matchers, Func<string, string, AgentPolicyAnswer> decide)
     {
+        if (_unplaced is { } unplaced)
+        {
+            return new AgentPolicyAnswer.Denied("the user's credentials", AgentPolicySource.Builtin, unplaced);
+        }
+
         // What each path this decision asks resolves to, kept for the decision: one disk, read once a path.
         var outerResolutions = _resolutions.Value;
         _resolutions.Value = [];

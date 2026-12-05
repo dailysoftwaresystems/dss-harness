@@ -558,6 +558,17 @@ public sealed class ConfigStoreTests
     [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\??\\UNC\\machine.invalid\\share" } } } }""", "is a home or root directory")]
     [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\\\machine.invalid\\share\\" } } } }""", "is a home or root directory")]
     [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\" } } } }""", "is a home or root directory")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "C:\\ " } } } }""", @"repositoryPath 'C:\ ' is a home or root directory; name a directory of its own for the copy")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "C:\\..." } } } }""", @"repositoryPath 'C:\...' is a home or root directory; name a directory of its own for the copy")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\\\?\\C:\\..." } } } }""", @"repositoryPath '\\?\C:\...' is a home or root directory; name a directory of its own for the copy")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\\\machine.invalid\\share\\ " } } } }""", @"repositoryPath '\\machine.invalid\share\ ' is a home or root directory; name a directory of its own for the copy")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "~/..." } } } }""", "repositoryPath '~/...' is a home or root directory; name a directory of its own for the copy")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "~/. " } } } }""", "repositoryPath '~/. ' is a home or root directory; name a directory of its own for the copy")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "~/.../" } } } }""", @"repositoryPath '~/.../' names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "~/ /" } } } }""", @"repositoryPath '~/ /' names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "C:\\ \\" } } } }""", @"repositoryPath 'C:\ \' names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "C:\\src\\...\\" } } } }""", @"repositoryPath 'C:\src\...\' names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\\\?\\C:\\src\\repo." } } } }""", @"repositoryPath '\\?\C:\src\repo.' names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt")]
     [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume3\\work" } } } }""", @"repositoryPath '\\?\GLOBALROOT\Device\HarddiskVolume3\work' starts from a root its text cannot place, no drive's, share's or volume's; name the directory from a drive or a share")]
     [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\??\\GLOBALROOT\\Device\\HarddiskVolume3\\work" } } } }""", @"repositoryPath '\??\GLOBALROOT\Device\HarddiskVolume3\work' starts from a root its text cannot place, no drive's, share's or volume's; name the directory from a drive or a share")]
     [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\?work" } } } }""", @"repositoryPath '\?work' starts from a root its text cannot place, no drive's, share's or volume's; name the directory from a drive or a share")]
@@ -580,6 +591,9 @@ public sealed class ConfigStoreTests
     [InlineData("D:/src/repo")]
     [InlineData("\\\\\\\\?\\\\C:\\\\src\\\\repo")]
     [InlineData("\\\\\\\\?\\\\Volume{00000000-0000-0000-0000-000000000000}\\\\src\\\\repo")]
+    [InlineData("C:\\\\src\\\\repo.")]
+    [InlineData("\\\\\\\\?\\\\C:\\\\src\\\\repo\\\\")]
+    [InlineData("C:\\\\src\\\\a \\\\repo")]
     public void Load_AcceptsAnSshRepositoryPath_ThatNamesItsDirectory(string path)
     {
         var config = LoadValid($$"""{ "sshItems": ["vps"], "hosts": { "ssh": { "vps": { "repositoryPath": "{{path}}" } } } }""");
@@ -588,15 +602,19 @@ public sealed class ConfigStoreTests
     }
 
     /// <summary>
-    /// A WSL distribution's repositoryPath is read as Linux reads it, never as a Windows root: <c>//srv/repo</c> is Linux's
-    /// <c>/srv/repo</c>, where Windows would read a share's root.
+    /// A WSL distribution's repositoryPath is read as Linux reads it, never as Windows does: <c>//srv/repo</c> is Linux's
+    /// <c>/srv/repo</c>, where Windows would read a share's root, and <c>~/...</c> and <c>~/.../</c> a directory in the home,
+    /// which Windows would trim to the home itself.
     /// </summary>
-    [Fact]
-    public void Load_AcceptsAWslRepositoryPath_ThatLinuxReadsAsItsDirectory()
+    [Theory]
+    [InlineData("//srv/repo")]
+    [InlineData("~/...")]
+    [InlineData("~/.../")]
+    public void Load_AcceptsAWslRepositoryPath_ThatLinuxReadsAsItsDirectory(string path)
     {
-        var config = LoadValid("""{ "wslDistros": ["Ubuntu"], "hosts": { "wsl": { "Ubuntu": { "repositoryPath": "//srv/repo" } } } }""");
+        var config = LoadValid($$"""{ "wslDistros": ["Ubuntu"], "hosts": { "wsl": { "Ubuntu": { "repositoryPath": "{{path}}" } } } }""");
 
-        Assert.Equal("//srv/repo", config.Hosts.Wsl["Ubuntu"].RepositoryPath);
+        Assert.Equal(path, config.Hosts.Wsl["Ubuntu"].RepositoryPath);
     }
 
     [Theory]

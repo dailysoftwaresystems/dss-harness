@@ -11,7 +11,11 @@ namespace DssHarness.Core.Configuration;
 /// against whatever directory a transport happens to start in. A home or root directory itself is refused, because the copy
 /// is kept identical to the repository, and everything else in the directory would have to go - a root in every spelling
 /// Windows reads as whole (<see cref="PlatformPaths.MayNameAWindowsRoot"/>), a drive's or a share's by a device's prefix
-/// too, and a path from a root its text cannot place (<c>\\?\GLOBALROOT\...</c>), which may be one.
+/// too, and a path from a root its text cannot place (<c>\\?\GLOBALROOT\...</c>), which may be one; and where the host may
+/// run Windows, a home or a root followed by a last part Windows trims away (<c>~/...</c>, <c>C:\ </c>), and a place
+/// Windows reads as another wherever it is read whole (<see cref="PlatformPaths.ReadAsAnother"/>): the host's readers drop
+/// the separator that kept a last name ending in a dot or a space, so <c>~/.../</c> is the home and <c>C:\x\...\</c>
+/// <c>C:\x</c> there.
 /// </remarks>
 public static class RepositoryPaths
 {
@@ -27,7 +31,9 @@ public static class RepositoryPaths
         ArgumentNullException.ThrowIfNull(path);
 
         var trimmed = path.TrimEnd('/', '\\');
-        var isHome = trimmed == "~";
+        // The home in every spelling the host reads as it: where the host may run Windows, a last part of dots and spaces too,
+        // which Windows trims away (~/... is the home there).
+        var isHome = trimmed == "~" || (allowWindowsPaths && PlatformPaths.IsHomeRelative(path) && PlatformPaths.StaysWhereItStarts(path[2..], windows: true));
         // A root in every spelling Windows reads as whole, where the host may run Windows: by a device's or the object
         // manager's prefix too, \\?\C:\ and \??\C:\ being C:\ itself - and one its text cannot place, which may be one.
         var isRoot = trimmed.Length == 0 || (allowWindowsPaths && PlatformPaths.MayNameAWindowsRoot(path));
@@ -50,9 +56,17 @@ public static class RepositoryPaths
             return "has a '.' or '..' segment; name the directory directly";
         }
 
-        return !(isHome || isRoot) ? null
-            : allowWindowsPaths && PlatformPaths.WindowsRoot(path) is null
+        if (isHome || isRoot)
+        {
+            return allowWindowsPaths && PlatformPaths.WindowsRoot(path) is null
                 ? "starts from a root its text cannot place, no drive's, share's or volume's; name the directory from a drive or a share"
                 : "is a home or root directory; name a directory of its own for the copy";
+        }
+
+        // The host's own readers make it whole, its separator at the end dropped: ~/.../ would be the home there, C:\x\...\
+        // C:\x - which the copy, kept identical to the repository, would empty of everything else.
+        return allowWindowsPaths && PlatformPaths.ReadAsAnother(path, windows: true)
+            ? @"names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt"
+            : null;
     }
 }

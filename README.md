@@ -1773,12 +1773,21 @@ gh's `~/.config/gh`, `~/.kube`, `~/.docker/config.json`, `~/.netrc` (and `~/_net
 `settings-security.xml` and Gradle's `gradle.properties` - each also where its tool's own variable moves
 it in this tool's environment (`GNUPGHOME`, `DOCKER_CONFIG`, `GH_CONFIG_DIR`, `KUBECONFIG`,
 `AWS_SHARED_CREDENTIALS_FILE` and their kind), `XDG_CONFIG_HOME` in place of `~/.config`, and on
-Windows gh's, GnuPG's and Google Cloud's under `%APPDATA%`. Under MXC's container, which grants nothing
+Windows gh's, GnuPG's and Google Cloud's under `%APPDATA%` - a variable's value by a device's prefix
+read there as the place on the drive or the share it names, and one on a device that is no drive and no
+share, or one Windows reads as another place wherever it is read whole (below), refusing every launch
+and execution that would hide it, naming the variable. Under MXC's container, which grants nothing
 beneath a denial, `~/.ssh` is hidden whole. `agentPolicy.hiddenPlaces` adds more and takes none away:
 each a whole path or one under `~/`, a directory where it ends with a separator, else a file - refused
 given empty, and where an entry is no whole path, climbs with `..`, holds a pattern, names a device
 that is no drive and no share, whose place its text cannot tell (`\\.\pipe\...`, a volume by its
-number), or is a root or the home itself, its `.` parts read as nothing (`~/.`, `C:\.`). On Windows
+number), is a root or the home itself as each system that reads it makes it whole - its `.` parts
+read as nothing, and a last part Windows trims away trimmed (`~/.`, `C:\.`, `~/...`, `C:\ `) - or
+names a place Windows reads as another wherever it is read whole: a last name ending in a dot or a
+space that only a separator after it keeps, which every reader handed the place drops (`~/.../` is
+the home to them, `C:\ \` the drive). A variable's place is read so too, and also one by `\\?\` whose
+name Windows reads otherwise without it (`\\?\C:\keys.` names `keys.`, `C:\keys.` names `keys`).
+On Windows
 an entry by a device's prefix is the place on the drive or the share it names (`\\.\C:\keys` is
 `C:\keys`), to the policy and the isolation alike. The policy refuses a file tool's read and write
 in one, ssh's own files among them, and a search over one, as it refuses a slot. Left out, for builds read them: NuGet's

@@ -199,7 +199,8 @@ handles (`HeldLinkWalk`). Both begin at the path's root as this system reads it 
 the one reading of a root here, on Windows `PlatformPaths.WindowsRoot`: a share by a device's prefix
 by `UNC` in any case, where .NET's own reading takes only upper case and roots any other device at its
 first name), and a path from a root its text cannot place - the object manager's own, a pipe's - is
-hidden as it is spelt, nothing on it walked. On Linux and macOS what a link says is taken a name at a time, as the
+hidden as it is spelt, nothing on it walked; a `..` steps up to the directory above as that one reading
+has it (`PlatformPaths.DirectoryAbove`), which the walk put, and at a root it stays. On Linux and macOS what a link says is taken a name at a time, as the
 system takes it, so a `..` in it goes up from where the walk then is, whatever the link is called;
 Windows takes a `..` out before it follows anything. On Windows
 one reader says what a link says, of the link itself, and whether it is from where the link is
@@ -3401,12 +3402,31 @@ device prefix (`\\?\`, `\\.\`, `\??\`, in either separator) dropped from the tex
 `Path.GetFullPath` makes of it, one naming no drive and no share undecided
 (`PlatformPaths.WindowsUndeviced`, the one reading of a path by a device's prefix, whose
 `PlatformPaths.WindowsRoot` reads a root by it - every root the tool reads on this machine is read by
-`PlatformPaths.Root`, a file outside a tree read from its own (`UnfollowedFiles.OpenReadFrom`) and
-refused where that cannot be placed - and by which `UserCredentials.Of` hands every
-reader a configured hidden place, `SpeltPath.Machine` tells a share, `OpenedFiles` reads a path
-Windows answers whole and `WslDiskImages.Plain` a disk's registered directory; a hidden place
-it cannot place is refused as the configuration loads, by `UserCredentials.Problems`, which
-`AgentPolicy.RuleProblems` asks), and a shell's spelling
+`PlatformPaths.Root`, and the directory above a path by `PlatformPaths.DirectoryAbove` from it, a file
+outside a tree read from its own (`UnfollowedFiles.OpenReadFrom`) and refused where that cannot be
+placed - and by which `PlatformPaths.MadeWhole` makes a place the user keeps credentials in whole as
+each system makes it, its last part trimmed as Windows trims one, and never hands on a form every later
+reading would change: one Windows reads as another place (`PlatformPaths.ReadAsAnother`, the one test
+of it - made whole and read again its parts change, a last name ending in a dot or a space that only a
+separator after it kept, `~/.../` the home to every reader, `C:\x\gh \` `C:\x\gh`; or by `\\?\` or
+`\??\`, by which Windows keeps every name as spelt, a name it reads otherwise without that, `\\?\C:\x.`
+the directory `x.`) is no place. `UserCredentials.Of` hands every
+reader that one place, a configured one's and a variable's alike, and `UserCredentials.Problems`
+judges a configured one's as the configuration loads, which `AgentPolicy.RuleProblems` asks -
+one it cannot place refused, a root or the home as each system makes it whole (`~/...`,
+`C:\ `), and one Windows reads as another; `RepositoryPaths.Problem` refuses the same of a host's
+`repositoryPath` where the host may run Windows, whose own readers drop the separator at its end
+(`LocalSyncTransport`'s main copy). A variable naming a place on a device that is no drive and no
+share, or one Windows reads as another, gives one no reader
+can tell (`HiddenPlace.Unplaced`), which no policy reads nor writes a rule of and no isolation
+hides - each reader asks `UserCredentials.UnplacedOf`: `AgentRunner` records a step over it `NotStarted`
+naming the variable, before any client, for every launch alike - a run's step, a side-task, a chat, the advisor,
+the reporter; the policy
+refuses every path in those words; and `AgentIsolation` decides, before it probes a mechanism, that every execution
+over it is refused under either mode of `agentPolicy.isolation` (`IsolationDecision.EveryMode`): a step's legs and a
+leg tool's (`FlowStepLegs`), a commit's and a push's hooks, naming the variable, nothing recorded as run outside.
+`SpeltPath.Machine` tells a share by it, `OpenedFiles` reads a path Windows answers whole and
+`WslDiskImages.Plain` a disk's registered directory), and a shell's spelling
 of a drive (`/c/x`, `/cygdrive/c/x`, `/mnt/c/x`) read both as the drive and as the directory it
 names on the current drive, each decided and the action allowed only where both are
 (`AgentPolicy.Spelled`, `AgentPolicy.Plain`) - and a refusal's places compare in any case on every
@@ -5014,7 +5034,8 @@ repository stands where it would make one, as that mirror holds none to make aga
 system.
 `agentPolicy.isolation` (`AgentIsolationMode`: `required` where nothing is said, any other word than the two a
 problem of the configuration) governs the tool's own executions of the agents' work alone
-(`ExecutionIsolation.Refused`, every mode but `preferred` refusing one where there is no mechanism) and never a launch:
+(`ExecutionIsolation.Refused`, every mode but `preferred` refusing one where there is no mechanism, and either mode
+one whose ground holds a place no reader can tell, `IsolationDecision.EveryMode`) and never a launch:
 a launch that starts Claude Code's process where there is none starts under either mode, with none, saying so in its
 notice (`LaunchIsolation.Notice`: under `required`, that nothing it writes is built, tested or run here), a `Notice` the
 runner says at the launch's start, as it says the one of a mechanism that leaves something reached (`IIsolationMechanism.Leaves`:

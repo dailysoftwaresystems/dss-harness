@@ -58,7 +58,7 @@ public sealed class HiddenPlaces(IFileSystem fileSystem, IReadOnlyList<IsolatedP
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(opened);
 
-        for (var way = _spelt.Value.Count > 0 ? Compared(opened) : null; way is not null; way = Path.GetDirectoryName(way))
+        for (var way = _spelt.Value.Count > 0 ? Compared(opened) : null; way is not null; way = PlatformPaths.DirectoryAbove(way))
         {
             if (_spelt.Value.TryGetValue(way, out var place))
             {

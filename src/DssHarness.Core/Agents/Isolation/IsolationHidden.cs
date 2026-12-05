@@ -16,7 +16,8 @@ public static class IsolationHidden
 
     /// <summary>
     /// The hidden places: each slot and each Claude Code directory as a directory, the file beside each Claude Code
-    /// directory named <c>.claude</c>, and each place the user keeps credentials in (<see cref="HiddenPlace"/>).
+    /// directory named <c>.claude</c>, and each place the user keeps credentials in (<see cref="HiddenPlace"/>) that a reader
+    /// can tell, for one no reader can tell can be hidden nowhere (<see cref="HiddenPlace.Unplaced"/>).
     /// </summary>
     /// <param name="slots">The credential slots.</param>
     /// <param name="claudeCode">The Claude Code directories.</param>
@@ -33,7 +34,7 @@ public static class IsolationHidden
             .. claudeCode
                 .Where(directory => Path.GetFileName(Path.TrimEndingDirectorySeparator(directory)) == ".claude")
                 .Select(directory => new IsolatedPath(Path.TrimEndingDirectorySeparator(directory) + ".json", Directory: false)),
-            .. credentials.Select(credential => new IsolatedPath(credential.Path, credential.Directory)),
+            .. credentials.Where(credential => credential.Unplaced is null).Select(credential => new IsolatedPath(credential.Path, credential.Directory)),
         ];
     }
 

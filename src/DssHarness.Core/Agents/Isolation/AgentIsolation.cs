@@ -118,6 +118,14 @@ public abstract record IsolationDecision(string Mode, IIsolationMechanism? Mecha
     /// <summary>Whether it runs under no mechanism though it needs one: there is none to hold it, and what would give one is said.</summary>
     protected bool Unheld => Mechanism is null && Remedy is not null;
 
+    /// <summary>
+    /// Whether what it would hold may not run under either mode, where it has no mechanism: a place the user keeps
+    /// credentials in that no reader can tell (<see cref="HiddenPlace.Unplaced"/>) can be hidden by none, so no execution
+    /// of the agents' work runs, whatever <see cref="AgentIsolationMode.Preferred"/> lets, and no launch of an agent begins
+    /// (<see cref="AgentRunner"/> refuses its step first).
+    /// </summary>
+    public bool EveryMode { get; init; }
+
     /// <summary>What its records say of it.</summary>
     public AgentIsolationRecord Record => new(Mode)
     {
@@ -222,11 +230,12 @@ public sealed record LaunchIsolation(
     /// What a launch says as an attempt of it starts a process of the agent's - Claude Code's - with no isolation of the
     /// operating system's, under either mode: why there is no mechanism, and what would give one - under
     /// <see cref="AgentIsolationMode.Required"/> that nothing the agent writes is built, tested or run here then; or, under a
-    /// mechanism that leaves something reached, what. Null where it runs under one that leaves nothing, or needs none; and
-    /// never said by an attempt that starts none (<see cref="StartsAProcess"/>).
+    /// mechanism that leaves something reached, what. Null where it runs under one that leaves nothing, or needs none, or
+    /// begins under no mode (<see cref="IsolationDecision.EveryMode"/>); and never said by an attempt that starts none
+    /// (<see cref="StartsAProcess"/>).
     /// </summary>
     public string? Notice => NoticeSaying(
-        runsWithout: true,
+        runsWithout: !EveryMode,
         Mode == AgentIsolationMode.Preferred
             ? "the agent runs with no isolation of the operating system's"
             : "the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here",
@@ -417,9 +426,10 @@ public sealed record ExecutionIsolation(
 
     /// <summary>
     /// Whether it may not run: it needs the isolation, there is no mechanism to hold it, and the mode is anything but
-    /// <see cref="AgentIsolationMode.Preferred"/> - the one word that lets it.
+    /// <see cref="AgentIsolationMode.Preferred"/> - the one word that lets it - or no mode lets it
+    /// (<see cref="IsolationDecision.EveryMode"/>).
     /// </summary>
-    public bool Refused => Unheld && Mode != AgentIsolationMode.Preferred;
+    public bool Refused => Unheld && (Mode != AgentIsolationMode.Preferred || EveryMode);
 
     /// <summary>
     /// What is said wherever it runs with no mechanism under <see cref="AgentIsolationMode.Preferred"/>: why there is none,
@@ -432,13 +442,14 @@ public sealed record ExecutionIsolation(
 
     /// <summary>
     /// The refusal of <paramref name="what"/> where it may not run (<see cref="Refused"/>), as a sentence: what is refused,
-    /// why, what the mode keeps from running here, and what would let it run; null where it may.
+    /// why, what the mode - or, where no mode lets it, either mode - keeps from running here, and what would let it run;
+    /// null where it may.
     /// </summary>
     /// <param name="what">What is refused, as the refusal names it: <c>'step'</c>.</param>
     public string? Refusal(string what)
-        => Refused
-            ? $"{what} is refused: agentPolicy.isolation is \"{AgentIsolationMode.Required}\" and {Without}, so {(Kind == IsolatedExecution.Legs ? "nothing the agents wrote is built, tested or run here" : "no hook of the repository's runs over the agents' work here")}; {Remedy}"
-            : null;
+        => !Refused ? null
+            : EveryMode ? $"{what} is refused: {Without}, and under either mode of agentPolicy.isolation {(Kind == IsolatedExecution.Legs ? "nothing the agents wrote is built, tested or run here" : "no hook of the repository's runs over the agents' work here")}; {Remedy}"
+            : $"{what} is refused: agentPolicy.isolation is \"{AgentIsolationMode.Required}\" and {Without}, so {(Kind == IsolatedExecution.Legs ? "nothing the agents wrote is built, tested or run here" : "no hook of the repository's runs over the agents' work here")}; {Remedy}";
 
     /// <summary>
     /// The isolation of the work of a leg placed in the WSL distribution <paramref name="distribution"/> under
@@ -709,6 +720,7 @@ public sealed class AgentIsolation(
 
         return new LaunchIsolation(held.Mode, held.Mechanism, held.Without, held.Remedy)
         {
+            EveryMode = held.EveryMode,
             ClaudeCode = held.ClaudeCode,
             Release = held.Release,
             After = held.After,
@@ -751,6 +763,7 @@ public sealed class AgentIsolation(
 
         return new ExecutionIsolation(ground.Kind, held.Mode, held.Mechanism, held.Profile, held.Without, held.Remedy)
         {
+            EveryMode = held.EveryMode,
             Release = outside is null ? release : () =>
             {
                 release?.Invoke();
@@ -773,7 +786,8 @@ public sealed class AgentIsolation(
     {
         var held = await DecidedAsync(config, ground, mainCheckout, unreadRemedy, cancellationToken).ConfigureAwait(false);
 
-        if (held.Mechanism is null && (ground.LaunchDirectory is not null || string.Equals(held.Mode, AgentIsolationMode.Preferred, StringComparison.Ordinal)))
+        // What may not run under either mode starts nothing to record.
+        if (held.Mechanism is null && !held.EveryMode && (ground.LaunchDirectory is not null || string.Equals(held.Mode, AgentIsolationMode.Preferred, StringComparison.Ordinal)))
         {
             pins?.Records?.Record([], writes: null);
         }
@@ -787,6 +801,14 @@ public sealed class AgentIsolation(
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckout);
 
         var mode = AgentIsolationMode.Of(config);
+
+        // A place the user keeps credentials in that no reader can tell can be hidden nowhere, by any mechanism: what would
+        // need it hidden is refused under either mode, before anything is probed.
+        if (UserCredentials.UnplacedOf(ground.CredentialPlaces) is { } unplaced)
+        {
+            return Held.None(mode, unplaced, UserCredentials.UnplacedRemedy) with { EveryMode = true };
+        }
+
         var availability = await platform.ProbeAsync(mainCheckout, cancellationToken).ConfigureAwait(false);
 
         if (availability.Mechanism is not { } mechanism)
@@ -930,6 +952,9 @@ public sealed class AgentIsolation(
     /// <summary>A decision as the builder makes it, before it is a launch's or an execution's.</summary>
     private sealed record Held(string Mode, IIsolationMechanism? Mechanism, IsolationProfile? Profile, IsolationProfile? ClaudeCode, string? Without, string? Remedy, IReadOnlyList<string> Legacy, Action? Release, Func<Action<WaitTold>?, CancellationToken, Task<string?>>? After = null)
     {
+        /// <summary>Whether what has no mechanism by it may not run under either mode (<see cref="IsolationDecision.EveryMode"/>).</summary>
+        public bool EveryMode { get; init; }
+
         public static Held None(string mode, string? why, string? remedy) => new(mode, null, null, null, why, remedy, [], null);
     }
 
