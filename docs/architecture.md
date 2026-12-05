@@ -7398,7 +7398,12 @@ name - is read from the registry. A test keeps the core from mentioning
 anything under `Codebase\Languages\`. The lexers, and the lexical layer they stand on - a token, a scan's brackets, a
 literal's reading, Unicode's names - live beside it in `Codebase\Lexing\`, which that test does not cover: each language's
 lexical rules have one owner there, which the implementations read through and which a reader outside the graph may name
-as well, as Cypress's configuration is read through `JsLexer`. Every span counts lines as `CodeFileText.Lines` cuts them - CR LF, LF and CR
+as well, as Cypress's configuration is read through `JsLexer`. pytest's configuration and naming live beside it alike, in
+`Codebase\Pytest\`: the files pytest takes its options from and what each sets (`PytestConfiguration`) and what pytest
+collects tests by (`PytestNaming`), each with one owner there, which the readings of Python and of a Python project's
+files and the runner's pytest shards read through; and what the top of a Python module binds is read outside the graph
+through the contract the reading of Python implements (`IPythonModuleTops`), found in the registry - never by naming the
+implementation. Every span counts lines as `CodeFileText.Lines` cuts them - CR LF, LF and CR
 alone, as an editor and git count - and an implementation that reads a parser's positions turns each into a line by
 `CodeFileText.LineIndex`, since a parser may also break lines at NEL and the Unicode separators.
 An implementation reads its file's text by position (`CodeFileInput.Text`, a `CodeText`), never as
@@ -7740,7 +7745,7 @@ and pytest's `pythonpath` - each read as its tool reads it, a string of pytest's
 before any test is imported, so a change of it is one of the project: each plugin `addopts` names with `-p` - but one
 `-p no:` turns off - and pytest-django's settings module (`DJANGO_SETTINGS_MODULE`, `--ds`), each a dotted name found as
 Python finds a module, its file or its package's `__init__.py`, from the file's directory and then under each root of the
-layout. pytest's options are read by one owner (`PyprojectExtractor.PytestTables`) wherever pytest reads them - a
+layout. pytest's options are read by one owner (`PytestConfiguration.PytestTables`) wherever pytest reads them - a
 pyproject.toml's `[tool.pytest.ini_options]` and native `[tool.pytest]`, and so any TOML file's a workflow hands a run by
 `-c`, a pytest.toml's and a .pytest.toml's `[pytest]` by their names alone, a setup.cfg's `[tool:pytest]` alone, a
 pytest.ini's, a .pytest.ini's and a tox.ini's `[pytest]` alone, as pytest's `config/findpaths.py`
@@ -15423,12 +15428,12 @@ its output does not show, as `-q` and `--no-header` leave it, is not read; no `-
 no:` unloads one - on its command line, in `PYTEST_ADDOPTS` of its environment, in an `addopts`
 either of those sets with `-o`, or in the `addopts` of the configuration file its header names from
 its root directory, read by the owner that reads its `python_files` and the rest
-(`PyprojectExtractor.PytestArgs`), each file of arguments (`@`) read in its place as its version reads
+(`PytestConfiguration.PytestArgs`), each file of arguments (`@`) read in its place as its version reads
 them (`PytestRules.Expanded`, the one reader of them for what tells a run and for each shard's command
 alike); `PYTEST_PLUGINS` is not set; no test module or package's `__init__.py` pytest may import for
 its tests binds `pytest_plugins` at its top; and no `conftest.py` pytest may load for its tests binds
 a name at its top that begins `pytest_`, its `pytest_plugins` or a hook, declared, assigned or
-imported alike, as the graph's reading of Python reads it (`PythonExtractor.TopNames`): one that holds
+imported alike, as the graph's reading of Python reads it (`IPythonModuleTops.TopNames`): one that holds
 fixtures alone leaves it told, and one that cannot be read whole, or whose `*` import may bind any
 name, is not read, nor one whose code may bind a name at its top that no statement of it says - a
 write through `globals()`, or `vars()` or `locals()` given nothing, a function's or a frame's globals,

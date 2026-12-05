@@ -1,5 +1,6 @@
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.Codebase.Pytest;
 
 namespace DssHarness.Tests;
 
@@ -302,7 +303,7 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
         var open = Read("pyproject.toml", "[tool.setuptools.packages.find]\nwhere = [\"src\",\n");
 
         Assert.Equal(["src"], open.LayoutRoots!);
-        Assert.Equal([(2, PyprojectExtractor.Unclosed)], open.Dynamic.Select(mark => (mark.Line, mark.Kind)));
+        Assert.Equal([(2, PytestConfiguration.Unclosed)], open.Dynamic.Select(mark => (mark.Line, mark.Kind)));
         CodeGraphContract.Signed(new PyprojectExtractor(), open, "pyproject.toml");
     }
 
@@ -367,7 +368,7 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
 
         Assert.Null(open.LayoutRoots);
         Assert.Equal("shop", Assert.Single(open.Nodes).Name);
-        Assert.Equal([(2, "a string that never closes on its line: the rest of the line is read as it", PyprojectExtractor.Unclosed)], open.Dynamic.Select(mark => (mark.Line, mark.Why, mark.Kind)));
+        Assert.Equal([(2, "a string that never closes on its line: the rest of the line is read as it", PytestConfiguration.Unclosed)], open.Dynamic.Select(mark => (mark.Line, mark.Why, mark.Kind)));
         CodeGraphContract.Signed(new PyprojectExtractor(), open, "pyproject.toml");
 
         var cfg = Read("setup.cfg", "[options.packages.find]\n  where = src\n  exclude = tests\n[tool:pytest]  ; pytest's\npythonpath = lib\n");
@@ -605,7 +606,7 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
         {
             foreach (var (text, wide) in new[] { ("a = \"b\n", false), ("a = \"\"\"b\n", true), ("a = [\n", true) })
             {
-                Assert.Equal([(1, PyprojectExtractor.Unclosed, true, wide)], Read(path, text).Dynamic.Select(mark => (mark.Line, mark.Kind, mark.Unread, mark.ProjectWide)));
+                Assert.Equal([(1, PytestConfiguration.Unclosed, true, wide)], Read(path, text).Dynamic.Select(mark => (mark.Line, mark.Kind, mark.Unread, mark.ProjectWide)));
             }
         }
     }

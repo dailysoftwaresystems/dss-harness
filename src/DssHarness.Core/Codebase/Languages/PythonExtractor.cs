@@ -1,3 +1,5 @@
+using DssHarness.Core.Codebase.Pytest;
+
 namespace DssHarness.Core.Codebase.Languages;
 
 /// <summary>
@@ -9,7 +11,7 @@ namespace DssHarness.Core.Codebase.Languages;
 /// string; the tests runners collect, with what each lists one by, and their fixtures; and what runs with what holds it, or is
 /// found by code that does not name it.
 /// </summary>
-public sealed class PythonExtractor : ICodeGraphExtractor
+public sealed class PythonExtractor : ICodeGraphExtractor, IPythonModuleTops
 {
     /// <inheritdoc/>
     public string Language => "python";
@@ -84,7 +86,7 @@ public sealed class PythonExtractor : ICodeGraphExtractor
     /// <c>__getattr__</c> or a <c>__dir__</c> of the module's own, by which it answers for or lists names it binds nowhere.
     /// </summary>
     /// <param name="input">The module.</param>
-    internal (IReadOnlyList<string> Names, string? Unread) TopNames(CodeFileInput input)
+    public (IReadOnlyList<string> Names, string? Unread) TopNames(CodeFileInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
 

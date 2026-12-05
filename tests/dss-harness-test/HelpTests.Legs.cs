@@ -505,12 +505,12 @@ public sealed partial class HelpTests
                 + "header its output does not show, as `-q` and `--no-header` leave it, is not read; no `-p` loads one - `-p no:` "
                 + "unloads one - on its command line, in `PYTEST_ADDOPTS` of its environment, in an `addopts` either of those sets "
                 + "with `-o`, or in the `addopts` of the configuration file its header names from its root directory, read by the "
-                + "owner that reads its `python_files` and the rest (`PyprojectExtractor.PytestArgs`), each file of arguments (`@`) "
+                + "owner that reads its `python_files` and the rest (`PytestConfiguration.PytestArgs`), each file of arguments (`@`) "
                 + "read in its place as its version reads them (`PytestRules.Expanded`, the one reader of them for what tells a "
                 + "run and for each shard's command alike); `PYTEST_PLUGINS` is not set; no test module or package's `__init__.py` "
                 + "pytest may import for its tests binds `pytest_plugins` at its top; and no `conftest.py` pytest may load for its "
                 + "tests binds a name at its top that begins `pytest_`, its `pytest_plugins` or a hook, declared, assigned or "
-                + "imported alike, as the graph's reading of Python reads it (`PythonExtractor.TopNames`): one that holds fixtures "
+                + "imported alike, as the graph's reading of Python reads it (`IPythonModuleTops.TopNames`): one that holds fixtures "
                 + "alone leaves it told, and one that cannot be read whole, or whose `*` import may bind any name, is not read, nor "
                 + "one whose code may bind a name at its top that no statement of it says - a write through `globals()`, or "
                 + "`vars()` or `locals()` given nothing, a function's or a frame's globals, `exec` or `eval`, its own module "
@@ -605,8 +605,9 @@ public sealed partial class HelpTests
             $"{nameof(DssHarness.Core.Testing.DotnetTest)}.{nameof(DssHarness.Core.Testing.DotnetTest.Reading)}",
             $"{nameof(DssHarness.Core.Build.MSBuildWitness)}.{nameof(DssHarness.Core.Build.MSBuildWitness.Applications)}",
             $"{nameof(DssHarness.Core.Testing.Shards.RedRunEnded)}.{nameof(DssHarness.Core.Testing.Shards.RedRunEnded.Started)}",
-            $"{nameof(DssHarness.Core.Codebase.Languages.PyprojectExtractor)}.{nameof(DssHarness.Core.Codebase.Languages.PyprojectExtractor.PytestArgs)}",
-            $"{nameof(DssHarness.Core.Codebase.Languages.PythonExtractor)}.{nameof(DssHarness.Core.Codebase.Languages.PythonExtractor.TopNames)}",
+            $"{nameof(DssHarness.Core.Codebase.Pytest.PytestConfiguration)}.{nameof(DssHarness.Core.Codebase.Pytest.PytestConfiguration.PytestArgs)}",
+            $"{nameof(DssHarness.Core.Codebase.Pytest.IPythonModuleTops)}.{nameof(DssHarness.Core.Codebase.Pytest.IPythonModuleTops.TopNames)}",
+            $"{nameof(DssHarness.Core.Codebase.Pytest.PytestNaming)}.{nameof(DssHarness.Core.Codebase.Pytest.PytestNaming.FnmatchEverywhere)}",
             $"{nameof(DssHarness.Core.Testing.Shards.SplitTests)}.{nameof(DssHarness.Core.Testing.Shards.SplitTests.Listed)}",
             $"{nameof(DssHarness.Core.Git.GitTreeFiles)}.{nameof(DssHarness.Core.Git.GitTreeFiles.ListTreeFilesAsync)}",
             $"{nameof(DssHarness.Core.Testing.Shards.TestsRan)}.{nameof(DssHarness.Core.Testing.Shards.TestsRan.RedBeyond)}",
