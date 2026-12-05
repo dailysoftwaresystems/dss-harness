@@ -10872,14 +10872,16 @@ it. So:
     was measured to be one thing made of two. The harness keeps it in the tree's own state, beside
     what the builds said and never in the build directory, which the tests can rewrite: each build
     adds what it made to it as it ends, finished or not (`MSBuildWitness.EndBuild`, `Ended`) - or,
-    where what it said cannot be read, that what it made cannot be told - and a mark says, while it
-    runs, that it began. A build of another project there that began and never
-    ended - its harness was stopped with it - leaves what it made untold, so the tests of the one
-    that reads it are `unwitnessed` and the next build starts from clean; its own next build, which
-    finds its mark, tells it so too. All of it has the one owner of what the builds said
-    (`MSBuildWitness.Forget`), which forgets it as the directory starts from clean, as it is removed,
-    and where nothing records a build there, first of all that goes: it is then of things that are
-    gone.
+    where what it said cannot be read, that what it made cannot be told, naming the record and why,
+    which every build after it says until the directory starts from clean: a record that a build
+    that ended unfinished left not saying all of it is of a build stopped as it said it, and is said
+    to be - and a mark says, while it runs, that it began. A build of another project there that
+    began and never ended - its harness was stopped with it - leaves what it made untold, so the
+    tests of the one that reads it are `unwitnessed` and the next build starts from clean; its own
+    next build, which finds its mark, tells it so too. All of it has the one owner of what the
+    builds said (`MSBuildWitness.Forget`), which forgets it as the directory starts from clean, as
+    it is removed, and where nothing records a build there, first of all that goes: it is then of
+    things that are gone.
   - No build system removes what a step of the project's own copied into its directory, where the
     tests go on reading it: a target that copied their data, and a file of it deleted, was measured
     to pass where a build from clean fails. Nothing says which files such a step copies, so what

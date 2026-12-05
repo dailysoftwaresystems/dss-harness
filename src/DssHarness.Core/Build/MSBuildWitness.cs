@@ -903,9 +903,9 @@ internal sealed partial class MSBuildWitness
     /// <summary>
     /// The file that says which project each thing in the build directory was made of, by every build of a file there that
     /// ended since the directory was started - a line for what was made, and one for its project - or that what one made
-    /// could not be told (<see cref="Untold"/>). Written by the harness alone, as each build begins and as it ends, in the
-    /// tree's own state beside what each build said (<see cref="MakersOf"/>), which the leg's isolated work cannot write -
-    /// never in the build directory, which the tests, the work's own code, can rewrite - and gone with it
+    /// could not be told, and why (<see cref="MadeUntold"/>). Written by the harness alone, as each build begins and as it
+    /// ends, in the tree's own state beside what each build said (<see cref="MakersOf"/>), which the leg's isolated work
+    /// cannot write - never in the build directory, which the tests, the work's own code, can rewrite - and gone with it
     /// (<see cref="Forget"/>).
     /// </summary>
     private string Makers => MakersOf(_treeRoot, _buildDirectory);
@@ -983,7 +983,7 @@ internal sealed partial class MSBuildWitness
             return;
         }
 
-        Fold(Made);
+        Fold(Made, finished: false);
         UnfollowedFiles.Delete(_fileSystem, _treeRoot, Building);
         _building = false;
     }
@@ -1001,9 +1001,12 @@ internal sealed partial class MSBuildWitness
         IReadOnlyList<(string Name, byte[] Bytes)> said;
         string? unread = null;
 
+        // The record being read, so that one that cannot be read is named.
+        var record = Made;
+
         try
         {
-            said = [.. FilesIn(Made, ".txt").Concat(FilesIn(Made, ".xml")).Concat(FilesIn(Made, MakesExtension)).Select(file => (Path.GetFileName(file), BytesOf(file)))];
+            said = [.. FilesIn(Made, ".txt").Concat(FilesIn(Made, ".xml")).Concat(FilesIn(Made, MakesExtension)).Select(file => (Path.GetFileName(file), BytesOf(record = file)))];
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -1023,8 +1026,17 @@ internal sealed partial class MSBuildWitness
         UnfollowedFiles.DeleteDirectory(_fileSystem, _treeRoot, Saved);
         UnfollowedFiles.Move(_fileSystem, _treeRoot, saving, Saved, replace: false);
 
-        // Which project each thing it made was made of, as what was saved says it, kept with every earlier build's.
-        Fold(unread is null ? Saved : null);
+        // Which project each thing it made was made of, as what was saved says it, kept with every earlier build's; where what
+        // it said could not be read, that it cannot be told, naming the record, and why.
+        if (unread is null)
+        {
+            Fold(Saved, finished: true);
+        }
+        else
+        {
+            Keep(MadeUntold.Kept(MadeUntold.Unread(record, unread)));
+        }
+
         UnfollowedFiles.Delete(_fileSystem, _treeRoot, Building);
         _building = false;
     }
@@ -1616,7 +1628,7 @@ internal sealed partial class MSBuildWitness
                 .Order(StringComparer.Ordinal)
                 .FirstOrDefault() is { } building)
         {
-            throw new IOException($"a build of '{TextOf(building)}' there began and has not ended, so what it made cannot be told");
+            throw new IOException(MadeUntold.Begun(TextOf(building)));
         }
 
         return Earlier();
@@ -1625,13 +1637,43 @@ internal sealed partial class MSBuildWitness
     /// <summary>
     /// Which project each thing was made of, as what is in <paramref name="directory"/> says: each one as its build ended,
     /// and as it began, before it made anything, which is all that one that failed or was stopped says. What a build makes
-    /// beside a project, for a step of its own, makes what it does as that project.
+    /// beside a project, for a step of its own, makes what it does as that project. A record of it that cannot be read is
+    /// named, with why (<see cref="MadeUntold.Unread"/>) - but one a build that did not finish left not saying all of it, as
+    /// one stopped as it said it leaves, is said to be that (<see cref="MadeUntold.Stopped"/>).
     /// </summary>
-    private IEnumerable<(string Place, string Project)> MadersIn(string directory)
-        => Read(directory)
-            .Concat(FilesIn(directory, MakesExtension).Select(file => Said.ParseMaking(TextOf(file), _buildDirectory)))
+    /// <param name="directory">Where the records are.</param>
+    /// <param name="finished">Whether the build they are of finished, so said all it is to.</param>
+    /// <exception cref="IOException">A record of it cannot be read, saying why.</exception>
+    private IEnumerable<(string Place, string Project)> MadersIn(string directory, bool finished)
+    {
+        return FilesIn(directory, ".txt").Select(file => Recorded(file, text => Calibrated(Said.Parse(text, _buildDirectory))))
+            .Concat(FilesIn(directory, MakesExtension).Select(file => Recorded(file, text => Said.ParseMaking(text, _buildDirectory))))
             .Where(one => !Adapter.MakesWhileItBuilds(one.Project))
             .SelectMany(one => one.Made.Select(place => (place, one.Project)));
+
+        Said Recorded(string file, Func<string, Said> parse)
+        {
+            string text;
+
+            try
+            {
+                text = TextOf(file);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException(MadeUntold.Unread(file, ex.Message), ex);
+            }
+
+            try
+            {
+                return parse(text);
+            }
+            catch (IOException ex)
+            {
+                throw new IOException(finished ? MadeUntold.Unread(file, ex.Message) : MadeUntold.Stopped, ex);
+            }
+        }
+    }
 
     private static readonly DotnetAdapter Adapter = new();
 
@@ -1641,7 +1683,7 @@ internal sealed partial class MSBuildWitness
 
     /// <summary>What a file of which project each thing was made of holds, as <see cref="Makers"/> is written; nothing where it is not there.</summary>
     /// <param name="file">The file.</param>
-    /// <exception cref="IOException">It says that some of it could not be told.</exception>
+    /// <exception cref="IOException">It says that some of it could not be told, and why (<see cref="MadeUntold"/>).</exception>
     private IReadOnlyList<(string Place, string Project)> MakersIn(string file)
     {
         if (!_fileSystem.FileExists(file))
@@ -1651,21 +1693,57 @@ internal sealed partial class MSBuildWitness
 
         var lines = TextOf(file).Split('\n', StringSplitOptions.RemoveEmptyEntries);
 
-        return lines is [Untold]
-            ? throw new IOException("a build that was stopped did not say all it made")
-            : [.. lines.Chunk(2).Select(pair => (pair[0], pair[1]))];
+        return lines switch
+        {
+            [Untold] => throw new IOException(MadeUntold.Stopped),
+            [Untold, .. var why] => throw new IOException(string.Join('\n', why)),
+            _ => [.. lines.Chunk(2).Select(pair => (pair[0], pair[1]))],
+        };
     }
 
-    /// <summary>What <see cref="Makers"/> holds alone where what a build made could not be told, as where one was stopped as it was said.</summary>
+    /// <summary>
+    /// What <see cref="Makers"/> holds first, on a line of its own, where what a build made could not be told, and then why
+    /// (<see cref="MadeUntold.Kept"/>); alone, as an earlier version of this tool kept it, of a build that was stopped.
+    /// </summary>
     private const string Untold = "untold";
+
+    /// <summary>
+    /// Why which project each thing in the build directory was made of cannot be told: the one owner of those texts, as
+    /// <see cref="Makers"/> keeps one (<see cref="Kept"/>) and every reading of it says it (<see cref="MakersIn"/>,
+    /// <see cref="Makings"/>).
+    /// </summary>
+    private static class MadeUntold
+    {
+        /// <summary>
+        /// Of a build that began and never ended - stopped with the harness that ran it - or that ended unfinished, leaving a
+        /// record that does not say all of it, as one stopped as it said it does; and of <see cref="Untold"/> alone.
+        /// </summary>
+        public const string Stopped = "a build that was stopped did not say all it made";
+
+        /// <summary>
+        /// Of a build whose record of what it made, <paramref name="record"/>, could not be read - named as the system spells
+        /// it whole - and why, as <paramref name="why"/> says it.
+        /// </summary>
+        /// <param name="record">The record, whole.</param>
+        /// <param name="why">Why it could not be read.</param>
+        public static string Unread(string record, string why) => $"a build's record of what it made, '{Path.GetFullPath(record)}', could not be read: {why.TrimEnd('.')}";
+
+        /// <summary>Of a build of <paramref name="project"/> there that began and has not ended: stopped with the harness that ran it, or building still.</summary>
+        /// <param name="project">What it builds, as its mark says it.</param>
+        public static string Begun(string project) => $"a build of '{project}' there began and has not ended, so what it made cannot be told";
+
+        /// <summary>What <see cref="Makers"/> holds where what was made cannot be told for <paramref name="why"/>: <see cref="Untold"/>, then why.</summary>
+        /// <param name="why">Why, as one of these texts says it.</param>
+        public static string Kept(string why) => $"{Untold}\n{why}\n";
+    }
 
     /// <summary>
     /// Has <see cref="Makers"/> say, as a build of the project begins, what every build before it made, each as it ended
     /// (<see cref="Fold"/>): where the last build of the project here began and never ended - stopped with the harness that
-    /// ran it - that what it made cannot be told (<see cref="Untold"/>), until the directory starts from clean; and where
-    /// nothing is kept yet, what an earlier version of this tool kept in the build directory in its place - its own file, and
-    /// what each file's last build there said - read once, as the first build this version keeps it for begins, and nothing
-    /// in a directory none of them built in.
+    /// ran it - that what it made cannot be told (<see cref="MadeUntold.Stopped"/>), until the directory starts from clean;
+    /// and where nothing is kept yet, what an earlier version of this tool kept in the build directory in its place - its own
+    /// file, and what each file's last build there said - read once, as the first build this version keeps it for begins, and
+    /// nothing in a directory none of them built in.
     /// </summary>
     private void KeepMakers()
     {
@@ -1676,34 +1754,38 @@ internal sealed partial class MSBuildWitness
             makers = Told(() =>
             [
                 .. MakersIn(Path.Combine(_directory, MakersName)),
-                .. (_fileSystem.DirectoryExists(_directory) ? _fileSystem.EnumerateDirectories(_directory).SelectMany(project => MadersIn(Path.Combine(project, MadeName))) : []),
+                .. (_fileSystem.DirectoryExists(_directory) ? _fileSystem.EnumerateDirectories(_directory).SelectMany(project => MadersIn(Path.Combine(project, MadeName), finished: false)) : []),
             ]);
         }
         else if (_fileSystem.FileExists(Building))
         {
-            makers = Untold;
+            makers = MadeUntold.Kept(MadeUntold.Stopped);
         }
         else
         {
             return;
         }
 
-        UnfollowedFiles.Write(_fileSystem, _treeRoot, Makers, stream => stream.Write(Encoding.UTF8.GetBytes(makers)));
+        Keep(makers);
     }
 
     /// <summary>
     /// Adds to <see cref="Makers"/> what the build that is ending made, as <paramref name="said"/> holds what it said; that what
-    /// it made cannot be told where nothing of it can be read (<see langword="null"/>).
+    /// it made cannot be told where some of it cannot be read, and why (<see cref="MadersIn"/>).
     /// </summary>
-    /// <param name="said">What it said, as MSBuild wrote it or as the harness saved it; <see langword="null"/> where it cannot be read.</param>
-    private void Fold(string? said)
-    {
-        var makers = said is { } read ? Told(() => [.. Earlier(), .. MadersIn(read)]) : Untold;
+    /// <param name="said">What it said, as MSBuild wrote it or as the harness saved it.</param>
+    /// <param name="finished">Whether the build finished.</param>
+    private void Fold(string said, bool finished) => Keep(Told(() => [.. Earlier(), .. MadersIn(said, finished)]));
 
-        UnfollowedFiles.Write(_fileSystem, _treeRoot, Makers, stream => stream.Write(Encoding.UTF8.GetBytes(makers)));
-    }
+    /// <summary>Has <see cref="Makers"/> hold <paramref name="makers"/>.</summary>
+    /// <param name="makers">What it is to hold, as <see cref="Told"/> or <see cref="MadeUntold.Kept"/> says it.</param>
+    private void Keep(string makers) => UnfollowedFiles.Write(_fileSystem, _treeRoot, Makers, stream => stream.Write(Encoding.UTF8.GetBytes(makers)));
 
-    /// <summary>What <see cref="Makers"/> is to hold of <paramref name="makings"/>, each once; <see cref="Untold"/> where they cannot be read.</summary>
+    /// <summary>
+    /// What <see cref="Makers"/> is to hold of <paramref name="makings"/>, each once; where they cannot be read, that they
+    /// cannot be told, and why, as what could not be read says it (<see cref="MadeUntold.Kept"/>) - an earlier build's why
+    /// kept as it was.
+    /// </summary>
     /// <param name="makings">Which project each thing was made of, read as they are asked for.</param>
     private static string Told(Func<IReadOnlyList<(string Place, string Project)>> makings)
     {
@@ -1713,7 +1795,7 @@ internal sealed partial class MSBuildWitness
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return Untold;
+            return MadeUntold.Kept(ex.Message);
         }
     }
 

@@ -347,6 +347,58 @@ public sealed class MSBuildWitnessTests
         Assert.Equal((null, null, null), (leg.Witness.MadeOfAnother(), leg.Witness.NotKept(), leg.Unproved()));
     }
 
+    /// <summary>
+    /// What a build made whose record of it cannot be read is not known either, and that is said as what it is - naming the
+    /// record, and why - not as a build that was stopped: of one that finished, a record not whole as the harness saved it
+    /// as the build ended; of one that ended unfinished, one that is a link, which is never read through. So it is said by
+    /// every build after it, though what they said is whole, until it is forgotten as the directory starts from clean.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WhatABuildMadeWhoseRecordCannotBeRead_IsNotKnown_NamingTheRecord(bool finished)
+    {
+        using var leg = new Leg();
+        var files = new HarnessFactory().FileSystem;
+        var record = Path.Combine(leg.MadeIn, "cut.txt");
+        string why;
+
+        leg.Witness.BeginBuild();
+
+        if (finished)
+        {
+            File.WriteAllText(record, "tests true\nframework");
+            leg.Witness.EndBuild();
+            record = Path.GetFullPath(Path.Combine(MSBuildWitness.SavedOf(leg.Whole("."), leg.BuildDirectory, leg.Project("App.slnx")), "cut.txt"));
+            why = "a project did not say all it is to";
+        }
+        else
+        {
+            MSBuildWords.Say(leg.Whole("aside"), leg.Project("T"), leg.Output("T.dll"));
+            TestLinks.OrSkip(() => File.CreateSymbolicLink(record, Directory.EnumerateFiles(leg.Whole("aside")).Single()));
+            why = Assert.Throws<LinkOnTheWayException>(() => UnfollowedFiles.OpenRead(files, leg.Whole("."), record)).Message;
+            leg.Witness.Ended();
+        }
+
+        var untold = $"what MSBuild said of its build and its tests could not be read: a build's record of what it made, '{record}', could not be read: {why}";
+
+        foreach (var _ in new[] { 1, 2 })
+        {
+            leg.Witness.BeginBuild();
+            leg.Lists(("T", true));
+            leg.Built(("T", "T.dll", true));
+            leg.Tested("T.dll");
+            Assert.Equal((untold, untold, untold), (leg.Witness.MadeOfAnother(), leg.Witness.NotKept(), leg.Unproved()));
+        }
+
+        MSBuildWitness.Forget(files, leg.Whole("."), leg.BuildDirectory);
+        leg.Witness.BeginBuild();
+        leg.Lists(("T", true));
+        leg.Built(("T", "T.dll", true));
+        leg.Tested("T.dll");
+        Assert.Equal((null, null, null), (leg.Witness.MadeOfAnother(), leg.Witness.NotKept(), leg.Unproved()));
+    }
+
     /// <summary>Each project says what it makes before its build makes anything, so one that fails has said it, and only where its build is to.</summary>
     [Fact]
     public void WhatAProjectMakes_IsSaidBeforeItIsMade()
@@ -2916,23 +2968,27 @@ public sealed class MSBuildWitnessTests
         File.Delete(said);
         File.Move(leg.Whole("aside.txt"), said);
 
+        const string Unread = "what MSBuild said of its build and its tests could not be read: ";
+        var link = string.Empty;
+
         foreach (var witness in new[] { leg.Witness, leg.Beside("App.slnx") })
         {
             witness.Reading([], leg.Whole("."), Started());
 
             var why = witness.Unproved("test", [], Started());
 
-            Assert.StartsWith("what MSBuild said of its build and its tests could not be read: '", why, StringComparison.Ordinal);
+            Assert.NotNull(why);
+            Assert.StartsWith(Unread + "'", why, StringComparison.Ordinal);
             Assert.EndsWith(", which the tool never follows in a place an isolated process writes", why, StringComparison.Ordinal);
+            link = why[Unread.Length..];
         }
 
         leg.Witness.EndBuild();
 
         // Which project each thing the build with the link made was made of cannot be told either, so the next build starts
-        // from clean, which forgets it (MSBuildWitness.Forget).
-        Assert.Equal(
-            "what MSBuild said of its build and its tests could not be read: a build that was stopped did not say all it made",
-            leg.Witness.MadeOfAnother());
+        // from clean, which forgets it (MSBuildWitness.Forget): said as what it is, naming the record and why - not as a build
+        // that was stopped, which it was not - and so by every build after it, though what they said is whole.
+        Assert.Equal($"{Unread}a build's record of what it made, '{said}', could not be read: {link}", leg.Witness.MadeOfAnother());
 
         MSBuildWitness.Forget(new HarnessFactory().FileSystem, leg.Whole("."), leg.BuildDirectory);
         leg.Witness.BeginBuild();
