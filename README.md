@@ -1740,8 +1740,11 @@ number), is a root or the home itself as each system that reads it makes it whol
 read as nothing, and a last part Windows trims away trimmed (`~/.`, `C:\.`, `~/...`, `C:\ `) - or
 names a place Windows reads as another wherever it is read whole: a last name ending in a dot or a
 space that only a separator after it keeps, which every reader handed the place drops (`~/.../` is
-the home to them, `C:\ \` the drive). A variable's place is read so too, and also one by `\\?\` whose
-name Windows reads otherwise without it (`\\?\C:\keys.` names `keys.`, `C:\keys.` names `keys`).
+the home to them, `C:\ \` the drive, `/x /` `\x` on whichever drive Windows reads it). A variable's
+place is read so too - a directory's as every program reading it reads it, before the separator that
+program adds, so `GH_CONFIG_DIR=C:\x\gh..` is such a place and `C:\x\gh.` is `C:\x\gh` - and also one by
+`\\?\` whose name Windows reads otherwise without it (`\\?\C:\keys.` names `keys.`, `C:\keys.` names
+`keys`).
 On Windows
 an entry by a device's prefix is the place on the drive or the share it names (`\\.\C:\keys` is
 `C:\keys`), to the policy and the isolation alike. The policy refuses a file tool's read and write

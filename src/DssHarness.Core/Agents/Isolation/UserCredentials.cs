@@ -123,7 +123,8 @@ public static class UserCredentials
     /// is made whole as this machine's system makes it from its text (<see cref="PlatformPaths.MadeWhole"/>) - on Windows
     /// one by a device's prefix the place on a drive or a share it names, and a last part Windows trims trimmed - so every
     /// reader is handed that one place, the one <see cref="Problems"/> judges; a configured one spelt ending with a
-    /// separator is a directory, any other a file, and one whole on another system alone is none of this one's. A place a
+    /// separator is a directory, any other a file, a directory made whole as every program reading what it holds reads it,
+    /// and one whole on another system alone is none of this one's. A place a
     /// variable names on a device that is no drive and no share, or in a form Windows reads as another place
     /// (<see cref="PlatformPaths.ReadAsAnother"/>), is one no reader can tell (<see cref="HiddenPlace.Unplaced"/>), naming
     /// that variable, which every launch and execution that would hide it is refused over.
@@ -151,7 +152,7 @@ public static class UserCredentials
         {
             if (Placed(spelled, home, windows) is { } path)
             {
-                places.Add(new HiddenPlace(path, Directory: spelled.EndsWith('/') || spelled.EndsWith('\\')));
+                places.Add(new HiddenPlace(path, NamesADirectory(spelled)));
             }
         }
 
@@ -165,7 +166,8 @@ public static class UserCredentials
     /// own tree - whose place its text cannot tell (<see cref="PlatformPaths.WindowsUndeviced"/>), names a place Windows
     /// reads as another wherever it is read whole, which no reader can be handed (<see cref="PlatformPaths.ReadAsAnother"/>:
     /// a last name ending in a dot or a space kept only by a separator after it, <c>~/.../</c> and <c>C:\ \</c> the home and
-    /// the drive to every reader; one by <c>\\?\</c> holds a pattern's <c>?</c>), or names a root or the
+    /// the drive to every reader, <c>/x /</c> <c>\x</c> on whichever drive Windows reads it; one by <c>\\?\</c> holds a
+    /// pattern's <c>?</c>), or names a root or the
     /// home itself, which hold the trees an agent works in. That last is judged of the place <see cref="Of"/> hands every
     /// reader, made whole by each system that reads the entry whole (<see cref="PlatformPaths.MadeWhole"/>) - an entry under
     /// <c>~/</c> by both, its home read as a root, so nothing of the home but what the entry adds is read - never of its
@@ -213,7 +215,7 @@ public static class UserCredentials
             {
                 problems.Add($"{named} is {(home ? "the home" : "a root")} itself, which holds the trees an agent works in: name the places inside it that hold credentials");
             }
-            else if (Systems.Any(windows => PlatformPaths.ReadAsAnother(place, windows)))
+            else if (Systems.Any(windows => PlatformPaths.ReadAsAnother(place, windows, NamesADirectory(place))))
             {
                 // No reader can be handed it (Placed gives none): each would hide, and the policy refuse, the place above it.
                 // An entry by \\?\ is refused above, as a pattern, so only the separator's keeping is left to tell here.
@@ -241,7 +243,15 @@ public static class UserCredentials
             PlatformPaths.IsHomeRelative(spelled)
                 ? windows ? home + '\\' + spelled[2..] : home + '/' + spelled[2..].Replace('\\', '/')
                 : spelled,
-            windows);
+            windows,
+            NamesADirectory(spelled));
+
+    /// <summary>
+    /// Whether <paramref name="spelled"/>, an entry of <c>agentPolicy.hiddenPlaces</c>, names a directory: where it ends with
+    /// a separator, either kind; else a file. The one reading of which an entry names, that <see cref="Of"/> hides it as and
+    /// every system makes it whole as (<see cref="PlatformPaths.MadeWhole"/>).
+    /// </summary>
+    private static bool NamesADirectory(string spelled) => spelled.EndsWith('/') || spelled.EndsWith('\\');
 
     /// <summary>A root of the system <paramref name="windows"/> says, which the door reads the home as.</summary>
     private static string RootOf(bool windows) => windows ? @"C:\" : "/";
@@ -252,7 +262,9 @@ public static class UserCredentials
 
     /// <summary>
     /// Each place <paramref name="credential"/> names on this machine, made whole as its system makes it
-    /// (<see cref="PlatformPaths.MadeWhole"/>), the files inside it that stay read with it: none where its variable names
+    /// (<see cref="PlatformPaths.MadeWhole"/>) - a directory as every program reading what it holds reads it, its last name
+    /// before the separator that program adds, so <c>GH_CONFIG_DIR=C:\x\gh </c> names the directory gh reads,
+    /// <c>C:\x\gh \</c> - the files inside it that stay read with it: none where its variable names
     /// none, and of a list each whole entry, split as this machine splits its PATH. A variable's place on a device that is no
     /// drive and no share, or in a form Windows reads as another place (<see cref="PlatformPaths.ReadAsAnother"/>), is given
     /// as it is spelt, with why no reader can tell it (<see cref="HiddenPlace.Unplaced"/>).
@@ -281,12 +293,12 @@ public static class UserCredentials
         {
             var spelt = Path.Combine([at, .. rest]);
 
-            yield return PlatformPaths.MadeWhole(spelt, windows) is { } path
+            yield return PlatformPaths.MadeWhole(spelt, windows, credential.Directory) is { } path
                 ? new HiddenPlace(path, credential.Directory) { Readable = [.. credential.Readable.Select(name => Path.Combine(path, name))] }
                 : new HiddenPlace(spelt, credential.Directory)
                 {
                     Unplaced = $"{(variable is null ? "the home is" : variable + " names")} '{at}', "
-                        + (PlatformPaths.ReadAsAnother(spelt, windows)
+                        + (PlatformPaths.ReadAsAnother(spelt, windows, credential.Directory)
                             ? "which Windows reads as another place wherever it is read whole"
                             : "on a device that is no drive and no share, whose place its text cannot tell")
                         + $", so {credential.Holds} there cannot be hidden",

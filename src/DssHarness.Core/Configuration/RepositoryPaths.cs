@@ -13,9 +13,10 @@ namespace DssHarness.Core.Configuration;
 /// Windows reads as whole (<see cref="PlatformPaths.MayNameAWindowsRoot"/>), a drive's or a share's by a device's prefix
 /// too, and a path from a root its text cannot place (<c>\\?\GLOBALROOT\...</c>), which may be one; and where the host may
 /// run Windows, a home or a root followed by a last part Windows trims away (<c>~/...</c>, <c>C:\ </c>), and a place
-/// Windows reads as another wherever it is read whole (<see cref="PlatformPaths.ReadAsAnother"/>): the host's readers drop
-/// the separator that kept a last name ending in a dot or a space, so <c>~/.../</c> is the home and <c>C:\x\...\</c>
-/// <c>C:\x</c> there.
+/// Windows reads as another wherever it is read whole (<see cref="PlatformPaths.ReadAsAnother"/>), read as the directory
+/// it is: the host's writers join names after its last, which keeps one ending in a dot or a space, and its readers drop
+/// the separator after it, so <c>~/.../</c> is the home, <c>C:\x\...\</c> <c>C:\x</c>, <c>C:\src\repo </c>
+/// <c>C:\src\repo</c> and <c>/ /</c> the root of the host's drive there.
 /// </remarks>
 public static class RepositoryPaths
 {
@@ -63,9 +64,10 @@ public static class RepositoryPaths
                 : "is a home or root directory; name a directory of its own for the copy";
         }
 
-        // The host's own readers make it whole, its separator at the end dropped: ~/.../ would be the home there, C:\x\...\
-        // C:\x - which the copy, kept identical to the repository, would empty of everything else.
-        return allowWindowsPaths && PlatformPaths.ReadAsAnother(path, windows: true)
+        // A directory, which the host's writers join names to and its own readers make whole, its separator at the end
+        // dropped: ~/.../ would be the home there, C:\x\...\ C:\x, 'C:\src\repo ' C:\src\repo and / / the root of its drive -
+        // which the copy, kept identical to the repository, would empty of everything else.
+        return allowWindowsPaths && PlatformPaths.ReadAsAnother(path, windows: true, directory: true)
             ? @"names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt"
             : null;
     }

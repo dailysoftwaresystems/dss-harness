@@ -3369,15 +3369,21 @@ placed - and by which `PlatformPaths.MadeWhole` makes a place the user keeps cre
 each system makes it, its last part trimmed as Windows trims one, and never hands on a form every later
 reading would change: one Windows reads as another place (`PlatformPaths.ReadAsAnother`, the one test
 of it - made whole and read again its parts change, a last name ending in a dot or a space that only a
-separator after it kept, `~/.../` the home to every reader, `C:\x\gh \` `C:\x\gh`; or by `\\?\` or
-`\??\`, by which Windows keeps every name as spelt, a name it reads otherwise without that, `\\?\C:\x.`
-the directory `x.`) is no place. `UserCredentials.Of` hands every
+separator after it kept, `~/.../` the home to every reader, `C:\x\gh \` `C:\x\gh`, `/ /` the root of
+the drive it is read on; or by `\\?\` or `\??\`, by which Windows keeps every name as spelt, a name it
+reads otherwise without that, `\\?\C:\x.` the directory `x.`) is no place. Each is told whether the
+place is a directory, which every program reading what it holds reads before the separator it joins a
+name with (`PlatformPaths.NamesOnWindows`), its last name then read as an inner one: a directory a
+variable names (`GH_CONFIG_DIR`, `AZURE_CONFIG_DIR`, `CLOUDSDK_CONFIG` - each `Directory` in
+`UserCredentials.Declared`), a configured one ending with a separator, and a host's `repositoryPath`,
+so `C:\x\gh ` and `C:\x\gh..` are read as another and `C:\x\gh.` is `C:\x\gh`, while a file - opened
+as spelt, which trims its last name - keeps its last-name reading. `UserCredentials.Of` hands every
 reader that one place, a configured one's and a variable's alike, and `UserCredentials.Problems`
 judges a configured one's as the configuration loads, which `AgentPolicy.RuleProblems` asks -
 one it cannot place refused, a root or the home as each system makes it whole (`~/...`,
 `C:\ `), and one Windows reads as another; `RepositoryPaths.Problem` refuses the same of a host's
-`repositoryPath` where the host may run Windows, whose own readers drop the separator at its end
-(`LocalSyncTransport`'s main copy). A variable naming a place on a device that is no drive and no
+`repositoryPath` where the host may run Windows, whose own writers join names after it and readers
+drop the separator at its end (`LocalSyncTransport`'s main copy). A variable naming a place on a device that is no drive and no
 share, or one Windows reads as another, gives one no reader
 can tell (`HiddenPlace.Unplaced`), which no policy reads nor writes a rule of and no isolation
 hides - each reader asks `UserCredentials.UnplacedOf`: `AgentRunner` records a step over it `NotStarted`

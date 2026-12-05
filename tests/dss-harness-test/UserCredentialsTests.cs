@@ -209,6 +209,27 @@ public sealed class UserCredentialsTests
     }
 
     /// <summary>
+    /// On Windows a configured file is made whole as Windows opens it, its last name trimmed of its dots and spaces, and a
+    /// configured directory as every program reading what it holds reaches it, a name joined after its last: 'key..' and
+    /// 'token ' are the files 'key' and 'token', 'gh.\' the directory 'gh'.
+    /// </summary>
+    [Fact]
+    public void OnWindows_AConfiguredFile_IsReadAsWindowsOpensIt_AndADirectoryAsANameJoinedAfterItsLast()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows trims a name's dots and spaces.");
+
+        using var home = new TempDirectory();
+        var config = new HarnessConfig { AgentPolicy = new AgentPolicyConfig { HiddenPlaces = [@"C:\secrets\key..", @"C:\secrets\token ", @"C:\secrets\gh.\"] } };
+
+        var places = UserCredentials.Of(config, home.Path, PlatformId.Windows, _ => null);
+        var declared = UserCredentials.Of(new HarnessConfig(), home.Path, PlatformId.Windows, _ => null);
+
+        Assert.Equal(
+            [(@"C:\secrets\key", false), (@"C:\secrets\token", false), (@"C:\secrets\gh", true)],
+            places.Skip(declared.Count).Select(place => (place.Path, place.Directory)));
+    }
+
+    /// <summary>
     /// On Windows a place a tool's variable names by a device's prefix is the place on the drive or the share it names, as
     /// one configured is; one it names on a device that is no drive and no share is handed as it is spelt, no reader able to
     /// tell it, with why in words that name the variable.
@@ -267,15 +288,53 @@ public sealed class UserCredentialsTests
     }
 
     /// <summary>
+    /// On Windows a directory a tool's variable names is read as the tool reads it, a name joined after its last: one whose
+    /// last name ends in a space or in two dots, which that join keeps and every reader handed it whole trims, is handed as
+    /// it is spelt, no reader able to tell it, with why in words that name the variable; one ending in a single dot is the
+    /// directory without it, as the tool reads it too; a file a variable names keeps its last name's reading, Windows
+    /// opening it trimmed.
+    /// </summary>
+    [Fact]
+    public void OnWindows_ADirectoryAVariableNames_IsReadAsItsToolReadsIt_ANameJoinedAfterItsLast()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows trims a name's dots and spaces.");
+
+        using var home = new TempDirectory();
+        const string Azure = @"C:\x\az ";
+        const string Gcloud = @"C:\x\gcloud..";
+        const string AzureWhy = @"AZURE_CONFIG_DIR names 'C:\x\az ', which Windows reads as another place wherever it is read whole, so Azure's sign-in tokens there cannot be hidden";
+        const string GcloudWhy = @"CLOUDSDK_CONFIG names 'C:\x\gcloud..', which Windows reads as another place wherever it is read whole, so Google Cloud's credentials there cannot be hidden";
+        var variables = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["AWS_SHARED_CREDENTIALS_FILE"] = @"C:\x\aws ",
+            ["AZURE_CONFIG_DIR"] = Azure,
+            ["GH_CONFIG_DIR"] = @"C:\x\gh.",
+            ["CLOUDSDK_CONFIG"] = Gcloud,
+        };
+
+        var places = UserCredentials.Of(new HarnessConfig(), home.Path, PlatformId.Windows, name => variables.GetValueOrDefault(name));
+
+        Assert.Equal(
+            [
+                (@"C:\x\aws", false, (string?)null),
+                (Azure, true, AzureWhy),
+                (@"C:\x\gh", true, (string?)null),
+                (Gcloud, true, GcloudWhy),
+            ],
+            places.Where(place => !place.Path.StartsWith(home.Path, StringComparison.Ordinal)).Select(place => (place.Path, place.Directory, place.Unplaced)));
+    }
+
+    /// <summary>
     /// agentPolicy.hiddenPlaces is refused given empty - leaving it out adds none - and each entry that names no one place
     /// from the root, a drive or the home, climbs with '..', holds a pattern, names a device that is no drive and no share -
     /// a volume by its number, a pipe, the object manager's own tree - whose place the words policy could not tell, or is a
     /// root or the home itself as each system makes it whole, its '.' parts read as nothing and its last part as Windows
     /// trims it of dots and spaces - a Windows root in every spelling it reads as whole, a share's and by a device's prefix
     /// too - or names a place Windows reads as another wherever it is read whole, a last name ending in a dot or a space that
-    /// only the separator after it keeps ('~/.../' the home to every reader handed it, 'C:\ \' the drive), by its whole
-    /// sentence; each whole place, under ~/ or from a root or a drive, by a device's prefix or not, reads, a last name
-    /// Windows trims alike wherever it reads it ('C:\secrets.') among them.
+    /// only the separator after it keeps ('~/.../' the home to every reader handed it, 'C:\ \' the drive, '/srv/x /' '\srv\x'
+    /// on whichever drive Windows reads it), by its whole sentence; each whole place, under ~/ or from a root or a drive, by
+    /// a device's prefix or not, reads, a last name Windows trims alike wherever it reads it ('C:\secrets.', and the file
+    /// 'C:\secrets\token..', which a directory's reading would keep) among them.
     /// </summary>
     [Fact]
     public void TheKey_IsRefusedGivenEmpty_AndEachEntryThatNamesNoOnePlace()
@@ -284,7 +343,7 @@ public sealed class UserCredentialsTests
         Assert.Empty(UserCredentials.Problems(new AgentPolicyConfig()));
         Assert.Empty(UserCredentials.Problems(new AgentPolicyConfig
         {
-            HiddenPlaces = ["~/.vault-token", "~/./.netrc", "~/x./", "/etc/secrets/", @"C:\secrets\token", @"C:\secrets.", @"C:\secrets\gh \hosts.yml", @"\\.\C:\secrets\token", @"\\.\C:\secrets.", @"\\.\UNC\machine.invalid\share\token"],
+            HiddenPlaces = ["~/.vault-token", "~/./.netrc", "~/x./", "/etc/secrets/", @"C:\secrets\token", @"C:\secrets.", @"C:\secrets\token..", @"C:\secrets\gh \hosts.yml", @"\\.\C:\secrets\token", @"\\.\C:\secrets.", @"\\.\UNC\machine.invalid\share\token"],
         }));
         Assert.Equal(
             ["agentPolicy.hiddenPlaces is given empty: leave the key out to hide no place but the declared ones"],
@@ -324,6 +383,7 @@ public sealed class UserCredentialsTests
                 @"agentPolicy.hiddenPlaces[30] 'C:\secrets\gh \' " + ReadAsAnother,
                 @"agentPolicy.hiddenPlaces[31] '\\.\C:\secrets\a..\' " + ReadAsAnother,
                 @"agentPolicy.hiddenPlaces[32] '\\?\C:\secrets.' holds a pattern, which names no one place: name each place whole",
+                "agentPolicy.hiddenPlaces[33] '/srv/x /' " + ReadAsAnother,
             ],
             UserCredentials.Problems(new AgentPolicyConfig
             {
@@ -334,6 +394,7 @@ public sealed class UserCredentialsTests
                     "~/.", "~/./", "/.", @"C:\.", @"\\.\C:\.", @"\\machine.invalid\share\.",
                     @"C:\ ", @"C:\...", @"\\.\C:\...", @"\\machine.invalid\share\ ", "~/...", "~/. ", @"\\.\C:",
                     "~/.../", "~/ /", @"C:\ \", @"\\machine.invalid\share\ \", @"C:\secrets\gh \", @"\\.\C:\secrets\a..\", @"\\?\C:\secrets.",
+                    "/srv/x /",
                 ],
             }));
     }
